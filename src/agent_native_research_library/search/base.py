@@ -103,6 +103,7 @@ async def get_with_retry(
     attempts: int = 3,
     base_delay_s: float = 1.0,
     max_delay_s: float = 30.0,
+    max_retry_after_s: float = 120.0,
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     headers: dict[str, str] | None = None,
 ) -> httpx.Response:
@@ -136,12 +137,13 @@ async def get_with_retry(
             if not retryable:
                 raise last
         if attempt + 1 < attempts:
-            delay = (
-                last.retry_after
-                if last.retry_after is not None
-                else min(max_delay_s, base_delay_s * (2**attempt))
-            )
-            delay = min(max_delay_s, delay) + random.uniform(0, 0.25 * max(delay, 0.1))  # noqa: S311
+            if last.retry_after is not None:
+                if last.retry_after > max_retry_after_s:
+                    raise last  # the server asked for a long pause: report it, do not spin
+                delay = last.retry_after  # honour it fully; retrying earlier is just rude
+            else:
+                delay = min(max_delay_s, base_delay_s * (2**attempt))
+            delay += random.uniform(0, 0.25 * max(delay, 0.1))  # noqa: S311
             await sleep(delay)
     assert last is not None
     raise last

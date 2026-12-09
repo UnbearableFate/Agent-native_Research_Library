@@ -13,6 +13,7 @@ import httpx
 
 from .config import Config
 from .embedding.model import DOCUMENT_FORMAT_VERSION, INSTRUCTION_VERSION
+from .identifiers import InvalidIdentifier, parse_identifier
 from .ragflow import PINNED_RAGFLOW_VERSION, RagflowClient, RagflowError
 from .registry import Registry
 from .security import UrlPolicy
@@ -180,6 +181,22 @@ class Library:
             raise LibraryError("ragflow_unavailable", str(e)) from e
         self.registry.put_dataset(name, remote["id"], fid, fp)
         return self.registry.get_dataset(name) or {}
+
+    # -- identity -------------------------------------------------------------------------
+    def resolve_paper_id(self, id_or_alias: str) -> str:
+        """A registry ``paper_id`` or any verified alias (arxiv:/doi:/openreview:/URL...)."""
+        s = id_or_alias.strip()
+        is_id = len(s) == 32 and all(c in "0123456789abcdef" for c in s)
+        if is_id and self.registry.get_paper(s) is not None:
+            return s
+        try:
+            ident = parse_identifier(s)
+        except InvalidIdentifier as e:
+            raise LibraryError("invalid_identifier", str(e)) from e
+        pid = self.registry.resolve_paper(ident.namespace.value, ident.value)
+        if pid is None:
+            raise LibraryError("not_found", f"no paper known for {ident}")
+        return pid
 
     # -- paths ----------------------------------------------------------------------------
     def tmp_dir(self) -> Path:

@@ -9,6 +9,7 @@ import respx
 from agent_native_research_library import maintenance, service
 from agent_native_research_library.config import Config
 from agent_native_research_library.library import Library, LibraryError
+from agent_native_research_library.worker import Worker
 from tests.conftest import FakeRagflow, make_pdf
 from tests.unit.test_ingest import mock_arxiv
 
@@ -60,16 +61,83 @@ def test_restore_and_backup_never_overwrite(indexed: tuple[Library, str], tmp_pa
         maintenance.restore(tmp_path, tmp_path / "x")  # not a backup
 
 
-def test_reindex_rebuilds_missing_dataset_idempotently(indexed: tuple[Library, str]) -> None:
+def test_reindex_is_noop_when_remote_is_intact(indexed: tuple[Library, str]) -> None:
     lib, _ = indexed
-    assert maintenance.reindex(lib)["candidates"] == 0  # already indexed in primary
-    r1 = maintenance.reindex(lib, "papers-fallback-test")
-    r2 = maintenance.reindex(lib, "papers-fallback-test")
-    assert r1["candidates"] == 1 and r1["newly_queued"] == 1
-    assert r2["newly_queued"] == 0  # same idempotency key
-    # a corrupt artifact is skipped, never indexed
-    v = next(iter(lib.registry.get_paper(indexed[1])["versions"]))
+    r = maintenance.reindex(lib)
+    assert r["remote_verified"] and r["candidates"] == 0 and r["newly_queued"] == 0
+
+
+def test_reindex_rebuilds_after_ragflow_data_loss(
+    indexed: tuple[Library, str], fake_rf: FakeRagflow
+) -> None:
+    lib, pid = indexed
+    fake_rf.docs.clear()  # RAGFlow lost its documents, the registry still says "indexed"
+    r = maintenance.reindex(lib)
+    assert r["candidates"] == 1 and r["requeued"] == 1 and r["stale_index_rows"] == 1
+    Worker(lib).run_until(
+        [
+            j["job_id"]
+            for j in [
+                lib.registry.find_job_by_key(
+                    f"index:{service.get_paper(lib, pid)['versions'][0]['version_id']}:"
+                    f"{lib.cfg.ragflow.primary_dataset}"
+                )
+            ]
+            if j
+        ],
+        60,
+        poll_s=0.01,
+    )
+    v = service.get_paper(lib, pid)["versions"][0]
+    assert v["state"] == "indexed" and v["index"][0]["state"] == "indexed"
+    assert len(fake_rf.docs) == 1  # re-uploaded exactly once
+
+
+def test_reindex_rebuilds_after_whole_dataset_loss(
+    indexed: tuple[Library, str], fake_rf: FakeRagflow
+) -> None:
+    lib, pid = indexed
+    old = lib.registry.get_dataset(lib.cfg.ragflow.primary_dataset)["ragflow_id"]
+    fake_rf.datasets.clear()
+    fake_rf.docs.clear()
+    r = maintenance.reindex(lib)
+    assert r["dataset_lost"] and r["requeued"] == 1
+    vid = service.get_paper(lib, pid)["versions"][0]["version_id"]
+    job = lib.registry.find_job_by_key(f"index:{vid}:{lib.cfg.ragflow.primary_dataset}")
+    Worker(lib).run_until([job["job_id"]], 60, poll_s=0.01)
+    new = lib.registry.get_dataset(lib.cfg.ragflow.primary_dataset)["ragflow_id"]
+    assert new != old and service.get_paper(lib, pid)["versions"][0]["state"] == "indexed"
+
+
+def test_reindex_requeues_a_permanently_failed_index_job(
+    lib: Library, fake_rf: FakeRagflow
+) -> None:
+    fake_rf.parse_outcome = "FAILED"
+    with respx.mock:
+        mock_arxiv(respx.mock, {"2": make_pdf("v2")})
+        r = service.fetch_paper(lib, "arxiv:2402.12345", wait=True, wait_timeout_s=30)
+    assert r["index_state"] == "permanent_failure"
+    fake_rf.parse_outcome = "COMPLETED"
+    out = maintenance.reindex(lib)
+    assert out["requeued"] == 1
+    Worker(lib).run_until([r["index_job_id"]], 60, poll_s=0.01)
+    assert service.get_paper(lib, r["paper_id"])["versions"][0]["state"] == "indexed"
+
+
+def test_reindex_refuses_unconfigured_secondary_dataset(indexed: tuple[Library, str]) -> None:
+    lib, _ = indexed
+    with pytest.raises(LibraryError) as e:
+        maintenance.reindex(lib, "papers-passages-qwen3-v1")
+    assert e.value.code == "dataset_not_configured"  # would mix vector spaces under another name
+
+
+def test_reindex_skips_corrupt_artifacts(
+    indexed: tuple[Library, str], fake_rf: FakeRagflow
+) -> None:
+    lib, pid = indexed
+    fake_rf.docs.clear()
+    v = lib.registry.get_paper(pid)["versions"][0]
     f = lib.archive.pdf_path(v["digest"])
     f.chmod(0o644)
     f.write_bytes(b"%PDF-1.4 bad")
-    assert maintenance.reindex(lib, "another-dataset")["skipped_missing_or_corrupt"] == 1
+    assert maintenance.reindex(lib)["skipped_missing_or_corrupt"] == 1

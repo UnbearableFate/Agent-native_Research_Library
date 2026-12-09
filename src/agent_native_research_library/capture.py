@@ -131,7 +131,7 @@ def capture_event(
         eid = event_id_for(agent, event)
         kind, idents = classify(event)
         if kind.startswith("ignored"):
-            out = {
+            out: dict[str, Any] = {
                 "event_id": eid,
                 "status": "ignored",
                 "reason": kind.split(":", 1)[1],
@@ -142,7 +142,12 @@ def capture_event(
         else:
             discovered = enqueued = dupes = 0
             for ident in idents[:MAX_CANDIDATES]:
-                ref = f"{ident.namespace.value}:{ident.value}"
+                ref = str(ident)  # canonical, version kept; round-trips through parse_identifier
+                if kind == "fetched":
+                    # Queue the archive FIRST and always: it is idempotent, so a replayed or
+                    # previously half-failed event can never leave "observed but never queued".
+                    receipt = service.fetch_paper(lib, ident, project=project, agent=agent)
+                    enqueued += 0 if receipt["deduplicated"] and not receipt["requeued"] else 1
                 rec = service.record_access(
                     lib,
                     event_id=f"{eid}:{ref}",
@@ -152,16 +157,13 @@ def capture_event(
                     project=project,
                     agent=agent,
                 )
-                if not rec["recorded"]:
+                if rec["recorded"]:
+                    discovered += 1
+                else:
                     dupes += 1
-                    continue
-                discovered += 1
-                if kind == "fetched":  # confirmed fetch of a paper URL -> archive later
-                    service.fetch_paper(lib, ref, project=project, agent=agent, wait=False)
-                    enqueued += 1
             out = {
                 "event_id": eid,
-                "status": "duplicate" if dupes and not discovered else "captured",
+                "status": "duplicate" if dupes and not discovered and not enqueued else "captured",
                 "kind": kind,
                 "discovered": discovered,
                 "enqueued": enqueued,

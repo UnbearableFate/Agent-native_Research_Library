@@ -211,3 +211,24 @@ def _no_real_network(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyP
         return real(self, address)  # type: ignore[arg-type]
 
     monkeypatch.setattr(socket.socket, "connect", guarded)
+
+
+@pytest.fixture(autouse=True)
+def _providers_fast(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Provider politeness delays/backoff are real in production, instant in unit tests."""
+    from agent_native_research_library.search import (
+        base,
+        crossref,
+        openalex,
+        semantic_scholar,
+        unpaywall,
+    )
+
+    for lim in (
+        openalex.OPENALEX_LIMITER,
+        crossref.CROSSREF_LIMITER,
+        semantic_scholar.S2_LIMITER,
+        unpaywall.UNPAYWALL_LIMITER,
+    ):
+        monkeypatch.setattr(lim, "min_interval_s", 0.0)
+    monkeypatch.setitem(base.get_with_retry.__kwdefaults__, "sleep", _instant)

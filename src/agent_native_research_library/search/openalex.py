@@ -141,20 +141,20 @@ class OpenAlexProvider:
             flt.append("type:preprint")
         elif filters.publication_status == "published":
             flt.append("type:article|proceedings-article|book-chapter")
-        params: dict[str, Any] = {
-            "search": query,
-            "per-page": min(limit, 100),
-            "page": int(cursor) if cursor else 1,
-        }
+        # cursor is an *offset* like every other provider; OpenAlex wants page numbers
+        per_page = min(limit, 100)
+        offset = int(cursor) if cursor else 0
+        page_no = offset // per_page + 1
+        skip = offset - (page_no - 1) * per_page
+        params: dict[str, Any] = {"search": query, "per-page": per_page, "page": page_no}
         if flt:
             params["filter"] = ",".join(flt)
         body = await self._get("/works", params)
-        recs = [r for w in body.get("results", []) if (r := work_to_record(w))]
+        results = body.get("results", [])
+        recs = [r for w in results[skip:] if (r := work_to_record(w))]
         meta = body.get("meta") or {}
-        page = params["page"]
-        nxt = (
-            str(page + 1) if page * params["per-page"] < (meta.get("count") or 0) and recs else None
-        )
+        consumed = offset + max(0, len(results) - skip)
+        nxt = str(consumed) if recs and consumed < (meta.get("count") or 0) else None
         return SearchPage(
             provider=self.name,
             query=query,

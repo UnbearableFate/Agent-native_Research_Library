@@ -6,6 +6,7 @@ Destructive maintenance (retry/requeue, deletes, backups) is deliberately not ex
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from fastmcp import FastMCP
@@ -27,6 +28,7 @@ mcp: FastMCP = FastMCP(
     ),
 )
 _lib: Library | None = None
+log = logging.getLogger("research_library.mcp")
 
 
 def lib() -> Library:
@@ -46,7 +48,14 @@ def _wrap(fn):  # type: ignore[no-untyped-def]
         except LibraryError as e:
             raise ToolError(f"{e.code}: {redact(e.message)}") from None
         except RagflowError as e:
-            raise ToolError(f"ragflow_error: {e}") from None
+            raise ToolError(f"ragflow_error: {redact(str(e))}") from None
+        except ToolError:
+            raise
+        except Exception as e:  # noqa: BLE001 - never leak paths/URLs/SQL from internals
+            log.exception("unexpected error in MCP tool %s", fn.__name__)
+            raise ToolError(
+                f"internal_error: {type(e).__name__} (details in the server log)"
+            ) from None
 
     return inner
 
@@ -103,8 +112,12 @@ def fetch_paper(
     agent: str | None = None,
     wait: bool = False,
     wait_timeout_s: float = 120.0,
+    refresh: bool = False,
 ) -> dict[str, Any]:
-    """Archive + index a paper (arXiv ID, DOI, supported URL). Returns a durable receipt."""
+    """Archive + index a paper (arXiv ID, DOI, supported URL). Returns a durable receipt.
+
+    ``refresh=True`` re-downloads even if the paper is already archived (new bytes are kept as a
+    separate version; nothing is overwritten)."""
     return service.fetch_paper(
         lib(),
         identifier_or_url,
@@ -113,6 +126,7 @@ def fetch_paper(
         agent=agent,
         wait=wait,
         wait_timeout_s=wait_timeout_s,
+        refresh=refresh,
     )
 
 
@@ -183,7 +197,7 @@ def record_access(
     """Idempotently record discovered/fetched/read/cited with the honest read scope."""
     return service.record_access(
         lib(),
-        event_id=event_id,
+        event_id=f"ext:{event_id}",  # caller ids never collide with the system's own event ids
         identifier=identifier,
         action=action,
         scope=scope,

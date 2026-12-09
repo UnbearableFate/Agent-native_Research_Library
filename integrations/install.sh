@@ -5,6 +5,7 @@
 set -euo pipefail
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 bin="$repo/.venv/bin/research-library-mcp"
+cfg="${RESEARCH_LIBRARY_CONFIG:-$HOME/.config/research-library/config.yaml}"
 do_claude=0; do_codex=0; dry=0
 for a in "$@"; do case "$a" in
   --claude) do_claude=1;; --codex) do_codex=1;; --dry-run) dry=1;;
@@ -20,12 +21,14 @@ link_skill() {  # $1 = skills root
 }
 if [ "$do_claude" = 1 ]; then
   if claude mcp get research-library >/dev/null 2>&1; then echo "claude: MCP already registered"
+  elif [ -f "$cfg" ]; then run claude mcp add --scope user --env "RESEARCH_LIBRARY_CONFIG=$cfg" research-library -- "$bin"
   else run claude mcp add --scope user research-library -- "$bin"; fi
   link_skill "$HOME/.claude/skills"
   echo "claude: merge integrations/claude/CLAUDE.example.md and hooks.example.json manually"
 fi
 if [ "$do_codex" = 1 ]; then
   if codex mcp get research-library >/dev/null 2>&1; then echo "codex: MCP already registered"
+  elif [ -f "$cfg" ]; then run codex mcp add --env "RESEARCH_LIBRARY_CONFIG=$cfg" research-library -- "$bin"
   else run codex mcp add research-library -- "$bin"; fi
   link_skill "$HOME/.agents/skills"
   echo "codex: merge integrations/codex/AGENTS.example.md manually (hosted web search is not hookable)"

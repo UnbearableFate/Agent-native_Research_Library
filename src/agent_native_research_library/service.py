@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import shutil
 import tempfile
@@ -63,7 +64,7 @@ def _parse(ident: str) -> PaperIdentifier:
 
 def fetch_paper(
     lib: Library,
-    identifier_or_url: str,
+    identifier_or_url: str | PaperIdentifier,
     *,
     project: str | None = None,
     task_id: str | None = None,
@@ -78,7 +79,12 @@ def fetch_paper(
     ``wait`` the call drives the queue in-process until the job settles or the timeout passes;
     on timeout the pending receipt is returned (never a fake success).
     """
-    ident = _parse(identifier_or_url)
+    ident = (
+        identifier_or_url
+        if isinstance(identifier_or_url, PaperIdentifier)
+        else _parse(identifier_or_url)
+    )
+    wait_timeout_s = max(0.0, min(wait_timeout_s, lib.cfg.library.max_wait_seconds))
     key = f"fetch:{ident.namespace.value}:{ident.value}@{ident.version or 'latest'}"
     if refresh:
         key += f":refresh:{os.urandom(4).hex()}"
@@ -87,13 +93,26 @@ def fetch_paper(
         key,
         {
             "identifier": ident.model_dump(mode="json"),
-            "url": identifier_or_url,
+            "url": str(identifier_or_url),
             "task_id": task_id,
             "agent": agent,
             "refresh": refresh,
         },
         project=project,
     )
+    requeued = False
+    if not created and not refresh:
+        cfg = lib.cfg.library
+        if job["state"] == "permanent_failure":
+            requeued = lib.registry.requeue_job(job["job_id"], min_age_s=cfg.refetch_failed_after_s)
+        elif job["state"] == "succeeded" and (job.get("result") or {}).get("access") == (
+            "metadata_only"
+        ):
+            requeued = lib.registry.requeue_job(
+                job["job_id"], min_age_s=cfg.refetch_metadata_only_after_s, states=("succeeded",)
+            )
+        if requeued:
+            job = lib.registry.get_job(job["job_id"]) or job
     if wait:
         rows = Worker(lib).run_until([job["job_id"]], wait_timeout_s)
         job = rows[job["job_id"]] or job
@@ -106,6 +125,7 @@ def fetch_paper(
     else:
         receipt = _receipt(lib, job)
     receipt["deduplicated"] = not created
+    receipt["requeued"] = requeued
     receipt["identifier"] = str(ident)
     return receipt
 
@@ -222,18 +242,7 @@ def get_paper(lib: Library, id_or_alias: str) -> dict[str, Any]:
 
 
 def _resolve_paper_id(lib: Library, id_or_alias: str) -> str:
-    s = id_or_alias.strip()
-    if (
-        len(s) == 32
-        and all(c in "0123456789abcdef" for c in s)
-        and lib.registry.get_paper(s) is not None
-    ):
-        return s
-    ident = _parse(s)
-    pid = lib.registry.resolve_paper(ident.namespace.value, ident.value)
-    if pid is None:
-        raise LibraryError("not_found", f"no paper known for {ident}")
-    return pid
+    return lib.resolve_paper_id(id_or_alias)
 
 
 def status(lib: Library, job_or_version_id: str) -> dict[str, Any]:
@@ -315,6 +324,17 @@ def record_access(
         raise LibraryError("invalid_argument", str(e)) from e
     if not event_id.strip():
         raise LibraryError("invalid_argument", "event_id is required for idempotency")
+    for field, value, cap in (
+        ("event_id", event_id, 300),
+        ("identifier", identifier, 600),
+        ("locator", locator, 500),
+        ("project", project, 200),
+        ("task_id", task_id, 200),
+        ("agent", agent, 200),
+        ("source_url", source_url, 1000),
+    ):
+        if value is not None and len(value) > cap:
+            raise LibraryError("invalid_argument", f"{field} is longer than {cap} characters")
     paper_id = version_id = None
     try:
         ident = parse_identifier(identifier)
@@ -476,6 +496,7 @@ async def search_online(
     cfg = lib.cfg.search
     names = sources or cfg.default_sources
     limit = max(1, min(limit, cfg.max_results_per_source))
+    cursors = _source_cursors(cursor, names)
     flt = SearchFilters.model_validate(filters or {})
     contact = lib.cfg.library.contact
     registry: dict[str, Any] = {
@@ -504,7 +525,8 @@ async def search_online(
         prov = registry[name]()
         try:
             page = await asyncio.wait_for(
-                prov.search(query, flt, limit, cursor), timeout=cfg.per_source_timeout_s + 60
+                prov.search(query, flt, limit, cursors.get(name)),
+                timeout=cfg.per_source_timeout_s + 60,
             )
         except (ProviderError, TimeoutError) as e:
             status.append(
@@ -514,6 +536,18 @@ async def search_online(
                     "error": redact(str(e)),
                     "count": 0,
                     "retryable": getattr(e, "retryable", True),
+                }
+            )
+            return
+        except Exception as e:  # noqa: BLE001 - malformed 200 / schema drift in ONE source
+            # must not abort the other sources (partial results are the contract)
+            status.append(
+                {
+                    "source": name,
+                    "status": "failed",
+                    "error": f"bad_response: {type(e).__name__}",
+                    "count": 0,
+                    "retryable": True,
                 }
             )
             return
@@ -536,7 +570,7 @@ async def search_online(
                 "count": len(page.records),
                 "total": page.total,
                 "unsupported_filters": page.unsupported_filters,
-                "query_params": {"limit": limit, "cursor": cursor},
+                "query_params": {"limit": limit, "cursor": cursors.get(name)},
             }
         )
 
@@ -560,6 +594,29 @@ async def search_online(
         "note": "RRF fusion across sources; scores are not comparable across providers. "
         "Only sources with status 'ok' were searched.",
     }
+
+
+def _source_cursors(cursor: str | None, names: list[str]) -> dict[str, str | None]:
+    """``cursor`` is either a JSON object ``{"source": "cursor"}`` (what ``next_cursors``
+    returns) or a plain string, accepted only when exactly one source is searched: providers
+    use different cursor spaces, so one string cannot be meaningful for several."""
+    if not cursor:
+        return {}
+    text = cursor.strip()
+    if text.startswith("{"):
+        try:
+            data = json.loads(text)
+        except ValueError as e:
+            raise LibraryError("invalid_argument", "cursor is not valid JSON") from e
+        if not isinstance(data, dict):
+            raise LibraryError("invalid_argument", "cursor must be a JSON object")
+        return {str(k): (str(v) if v is not None else None) for k, v in data.items()}
+    if len(names) != 1:
+        raise LibraryError(
+            "invalid_argument",
+            'with several sources pass cursor as JSON {"source": "cursor"} (see next_cursors)',
+        )
+    return {names[0]: text}
 
 
 def _record_key(rec: PaperRecord) -> str:

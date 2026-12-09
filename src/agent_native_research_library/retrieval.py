@@ -69,6 +69,9 @@ def search_local(
     top_k = max(1, min(top_k, 50))
     reg = lib.registry
     name = dataset or lib.cfg.ragflow.primary_dataset
+    if name != lib.cfg.ragflow.primary_dataset and reg.get_dataset(name) is None:
+        # a read-only tool must not create datasets (or adopt a foreign one by name)
+        raise LibraryError("not_found", f"unknown dataset {name!r}")
     ds = lib.ensure_dataset(name)  # verifies model/parser fingerprint: no silent mismatch
     filters = filters or {}
 
@@ -246,6 +249,11 @@ def read_paper(
     actually delivered. Without a semantic index we return the archived PDF path instead.
     """
     reg = lib.registry
+    if offset < 0:
+        raise LibraryError("invalid_argument", "offset must be >= 0")
+    if page is not None and page < 1:
+        raise LibraryError("invalid_argument", "page must be >= 1")
+    paper_id = lib.resolve_paper_id(paper_id)  # accepts paper_id or any verified alias
     paper = reg.get_paper(paper_id)
     if paper is None:
         raise LibraryError("not_found", f"unknown paper {paper_id}")
@@ -299,6 +307,8 @@ def read_paper(
         if len(all_chunks) >= total or not batch:
             break
         pg += 1
+    expected = d.get("chunk_count")
+    complete = expected is None or len(all_chunks) == int(expected)
     all_chunks.sort(key=_chunk_sort_key)
     selected = all_chunks
     if page is not None:
@@ -308,7 +318,9 @@ def read_paper(
     full = "\n\n".join(c.get("content", "") for c in selected)
     window = full[offset : offset + max_chars]
     truncated = offset > 0 or len(full) > offset + max_chars
-    whole = page is None and not truncated
+    # full_text only if: no page filter, window starts at 0 and covers everything, and the
+    # chunk list we paged through is complete (matches the count recorded at index time).
+    whole = page is None and offset == 0 and len(window) == len(full) and complete
     pages = sorted({int(p[0]) for c in selected for p in (c.get("positions") or []) if p})
     scope = ReadScope.FULL_TEXT if whole else ReadScope.SECTIONS
     out.update(
@@ -323,6 +335,8 @@ def read_paper(
             "offset": offset,
             "truncated": truncated,
             "chunks_available": len(all_chunks),
+            "chunks_expected": expected,
+            "chunk_list_complete": complete,
             "pages_in_selection": pages or None,
             "page_mapping": "from parser positions" if pages else "unknown",
         },

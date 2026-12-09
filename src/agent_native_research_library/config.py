@@ -1,7 +1,7 @@
 """Configuration: YAML file + environment, secrets only from the environment.
 
-Search order for the config file: ``$RESEARCH_LIBRARY_CONFIG``, ``./config.yaml``,
-``~/.config/research-library/config.yaml``. Secrets (API keys) are never read from YAML:
+Search order for the config file: ``--config``, ``$RESEARCH_LIBRARY_CONFIG``,
+``~/.config/research-library/config.yaml`` (never the current directory). Secrets (API keys) are never read from YAML:
 the YAML holds the *name* of the environment variable (``api_key_env``). A secrets env-file
 (``~/.config/research-library/secrets.env``, mode 0600) is loaded into the process
 environment without overriding variables that are already set.
@@ -11,9 +11,10 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from urllib.parse import urlparse
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 DEFAULT_HOME = Path("~/.local/share/research-library")
 DEFAULT_SECRETS = Path("~/.config/research-library/secrets.env")
@@ -26,7 +27,6 @@ class _Model(BaseModel):
 class LibraryConfig(_Model):
     home: Path = DEFAULT_HOME
     max_pdf_bytes: int = 64 * 1024 * 1024
-    max_fetch_concurrency: int = 2
     max_attempts: int = 5
     # How long a worker owns a job before another worker may take it over (crash recovery).
     lease_seconds: float = 120.0
@@ -48,6 +48,16 @@ class LibraryConfig(_Model):
     import_dirs: list[Path] = Field(default_factory=list)
     # Identifying contact for provider User-Agents. Public identifiers only.
     contact: str | None = None
+    # Credentials and paper text go to ragflow.base_url / embedding.base_url. Refuse anything
+    # but loopback unless the owner explicitly opts in (e.g. a reviewed internal host).
+    allow_remote_services: bool = False
+    # A finished-but-failed fetch is retried when someone asks again after this long (so one
+    # throttled provider cannot freeze a paper forever); metadata-only results are re-checked
+    # for a newly available open-access copy after the second interval.
+    refetch_failed_after_s: float = 600.0
+    refetch_metadata_only_after_s: float = 86400.0
+    # Upper bound for --wait / MCP wait_timeout_s.
+    max_wait_seconds: float = 300.0
     # Registry journal mode. "auto": WAL on local filesystems, DELETE on network ones (NFS).
     journal_mode: str = "auto"
     # Where registry.sqlite3 lives; default <home>/registry.sqlite3.
@@ -58,7 +68,6 @@ class RagflowConfig(_Model):
     base_url: str = "http://127.0.0.1:19380"
     api_key_env: str = "RAGFLOW_API_KEY"
     primary_dataset: str = "papers-passages-specter3-v1"
-    fallback_dataset: str = "papers-passages-qwen3-v1"
     # Provider reference used when creating a dataset: model@instance@provider.
     embedding_model_ref: str = "allenai/specter3-base@specter3@OpenAI-API-Compatible"
     chunk_token_size: int = 768
@@ -81,18 +90,9 @@ class EmbeddingServiceConfig(_Model):
     timeout_s: float = 30.0
 
 
-class MineruServiceConfig(_Model):
-    # Only used by `doctor`; RAGFlow reaches MinerU via its own provider registration.
-    base_url: str = "http://127.0.0.1:8000"
-    api_key_env: str = "MINERU_API_KEY"
-    enabled_check: bool = False  # not published on the host by default
-
-
 class ParserConfig(_Model):
     primary: str = "mineru"
     mineru_tier: str = "basic"  # declared; MinerU is not reachable from the host to verify
-    fallback: str = "deepdoc"
-    allow_fallback: bool = False
 
 
 class SearchConfig(_Model):
@@ -101,7 +101,6 @@ class SearchConfig(_Model):
     )
     max_results_per_source: int = 30
     cache_discoveries: bool = True
-    max_citation_depth: int = 1
     per_source_timeout_s: float = 20.0
 
 
@@ -109,9 +108,24 @@ class Config(_Model):
     library: LibraryConfig = Field(default_factory=LibraryConfig)
     ragflow: RagflowConfig = Field(default_factory=RagflowConfig)
     embedding: EmbeddingServiceConfig = Field(default_factory=EmbeddingServiceConfig)
-    mineru: MineruServiceConfig = Field(default_factory=MineruServiceConfig)
     parser: ParserConfig = Field(default_factory=ParserConfig)
     search: SearchConfig = Field(default_factory=SearchConfig)
+
+    @model_validator(mode="after")
+    def _services_must_be_loopback(self) -> Config:
+        if self.library.allow_remote_services:
+            return self
+        for name, url in (
+            ("ragflow.base_url", self.ragflow.base_url),
+            ("embedding.base_url", self.embedding.base_url),
+        ):
+            host = (urlparse(url).hostname or "").lower()
+            if host not in ("localhost", "::1") and not host.startswith("127."):
+                raise ValueError(
+                    f"{name}={url!r} is not loopback; set library.allow_remote_services: true "
+                    "only if you trust that host with the API key and paper text"
+                )
+        return self
 
     # -- derived paths -------------------------------------------------------
     @property
@@ -163,19 +177,18 @@ def load_env_file(path: Path) -> None:
 
 
 def find_config_file() -> Path | None:
+    """``$RESEARCH_LIBRARY_CONFIG`` or ``~/.config/research-library/config.yaml`` (no cwd lookup)."""
     explicit = os.environ.get("RESEARCH_LIBRARY_CONFIG")
     if explicit:
         p = Path(explicit).expanduser()
         if not p.is_file():
             raise FileNotFoundError(f"RESEARCH_LIBRARY_CONFIG={explicit} does not exist")
         return p
-    for candidate in (
-        Path("config.yaml"),
-        Path("~/.config/research-library/config.yaml").expanduser(),
-    ):
-        if candidate.is_file():
-            return candidate
-    return None
+    # Deliberately NOT ``./config.yaml``: stdio MCP servers and hooks run in whatever project
+    # directory the agent is in, and an unrelated (or hostile) config.yaml there must never be
+    # able to redirect credentials/queries or break every tool.
+    candidate = Path("~/.config/research-library/config.yaml").expanduser()
+    return candidate if candidate.is_file() else None
 
 
 def load_config(path: Path | None = None) -> Config:

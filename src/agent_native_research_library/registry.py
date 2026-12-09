@@ -415,11 +415,14 @@ class Registry:
         with self.write() as c:
             c.execute(
                 "UPDATE versions SET state=?, access_state=?, updated_at=?, "
-                "warnings_json=json_insert(warnings_json,'$[#]',?) WHERE version_id=?",
+                "warnings_json=CASE WHEN EXISTS (SELECT 1 FROM json_each(warnings_json) "
+                "WHERE value=?) THEN warnings_json ELSE json_insert(warnings_json,'$[#]',?) END "
+                "WHERE version_id=?",
                 (
                     VersionState.ACCESS_UNAVAILABLE.value,
                     AccessState.METADATA_ONLY.value,
                     utcnow(),
+                    reason,
                     reason,
                     version_id,
                 ),
@@ -484,6 +487,36 @@ class Registry:
                 (*fields.values(), utcnow(), row_id),
             )
 
+    def index_documents_for_dataset(self, dataset: str) -> list[dict[str, Any]]:
+        with self.read() as c:
+            rows = c.execute(
+                "SELECT * FROM index_documents WHERE dataset_name=? ORDER BY id", (dataset,)
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def drop_index_documents(self, row_ids: list[int]) -> None:
+        """Forget index rows whose remote documents no longer exist (they are derived data)."""
+        if not row_ids:
+            return
+        with self.write() as c:
+            c.execute(
+                f"DELETE FROM index_documents WHERE id IN ({','.join('?' * len(row_ids))})",  # noqa: S608
+                row_ids,
+            )
+
+    def drop_dataset(self, name: str) -> None:
+        """Forget a dataset whose remote counterpart is gone, with all its index rows."""
+        with self.write() as c:
+            c.execute("DELETE FROM index_documents WHERE dataset_name=?", (name,))
+            c.execute("DELETE FROM datasets WHERE name=?", (name,))
+
+    def find_job_by_key(self, idempotency_key: str) -> dict[str, Any] | None:
+        with self.read() as c:
+            r = c.execute(
+                "SELECT * FROM jobs WHERE idempotency_key=?", (idempotency_key,)
+            ).fetchone()
+        return _job_dict(r) if r else None
+
     def index_documents_for_version(self, version_id: str) -> list[dict[str, Any]]:
         with self.read() as c:
             rows = c.execute(
@@ -542,9 +575,17 @@ class Registry:
         return _job_dict(r) if r else None
 
     def lease_job(
-        self, owner: str, lease_s: float, types: list[str] | None = None
+        self,
+        owner: str,
+        lease_s: float,
+        types: list[str] | None = None,
+        job_ids: list[str] | None = None,
     ) -> dict[str, Any] | None:
-        """Atomically lease the oldest due job. Expired leases are reclaimable."""
+        """Atomically lease the oldest due job. Expired leases are reclaimable.
+
+        ``job_ids`` restricts the choice (used by ``--wait`` so a caller only ever drives the
+        jobs it is waiting for, never someone else's long-running job).
+        """
         now = utcnow()
         with self.write() as c:
             q = (
@@ -555,6 +596,11 @@ class Registry:
             if types:
                 q += f" AND type IN ({','.join('?' * len(types))})"
                 args += types
+            if job_ids is not None:
+                if not job_ids:
+                    return None
+                q += f" AND job_id IN ({','.join('?' * len(job_ids))})"
+                args += job_ids
             q += " ORDER BY next_run, created_at LIMIT 1"
             r = c.execute(q, args).fetchone()
             if not r:
@@ -610,14 +656,25 @@ class Registry:
             )
         return cur.rowcount == 1
 
-    def requeue_job(self, job_id: str) -> bool:
-        """Manual retry of a permanently failed job."""
+    def requeue_job(
+        self,
+        job_id: str,
+        *,
+        min_age_s: float = 0.0,
+        states: tuple[str, ...] = ("permanent_failure",),
+    ) -> bool:
+        """Retry a finished job (default: a permanently failed one). ``min_age_s`` keeps a
+        flood of identical requests from hammering a source: only jobs whose last update is at
+        least that old are revived."""
+        cutoff = in_seconds(-min_age_s) if min_age_s else utcnow()
+        marks = ",".join("?" * len(states))
+        sql = (
+            "UPDATE jobs SET state='queued', attempts=0, error_code=NULL, error=NULL, "  # noqa: S608
+            "next_run=?, updated_at=? WHERE job_id=? AND updated_at<=? "
+            f"AND state IN ({marks})"
+        )
         with self.write() as c:
-            cur = c.execute(
-                "UPDATE jobs SET state='queued', attempts=0, error_code=NULL, error=NULL, "
-                "next_run=?, updated_at=? WHERE job_id=? AND state='permanent_failure'",
-                (utcnow(), utcnow(), job_id),
-            )
+            cur = c.execute(sql, (utcnow(), utcnow(), job_id, cutoff, *states))
         return cur.rowcount == 1
 
     def jobs_summary(self) -> dict[str, Any]:

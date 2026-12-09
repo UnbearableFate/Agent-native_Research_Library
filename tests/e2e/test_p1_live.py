@@ -209,7 +209,7 @@ def test_50_invalid_and_hostile_inputs_are_rejected(lib: Library) -> None:
             rejected[bad] = getattr(e, "code", type(e).__name__)
     results["hostile_inputs"] = rejected
     # deliberately inaccessible fixture: a valid-looking arXiv id that does not exist
-    r = service.fetch_paper(lib, "arxiv:2999.99999", wait=True, wait_timeout_s=60)
+    r = service.fetch_paper(lib, "arxiv:2612.99999", wait=True, wait_timeout_s=60)
     results["missing_paper"] = {"state": r["state"], "error_code": r.get("error_code")}
     assert r["state"] == "permanent_failure" and r["error_code"] == "not_found"
     _save()

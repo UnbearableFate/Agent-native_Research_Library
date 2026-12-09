@@ -294,6 +294,9 @@ _KNOWN_HOST_RE = re.compile(
     re.IGNORECASE,
 )
 _SCHEME_RE = re.compile(r"^([A-Za-z][A-Za-z0-9+.-]*):")
+_CANON_OPENREVIEW_RE = re.compile(r"^openreview\s*:(?!//)\s*", re.IGNORECASE)
+_CANON_OPENALEX_RE = re.compile(r"^openalex\s*:(?!//)\s*", re.IGNORECASE)
+_CANON_URL_RE = re.compile(r"^url\s*:(?=\s*https?://)\s*", re.IGNORECASE)
 
 
 def _segments(path: str) -> list[str]:
@@ -331,6 +334,20 @@ def parse_identifier(text: str) -> PaperIdentifier:
     ):
         base, version = normalize_arxiv(s)
         return _ident(Namespace.ARXIV, base, version)
+
+    # canonical forms emitted in receipts/observations (str(PaperIdentifier)) must round-trip
+    if (m := _CANON_OPENREVIEW_RE.match(s)) is not None:
+        fid = s[m.end() :].strip()
+        if not _OPENREVIEW_ID_RE.match(fid):
+            raise InvalidIdentifier("invalid openreview: identifier")
+        return _ident(Namespace.OPENREVIEW, fid)
+    if (m := _CANON_OPENALEX_RE.match(s)) is not None:
+        wid = s[m.end() :].strip()
+        if not _OPENALEX_ID_RE.match(wid):
+            raise InvalidIdentifier("invalid openalex: identifier")
+        return _ident(Namespace.OPENALEX, wid.upper())
+    if (m := _CANON_URL_RE.match(s)) is not None:
+        return parse_identifier(s[m.end() :].strip())
 
     if _S2_PREFIX_RE.match(s):
         value = _S2_PREFIX_RE.sub("", s, count=1)

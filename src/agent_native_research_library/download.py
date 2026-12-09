@@ -10,6 +10,7 @@ import contextlib
 import hashlib
 import os
 import secrets
+import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
@@ -132,7 +133,11 @@ def _open_temp(tmp_dir: Path) -> tuple[int, Path]:
 
 
 def _stream_to_file(
-    response: httpx.Response, tmp_dir: Path, max_bytes: int, url: str
+    response: httpx.Response,
+    tmp_dir: Path,
+    max_bytes: int,
+    url: str,
+    deadline: float | None = None,
 ) -> tuple[Path, int, str, list[str]]:
     """Write the body to a fresh temp file. Deletes the file on any failure."""
     fd, path = _open_temp(tmp_dir)
@@ -144,6 +149,12 @@ def _stream_to_file(
         head_checked = False
         with os.fdopen(fd, "wb") as fh:
             for chunk in response.iter_bytes():
+                if deadline is not None and time.monotonic() > deadline:
+                    raise DownloadError(
+                        f"download from {_display_url(url)} exceeded its total time limit",
+                        code="timeout",
+                        retryable=True,
+                    )
                 if not chunk:
                     continue
                 total += len(chunk)
@@ -186,6 +197,7 @@ def download_pdf(
     policy: UrlPolicy,
     max_bytes: int = 64 * 1024 * 1024,
     timeout: float = 60.0,
+    total_timeout: float = 300.0,
     client: httpx.Client | None = None,
     user_agent: str = "agent-native-research-library/0.1",
 ) -> DownloadResult:
@@ -197,11 +209,18 @@ def download_pdf(
     owns_client = client is None
     http = client if client is not None else httpx.Client(trust_env=False, follow_redirects=False)
     headers = {"User-Agent": user_agent, "Accept": "application/pdf,*/*;q=0.5"}
+    deadline = (
+        time.monotonic() + total_timeout
+    )  # per-op timeouts alone let a slow-drip server hold us
     try:
         current = _validate(url, policy)
         redirects: list[str] = []
         seen = {current}
         while True:
+            if time.monotonic() > deadline:
+                raise DownloadError(
+                    "download exceeded its total time limit", code="timeout", retryable=True
+                )
             try:
                 with http.stream(
                     "GET", current, headers=headers, timeout=timeout, follow_redirects=False
@@ -244,7 +263,7 @@ def download_pdf(
                             status=status,
                         )
                     path, size, digest, warnings = _stream_to_file(
-                        response, tmp_dir, max_bytes, current
+                        response, tmp_dir, max_bytes, current, deadline
                     )
                     return DownloadResult(
                         path=path,

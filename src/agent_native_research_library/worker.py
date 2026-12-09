@@ -5,11 +5,13 @@ from __future__ import annotations
 import logging
 import os
 import socket
+import threading
 import time
+import uuid
 from collections.abc import Callable
 from typing import Any
 
-from .ingest import Permanent, Reschedule, Retry, handle_fetch, handle_index
+from .ingest import LeaseLost, Permanent, Reschedule, Retry, handle_fetch, handle_index
 from .library import Library, LibraryError
 from .schemas import JobState
 from .security import redact
@@ -24,26 +26,76 @@ def backoff(attempt: int) -> float:
     return min(1800.0, 15.0 * (2 ** max(0, attempt - 1)))
 
 
+class LeaseGuard:
+    """Keeps a job's lease alive while its handler runs (heartbeat at lease/3).
+
+    A live worker therefore never loses its job to another worker merely because a step (an
+    upload, a slow download) outlasts the lease; only a dead worker's lease expires. If the
+    lease is nevertheless lost (e.g. the registry was unreachable for longer than the lease),
+    ``check()`` makes the handler stop before its next side effect.
+    """
+
+    def __init__(self, reg: Any, job_id: str, owner: str, lease_s: float) -> None:
+        self._reg, self._job_id, self._owner, self._lease_s = reg, job_id, owner, lease_s
+        self._stop = threading.Event()
+        self.lost = False
+        self._thread = threading.Thread(target=self._run, name=f"lease-{job_id[:8]}", daemon=True)
+
+    def _run(self) -> None:
+        while not self._stop.wait(max(0.05, self._lease_s / 3)):
+            try:
+                if not self._reg.extend_lease(self._job_id, self._owner, self._lease_s):
+                    self.lost = True
+                    return
+            except Exception:  # noqa: BLE001 - a transient registry error must not kill the job
+                log.warning("lease heartbeat for %s failed; will retry", self._job_id)
+
+    def check(self) -> None:
+        if self.lost:
+            raise LeaseLost(self._job_id)
+
+    def __enter__(self) -> LeaseGuard:
+        self._thread.start()
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self._stop.set()
+        self._thread.join(timeout=5)
+
+
 class Worker:
     def __init__(
         self, lib: Library, owner: str | None = None, handlers: dict[str, Handler] | None = None
     ) -> None:
         self.lib = lib
-        self.owner = owner or f"{socket.gethostname()}:{os.getpid()}"
+        # unique per instance: several Workers can live in one process (--wait, MCP) and must
+        # not be able to impersonate each other when finishing a job
+        self.owner = owner or f"{socket.gethostname()}:{os.getpid()}:{uuid.uuid4().hex[:8]}"
         self.handlers = handlers or HANDLERS
 
-    def run_once(self) -> bool:
-        """Process at most one due job. Returns False when nothing was due."""
+    def run_once(self, job_ids: list[str] | None = None) -> bool:
+        """Process at most one due job (optionally only among ``job_ids``).
+
+        Returns False when nothing was due.
+        """
         reg = self.lib.registry
-        job = reg.lease_job(
-            self.owner, self.lib.cfg.library.lease_seconds, types=list(self.handlers)
-        )
+        lease_s = self.lib.cfg.library.lease_seconds
+        job = reg.lease_job(self.owner, lease_s, types=list(self.handlers), job_ids=job_ids)
         if job is None:
             return False
+        with LeaseGuard(reg, job["job_id"], self.owner, lease_s) as guard:
+            job["_lease"] = guard
+            self._run_job(job)
+        return True
+
+    def _run_job(self, job: dict[str, Any]) -> None:
+        reg = self.lib.registry
         max_attempts = self.lib.cfg.library.max_attempts
         jid, attempts = job["job_id"], job["attempts"]
         try:
             result = self.handlers[job["type"]](self.lib, job)
+        except LeaseLost:
+            log.warning("job %s: lease lost to another worker; abandoning this attempt", jid)
         except Reschedule as r:
             reg.finish_job(
                 jid, self.owner, JobState.RETRY_WAIT, delay_s=r.delay_s, refund_attempt=True
@@ -92,7 +144,6 @@ class Worker:
             )
         else:
             reg.finish_job(jid, self.owner, JobState.SUCCEEDED, result=result)
-        return True
 
     def run_until(
         self, job_ids: list[str], timeout_s: float, poll_s: float = 1.0
@@ -105,7 +156,7 @@ class Worker:
         deadline = time.monotonic() + timeout_s
         watch = set(job_ids)
         while time.monotonic() < deadline:
-            progressed = self.run_once()
+            progressed = self.run_once(job_ids=sorted(watch))
             rows = {j: self.lib.registry.get_job(j) for j in watch}
             for row in list(rows.values()):  # follow follow-up jobs (fetch -> index)
                 child = (row or {}).get("result") or {}

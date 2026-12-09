@@ -15,6 +15,8 @@ from pathlib import Path
 from typing import Any
 
 from .library import Library, LibraryError
+from .ragflow import RagflowError
+from .schemas import VersionState
 from .storage import hash_file
 
 MANIFEST = "manifest.json"
@@ -115,41 +117,99 @@ def restore(src: Path, home: Path) -> dict[str, Any]:
 
 
 def reindex(
-    lib: Library, dataset: str | None = None, *, project: str | None = None
+    lib: Library,
+    dataset: str | None = None,
+    *,
+    verify_remote: bool = True,
+    project: str | None = None,
 ) -> dict[str, Any]:
-    """Enqueue an index job for every archived version missing from ``dataset``.
+    """Rebuild the derived index from the archive. Idempotent and safe to repeat.
 
-    Used to rebuild the derived index from the archive (after loss of RAGFlow data) or to
-    populate a new dataset built with a different embedding stack. Idempotent.
+    1. With ``verify_remote`` (default) the registry's belief is checked against RAGFlow: a
+       dataset or document that no longer exists is forgotten (``indexed`` rows are only a cache
+       of what RAGFlow holds), so a wiped or restored-elsewhere RAGFlow is detected.
+    2. Every archived, integrity-ok version lacking an *indexed* document gets an index job;
+       a finished job (succeeded/permanently failed) is requeued rather than silently reused.
+    Only the configured primary dataset is supported: another dataset would need its own
+    embedding stack/fingerprint, and silently filling it with SPECTER3 vectors would mix spaces.
     """
-    dataset = dataset or lib.cfg.ragflow.primary_dataset
+    primary = lib.cfg.ragflow.primary_dataset
+    dataset = dataset or primary
+    if dataset != primary:
+        raise LibraryError(
+            "dataset_not_configured",
+            f"only the primary dataset {primary!r} can be rebuilt; a secondary dataset needs its "
+            "own embedding configuration (not implemented)",
+        )
+    reg = lib.registry
+    report: dict[str, Any] = {"dataset": dataset, "remote_verified": False}
+    if verify_remote:
+        ds = reg.get_dataset(dataset)
+        if ds is not None:
+            try:
+                rf = lib.ragflow()
+                remote = rf.find_dataset(dataset)
+                lost_rows: list[int] = []
+                if remote is None or remote["id"] != ds["ragflow_id"]:
+                    report["dataset_lost"] = True
+                    reg.drop_dataset(dataset)  # ensure_dataset recreates it, with a fresh id
+                    lost_rows = [-1]
+                else:
+                    for row in reg.index_documents_for_dataset(dataset):
+                        if row["state"] != "indexed" or not row["ragflow_doc_id"]:
+                            continue
+                        doc = rf.get_document(ds["ragflow_id"], row["ragflow_doc_id"])
+                        if doc is None or not doc.done or doc.chunk_count <= 0:
+                            lost_rows.append(row["id"])
+                    reg.drop_index_documents([r for r in lost_rows if r > 0])
+                report["stale_index_rows"] = len([r for r in lost_rows if r != -1]) or (
+                    "all" if lost_rows == [-1] else 0
+                )
+                report["remote_verified"] = True
+            except RagflowError as e:
+                raise LibraryError("ragflow_unavailable", str(e)) from e
     ver = verify_archive(lib)
     bad = set(ver["missing"]) | set(ver["corrupt"])
-    with lib.registry.read() as c:
+    with reg.read() as c:
         rows = c.execute(
             "SELECT v.version_id, v.digest FROM versions v WHERE v.digest IS NOT NULL "
             "AND v.integrity = 'ok' AND NOT EXISTS (SELECT 1 FROM index_documents d "
             "WHERE d.version_id = v.version_id AND d.dataset_name = ? AND d.state = 'indexed')",
             (dataset,),
         ).fetchall()
-    queued = skipped = 0
+    queued = requeued = skipped = 0
     for r in rows:
         if r["digest"] in bad:
             skipped += 1
             continue
-        _, created = lib.registry.enqueue_job(
-            "index",
-            f"index:{r['version_id']}:{dataset}",
-            {"version_id": r["version_id"], "dataset": dataset},
-            project=project,
+        key = f"index:{r['version_id']}:{dataset}"
+        existing = reg.find_job_by_key(key)
+        if existing is None:
+            reg.enqueue_job(
+                "index", key, {"version_id": r["version_id"], "dataset": dataset}, project=project
+            )
+            queued += 1
+        elif reg.requeue_job(existing["job_id"], states=("succeeded", "permanent_failure")):
+            requeued += 1
+        # a document that failed to parse is retried from "uploaded" (parse restarts), exactly
+        # like `retry`; versions with no index row yet simply wait for their first upload
+        reset = False
+        for d in reg.index_documents_for_version(r["version_id"]):
+            if d["dataset_name"] == dataset and d["state"] == "parse_failed":
+                reg.update_index_document(
+                    d["id"], state="uploaded", error=None, parse_started_at=None
+                )
+                reset = True
+        reg.set_version_state(
+            r["version_id"], VersionState.UPLOADED if reset else VersionState.ARCHIVED
         )
-        queued += int(created)
-    return {
-        "dataset": dataset,
-        "candidates": len(rows),
-        "newly_queued": queued,
-        "skipped_missing_or_corrupt": skipped,
-    }
+    report.update(
+        candidates=len(rows),
+        newly_queued=queued,
+        requeued=requeued,
+        skipped_missing_or_corrupt=skipped,
+    )
+    return report
 
 
 __all__ = ["backup", "restore", "reindex", "verify_archive"]

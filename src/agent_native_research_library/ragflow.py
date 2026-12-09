@@ -105,8 +105,10 @@ class RagflowClient:
         try:
             body = r.json()
         except ValueError as e:
-            raise RagflowError(
-                f"{method} {path}: non-JSON response (HTTP {r.status_code})", status=r.status_code
+            raise RagflowError(  # a proxy/gateway page or truncated body: transient
+                f"{method} {path}: non-JSON response (HTTP {r.status_code})",
+                status=r.status_code,
+                retryable=True,
             ) from e
         code = body.get("code") if isinstance(body, dict) else None
         if r.status_code >= 400 or code != 0:
@@ -114,7 +116,8 @@ class RagflowClient:
                 f"{method} {path}: code={code} {body.get('message')}",
                 code=code,
                 status=r.status_code,
-                retryable=code in (100, 500) and r.status_code >= 500,
+                # RAGFlow reports server-side failures as HTTP 200 + code 100 (exception) / 500
+                retryable=code in (100, 500),
             )
         return body
 

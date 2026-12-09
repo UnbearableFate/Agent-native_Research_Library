@@ -51,6 +51,16 @@ class Permanent(Exception):
         self.code = code
 
 
+class LeaseLost(Exception):
+    """This attempt no longer owns the job (another worker took it over): stop, change nothing."""
+
+
+def _check_lease(job: dict[str, Any]) -> None:
+    guard = job.get("_lease")
+    if guard is not None:
+        guard.check()
+
+
 class Reschedule(Exception):
     """Not an error: the work is in progress elsewhere (e.g. RAGFlow is parsing)."""
 
@@ -66,6 +76,7 @@ class Resolved:
     label: str  # versions.version_label
     pdf_url: str | None  # None => no legal PDF known: metadata only
     trusted_url: bool = False  # pdf_url was reported by a metadata provider, not typed by a caller
+    alt_urls: tuple[str, ...] = ()  # further legal OA locations tried if pdf_url cannot be read
 
 
 def remote_filename(version_id: str) -> str:
@@ -96,7 +107,7 @@ def resolve_for_fetch(lib: Library, ident: PaperIdentifier, url: str | None) -> 
         return Resolved(
             rec,
             "openreview",
-            ident.version or "unversioned",
+            "unversioned",  # the URL below serves the current revision, whatever was requested
             f"https://openreview.net/pdf?id={ident.value}",
         )
     if ident.namespace is Namespace.URL:
@@ -122,35 +133,44 @@ def _resolve_via_metadata(lib: Library, ident: PaperIdentifier) -> Resolved:
     else:
         providers = [OpenAlexProvider(contact=contact), CrossrefProvider(contact=contact)]
     rec: PaperRecord | None = None
-    last_err: ProviderError | None = None
+    errors: list[ProviderError] = []
     for prov in providers:
         try:
             rec = lib.run(_resolve_and_close(prov, ident))
             break
         except ProviderError as e:
-            last_err = e
+            errors.append(e)
     if rec is None:
-        if last_err is not None and last_err.code in ("not_found", "unsupported_identifier"):
-            raise Permanent(last_err.code, str(last_err)) from last_err
-        raise Retry(
-            last_err.code if last_err else "unresolved",
-            str(last_err),
-            (last_err.retry_after if last_err else None) or 60.0,
-        ) from last_err
+        # "unsupported" means *this provider cannot answer*; only a 404 from a provider that can
+        # is a verdict. Any other failure (429/402/timeout/5xx/bad body) is transient: retry,
+        # never freeze the fetch as permanently failed because one provider was throttled.
+        transient = [e for e in errors if e.code not in ("not_found", "unsupported_identifier")]
+        if transient:
+            worst = max(transient, key=lambda e: e.retry_after or 0.0)
+            raise Retry(worst.code, str(worst), worst.retry_after or 60.0) from worst
+        if any(e.code == "not_found" for e in errors):
+            raise Permanent("not_found", str(errors[0]))
+        raise Permanent("unsupported_identifier", str(errors[0]) if errors else "no provider")
     arxiv = next((i for i in rec.identifiers if i.namespace is Namespace.ARXIV), None)
     if arxiv is not None:
         return resolve_for_fetch(lib, arxiv, None)
     pdf, lic = rec.pdf_url, rec.license
-    if pdf is None and ident.namespace is Namespace.DOI and contact:
+    alts: list[str] = []
+    if ident.namespace is Namespace.DOI and contact:
         try:
-            pdf, lic = lib.run(best_oa_pdf(ident.value, contact))
+            up_pdf, up_lic = lib.run(best_oa_pdf(ident.value, contact))
+            if up_pdf and up_pdf != pdf:
+                if pdf is None:
+                    pdf, lic = up_pdf, lic or up_lic
+                else:
+                    alts.append(up_pdf)
         except ProviderError as e:
             log.info("unpaywall lookup failed for %s: %s", ident.value, e.code)
     if lic and not rec.license:
         rec = rec.model_copy(update={"license": lic})
     label = str((rec.extra or {}).get("version") or "unversioned")
     source = "doi" if ident.namespace is Namespace.DOI else rec.source
-    return Resolved(rec, source, label, pdf, trusted_url=pdf is not None)
+    return Resolved(rec, source, label, pdf, trusted_url=pdf is not None, alt_urls=tuple(alts))
 
 
 async def _resolve_and_close(provider: Any, ident: PaperIdentifier) -> PaperRecord:
@@ -202,19 +222,29 @@ def handle_fetch(lib: Library, job: dict[str, Any]) -> dict[str, Any]:
             resolved.record.source_url,
             {"record": resolved.record.model_dump(mode="json")},
         )
-        try:
-            dl = download_pdf(
-                resolved.pdf_url,
-                tmp_dir=lib.tmp_dir(),
-                policy=lib.url_policy(trusted_source=resolved.trusted_url),
-                max_bytes=lib.cfg.library.max_pdf_bytes,
-            )
-        except DownloadError as e:
-            if e.retryable:
-                raise Retry(e.code, str(e), e.retry_after or 30.0) from e
-            if e.code in ("http_error", "not_pdf", "unsafe_url", "too_large", "empty"):
-                reg.mark_access_unavailable(vid, f"{e.code}:{e.status or ''}")
-            raise Permanent(e.code, str(e)) from e
+        _check_lease(job)
+        dl = None
+        failure: DownloadError | None = None
+        locations = [resolved.pdf_url, *resolved.alt_urls]
+        for n, location in enumerate(locations):
+            try:
+                dl = download_pdf(
+                    location,
+                    tmp_dir=lib.tmp_dir(),
+                    policy=lib.url_policy(trusted_source=resolved.trusted_url or n > 0),
+                    max_bytes=lib.cfg.library.max_pdf_bytes,
+                )
+                break
+            except DownloadError as e:
+                if e.retryable:
+                    raise Retry(e.code, str(e), e.retry_after or 30.0) from e
+                failure = e  # try the next legal location, if any
+        if dl is None:
+            assert failure is not None
+            if failure.code in ("http_error", "not_pdf", "unsafe_url", "too_large", "empty"):
+                reg.mark_access_unavailable(vid, f"{failure.code}:{failure.status or ''}")
+            raise Permanent(failure.code, str(failure)) from failure
+        _check_lease(job)
         path, _created = lib.archive.adopt(dl.path, dl.digest)
         vid, integrity = reg.attach_artifact(
             vid,
@@ -294,16 +324,25 @@ def handle_index(lib: Library, job: dict[str, Any]) -> dict[str, Any]:
             "parse_failed", row.get("error") or "parse failed earlier; requeue to retry"
         )
 
+    primary = dataset_name == lib.cfg.ragflow.primary_dataset
+
+    def vstate(state: VersionState) -> None:
+        # versions.state describes the primary index; building a secondary dataset must not
+        # regress an already-indexed version
+        if primary:
+            reg.set_version_state(version["version_id"], state)
+
     try:
         # 1. upload (or adopt a document uploaded before a crash)
         if not row["ragflow_doc_id"]:
+            _check_lease(job)
             remote = rf.find_document_by_name(ds["ragflow_id"], row["doc_filename"])
             if remote is None:
                 remote = rf.upload_document(
                     ds["ragflow_id"], lib.archive.pdf_path(version["digest"]), row["doc_filename"]
                 )
             reg.update_index_document(row["id"], ragflow_doc_id=remote.id, state="uploaded")
-            reg.set_version_state(version["version_id"], VersionState.UPLOADED)
+            vstate(VersionState.UPLOADED)
             row = {**row, "ragflow_doc_id": remote.id, "state": "uploaded"}
             _set_remote_metadata(lib, ds["ragflow_id"], remote.id, version)
 
@@ -317,14 +356,16 @@ def handle_index(lib: Library, job: dict[str, Any]) -> dict[str, Any]:
         #    retry) need a start; anything already queued/running/done just gets polled, so a
         #    crash between "start" and our DB write can never start a second parse.
         if row["state"] == "uploaded":
-            if remote.ingestion_status in ("UNSTART", "FAILED", "STOPPED"):
+            _check_lease(job)
+            empty_done = remote.done and remote.chunk_count <= 0  # operator retry of empty_parse
+            if remote.ingestion_status in ("UNSTART", "FAILED", "STOPPED") or empty_done:
                 rf.start_parse(ds["ragflow_id"], remote.id)
             reg.update_index_document(row["id"], state="parsing", parse_started_at=utcnow())
-            reg.set_version_state(version["version_id"], VersionState.PARSING)
+            vstate(VersionState.PARSING)
             raise Reschedule(lib.cfg.ragflow.poll_interval_s, "parse started")
 
         # 3. poll
-        return _poll(lib, row, remote, version, ds)
+        return _poll(lib, row, remote, version, ds, primary)
     except RagflowError as e:
         if e.retryable:
             raise Retry("ragflow_error", str(e), 30.0) from e
@@ -357,26 +398,32 @@ def _poll(
     remote: RemoteDoc,
     version: dict[str, Any],
     ds: dict[str, Any],
+    primary: bool = True,
 ) -> dict[str, Any]:
     reg = lib.registry
     cfg = lib.cfg.ragflow
+
+    def vstate(state: VersionState) -> None:
+        if primary:
+            reg.set_version_state(version["version_id"], state)
+
     if remote.failed:
         msg = remote.progress_msg or remote.ingestion_status
         reg.update_index_document(row["id"], state="parse_failed", error=msg)
-        reg.set_version_state(version["version_id"], VersionState.PARSE_FAILED)
+        vstate(VersionState.PARSE_FAILED)
         raise Permanent("parse_failed", msg)
     if remote.done:
         if remote.chunk_count <= 0:
             reg.update_index_document(
                 row["id"], state="parse_failed", error="parser produced no chunks", chunk_count=0
             )
-            reg.set_version_state(version["version_id"], VersionState.PARSE_FAILED)
+            vstate(VersionState.PARSE_FAILED)
             raise Permanent("empty_parse", "parsing completed with zero chunks")
         _probe(lib, ds, remote)
         reg.update_index_document(
             row["id"], state="indexed", chunk_count=remote.chunk_count, error=None
         )
-        reg.set_version_state(version["version_id"], VersionState.INDEXED)
+        vstate(VersionState.INDEXED)
         return {
             "state": "indexed",
             "ragflow_doc_id": remote.id,
@@ -392,7 +439,7 @@ def _poll(
             reg.update_index_document(
                 row["id"], state="parse_failed", error=f"parse exceeded {cfg.max_parse_seconds}s"
             )
-            reg.set_version_state(version["version_id"], VersionState.PARSE_FAILED)
+            vstate(VersionState.PARSE_FAILED)
             raise Permanent("parse_timeout", f"still {remote.ingestion_status} after {int(age)}s")
     raise Reschedule(cfg.poll_interval_s, f"{remote.ingestion_status} {remote.progress:.0%}")
 

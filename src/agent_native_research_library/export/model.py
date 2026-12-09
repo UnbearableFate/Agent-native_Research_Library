@@ -19,6 +19,7 @@ from urllib.parse import quote, urlsplit
 from agent_native_research_library import service
 from agent_native_research_library.library import Library, LibraryError
 from agent_native_research_library.retrieval import search_local
+from agent_native_research_library.schemas import utcnow
 
 # search_local clamps top_k to this value; we report the effective cap instead of hiding it.
 MAX_SEARCH_CAP = 50
@@ -404,38 +405,48 @@ def _suffixes() -> Any:
 
 
 def assign_citation_keys(lib: Library) -> dict[str, str]:
-    """Deterministic, library-wide ``paper_id -> citation_key`` for every eligible paper.
+    """``paper_id -> citation_key`` for every eligible paper; keys are **persisted**.
 
-    Keys are assigned over the *whole* registry (oldest ``created_at`` first, ``paper_id`` as
-    tie-break) rather than over the exported subset, so a paper keeps the same key in every
-    export and in the BibTeX file. The first paper to claim a base key keeps it; later ones get
-    ``a``, ``b``, ... (then ``aa``...). A suffixed key never collides with another base key.
+    A paper gets its key the first time it is eligible and keeps it forever (registry table
+    ``citation_keys``), so a key never silently moves to another paper between exports, even if
+    an older paper's metadata is filled in later. New papers claim the base key
+    (``firstauthorfamily + year + first-title-word``) or the first free ``a``, ``b``, ...
+    suffix. Assignment runs in one write transaction, so concurrent exports cannot collide.
     """
-    with lib.registry.read() as c:
+    with lib.registry.write() as c:
+        keys = {
+            r["paper_id"]: r["citation_key"]
+            for r in c.execute("SELECT paper_id, citation_key FROM citation_keys")
+        }
+        taken: set[str] = set(keys.values())
         rows = c.execute(
             "SELECT paper_id,title,authors_json,year FROM papers ORDER BY created_at, paper_id"
         ).fetchall()
-    taken: set[str] = set()
-    keys: dict[str, str] = {}
-    for r in rows:
-        try:
-            authors = json.loads(r["authors_json"] or "[]")
-        except ValueError:
-            authors = []
-        basis = evaluate(r["title"], authors, r["year"])
-        if not basis.eligible:
-            continue
-        base = base_key(basis)
-        key = base
-        if key in taken:
-            for s in _suffixes():
-                key = base + s
-                if key not in taken:
-                    break
-            else:  # pragma: no cover - 18k+ identical bases
-                raise ExportError("key_space_exhausted", f"cannot disambiguate {base}")
-        taken.add(key)
-        keys[r["paper_id"]] = key
+        for r in rows:
+            if r["paper_id"] in keys:
+                continue
+            try:
+                authors = json.loads(r["authors_json"] or "[]")
+            except ValueError:
+                authors = []
+            basis = evaluate(r["title"], authors, r["year"])
+            if not basis.eligible:
+                continue
+            base = base_key(basis)
+            key = base
+            if key in taken:
+                for s in _suffixes():
+                    key = base + s
+                    if key not in taken:
+                        break
+                else:  # pragma: no cover - 18k+ identical bases
+                    raise ExportError("key_space_exhausted", f"cannot disambiguate {base}")
+            taken.add(key)
+            keys[r["paper_id"]] = key
+            c.execute(
+                "INSERT INTO citation_keys (paper_id, citation_key, created_at) VALUES (?,?,?)",
+                (r["paper_id"], key, utcnow()),
+            )
     return keys
 
 
