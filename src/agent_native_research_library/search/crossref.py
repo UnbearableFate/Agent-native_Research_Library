@@ -1,0 +1,126 @@
+"""Crossref REST API: DOI resolution and bibliographic validation (not semantic search)."""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+
+import httpx
+
+from ..identifiers import InvalidIdentifier, normalize_doi, parse_identifier
+from ..schemas import Namespace, PaperIdentifier, PaperRecord, SearchFilters, SearchPage
+from .base import USER_AGENT_BASE, MinIntervalLimiter, ProviderError, get_with_retry
+
+API = "https://api.crossref.org"
+CROSSREF_LIMITER = MinIntervalLimiter(0.2)
+_TAGS = re.compile(r"<[^>]+>")
+
+
+def item_to_record(it: dict[str, Any]) -> PaperRecord | None:
+    try:
+        doi = normalize_doi(it["DOI"])
+    except (KeyError, InvalidIdentifier):
+        return None
+    idents = [PaperIdentifier(namespace=Namespace.DOI, value=doi)]
+    try:
+        d = parse_identifier(doi)
+        if d.namespace is Namespace.ARXIV:
+            idents.insert(0, d)
+    except InvalidIdentifier:
+        pass
+    parts = ((it.get("issued") or {}).get("date-parts") or [[None]])[0]
+    year = parts[0] if parts and isinstance(parts[0], int) else None
+    title = (it.get("title") or [None])[0]
+    authors = []
+    for a in it.get("author") or []:
+        name = " ".join(x for x in (a.get("given"), a.get("family")) if x) or a.get("name")
+        if name:
+            authors.append(name)
+    abstract = _TAGS.sub("", it["abstract"]).strip() if it.get("abstract") else None
+    lic = (it.get("license") or [{}])[0].get("URL")
+    return PaperRecord(
+        identifiers=idents,
+        title=title,
+        authors=authors,
+        abstract=abstract,
+        year=year,
+        venue=(it.get("container-title") or [None])[0],
+        source_url=f"https://doi.org/{doi}",
+        pdf_url=None,  # Crossref gives no legal OA PDF guarantee; resolved separately
+        license=lic,
+        source="crossref",
+        extra={"type": it.get("type")},
+    )
+
+
+class CrossrefProvider:
+    name = "crossref"
+
+    def __init__(
+        self,
+        client: httpx.AsyncClient | None = None,
+        *,
+        contact: str | None = None,
+        limiter: MinIntervalLimiter | None = None,
+        sleep: Any = None,
+    ) -> None:
+        ua = USER_AGENT_BASE + (f" (mailto:{contact})" if contact else "")
+        self._client = client or httpx.AsyncClient(timeout=20, headers={"User-Agent": ua})
+        self._limiter = limiter or CROSSREF_LIMITER
+        self._sleep = sleep
+
+    async def aclose(self) -> None:
+        await self._client.aclose()
+
+    async def _get(self, path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        kw: dict[str, Any] = {"sleep": self._sleep} if self._sleep else {}
+        r = await get_with_retry(
+            self._client, API + path, provider=self.name, params=params, limiter=self._limiter, **kw
+        )
+        return r.json()["message"]
+
+    async def search(
+        self, query: str, filters: SearchFilters, limit: int, cursor: str | None
+    ) -> SearchPage:
+        params: dict[str, Any] = {
+            "query.bibliographic": query,
+            "rows": min(limit, 100),
+            "offset": int(cursor) if cursor else 0,
+        }
+        flt = []
+        if filters.year_from:
+            flt.append(f"from-pub-date:{filters.year_from}")
+        if filters.year_to:
+            flt.append(f"until-pub-date:{filters.year_to}")
+        if flt:
+            params["filter"] = ",".join(flt)
+        unsupported = ["relevance is bibliographic matching, not semantic search"]
+        msg = await self._get("/works", params)
+        recs = [r for it in msg.get("items", []) if (r := item_to_record(it))]
+        off = params["offset"] + len(recs)
+        return SearchPage(
+            provider=self.name,
+            query=query,
+            records=recs,
+            total=msg.get("total-results"),
+            next_cursor=str(off) if recs and off < (msg.get("total-results") or 0) else None,
+            unsupported_filters=unsupported,
+        )
+
+    async def resolve(self, identifier: PaperIdentifier) -> PaperRecord:
+        if identifier.namespace is Namespace.ARXIV:
+            doi = f"10.48550/arxiv.{identifier.value}"
+        elif identifier.namespace is Namespace.DOI:
+            doi = identifier.value
+        else:
+            raise ProviderError(self.name, "unsupported_identifier", identifier.namespace.value)
+        try:
+            msg = await self._get(f"/works/{doi}")
+        except ProviderError as e:
+            if e.status == 404:
+                raise ProviderError(self.name, "not_found", doi, status=404) from e
+            raise
+        rec = item_to_record(msg)
+        if rec is None:
+            raise ProviderError(self.name, "bad_response", "unparseable Crossref item")
+        return rec

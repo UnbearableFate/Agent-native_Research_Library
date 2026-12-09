@@ -123,6 +123,17 @@ def get_paper(id_or_alias: str) -> dict[str, Any]:
     return service.get_paper(lib(), id_or_alias)
 
 
+@mcp.tool
+async def get_related_papers(
+    id_or_alias: str, relation: str = "references", limit: int = 20, provider: str = "openalex"
+) -> dict[str, Any]:
+    """Citation neighbours of a paper (depth 1): relation = references | citations."""
+    try:
+        return await service.get_related_papers(lib(), id_or_alias, relation, limit, provider)
+    except LibraryError as e:
+        raise ToolError(f"{e.code}: {e}") from e
+
+
 @mcp.tool(name="read_paper")
 @_wrap
 def read_paper_tool(

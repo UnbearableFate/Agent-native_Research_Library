@@ -18,7 +18,6 @@ log = logging.getLogger("research_library.worker")
 
 Handler = Callable[[Library, dict[str, Any]], dict[str, Any]]
 HANDLERS: dict[str, Handler] = {"fetch": handle_fetch, "index": handle_index}
-LEASE_SECONDS = 600.0  # long enough for a download; polling jobs reschedule instead of blocking
 
 
 def backoff(attempt: int) -> float:
@@ -36,7 +35,9 @@ class Worker:
     def run_once(self) -> bool:
         """Process at most one due job. Returns False when nothing was due."""
         reg = self.lib.registry
-        job = reg.lease_job(self.owner, LEASE_SECONDS, types=list(self.handlers))
+        job = reg.lease_job(
+            self.owner, self.lib.cfg.library.lease_seconds, types=list(self.handlers)
+        )
         if job is None:
             return False
         max_attempts = self.lib.cfg.library.max_attempts

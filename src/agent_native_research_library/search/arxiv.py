@@ -21,6 +21,7 @@ from .base import USER_AGENT_BASE, MinIntervalLimiter, ProviderError, get_with_r
 API_URL = "https://export.arxiv.org/api/query"
 # arXiv asks for >= 3 s between requests; shared by every provider instance in the process.
 ARXIV_LIMITER = MinIntervalLimiter(3.0)
+DEFAULT_SLEEP: Callable[[float], Awaitable[None]] = asyncio.sleep  # tests replace this
 NS = {
     "a": "http://www.w3.org/2005/Atom",
     "x": "http://arxiv.org/schemas/atom",
@@ -122,7 +123,7 @@ class ArxivProvider:
             provider=self.name,
             params=params,
             limiter=self._limiter,
-            sleep=self._sleep or asyncio.sleep,
+            sleep=self._sleep or DEFAULT_SLEEP,
         )
         return r.content
 

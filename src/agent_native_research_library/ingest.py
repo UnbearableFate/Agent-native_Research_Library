@@ -25,6 +25,10 @@ from .schemas import (
 )
 from .search.arxiv import ArxivProvider
 from .search.base import ProviderError
+from .search.crossref import CrossrefProvider
+from .search.openalex import OpenAlexProvider
+from .search.semantic_scholar import SemanticScholarProvider
+from .search.unpaywall import best_oa_pdf
 
 log = logging.getLogger("research_library.ingest")
 
@@ -61,6 +65,7 @@ class Resolved:
     source: str  # versions.source
     label: str  # versions.version_label
     pdf_url: str | None  # None => no legal PDF known: metadata only
+    trusted_url: bool = False  # pdf_url was reported by a metadata provider, not typed by a caller
 
 
 def remote_filename(version_id: str) -> str:
@@ -97,19 +102,58 @@ def resolve_for_fetch(lib: Library, ident: PaperIdentifier, url: str | None) -> 
     if ident.namespace is Namespace.URL:
         rec = PaperRecord(identifiers=[ident], source="url", source_url=ident.value)
         return Resolved(rec, "url", "unversioned", ident.value)
-    if ident.namespace is Namespace.DOI:
-        # P1 has no legal open-access resolver (Unpaywall/Crossref arrive in P2): keep the
-        # identity, record that no legal PDF is known, never guess a location.
-        rec = PaperRecord(
-            identifiers=[ident], source="doi", source_url=f"https://doi.org/{ident.value}"
-        )
-        return Resolved(rec, "doi", "unversioned", None)
+    if ident.namespace in (Namespace.DOI, Namespace.OPENALEX, Namespace.S2):
+        return _resolve_via_metadata(lib, ident)
     raise Permanent(
         "unsupported_identifier", f"{ident.namespace.value} identifiers cannot be fetched yet"
     )
 
 
-async def _resolve_and_close(provider: ArxivProvider, ident: PaperIdentifier) -> PaperRecord:
+def _resolve_via_metadata(lib: Library, ident: PaperIdentifier) -> Resolved:
+    """DOI / OpenAlex / S2 identifiers: resolve metadata, then look for a *legal* PDF location.
+
+    Order: an arXiv alias in the metadata (canonical + versioned), the provider's own open-access
+    link, then Unpaywall (only if a contact is configured). Otherwise metadata only: we never
+    guess a location and never touch paywalls.
+    """
+    contact = lib.cfg.library.contact
+    if ident.namespace is Namespace.S2:
+        providers: list[Any] = [SemanticScholarProvider()]
+    else:
+        providers = [OpenAlexProvider(contact=contact), CrossrefProvider(contact=contact)]
+    rec: PaperRecord | None = None
+    last_err: ProviderError | None = None
+    for prov in providers:
+        try:
+            rec = lib.run(_resolve_and_close(prov, ident))
+            break
+        except ProviderError as e:
+            last_err = e
+    if rec is None:
+        if last_err is not None and last_err.code in ("not_found", "unsupported_identifier"):
+            raise Permanent(last_err.code, str(last_err)) from last_err
+        raise Retry(
+            last_err.code if last_err else "unresolved",
+            str(last_err),
+            (last_err.retry_after if last_err else None) or 60.0,
+        ) from last_err
+    arxiv = next((i for i in rec.identifiers if i.namespace is Namespace.ARXIV), None)
+    if arxiv is not None:
+        return resolve_for_fetch(lib, arxiv, None)
+    pdf, lic = rec.pdf_url, rec.license
+    if pdf is None and ident.namespace is Namespace.DOI and contact:
+        try:
+            pdf, lic = lib.run(best_oa_pdf(ident.value, contact))
+        except ProviderError as e:
+            log.info("unpaywall lookup failed for %s: %s", ident.value, e.code)
+    if lic and not rec.license:
+        rec = rec.model_copy(update={"license": lic})
+    label = str((rec.extra or {}).get("version") or "unversioned")
+    source = "doi" if ident.namespace is Namespace.DOI else rec.source
+    return Resolved(rec, source, label, pdf, trusted_url=pdf is not None)
+
+
+async def _resolve_and_close(provider: Any, ident: PaperIdentifier) -> PaperRecord:
     try:
         return await provider.resolve(ident)
     finally:
@@ -162,7 +206,7 @@ def handle_fetch(lib: Library, job: dict[str, Any]) -> dict[str, Any]:
             dl = download_pdf(
                 resolved.pdf_url,
                 tmp_dir=lib.tmp_dir(),
-                policy=lib.url_policy(),
+                policy=lib.url_policy(trusted_source=resolved.trusted_url),
                 max_bytes=lib.cfg.library.max_pdf_bytes,
             )
         except DownloadError as e:
@@ -269,9 +313,12 @@ def handle_index(lib: Library, job: dict[str, Any]) -> dict[str, Any]:
             reg.update_index_document(row["id"], ragflow_doc_id=None, state="uploading")
             raise Retry("remote_document_missing", "document missing in RAGFlow; re-uploading", 5.0)
 
-        # 2. start parsing exactly once
-        if row["state"] == "uploaded" and remote.ingestion_status in ("UNSTART", "CREATED"):
-            rf.start_parse(ds["ragflow_id"], remote.id)
+        # 2. start parsing exactly once. UNSTART (fresh upload) and FAILED/STOPPED (operator
+        #    retry) need a start; anything already queued/running/done just gets polled, so a
+        #    crash between "start" and our DB write can never start a second parse.
+        if row["state"] == "uploaded":
+            if remote.ingestion_status in ("UNSTART", "FAILED", "STOPPED"):
+                rf.start_parse(ds["ragflow_id"], remote.id)
             reg.update_index_document(row["id"], state="parsing", parse_started_at=utcnow())
             reg.set_version_state(version["version_id"], VersionState.PARSING)
             raise Reschedule(lib.cfg.ragflow.poll_interval_s, "parse started")

@@ -28,6 +28,8 @@ class LibraryConfig(_Model):
     max_pdf_bytes: int = 64 * 1024 * 1024
     max_fetch_concurrency: int = 2
     max_attempts: int = 5
+    # How long a worker owns a job before another worker may take it over (crash recovery).
+    lease_seconds: float = 120.0
     # Hosts that may be fetched when an agent supplies a URL (plus *.suffix entries).
     approved_hosts: list[str] = Field(
         default_factory=lambda: [
@@ -94,7 +96,9 @@ class ParserConfig(_Model):
 
 
 class SearchConfig(_Model):
-    default_sources: list[str] = Field(default_factory=lambda: ["arxiv"])
+    default_sources: list[str] = Field(
+        default_factory=lambda: ["arxiv", "openalex", "semantic_scholar"]
+    )
     max_results_per_source: int = 30
     cache_discoveries: bool = True
     max_citation_depth: int = 1

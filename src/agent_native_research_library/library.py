@@ -62,7 +62,12 @@ class Library:
             )
         return self._ragflow
 
-    def url_policy(self) -> UrlPolicy:
+    def url_policy(self, *, trusted_source: bool = False) -> UrlPolicy:
+        """Download policy. URLs typed by an agent/user must be on the approved host list;
+        URLs reported by a metadata provider (OpenAlex/Unpaywall...) may point at any *public*
+        host but keep every other check (HTTPS, public IPs, size cap, PDF validation)."""
+        if trusted_source:
+            return UrlPolicy(allowed_hosts=None)
         return UrlPolicy(allowed_hosts=frozenset(self.cfg.library.approved_hosts))
 
     # -- async bridge for sync callers (worker, CLI) --------------------------------

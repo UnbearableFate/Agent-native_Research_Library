@@ -466,6 +466,10 @@ async def search_online(
     from .schemas import SearchFilters
     from .search.arxiv import ArxivProvider
     from .search.base import ProviderError
+    from .search.crossref import CrossrefProvider
+    from .search.openalex import OpenAlexProvider
+    from .search.openreview import OpenReviewProvider
+    from .search.semantic_scholar import SemanticScholarProvider
 
     if not query.strip():
         raise LibraryError("invalid_query", "query is empty")
@@ -473,7 +477,14 @@ async def search_online(
     names = sources or cfg.default_sources
     limit = max(1, min(limit, cfg.max_results_per_source))
     flt = SearchFilters.model_validate(filters or {})
-    registry: dict[str, Any] = {"arxiv": lambda: ArxivProvider(contact=lib.cfg.library.contact)}
+    contact = lib.cfg.library.contact
+    registry: dict[str, Any] = {
+        "arxiv": lambda: ArxivProvider(contact=contact),
+        "openalex": lambda: OpenAlexProvider(contact=contact),
+        "semantic_scholar": lambda: SemanticScholarProvider(),
+        "crossref": lambda: CrossrefProvider(contact=contact),
+        "openreview": lambda: OpenReviewProvider(),
+    }
     status: list[dict[str, Any]] = []
     rankings: dict[str, list[str]] = {}
     by_key: dict[str, dict[str, Any]] = {}
@@ -589,3 +600,67 @@ def _annotate_and_cache(lib: Library, results: list[dict[str, Any]], run_id: str
             )
         )
     return sum(1 for r in results if r["in_library"])
+
+
+async def get_related_papers(
+    lib: Library,
+    id_or_alias: str,
+    relation: str = "references",
+    limit: int = 20,
+    provider: str = "openalex",
+) -> dict[str, Any]:
+    """Depth-1 citation neighbours. ``references`` = what the paper cites; ``citations`` = who
+    cites it. Results are provider metadata with provenance, not archived papers."""
+    from .search.base import ProviderError
+    from .search.openalex import OpenAlexProvider
+    from .search.semantic_scholar import SemanticScholarProvider
+
+    if relation not in ("references", "citations"):
+        raise LibraryError("invalid_argument", "relation must be 'references' or 'citations'")
+    providers: dict[str, Any] = {
+        "openalex": OpenAlexProvider,
+        "semantic_scholar": SemanticScholarProvider,
+    }
+    if provider not in providers:
+        raise LibraryError("invalid_argument", "provider must be openalex or semantic_scholar")
+    limit = max(1, min(limit, lib.cfg.search.max_results_per_source))
+    try:
+        paper_id = _resolve_paper_id(lib, id_or_alias)
+        paper = lib.registry.get_paper(paper_id) or {}
+        ns, values = next(iter(paper["identifiers"].items()))
+        ident = PaperIdentifier(namespace=Namespace(ns), value=values[0])
+        # prefer a strong, provider-friendly identifier when the paper has several
+        for pref in ("doi", "arxiv", "openalex", "s2"):
+            if pref in paper["identifiers"]:
+                ident = PaperIdentifier(
+                    namespace=Namespace(pref), value=paper["identifiers"][pref][0]
+                )
+                break
+    except LibraryError:
+        ident = _parse(id_or_alias)  # not in the library yet: ask the provider directly
+    prov = providers[provider]()
+    try:
+        page = await prov.related(ident, relation, limit)
+    except ProviderError as e:
+        raise LibraryError("provider_error", redact(str(e))) from e
+    finally:
+        await prov.aclose()
+    results = []
+    for r in page.records:
+        d = r.model_dump(mode="json")
+        d["paper_id"] = next(
+            (
+                pid
+                for i in d["identifiers"]
+                if (pid := lib.registry.resolve_paper(i["namespace"], i["value"]))
+            ),
+            None,
+        )
+        results.append(d)
+    return {
+        "relation": relation,
+        "of": str(ident),
+        "provider": provider,
+        "results": results,
+        "note": "depth-1 neighbours reported by the provider; not archived until fetched",
+    }
