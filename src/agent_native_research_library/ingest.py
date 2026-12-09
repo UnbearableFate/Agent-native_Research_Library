@@ -8,6 +8,7 @@ name so an ambiguous upload can be reconciled by lookup instead of re-uploaded.
 from __future__ import annotations
 
 import logging
+import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -455,7 +456,14 @@ def _poll(
 
     if remote.failed:
         msg = remote.progress_msg or remote.ingestion_status
-        _upd(reg, row["id"], state="parse_failed", error=msg, parse_finished_at=utcnow())
+        _upd(
+            reg,
+            row["id"],
+            state="parse_failed",
+            error=msg,
+            parse_finished_at=utcnow(),
+            parse_failures=(row.get("parse_failures") or 0) + 1,
+        )
         vstate(VersionState.PARSE_FAILED)
         raise Permanent("parse_failed", msg)
     if remote.done:
@@ -467,6 +475,7 @@ def _poll(
                 error="parser produced no chunks",
                 chunk_count=0,
                 parse_finished_at=utcnow(),
+                parse_failures=(row.get("parse_failures") or 0) + 1,
             )
             vstate(VersionState.PARSE_FAILED)
             raise Permanent("empty_parse", "parsing completed with zero chunks")
@@ -507,29 +516,43 @@ def _poll(
         running = None
         _upd(reg, row["id"], running_since=None)
 
-    def fail_timeout(error: str, detail: str) -> None:
-        _upd(reg, row["id"], state="parse_failed", error=error)
-        vstate(VersionState.PARSE_FAILED)
-        raise Permanent("parse_timeout", detail)
+    def fail_queue(code: str, error: str, detail: str) -> None:
+        """A verdict about the queue, not the document: the row goes back to ``uploaded`` so that a
+        later attempt (``fetch_paper`` after the cool-down, ``reindex``, ``retry``) polls it again
+        with a fresh clock and starts the parse if RAGFlow lost it. Not a strike against it."""
+        _upd(
+            reg, row["id"], state="uploaded", error=error, parse_started_at=None, running_since=None
+        )
+        vstate(VersionState.UPLOADED)
+        raise Permanent(code, detail)
 
     if running:
         if age(running) > cfg.max_parse_seconds:
-            fail_timeout(
-                f"parse exceeded {cfg.max_parse_seconds}s",
-                f"still {remote.ingestion_status} after {int(age(running))}s",
+            _upd(
+                reg,
+                row["id"],
+                state="parse_failed",
+                error=f"parse exceeded {cfg.max_parse_seconds}s",
+                parse_failures=(row.get("parse_failures") or 0) + 1,
+            )
+            vstate(VersionState.PARSE_FAILED)
+            raise Permanent(
+                "parse_timeout", f"still {remote.ingestion_status} after {int(age(running))}s"
             )
     else:
         waited = age(row["parse_started_at"]) if row.get("parse_started_at") else 0.0
         if waited > cfg.max_queue_wait_seconds:
             # absolute per-document bound: a task lost by RAGFlow never starts, however busy the
             # rest of the queue is (and a document may also be waiting behind other homes' work)
-            fail_timeout(
+            fail_queue(
+                "parse_never_started",
                 f"waited {int(waited)}s without the parser taking the document",
                 f"{remote.ingestion_status}: never started within {cfg.max_queue_wait_seconds}s "
-                "(the task may have been lost; retry --force)",
+                "(RAGFlow may have lost the task; see docs/operations.md, retry --force)",
             )
         elif waited > cfg.max_queue_stall_seconds and _parser_idle(lib, reg, row, cfg, age):
-            fail_timeout(
+            fail_queue(
+                "parse_queue_stalled",
                 f"parse queue made no progress for {cfg.max_queue_stall_seconds}s",
                 f"{remote.ingestion_status}: the parser started and finished nothing for "
                 f"{int(waited)}s",
@@ -545,15 +568,18 @@ def _parser_idle(
     age: Any,
 ) -> bool:
     """True when nothing suggests the parser is working: no parser event of this library within the
-    stall window *and* RAGFlow itself reports no document RUNNING in any dataset (another dataset or
-    another library home may be using the shared parser; the registry cannot see that)."""
+    stall window *and* RAGFlow's own record of its parser shows no activity in that window either
+    (another dataset or another library home may be using the shared parser; the registry cannot
+    see that). RAGFlow's side is a timestamp of the latest finished or running task, not a snapshot,
+    so the instant between two tasks of a busy parser does not look idle."""
     marks = [m for m in (row.get("parse_started_at"), reg.parse_activity_since()) if m]
     if marks and age(max(marks)) <= cfg.max_queue_stall_seconds:
         return False
     try:
-        return not lib.ragflow().any_document_running()
+        last = lib.ragflow().latest_parser_activity(reg.timed_out_remote_ids())
     except RagflowError:
         return False  # cannot tell: do not fail a document on a guess
+    return last is None or time.time() - last > cfg.max_queue_stall_seconds
 
 
 def _probe(lib: Library, ds: dict[str, Any], remote: RemoteDoc) -> None:

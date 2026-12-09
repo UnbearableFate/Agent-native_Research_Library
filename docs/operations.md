@@ -65,14 +65,20 @@ and the Elasticsearch volume).
   that size). `research-library reindex --limit N` keeps a *window* of the oldest N archived papers
   that are not yet indexed (papers already queued or running count toward N, so calling it again
   while a stage is in flight adds only as many as have finished). Papers whose artifact is missing
-  or corrupt, and papers whose last index job failed for good (a PDF MinerU cannot read) stay out
-  of the window; `--retry-failed` puts the latter back. Index 100 a night with a cron job running
-  `reindex --limit 100` and a running worker.
+  or corrupt stay out of the window, and so do papers MinerU failed to parse *twice* (a PDF it
+  cannot read): a first failure is retried once, because the parser may have been down, and
+  `--retry-failed` puts the sidelined ones back. A stalled or never-started parse is never a strike:
+  it is retried by the next stage. Index 100 a night with a cron job running `reindex --limit 100`
+  and a running worker.
 - Queue state: `research-library doctor` (`queue:` line) and `status <job>`. A document waiting its
   turn is not "slow" (ADR 0007): the parse clock starts when MinerU takes it, and a waiting document
-  fails only if the parser is idle (nothing started or finished, and RAGFlow lists nothing RUNNING)
-  for `ragflow.max_queue_stall_seconds`, or after the hard `ragflow.max_queue_wait_seconds` (24 h).
-  A job stuck waiting can be restarted with `research-library retry JOB --force`.
+  fails (`parse_queue_stalled`) only if the parser has been idle (nothing started or finished, in
+  this library or in RAGFlow, which may serve other homes) for `ragflow.max_queue_stall_seconds`, or
+  (`parse_never_started`) after the hard `ragflow.max_queue_wait_seconds` (24 h). Both are retried
+  by `fetch_paper`, `reindex` and `retry`. `research-library retry JOB --force` restarts a waiting
+  index job with a fresh clock (and the parse, if RAGFlow shows the document as UNSTART, FAILED or
+  STOPPED); a task RAGFlow itself holds as SCHEDULED/CREATED/STOPPING cannot be restarted from
+  here: remove that document in RAGFlow, then the retry re-uploads it.
 
 ## Reading on a Mac (read-only, no Zotero, no server)
 `research-library export pdfs ~/library-mac --project P` (or `--question`, `--paper`, `--paper-file`,

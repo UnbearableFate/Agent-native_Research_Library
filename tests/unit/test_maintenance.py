@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 import respx
@@ -9,6 +10,7 @@ import respx
 from agent_native_research_library import maintenance, service
 from agent_native_research_library.config import Config
 from agent_native_research_library.library import Library, LibraryError
+from agent_native_research_library.schemas import VersionState
 from agent_native_research_library.worker import Worker
 from tests.conftest import FakeRagflow, make_pdf
 from tests.unit.test_ingest import mock_arxiv
@@ -109,23 +111,86 @@ def test_reindex_rebuilds_after_whole_dataset_loss(
     assert new != old and service.get_paper(lib, pid)["versions"][0]["state"] == "indexed"
 
 
-def test_reindex_requeues_a_permanently_failed_index_job(
-    lib: Library, fake_rf: FakeRagflow
-) -> None:
-    fake_rf.parse_outcome = "FAILED"
+def _fetch_with_parse_outcome(lib: Library, fake_rf: FakeRagflow, outcome: str) -> dict[str, Any]:
+    fake_rf.parse_outcome = outcome
     with respx.mock:
         mock_arxiv(respx.mock, {"2": make_pdf("v2")})
-        r = service.fetch_paper(lib, "arxiv:2402.12345", wait=True, wait_timeout_s=30)
+        return service.fetch_paper(lib, "arxiv:2402.12345", wait=True, wait_timeout_s=30)
+
+
+def test_reindex_retries_a_first_parse_failure_and_sidelines_the_second(
+    lib: Library, fake_rf: FakeRagflow
+) -> None:
+    """A first parse failure may be the parser being down (outage victims were sidelined for good
+    in an earlier version: review round 2). A second one is the PDF. ``--retry-failed`` overrides."""
+    r = _fetch_with_parse_outcome(lib, fake_rf, "FAILED")
     assert r["index_state"] == "permanent_failure"
+    vid = lib.registry.get_job(r["index_job_id"])["payload"]["version_id"]  # type: ignore[index]
+    assert lib.registry.index_documents_for_version(vid)[0]["parse_failures"] == 1
+    fake_rf.parse_outcome = "COMPLETED"  # the parser is back
+    first = maintenance.reindex(lib)
+    assert first["requeued"] == 1 and first["skipped_known_failures"] == 0
+    fake_rf.parse_outcome = "FAILED"  # ... but it is the PDF after all
+    Worker(lib).run_until([r["index_job_id"]], 60, poll_s=0.01)
+    assert lib.registry.index_documents_for_version(vid)[0]["parse_failures"] == 2
     fake_rf.parse_outcome = "COMPLETED"
-    # a deterministic failure is not re-parsed on every call (it would eat the staging window)
-    quiet = maintenance.reindex(lib)
-    assert quiet["requeued"] == 0 and quiet["skipped_known_failures"] == 1
-    assert quiet["candidates"] == 0
+    quiet = maintenance.reindex(lib)  # twice is a verdict: it would eat the staging window
+    assert (
+        quiet["requeued"] == 0 and quiet["skipped_known_failures"] == 1 and quiet["candidates"] == 0
+    )
     out = maintenance.reindex(lib, retry_failed=True)
     assert out["requeued"] == 1
     Worker(lib).run_until([r["index_job_id"]], 60, poll_s=0.01)
     assert service.get_paper(lib, r["paper_id"])["versions"][0]["state"] == "indexed"
+
+
+@respx.mock
+def test_reindex_requeues_a_queue_verdict_failure_at_once(
+    lib: Library, fake_rf: FakeRagflow
+) -> None:
+    """A stalled or never-started parse says nothing about the document."""
+    from tests.unit.test_parse_queue import ago, park, row_of
+
+    job, row = park(lib, fake_rf, "SCHEDULED")
+    lib.registry.update_index_document(row["id"], parse_started_at=ago(6000))
+    Worker(lib).run_once()
+    j = lib.registry.get_job(job["job_id"])
+    assert j is not None and j["error_code"] == "parse_queue_stalled"
+    out = maintenance.reindex(lib)
+    assert out["requeued"] == 1 and out["skipped_known_failures"] == 0
+    assert row_of(lib, job)["state"] == "uploaded"
+
+
+def test_reindex_resets_the_row_before_it_requeues_the_job(
+    lib: Library, fake_rf: FakeRagflow, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Requeueing first would let a worker lease the job and see the old ``parse_failed`` row."""
+    r = _fetch_with_parse_outcome(lib, fake_rf, "FAILED")
+    vid = lib.registry.get_job(r["index_job_id"])["payload"]["version_id"]  # type: ignore[index]
+    fake_rf.parse_outcome = "COMPLETED"
+    seen: list[list[str]] = []
+    orig = lib.registry.requeue_job
+
+    def spy(job_id: str, **kw: Any) -> bool:
+        seen.append([d["state"] for d in lib.registry.index_documents_for_version(vid)])
+        return orig(job_id, **kw)
+
+    monkeypatch.setattr(lib.registry, "requeue_job", spy)
+    assert maintenance.reindex(lib)["requeued"] == 1
+    assert seen == [["uploaded"]]
+
+
+def test_reindex_leaves_the_version_state_of_in_flight_work_alone(
+    lib: Library, fake_rf: FakeRagflow
+) -> None:
+    r = _fetch_with_parse_outcome(lib, fake_rf, "FAILED")
+    vid = lib.registry.get_job(r["index_job_id"])["payload"]["version_id"]  # type: ignore[index]
+    fake_rf.parse_outcome = "COMPLETED"
+    assert maintenance.reindex(lib)["requeued"] == 1  # the job is queued now
+    lib.registry.set_version_state(vid, VersionState.PARSING)  # a worker has moved it along
+    out = maintenance.reindex(lib)
+    assert out["already_in_flight"] == 1 and out["requeued"] == 0
+    assert lib.registry.get_version(vid)["state"] == "parsing"  # type: ignore[index]
 
 
 def test_reindex_refuses_unconfigured_secondary_dataset(indexed: tuple[Library, str]) -> None:

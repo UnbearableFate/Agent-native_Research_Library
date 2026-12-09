@@ -18,7 +18,7 @@ from typing import Any
 from .library import Library, LibraryError
 from .ragflow import RagflowError
 from .schemas import VersionState
-from .service import TRANSIENT_INDEX_ERRORS
+from .service import PARSE_VERDICT_ERRORS, TRANSIENT_INDEX_ERRORS
 from .storage import hash_file
 
 MANIFEST = "manifest.json"
@@ -164,6 +164,31 @@ def restore(src: Path, home: Path) -> dict[str, Any]:
     return {"restored_to": str(home), "includes_archive": manifest.get("includes_archive", False)}
 
 
+def _known_failure(reg: Any, job: dict[str, Any] | None, version_id: str, dataset: str) -> bool:
+    """Is this version's index job a failure that retrying will not fix?
+
+    Not for a transient cause (dependency outage, a parser queue verdict). A parse verdict
+    (``parse_failed``, ``empty_parse``, ``parse_timeout``) counts only once it has happened twice:
+    the first may have been the parser being down, and one retry is cheap. Anything else that is
+    permanent stays out until ``--retry-failed``."""
+    if job is None or job["state"] != "permanent_failure":
+        return False
+    code = job.get("error_code")
+    if code in TRANSIENT_INDEX_ERRORS:
+        return False
+    if code in PARSE_VERDICT_ERRORS:
+        strikes = max(
+            (
+                d.get("parse_failures") or 0
+                for d in reg.index_documents_for_version(version_id)
+                if d["dataset_name"] == dataset
+            ),
+            default=0,
+        )
+        return bool(strikes >= 2)
+    return True
+
+
 def reindex(
     lib: Library,
     dataset: str | None = None,
@@ -247,12 +272,7 @@ def reindex(
             skipped += 1
             continue
         existing = reg.find_job_by_key(f"index:{r['version_id']}:{dataset}")
-        if (
-            existing is not None
-            and existing["state"] == "permanent_failure"
-            and existing.get("error_code") not in TRANSIENT_INDEX_ERRORS
-            and not retry_failed
-        ):
+        if not retry_failed and _known_failure(reg, existing, r["version_id"], dataset):
             known_failures += 1
             continue
         window.append((r, existing))
@@ -280,7 +300,6 @@ def reindex(
                     error=None,
                     parse_started_at=None,
                     running_since=None,
-                    parse_finished_at=None,
                 )
                 reset = True
         if existing is None:

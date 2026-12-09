@@ -74,3 +74,16 @@ def test_backfill_links_rows_written_before_the_column_existed(reg: Registry) ->
     with reg.write() as c:
         _backfill_ident_keys(c)
     assert paper_of(reg, "old") == pid and paper_of(reg, "junk") is None
+
+
+def test_the_link_statement_uses_the_partial_index_not_a_scan_of_all_orphans(reg: Registry) -> None:
+    """Without ANALYZE statistics the planner picks observations_paper and walks every orphan
+    (10 ms per upsert at 100k orphans, against 0.3 ms through the index)."""
+    from agent_native_research_library.registry import _LINK_ORPHANS_SQL
+
+    with reg.read() as c:
+        plan = " ".join(
+            r[3]
+            for r in c.execute("EXPLAIN QUERY PLAN " + _LINK_ORPHANS_SQL, ("p", "p")).fetchall()
+        )
+    assert "observations_orphans" in plan

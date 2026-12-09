@@ -44,8 +44,15 @@ TRANSIENT_INDEX_ERRORS = frozenset(
         "probe_no_chunks",
         "probe_empty",
         "internal_error",
+        # verdicts about the queue, not about the document: the parser was idle, or a task was lost
+        "parse_queue_stalled",
+        "parse_never_started",
     }
 )
+
+# verdicts of the parser about one document. A first one may still be the parser being down, so
+# `reindex` retries it once (index_documents.parse_failures) before sidelining the document.
+PARSE_VERDICT_ERRORS = frozenset({"parse_failed", "empty_parse", "parse_timeout"})
 
 
 def _receipt(lib: Library, job: dict[str, Any]) -> dict[str, Any]:
@@ -386,33 +393,19 @@ def status(lib: Library, job_or_version_id: str) -> dict[str, Any]:
 def retry_job(lib: Library, job_id: str, *, force: bool = False) -> dict[str, Any]:
     """Manual retry of a permanently failed job (also resets a failed index document).
 
-    ``force`` also takes an index job that is still *waiting* (``retry_wait``) and restarts its
-    parse from the upload step, for a document RAGFlow lost track of (stuck SCHEDULED/STOPPING).
-    A job a worker holds right now is never touched."""
+    ``force`` also takes an index job that is still *waiting* (``retry_wait``) and restarts it from
+    the upload step with a fresh clock. For a document RAGFlow shows as UNSTART, FAILED or STOPPED
+    that restarts the parse. It cannot restart a task RAGFlow itself holds as SCHEDULED, CREATED or
+    STOPPING (v1.1.0 refuses a parse for those): remove the document in RAGFlow first, and the
+    retry re-uploads it. A job a worker holds right now is never touched."""
     job = lib.registry.get_job(job_id)
     if job is None:
         raise LibraryError("not_found", f"unknown job {job_id}")
-    states = ("permanent_failure", "retry_wait") if force and job["type"] == "index" else None
+    waiting_too = force and job["type"] == "index"
+    states = ("permanent_failure", "retry_wait") if waiting_too else ("permanent_failure",)
     if job["state"] == JobState.LEASED.value:
         raise LibraryError("not_retryable", "a worker holds this job right now")
-    if job["type"] == "index":
-        vid = job["payload"]["version_id"]
-        for d in lib.registry.index_documents_for_version(vid):
-            if d["state"] == "parse_failed" or (force and d["state"] == "parsing"):
-                lib.registry.update_index_document(
-                    d["id"],
-                    state="uploaded",
-                    error=None,
-                    parse_started_at=None,
-                    running_since=None,
-                )
-                lib.registry.set_version_state(vid, VersionState.UPLOADED)
-    ok = (
-        lib.registry.requeue_job(job_id, states=states)
-        if states
-        else lib.registry.requeue_job(job_id)
-    )
-    if not ok:
+    if job["state"] not in states:  # refuse before touching any index row
         raise LibraryError(
             "not_retryable",
             f"job is {job['state']}; only permanent failures retry"
@@ -422,6 +415,18 @@ def retry_job(lib: Library, job_id: str, *, force: bool = False) -> dict[str, An
                 else ""
             ),
         )
+    if job["type"] == "index":
+        vid, dataset = job["payload"]["version_id"], job["payload"].get("dataset")
+        for d in lib.registry.index_documents_for_version(vid):
+            if dataset is not None and d["dataset_name"] != dataset:
+                continue  # another dataset's in-flight parse is not this job's
+            if d["state"] == "parse_failed" or (force and d["state"] == "parsing"):
+                lib.registry.update_index_document(
+                    d["id"], state="uploaded", error=None, parse_started_at=None, running_since=None
+                )
+                lib.registry.set_version_state(vid, VersionState.UPLOADED)
+    if not lib.registry.requeue_job(job_id, states=states):
+        raise LibraryError("not_retryable", "the job changed state while retrying; look again")
     return {"job_id": job_id, "state": JobState.QUEUED.value}
 
 

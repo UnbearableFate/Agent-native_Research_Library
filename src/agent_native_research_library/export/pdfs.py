@@ -50,7 +50,7 @@ def _pick_version(paper: dict[str, Any]) -> dict[str, Any] | None:
     ok = [
         v
         for v in paper.get("versions", [])
-        if v.get("digest") and v.get("integrity") == "ok" and v.get("path")
+        if v.get("digest") and v.get("integrity") == "ok"  # the file is found by its digest
     ]
     if not ok:
         return None
@@ -119,7 +119,12 @@ def export_pdfs(lib: Library, sel: Selection, dest: Path, *, prune: bool = False
                 _copy_verified(src, dest, target, ver["digest"])
             except (OSError, ExportError) as e:
                 # one missing or damaged archive file must not abort (or half-finish) the export
-                skipped.append({"paper_id": cand.paper_id, "reason": f"archive file unusable: {e}"})
+                why = (
+                    f"archive file unusable: {e}"
+                    if isinstance(e, ExportError) or not src.is_file()
+                    else f"could not write the copy: {e}"  # the destination side (space, rights)
+                )
+                skipped.append({"paper_id": cand.paper_id, "reason": why})
                 continue
             copied += 1
         entries.append(
@@ -143,11 +148,12 @@ def export_pdfs(lib: Library, sel: Selection, dest: Path, *, prune: bool = False
     # always remove them (and ``rsync --delete`` never mirrors an unlisted orphan).
     pruned: list[str] = []
     selected = {e["file"] for e in entries}
+    failed_now = {s["paper_id"] for s in skipped}  # their old file may be all the reader has
     for name, old in previous.items():
         f = dest / name
         if name in selected or not f.is_file() or f.parent != dest:
             continue
-        if prune:
+        if prune and old.get("paper_id") not in failed_now:
             f.unlink()
             pruned.append(name)
         else:

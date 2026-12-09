@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import itertools
+import time
 from pathlib import Path
 from typing import Any
 
@@ -44,6 +45,7 @@ class FakeRagflow:
         self.polls_until_done = 1
         self.crash_after_upload = False
         self.retrieve_results: list[dict[str, Any]] = []
+        self.parser_activity: float | None = None  # epoch seconds of the newest finished document
         self.es_lost = False  # doc store (Elasticsearch) wiped while MySQL metadata survives
 
     # -- datasets
@@ -105,8 +107,16 @@ class FakeRagflow:
             progress_msg="boom" if d["status"] == "FAILED" else "",
         )
 
-    def any_document_running(self) -> bool:
-        return any(d["status"] == "RUNNING" for d in self.docs.values())
+    def latest_parser_activity(
+        self, ignore_running: frozenset[str] = frozenset(), *, max_age_s: float = 30.0
+    ) -> float | None:
+        """Like the real client: now if a document is RUNNING (except known-hung ones), otherwise
+        the time of the newest COMPLETED/FAILED document anywhere (``parser_activity``)."""
+        if any(
+            d["status"] == "RUNNING" and did not in ignore_running for did, d in self.docs.items()
+        ):
+            return time.time()
+        return self.parser_activity
 
     def get_document(self, dataset_id: str, doc_id: str) -> RemoteDoc | None:
         self._maybe_fail()
@@ -116,6 +126,7 @@ class FakeRagflow:
         if d["status"] == "RUNNING":
             d["polls"] += 1
             if d["polls"] >= self.polls_until_done:
+                self.parser_activity = time.time()
                 if self.parse_outcome == "FAILED":
                     d["status"] = "FAILED"
                 else:

@@ -258,11 +258,7 @@ class Registry:
         paper has that identifier, attach them, so per-project provenance and exports see them.
         A keyed update on the normalised ``ident_key`` (version suffixes already stripped), so the
         cost does not depend on how many unlinkable orphans have piled up."""
-        c.execute(
-            "UPDATE observations SET paper_id=? WHERE paper_id IS NULL AND ident_key IN "
-            "(SELECT namespace || ':' || value FROM identifiers WHERE paper_id=?)",
-            (paper_id, paper_id),
-        )
+        c.execute(_LINK_ORPHANS_SQL, (paper_id, paper_id))
 
     @staticmethod
     def _fill_paper(c: sqlite3.Connection, paper_id: str, record: PaperRecord, now: str) -> None:
@@ -523,6 +519,7 @@ class Registry:
             "parse_started_at",
             "running_since",
             "parse_finished_at",
+            "parse_failures",
         }
         bad = set(fields) - allowed
         if bad:
@@ -550,6 +547,16 @@ class Registry:
                 "  WHERE parse_finished_at IS NOT NULL)"
             ).fetchone()
         return row[0] if row and row[0] else None
+
+    def timed_out_remote_ids(self) -> frozenset[str]:
+        """RAGFlow documents this library gave up on after they ran too long. If RAGFlow still lists
+        one as RUNNING it is a hung task, not evidence that the parser is working."""
+        with self.read() as c:
+            rows = c.execute(
+                "SELECT ragflow_doc_id FROM index_documents WHERE state='parse_failed' "
+                "AND ragflow_doc_id IS NOT NULL AND error LIKE 'parse exceeded%'"
+            ).fetchall()
+        return frozenset(r[0] for r in rows)
 
     def index_documents_for_dataset(self, dataset: str) -> list[dict[str, Any]]:
         with self.read() as c:
@@ -862,18 +869,26 @@ class Registry:
         os.chmod(dest, 0o600)
 
 
+# INDEXED BY: without ANALYZE statistics the planner prefers observations_paper and scans every
+# orphan (10 ms per upsert at 100k orphans, against 0.3 ms through the partial index); a test pins it
+_LINK_ORPHANS_SQL = (
+    "UPDATE observations INDEXED BY observations_orphans SET paper_id=? "
+    "WHERE paper_id IS NULL AND ident_key IN "
+    "(SELECT namespace || ':' || value FROM identifiers WHERE paper_id=?)"
+)
+
+
 def ident_key(identifier: str | None) -> str | None:
     """``namespace:value`` of a paper identifier as an agent may have written it (URL, version
     suffix, any case), or None when it is not a recognisable identifier."""
     if not identifier:
         return None
-    from .identifiers import InvalidIdentifier, parse_identifier
+    from .identifiers import InvalidIdentifier, identity_key, parse_identifier
 
     try:
-        ident = parse_identifier(identifier)
+        return identity_key(parse_identifier(identifier))
     except InvalidIdentifier:
         return None
-    return f"{ident.namespace.value}:{ident.value}"
 
 
 def _backfill_ident_keys(conn: sqlite3.Connection) -> None:

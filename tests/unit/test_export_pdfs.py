@@ -197,3 +197,30 @@ def test_prune_never_deletes_outside_the_export_even_with_a_tampered_index(
     (dest / INDEX_JSON).write_text(json.dumps(idx))
     r = export_pdfs(lib, _sel(lib, [two["a"]]), dest, prune=True)
     assert r["pruned"] == [] and victim.exists() and (sub / "inner.pdf").exists()
+
+
+def test_the_file_is_found_by_its_digest_even_when_the_recorded_path_is_stale(
+    lib: Library, two: dict[str, str], tmp_path: Path
+) -> None:
+    with lib.registry.write() as c:
+        c.execute("UPDATE versions SET path=NULL")  # informational only; the digest is the address
+    r = export_pdfs(lib, _sel(lib, [two["a"]]), tmp_path / "mac")
+    assert r["copied"] == 1 and not r["skipped"]
+
+
+def test_a_failed_copy_does_not_prune_the_papers_older_file(
+    lib: Library, two: dict[str, str], tmp_path: Path
+) -> None:
+    dest = tmp_path / "mac"
+    export_pdfs(lib, _sel(lib, [two["a"]]), dest)
+    (old_name,) = (e["file"] for e in json.loads((dest / INDEX_JSON).read_text())["papers"])
+    # the paper's archived file goes bad, and its published name changes (new title metadata)
+    with lib.registry.write() as c:
+        c.execute("UPDATE papers SET title='A completely different title' WHERE paper_id=?",
+                  (two["a"],))  # fmt: skip
+    digest = lib.registry.get_paper(two["a"])["versions"][0]["digest"]  # type: ignore[index]
+    lib.archive.pdf_path(digest).chmod(0o600)
+    lib.archive.pdf_path(digest).write_bytes(b"damaged")
+    r = export_pdfs(lib, _sel(lib, [two["a"]]), dest, prune=True)
+    assert r["skipped"] and r["pruned"] == []
+    assert (dest / old_name).is_file()  # the reader keeps what they had

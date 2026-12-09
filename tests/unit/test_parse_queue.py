@@ -6,6 +6,7 @@ failed with ``parse_timeout``."""
 
 from __future__ import annotations
 
+import time
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -15,6 +16,7 @@ import respx
 from agent_native_research_library import service
 from agent_native_research_library.ingest import Reschedule, handle_index
 from agent_native_research_library.library import Library, LibraryError
+from agent_native_research_library.ragflow import RagflowError
 from agent_native_research_library.worker import Worker
 from tests.conftest import FakeRagflow, make_pdf
 from tests.unit.test_ingest import mock_arxiv
@@ -65,10 +67,14 @@ def test_a_queue_that_makes_no_progress_does_fail(lib: Library, fake_rf: FakeRag
     Worker(lib).run_once()
     j = lib.registry.get_job(job["job_id"])
     assert (
-        j is not None and j["state"] == "permanent_failure" and j["error_code"] == "parse_timeout"
+        j is not None
+        and j["state"] == "permanent_failure"
+        and j["error_code"] == "parse_queue_stalled"
     )
     assert "started and finished nothing" in j["error"]
-    assert row_of(lib, job)["state"] == "parse_failed"
+    after = row_of(lib, job)
+    # a verdict about the queue, not the document: back to "uploaded", and no strike against it
+    assert after["state"] == "uploaded" and after["parse_failures"] == 0
 
 
 @respx.mock
@@ -99,7 +105,7 @@ def test_our_own_timeout_verdicts_do_not_count_as_parser_progress(
     job, row = park(lib, fake_rf, "SCHEDULED")
     lib.registry.update_index_document(row["id"], parse_started_at=ago(6000))
     Worker(lib).run_once()
-    assert row_of(lib, job)["state"] == "parse_failed"
+    assert row_of(lib, job)["state"] == "uploaded"
     assert lib.registry.parse_activity_since() is None  # the verdict is not a parser event
 
 
@@ -121,7 +127,9 @@ def test_a_lost_task_fails_at_the_absolute_bound_even_in_a_busy_queue(
     Worker(lib).run_once()
     j = lib.registry.get_job(job["job_id"])
     assert (
-        j is not None and j["state"] == "permanent_failure" and j["error_code"] == "parse_timeout"
+        j is not None
+        and j["state"] == "permanent_failure"
+        and j["error_code"] == "parse_never_started"
     )
     assert "retry --force" in j["error"]
 
@@ -140,7 +148,72 @@ def test_a_busy_parser_elsewhere_keeps_a_waiting_document_alive(
     assert row_of(lib, job)["state"] == "parsing"
     del fake_rf.docs["someone-elses"]
     Worker(lib).run_once()  # nothing is running anywhere any more: now it is a dead queue
-    assert row_of(lib, job)["state"] == "parse_failed"
+    assert row_of(lib, job)["state"] == "uploaded"
+    j = lib.registry.get_job(job["job_id"])
+    assert j is not None and j["error_code"] == "parse_queue_stalled"
+
+
+@respx.mock
+def test_a_task_hand_over_in_a_busy_parser_does_not_look_idle(
+    lib: Library, fake_rf: FakeRagflow
+) -> None:
+    """RAGFlow runs one task at a time: between two tasks nothing is RUNNING. A sample taken in
+    that gap must not fail a waiting document; a task that finished seconds ago proves the parser
+    is alive (found in review round 2: the old snapshot check failed it)."""
+    job, row = park(lib, fake_rf, "SCHEDULED")
+    lib.registry.update_index_document(row["id"], parse_started_at=ago(6000))
+    fake_rf.parser_activity = time.time() - 3  # someone else's task finished 3 s ago, none RUNNING
+    with pytest.raises(Reschedule):
+        handle_index(lib, job)
+    assert row_of(lib, job)["state"] == "parsing"
+    fake_rf.parser_activity = (
+        time.time() - 6000
+    )  # ... but not if that was longer ago than the limit
+    Worker(lib).run_once()
+    assert row_of(lib, job)["state"] == "uploaded"
+
+
+@respx.mock
+def test_an_unreachable_ragflow_is_not_evidence_of_an_idle_parser(
+    lib: Library, fake_rf: FakeRagflow, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    job, row = park(lib, fake_rf, "SCHEDULED")
+    lib.registry.update_index_document(row["id"], parse_started_at=ago(6000))
+
+    def down(*_a: Any, **_k: Any) -> float | None:
+        raise RagflowError("connection refused", retryable=True)
+
+    monkeypatch.setattr(fake_rf, "latest_parser_activity", down)
+    with pytest.raises(Reschedule):
+        handle_index(lib, job)  # cannot tell: keep waiting, do not fail on a guess
+    assert row_of(lib, job)["state"] == "parsing"
+
+
+@respx.mock
+def test_a_hung_task_we_already_timed_out_does_not_keep_the_queue_alive(
+    lib: Library, fake_rf: FakeRagflow
+) -> None:
+    """A task executor that died mid-task leaves its document RUNNING. Once this library timed that
+    document out, RAGFlow still listing it RUNNING must not count as the parser working."""
+    job, row = park(lib, fake_rf, "SCHEDULED")
+    lib.registry.update_index_document(row["id"], parse_started_at=ago(6000))
+    hung = "hung-doc"
+    fake_rf.docs[hung] = {"name": "h.pdf", "dataset": "d", "status": "RUNNING", "polls": 0,
+                          "chunks": []}  # fmt: skip
+    with pytest.raises(Reschedule):
+        handle_index(lib, job)  # still RUNNING and not known to be hung: busy
+    lib.registry.put_dataset("other-dataset", "rid-other", "fp", {})
+    with lib.registry.write() as c:
+        c.execute(
+            "INSERT INTO index_documents (version_id,dataset_name,fingerprint_id,doc_filename,"
+            "state,attempt,updated_at,ragflow_doc_id,error) VALUES (?,?,?,?,?,?,?,?,?)",
+            (row["version_id"], "other-dataset", "fp", "h.pdf", "parse_failed", 0, ago(9),
+             hung, "parse exceeded 3600s"),
+        )  # fmt: skip
+    assert lib.registry.timed_out_remote_ids() == {hung}
+    Worker(lib).run_once()  # the only RUNNING task is the one we gave up on: a dead parser
+    j = lib.registry.get_job(job["job_id"])
+    assert j is not None and j["error_code"] == "parse_queue_stalled"
 
 
 @respx.mock
@@ -173,6 +246,32 @@ def test_retry_force_unsticks_a_waiting_index_job(lib: Library, fake_rf: FakeRag
 
 
 @respx.mock
+def test_retry_force_stays_in_its_dataset_and_a_refusal_resets_nothing(
+    lib: Library, fake_rf: FakeRagflow
+) -> None:
+    job, row = park(lib, fake_rf, "SCHEDULED")
+    lib.registry.put_dataset("other-ds", "rid2", "fp", {})
+    with lib.registry.write() as c:  # another dataset's in-flight parse of the same version
+        c.execute(
+            "INSERT INTO index_documents (version_id,dataset_name,fingerprint_id,doc_filename,"
+            "state,attempt,updated_at) VALUES (?,?,?,?,?,?,?)",
+            (row["version_id"], "other-ds", "fp", "o.pdf", "parsing", 0, ago(5)),
+        )
+    Worker(lib).run_once()  # leaves the job waiting (retry_wait)
+    service.retry_job(lib, job["job_id"], force=True)
+    docs = {
+        d["dataset_name"]: d for d in lib.registry.index_documents_for_version(row["version_id"])
+    }
+    assert docs[row["dataset_name"]]["state"] == "uploaded"
+    assert docs["other-ds"]["state"] == "parsing"  # not this job's dataset: untouched
+    # the job is queued now. A second --force is refused, and must not reset anything on its way out
+    lib.registry.update_index_document(docs[row["dataset_name"]]["id"], state="parsing")
+    with pytest.raises(LibraryError):
+        service.retry_job(lib, job["job_id"], force=True)
+    assert row_of(lib, job)["state"] == "parsing"
+
+
+@respx.mock
 def test_the_parse_clock_starts_when_the_parser_takes_the_document(
     lib: Library, fake_rf: FakeRagflow
 ) -> None:
@@ -199,8 +298,38 @@ def test_a_document_that_runs_too_long_fails_and_retry_resets_the_clock(
     after = row_of(lib, job)
     assert after["state"] == "uploaded" and after["running_since"] is None
     assert after["parse_started_at"] is None
+    assert after["parse_failures"] == 1  # a parse that ran too long counts as a failure
 
 
 @respx.mock
 def test_no_parse_activity_before_anything_was_parsed(lib: Library, fake_rf: FakeRagflow) -> None:
     assert lib.registry.parse_activity_since() is None
+
+
+@respx.mock
+def test_retry_never_touches_a_job_a_worker_holds(lib: Library, fake_rf: FakeRagflow) -> None:
+    job, row = park(lib, fake_rf, "SCHEDULED")
+    with lib.registry.write() as c:
+        c.execute("UPDATE jobs SET state='leased' WHERE job_id=?", (job["job_id"],))
+    with pytest.raises(LibraryError) as e:
+        service.retry_job(lib, job["job_id"], force=True)
+    assert e.value.code == "not_retryable" and "worker holds" in e.value.message
+    assert row_of(lib, job)["state"] == "parsing"  # nothing was reset under the worker's feet
+
+
+@respx.mock
+@pytest.mark.parametrize("outcome", ["COMPLETED", "FAILED", "EMPTY"])
+def test_every_finished_parse_is_a_parser_event(
+    lib: Library, fake_rf: FakeRagflow, outcome: str
+) -> None:
+    """Completion and failure are the main evidence that the parser is alive (stall detection)."""
+    fake_rf.parse_outcome = outcome
+    mock_arxiv(respx.mock, {"2": make_pdf("v2")})
+    r = service.fetch_paper(lib, "arxiv:2402.12345", wait=True, wait_timeout_s=30)
+    assert r["index_job_id"]
+    assert lib.registry.parse_activity_since() is not None
+    job = lib.registry.get_job(r["index_job_id"])
+    assert job is not None
+    row = row_of(lib, job)
+    assert row["parse_finished_at"] is not None
+    assert row["parse_failures"] == (0 if outcome == "COMPLETED" else 1)

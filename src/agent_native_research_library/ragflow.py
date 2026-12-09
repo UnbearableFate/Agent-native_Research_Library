@@ -7,6 +7,7 @@ internal databases or object storage.
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -75,6 +76,7 @@ class RagflowClient:
     ) -> None:
         self._client = client or httpx.Client(base_url=base_url, timeout=timeout)
         self._headers = {"Authorization": f"Bearer {api_key}"}
+        self._activity_memo: tuple[float, frozenset[str], float | None] | None = None
 
     def close(self) -> None:
         self._client.close()
@@ -197,23 +199,67 @@ class RagflowClient:
                 return RemoteDoc.from_json(d)
         return None
 
-    def any_document_running(self) -> bool:
-        """Is the shared parser busy with any document of any dataset this API key can see?"""
-        body = self._call("GET", "/datasets", params={"page_size": 100})
-        for ds in body.get("data") or []:
-            try:
-                docs = self._call(
-                    "GET",
-                    f"/datasets/{ds['id']}/documents",
-                    params={"run": "RUNNING", "page_size": 1},
-                )
-            except RagflowError as e:
-                if _is_document_miss(e):  # v1.1.0 may answer "no match" with code 102
-                    continue
-                raise
-            if (docs.get("data") or {}).get("docs"):
-                return True
-        return False
+    def latest_parser_activity(
+        self, ignore_running: frozenset[str] = frozenset(), *, max_age_s: float = 30.0
+    ) -> float | None:
+        """When did RAGFlow's (shared) parser last do something? Epoch seconds, or None if no
+        document anywhere has ever been parsed. Now, if a document is RUNNING right now (except those
+        in ``ignore_running``: tasks the caller already knows are hung, judged by their own
+        ``update_time`` instead). Otherwise the newest ``update_time`` of a COMPLETED or FAILED
+        document in any dataset this key can see.
+
+        Durable evidence rather than a snapshot: RAGFlow runs one task at a time, so a sample taken
+        between two tasks sees nothing RUNNING although the parser is busy. Memoised for
+        ``max_age_s`` because every waiting document asks the same question on every poll."""
+        now = time.monotonic()
+        memo = self._activity_memo
+        if memo and memo[1] == ignore_running and now - memo[0] < max_age_s:
+            return memo[2]
+        latest = self._scan_parser_activity(ignore_running)
+        self._activity_memo = (now, ignore_running, latest)
+        return latest
+
+    def _scan_parser_activity(self, ignore_running: frozenset[str]) -> float | None:
+        latest: float | None = None
+        for ds_id in self._all_dataset_ids():
+            for run in ("RUNNING", "COMPLETED", "FAILED"):
+                for d in self._documents_by_run(ds_id, run):
+                    if run == "RUNNING" and d.get("id") not in ignore_running:
+                        return time.time()  # busy right now
+                    ts = d.get("update_time")
+                    if isinstance(ts, int | float) and ts > 0:
+                        latest = max(latest or 0.0, ts / 1000.0)
+        return latest
+
+    def _all_dataset_ids(self) -> list[str]:
+        ids: list[str] = []
+        for page in range(1, 11):
+            data = self._call("GET", "/datasets", params={"page": page, "page_size": 100}).get(
+                "data"
+            )
+            rows = data or []
+            ids += [d["id"] for d in rows]
+            if len(rows) < 100:
+                break
+        return ids
+
+    def _documents_by_run(self, dataset_id: str, run: str) -> list[dict[str, Any]]:
+        try:
+            body = self._call(
+                "GET",
+                f"/datasets/{dataset_id}/documents",
+                params={
+                    "run": run,
+                    "page_size": 20 if run == "RUNNING" else 1,
+                    "orderby": "update_time",
+                    "desc": "true",
+                },
+            )
+        except RagflowError as e:
+            if _is_document_miss(e):  # v1.1.0 may answer "no match" with code 102
+                return []
+            raise
+        return list((body.get("data") or {}).get("docs") or [])
 
     def upload_document(self, dataset_id: str, file_path: Path, remote_name: str) -> RemoteDoc:
         with file_path.open("rb") as f:
