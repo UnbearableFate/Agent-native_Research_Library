@@ -13,7 +13,13 @@ import httpx
 
 from ..identifiers import InvalidIdentifier, normalize_doi, parse_identifier
 from ..schemas import Namespace, PaperIdentifier, PaperRecord, SearchFilters, SearchPage
-from .base import USER_AGENT_BASE, MinIntervalLimiter, ProviderError, get_with_retry
+from .base import (
+    USER_AGENT_BASE,
+    MinIntervalLimiter,
+    ProviderError,
+    convert_records,
+    get_with_retry,
+)
 
 API = "https://api.openalex.org"
 SELECT = (
@@ -151,7 +157,7 @@ class OpenAlexProvider:
             params["filter"] = ",".join(flt)
         body = await self._get("/works", params)
         results = body.get("results", [])
-        recs = [r for w in results[skip:] if (r := work_to_record(w))]
+        recs, skipped = convert_records(results[skip:], work_to_record)
         meta = body.get("meta") or {}
         consumed = offset + max(0, len(results) - skip)
         nxt = str(consumed) if recs and consumed < (meta.get("count") or 0) else None
@@ -162,6 +168,7 @@ class OpenAlexProvider:
             next_cursor=nxt,
             total=meta.get("count"),
             unsupported_filters=unsupported,
+            skipped_records=skipped,
         )
 
     async def resolve(self, identifier: PaperIdentifier) -> PaperRecord:
@@ -194,10 +201,11 @@ class OpenAlexProvider:
         body = await self._get(
             "/works", {"filter": flt, "per-page": min(limit, 50), "sort": "cited_by_count:desc"}
         )
-        recs = [r for w in body.get("results", []) if (r := work_to_record(w))]
+        recs, skipped = convert_records(body.get("results", []), work_to_record)
         return SearchPage(
             provider=self.name,
             query=f"{relation}:{oa}",
             records=recs,
             total=(body.get("meta") or {}).get("count"),
+            skipped_records=skipped,
         )

@@ -7,7 +7,13 @@ from typing import Any
 import httpx
 
 from ..schemas import Namespace, PaperIdentifier, PaperRecord, SearchFilters, SearchPage
-from .base import USER_AGENT_BASE, MinIntervalLimiter, ProviderError, get_with_retry
+from .base import (
+    USER_AGENT_BASE,
+    MinIntervalLimiter,
+    ProviderError,
+    convert_records,
+    get_with_retry,
+)
 
 API = "https://api2.openreview.net"
 OPENREVIEW_LIMITER = MinIntervalLimiter(0.3)
@@ -16,6 +22,18 @@ OPENREVIEW_LIMITER = MinIntervalLimiter(0.3)
 def _val(content: dict[str, Any], key: str) -> Any:
     v = content.get(key)
     return v.get("value") if isinstance(v, dict) else v
+
+
+def _authors(raw: Any) -> list[str]:
+    """Authors are strings in most notes but ``{"fullname", "username", ...}`` objects in others."""
+    out: list[str] = []
+    for a in raw or []:
+        name = (
+            a if isinstance(a, str) else (a.get("fullname") or a.get("name") or a.get("username"))
+        )
+        if isinstance(name, str) and name.strip():
+            out.append(name.strip())
+    return out
 
 
 def note_to_record(n: dict[str, Any]) -> PaperRecord | None:
@@ -34,7 +52,7 @@ def note_to_record(n: dict[str, Any]) -> PaperRecord | None:
     return PaperRecord(
         identifiers=[PaperIdentifier(namespace=Namespace.OPENREVIEW, value=forum)],
         title=title,
-        authors=list(_val(c, "authors") or []),
+        authors=_authors(_val(c, "authors")),
         abstract=_val(c, "abstract"),
         year=year,
         venue=_val(c, "venue"),
@@ -87,7 +105,7 @@ class OpenReviewProvider:
             **kw,
         )
         body = r.json()
-        recs = [x for n in body.get("notes", []) if (x := note_to_record(n))]
+        recs, skipped = convert_records(body.get("notes", []), note_to_record)
         if filters.year_from or filters.year_to:  # applied client-side on reported year
             recs = [
                 x
@@ -103,6 +121,7 @@ class OpenReviewProvider:
             query=query,
             records=recs,
             total=body.get("count"),
+            skipped_records=skipped,
             next_cursor=str(offset + len(body.get("notes", []))) if body.get("notes") else None,
             unsupported_filters=["year filter applied after retrieval (approximate)"]
             if (filters.year_from or filters.year_to)

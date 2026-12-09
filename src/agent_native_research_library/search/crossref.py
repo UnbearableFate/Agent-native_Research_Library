@@ -9,7 +9,13 @@ import httpx
 
 from ..identifiers import InvalidIdentifier, normalize_doi, parse_identifier
 from ..schemas import Namespace, PaperIdentifier, PaperRecord, SearchFilters, SearchPage
-from .base import USER_AGENT_BASE, MinIntervalLimiter, ProviderError, get_with_retry
+from .base import (
+    USER_AGENT_BASE,
+    MinIntervalLimiter,
+    ProviderError,
+    convert_records,
+    get_with_retry,
+)
 
 API = "https://api.crossref.org"
 CROSSREF_LIMITER = MinIntervalLimiter(0.2)
@@ -112,13 +118,14 @@ class CrossrefProvider:
             params["filter"] = ",".join(flt)
         unsupported = ["relevance is bibliographic matching, not semantic search"]
         msg = await self._get("/works", params)
-        recs = [r for it in msg.get("items", []) if (r := item_to_record(it))]
+        recs, skipped = convert_records(msg.get("items", []), item_to_record)
         off = params["offset"] + len(recs)
         return SearchPage(
             provider=self.name,
             query=query,
             records=recs,
             total=msg.get("total-results"),
+            skipped_records=skipped,
             next_cursor=str(off) if recs and off < (msg.get("total-results") or 0) else None,
             unsupported_filters=unsupported,
         )

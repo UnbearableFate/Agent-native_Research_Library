@@ -8,7 +8,7 @@ import random
 import threading
 import time
 from collections.abc import Awaitable, Callable
-from typing import Protocol
+from typing import Any, Protocol
 
 import httpx
 
@@ -147,3 +147,19 @@ async def get_with_retry(
             await sleep(delay)
     assert last is not None
     raise last
+
+
+def convert_records(items: list[Any], convert: Callable[[Any], Any]) -> tuple[list[Any], int]:
+    """Normalise provider items one by one: a malformed record is skipped and counted, it does
+    not fail the page. Items the converter deliberately rejects (``None``) are not errors."""
+    out: list[Any] = []
+    skipped = 0
+    for item in items:
+        try:
+            rec = convert(item)
+        except (ValueError, TypeError, KeyError, AttributeError):  # pydantic errors are ValueErrors
+            skipped += 1
+            continue
+        if rec is not None:
+            out.append(rec)
+    return out, skipped

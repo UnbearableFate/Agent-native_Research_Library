@@ -138,3 +138,6 @@ class SearchPage(BaseModel):
     total: int | None = None
     # Filters the provider could not apply exactly (reported, never silently dropped).
     unsupported_filters: list[str] = Field(default_factory=list)
+    # Records the provider returned that could not be normalised (schema drift, odd data):
+    # skipped and counted instead of failing the whole page.
+    skipped_records: int = 0

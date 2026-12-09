@@ -14,7 +14,13 @@ import httpx
 
 from ..identifiers import InvalidIdentifier, normalize_arxiv, normalize_doi
 from ..schemas import Namespace, PaperIdentifier, PaperRecord, SearchFilters, SearchPage
-from .base import USER_AGENT_BASE, MinIntervalLimiter, ProviderError, get_with_retry
+from .base import (
+    USER_AGENT_BASE,
+    MinIntervalLimiter,
+    ProviderError,
+    convert_records,
+    get_with_retry,
+)
 
 API = "https://api.semanticscholar.org/graph/v1"
 FIELDS = "paperId,externalIds,title,abstract,year,venue,authors,openAccessPdf,publicationTypes,publicationDate,citationCount"
@@ -105,7 +111,7 @@ class SemanticScholarProvider:
         if filters.publication_status != "any":
             unsupported.append(f"publication_status={filters.publication_status} (approximate)")
         body = await self._get("/paper/search", params)
-        recs = [r for p in body.get("data", []) if (r := paper_to_record(p))]
+        recs, skipped = convert_records(body.get("data", []), paper_to_record)
         nxt = str(body["next"]) if body.get("next") is not None else None
         return SearchPage(
             provider=self.name,
@@ -114,6 +120,7 @@ class SemanticScholarProvider:
             next_cursor=nxt,
             total=body.get("total"),
             unsupported_filters=unsupported,
+            skipped_records=skipped,
         )
 
     @staticmethod
@@ -150,5 +157,9 @@ class SemanticScholarProvider:
             f"/paper/{ref}/{relation}",
             {"fields": ",".join(f"{key}.{f}" for f in FIELDS.split(",")), "limit": min(limit, 50)},
         )
-        recs = [r for item in body.get("data", []) if (r := paper_to_record(item.get(key) or {}))]
-        return SearchPage(provider=self.name, query=f"{relation}:{ref}", records=recs)
+        recs, skipped = convert_records(
+            [item.get(key) or {} for item in body.get("data", [])], paper_to_record
+        )
+        return SearchPage(
+            provider=self.name, query=f"{relation}:{ref}", records=recs, skipped_records=skipped
+        )

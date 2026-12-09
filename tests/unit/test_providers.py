@@ -240,6 +240,65 @@ async def test_openreview_only_submissions_not_reviews() -> None:
 
 
 @respx.mock
+async def test_openreview_authors_may_be_objects_as_on_the_real_api() -> None:
+    """Real notes (e.g. journal submissions) carry authors as {fullname, username, ...} objects;
+    this made the whole OpenReview source fail with a ValidationError in the first live run."""
+    note = {
+        **OR_NOTE,
+        "content": {
+            **OR_NOTE["content"],
+            "authors": {
+                "value": [
+                    {"fullname": "Ada Lovelace", "username": "~Ada_Lovelace1"},
+                    {"username": "~Alan_Turing1"},
+                    "Plain String",
+                    {"fullname": ""},  # unusable: dropped, not fatal
+                ]
+            },
+        },
+    }
+    respx.get("https://api2.openreview.net/notes/search").mock(
+        return_value=httpx.Response(200, json={"count": 1, "notes": [note]})
+    )
+    p = OpenReviewProvider(limiter=NOWAIT, sleep=nosleep)
+    page = await p.search("q", SearchFilters(), 5, None)
+    await p.aclose()
+    assert page.records[0].authors == ["Ada Lovelace", "~Alan_Turing1", "Plain String"]
+
+
+@respx.mock
+async def test_one_malformed_record_is_skipped_and_counted_not_fatal() -> None:
+    bad = {
+        **OR_NOTE,
+        "id": "bad1",
+        "forum": "bad1",
+        "content": {"title": {"value": "T"}, "authors": {"value": [[1, 2]]}},
+    }
+    respx.get("https://api2.openreview.net/notes/search").mock(
+        return_value=httpx.Response(200, json={"count": 2, "notes": [bad, OR_NOTE]})
+    )
+    p = OpenReviewProvider(limiter=NOWAIT, sleep=nosleep)
+    page = await p.search("q", SearchFilters(), 5, None)
+    await p.aclose()
+    assert [r.identifiers[0].value for r in page.records] == ["abc123"]
+    assert page.skipped_records == 1
+
+
+def test_convert_records_skips_bad_items_and_counts_them() -> None:
+    from agent_native_research_library.search.base import convert_records
+
+    def conv(x: object) -> object:
+        if x == "reject":
+            return None  # deliberate rejection: not an error
+        if x == "boom":
+            raise ValueError("schema drift")
+        return x
+
+    out, skipped = convert_records(["a", "reject", "boom", "b"], conv)
+    assert out == ["a", "b"] and skipped == 1
+
+
+@respx.mock
 async def test_unpaywall_returns_legal_oa_only() -> None:
     respx.get("https://api.unpaywall.org/v2/10.1/x").mock(
         return_value=httpx.Response(

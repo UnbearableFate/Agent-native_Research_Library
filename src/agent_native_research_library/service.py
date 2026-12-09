@@ -617,6 +617,7 @@ async def search_online(
                 "count": len(page.records),
                 "total": page.total,
                 "unsupported_filters": page.unsupported_filters,
+                "skipped_records": page.skipped_records,
                 "query_params": {"limit": limit, "cursor": cursors.get(name)},
             }
         )
