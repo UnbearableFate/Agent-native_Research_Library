@@ -104,11 +104,13 @@ class Specter3Encoder:
             marker = Path(self.config.model_path) / "REVISION"
             found = marker.read_text().strip() if marker.is_file() else "<missing>"
             if found != self.config.revision:
-                raise RuntimeError(
-                    f"model dir revision {found} != pinned {self.config.revision}")
+                raise RuntimeError(f"model dir revision {found} != pinned {self.config.revision}")
             model = SentenceTransformer(
-                self.config.model_path, device=self.config.device,
-                model_kwargs={"dtype": dtype}, local_files_only=True)
+                self.config.model_path,
+                device=self.config.device,
+                model_kwargs={"dtype": dtype},
+                local_files_only=True,
+            )
         else:
             model = SentenceTransformer(
                 self.config.model_id,

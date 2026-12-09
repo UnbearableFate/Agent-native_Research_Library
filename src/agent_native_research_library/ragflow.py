@@ -1,0 +1,255 @@
+"""RAGFlow HTTP client, pinned to the v1.1.0 (Go) API surface.
+
+All version-specific paths and field names live here (contract: ``reports/P0.md``). Every
+call validates the HTTP status *and* the JSON ``code`` envelope. We never touch RAGFlow's
+internal databases or object storage.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+from .security import redact
+
+PINNED_RAGFLOW_VERSION = "v1.1.0"
+API = "/api/v1"
+
+
+class RagflowError(Exception):
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: int | None = None,
+        status: int | None = None,
+        retryable: bool = False,
+    ) -> None:
+        super().__init__(redact(message))
+        self.code = code
+        self.status = status
+        self.retryable = retryable
+
+
+@dataclass(frozen=True)
+class RemoteDoc:
+    id: str
+    name: str
+    ingestion_status: str
+    progress: float
+    chunk_count: int
+    token_count: int
+    progress_msg: str
+
+    @property
+    def done(self) -> bool:
+        return self.ingestion_status == "COMPLETED"
+
+    @property
+    def failed(self) -> bool:
+        return self.ingestion_status in ("FAILED", "STOPPED")
+
+    @classmethod
+    def from_json(cls, d: dict[str, Any]) -> RemoteDoc:
+        return cls(
+            id=d["id"],
+            name=d.get("name", ""),
+            ingestion_status=d.get("ingestion_status", ""),
+            progress=float(d.get("progress") or 0),
+            chunk_count=int(d.get("chunk_count") or 0),
+            token_count=int(d.get("token_count") or 0),
+            progress_msg=(d.get("progress_msg") or "")[-500:],
+        )
+
+
+class RagflowClient:
+    def __init__(
+        self, base_url: str, api_key: str, timeout: float = 60.0, client: httpx.Client | None = None
+    ) -> None:
+        self._client = client or httpx.Client(base_url=base_url, timeout=timeout)
+        self._headers = {"Authorization": f"Bearer {api_key}"}
+
+    def close(self) -> None:
+        self._client.close()
+
+    # -- plumbing ------------------------------------------------------------------
+    def _call(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: dict | None = None,
+        json: Any = None,
+        files: Any = None,
+        timeout: float | None = None,
+    ) -> Any:
+        try:
+            r = self._client.request(
+                method,
+                API + path,
+                params=params,
+                json=json,
+                files=files,
+                headers=self._headers,
+                timeout=timeout,
+            )
+        except (httpx.TimeoutException, httpx.TransportError) as e:
+            raise RagflowError(f"{method} {path}: {type(e).__name__}", retryable=True) from e
+        if r.status_code >= 500 or r.status_code == 429:
+            raise RagflowError(
+                f"{method} {path}: HTTP {r.status_code}", status=r.status_code, retryable=True
+            )
+        try:
+            body = r.json()
+        except ValueError as e:
+            raise RagflowError(
+                f"{method} {path}: non-JSON response (HTTP {r.status_code})", status=r.status_code
+            ) from e
+        code = body.get("code") if isinstance(body, dict) else None
+        if r.status_code >= 400 or code != 0:
+            raise RagflowError(
+                f"{method} {path}: code={code} {body.get('message')}",
+                code=code,
+                status=r.status_code,
+                retryable=code in (100, 500) and r.status_code >= 500,
+            )
+        return body
+
+    # -- health --------------------------------------------------------------------
+    def health(self) -> dict[str, Any]:
+        r = self._client.get(API + "/system/healthz", timeout=10)
+        r.raise_for_status()
+        return r.json()
+
+    # -- datasets ------------------------------------------------------------------
+    def find_dataset(self, name: str) -> dict[str, Any] | None:
+        body = self._call("GET", "/datasets", params={"name": name, "page_size": 100})
+        for d in body.get("data") or []:
+            if d.get("name") == name:  # exact match only; the API may suffix duplicates
+                return d
+        return None
+
+    def create_dataset(
+        self, name: str, embedding_model_ref: str, *, parser_config: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        body = self._call(
+            "POST",
+            "/datasets",
+            json={
+                "name": name,
+                "parse_type": 1,
+                "parser_id": "general",
+                "embedding_model": embedding_model_ref,
+                "language": "English",
+            },
+        )
+        ds = body["data"]
+        if ds.get("name") != name:  # duplicate-name suffixing: refuse, never adopt a stray dataset
+            self.delete_datasets([ds["id"]])
+            raise RagflowError(f"dataset name collision: asked {name!r}, got {ds.get('name')!r}")
+        if parser_config:
+            self.update_dataset(ds["id"], parser_config=parser_config)
+            ds = self.get_dataset(ds["id"])
+        return ds
+
+    def get_dataset(self, dataset_id: str) -> dict[str, Any]:
+        body = self._call("GET", "/datasets", params={"id": dataset_id})
+        data = body.get("data") or []
+        if not data:
+            raise RagflowError(f"dataset {dataset_id} not found", code=102)
+        return data[0]
+
+    def update_dataset(self, dataset_id: str, **fields: Any) -> None:
+        self._call("PUT", f"/datasets/{dataset_id}", json=fields)
+
+    def delete_datasets(self, ids: list[str]) -> None:
+        self._call("DELETE", "/datasets", json={"ids": ids})
+
+    # -- documents ------------------------------------------------------------------
+    def find_document_by_name(self, dataset_id: str, name: str) -> RemoteDoc | None:
+        try:
+            body = self._call(
+                "GET", f"/datasets/{dataset_id}/documents", params={"name": name, "page_size": 50}
+            )
+        except RagflowError as e:
+            # v1.1.0 answers a name filter with no match as code 102 "you don't own the document".
+            if e.code == 102 and "own the document" in str(e):
+                return None
+            raise
+        for d in (body.get("data") or {}).get("docs") or []:
+            if d.get("name") == name:
+                return RemoteDoc.from_json(d)
+        return None
+
+    def upload_document(self, dataset_id: str, file_path: Path, remote_name: str) -> RemoteDoc:
+        with file_path.open("rb") as f:
+            body = self._call(
+                "POST",
+                f"/datasets/{dataset_id}/documents",
+                files={"file": (remote_name, f, "application/pdf")},
+                timeout=300,
+            )
+        items = body.get("data") or []
+        if len(items) != 1 or items[0].get("name") != remote_name:
+            # RAGFlow auto-renames duplicate names ("x(1).pdf"): that means a double upload.
+            raise RagflowError(
+                f"unexpected upload result for {remote_name!r}: {[i.get('name') for i in items]}"
+            )
+        return RemoteDoc.from_json(items[0])
+
+    def get_document(self, dataset_id: str, doc_id: str) -> RemoteDoc | None:
+        body = self._call("GET", f"/datasets/{dataset_id}/documents", params={"id": doc_id})
+        docs = (body.get("data") or {}).get("docs") or []
+        return RemoteDoc.from_json(docs[0]) if docs else None
+
+    def set_meta_fields(self, dataset_id: str, doc_id: str, meta: dict[str, Any]) -> None:
+        self._call(
+            "PATCH", f"/datasets/{dataset_id}/documents/{doc_id}", json={"meta_fields": meta}
+        )
+
+    def start_parse(self, dataset_id: str, doc_id: str) -> None:
+        self._call("POST", f"/datasets/{dataset_id}/chunks", json={"document_ids": [doc_id]})
+
+    def delete_documents(self, dataset_id: str, doc_ids: list[str]) -> None:
+        self._call("DELETE", f"/datasets/{dataset_id}/documents", json={"ids": doc_ids})
+
+    def list_chunks(
+        self, dataset_id: str, doc_id: str, *, page: int = 1, page_size: int = 100
+    ) -> tuple[list[dict[str, Any]], int]:
+        body = self._call(
+            "GET",
+            f"/datasets/{dataset_id}/documents/{doc_id}/chunks",
+            params={"page": page, "page_size": page_size},
+        )
+        data = body.get("data") or {}
+        return data.get("chunks") or [], int(data.get("total") or 0)
+
+    # -- retrieval ------------------------------------------------------------------
+    def retrieve(
+        self,
+        question: str,
+        dataset_ids: list[str],
+        *,
+        page_size: int = 30,
+        keywords_similarity_weight: float = 0.5,
+        similarity_threshold: float = 0.0,
+        document_ids: list[str] | None = None,
+        metadata_condition: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "question": question,
+            "dataset_ids": dataset_ids,
+            "page": 1,
+            "page_size": page_size,
+            "similarity_threshold": similarity_threshold,
+            "keywords_similarity_weight": keywords_similarity_weight,
+        }
+        if document_ids:
+            payload["document_ids"] = document_ids
+        if metadata_condition:
+            payload["metadata_condition"] = metadata_condition
+        body = self._call("POST", "/retrieval", json=payload)
+        return body["data"]

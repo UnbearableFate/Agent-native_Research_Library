@@ -22,6 +22,7 @@ import hmac
 import logging
 import os
 import time
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -74,12 +75,13 @@ def _error(status: int, code: str, message: str) -> JSONResponse:
     )
 
 
-def create_app(encoder: Specter3Encoder, *, api_key: str | None = None,
-               max_concurrency: int = 2) -> FastAPI:
+def create_app(
+    encoder: Specter3Encoder, *, api_key: str | None = None, max_concurrency: int = 2
+) -> FastAPI:
     sem = asyncio.Semaphore(max_concurrency)
 
     @asynccontextmanager
-    async def lifespan(_: FastAPI):
+    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         if not encoder.loaded:
             encoder.load()
         yield
@@ -114,7 +116,9 @@ def create_app(encoder: Specter3Encoder, *, api_key: str | None = None,
             if not isinstance(t, str) or not t.strip():
                 raise ApiError(422, "empty_input", f"input[{i}] is empty")
             if len(t) > MAX_CHARS_PER_INPUT:
-                raise ApiError(413, "input_too_long", f"input[{i}] exceeds {MAX_CHARS_PER_INPUT} chars")
+                raise ApiError(
+                    413, "input_too_long", f"input[{i}] exceeds {MAX_CHARS_PER_INPUT} chars"
+                )
         try:
             await asyncio.wait_for(sem.acquire(), timeout=MAX_QUEUE_WAIT_S)
         except TimeoutError:
@@ -130,8 +134,13 @@ def create_app(encoder: Specter3Encoder, *, api_key: str | None = None,
         finally:
             sem.release()
         # Safe trace: role + sizes only, never raw text.
-        log.info("encode role=%s n=%d tokens=%d ms=%.0f", role.value, len(texts),
-                 sum(res.token_counts), (time.perf_counter() - t0) * 1000)
+        log.info(
+            "encode role=%s n=%d tokens=%d ms=%.0f",
+            role.value,
+            len(texts),
+            sum(res.token_counts),
+            (time.perf_counter() - t0) * 1000,
+        )
         return res.vectors, res.token_counts
 
     @app.get("/healthz")
@@ -147,8 +156,10 @@ def create_app(encoder: Specter3Encoder, *, api_key: str | None = None,
 
     @app.get("/v1/models", dependencies=guard)
     async def models() -> dict[str, Any]:
-        return {"object": "list", "data": [
-            {"id": MODEL_ID, "object": "model", "created": 0, "owned_by": "allenai"}]}
+        return {
+            "object": "list",
+            "data": [{"id": MODEL_ID, "object": "model", "created": 0, "owned_by": "allenai"}],
+        }
 
     @app.post("/v1/embeddings", dependencies=guard)
     async def embeddings(req: EmbeddingRequest) -> dict[str, Any]:
@@ -167,17 +178,23 @@ def create_app(encoder: Specter3Encoder, *, api_key: str | None = None,
         return {
             "object": "list",
             "model": MODEL_ID,
-            "data": [{"object": "embedding", "index": i, "embedding": v.tolist()}
-                     for i, v in enumerate(vecs)],
+            "data": [
+                {"object": "embedding", "index": i, "embedding": v.tolist()}
+                for i, v in enumerate(vecs)
+            ],
             "usage": {"prompt_tokens": total, "total_tokens": total},
         }
 
     @app.post("/internal/encode", dependencies=guard)
     async def internal_encode(req: InternalEncodeRequest) -> dict[str, Any]:
         vecs, counts = await _encode(req.texts, req.role)
-        return {"role": req.role.value, "dimension": OUTPUT_DIM,
-                "token_counts": counts, "vectors": [v.tolist() for v in vecs],
-                "fingerprint_id": encoder.fingerprint_id()}
+        return {
+            "role": req.role.value,
+            "dimension": OUTPUT_DIM,
+            "token_counts": counts,
+            "vectors": [v.tolist() for v in vecs],
+            "fingerprint_id": encoder.fingerprint_id(),
+        }
 
     return app
 
@@ -187,23 +204,35 @@ def main() -> None:
     p.add_argument("--host", default=os.environ.get("EMBED_HOST", "127.0.0.1"))
     p.add_argument("--port", type=int, default=int(os.environ.get("EMBED_PORT", "8610")))
     p.add_argument("--device", default=os.environ.get("EMBED_DEVICE", "cuda"))
-    p.add_argument("--dtype", default=os.environ.get("EMBED_DTYPE", "bfloat16"),
-                   choices=["bfloat16", "float32"])
-    p.add_argument("--max-input-tokens", type=int,
-                   default=int(os.environ.get("EMBED_MAX_INPUT_TOKENS", "4096")))
+    p.add_argument(
+        "--dtype",
+        default=os.environ.get("EMBED_DTYPE", "bfloat16"),
+        choices=["bfloat16", "float32"],
+    )
+    p.add_argument(
+        "--max-input-tokens",
+        type=int,
+        default=int(os.environ.get("EMBED_MAX_INPUT_TOKENS", "4096")),
+    )
     p.add_argument("--batch-size", type=int, default=int(os.environ.get("EMBED_BATCH_SIZE", "16")))
     p.add_argument("--model-path", default=os.environ.get("EMBED_MODEL_PATH") or None)
-    p.add_argument("--max-concurrency", type=int,
-                   default=int(os.environ.get("EMBED_MAX_CONCURRENCY", "2")))
+    p.add_argument(
+        "--max-concurrency", type=int, default=int(os.environ.get("EMBED_MAX_CONCURRENCY", "2"))
+    )
     args = p.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     api_key = os.environ.get("EMBED_API_KEY") or None
     if api_key is None and args.host not in ("127.0.0.1", "::1", "localhost"):
         raise SystemExit("refusing to bind a non-loopback address without EMBED_API_KEY")
-    encoder = Specter3Encoder(EncoderConfig(
-        device=args.device, dtype=args.dtype, max_input_tokens=args.max_input_tokens,
-        batch_size=args.batch_size,
-        model_path=args.model_path))
+    encoder = Specter3Encoder(
+        EncoderConfig(
+            device=args.device,
+            dtype=args.dtype,
+            max_input_tokens=args.max_input_tokens,
+            batch_size=args.batch_size,
+            model_path=args.model_path,
+        )
+    )
     app = create_app(encoder, api_key=api_key, max_concurrency=args.max_concurrency)
     uvicorn.run(app, host=args.host, port=args.port, log_level="info")
 

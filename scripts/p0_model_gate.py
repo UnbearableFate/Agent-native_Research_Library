@@ -20,8 +20,8 @@ import torch
 
 from agent_native_research_library.embedding.model import (
     MODEL_ID,
-    PASSAGE_INSTRUCTION,
     PAPER_INSTRUCTION,
+    PASSAGE_INSTRUCTION,
     PINNED_REVISION,
 )
 
@@ -49,8 +49,11 @@ TEXTS = [
     "data-parallel ranks to reduce per-GPU memory.",
     "Title: Deep Residual Learning for Image Recognition\n\nAbstract: Deeper neural networks are "
     "more difficult to train. We present a residual learning framework to ease the training.",
-    ("Natural gradient descent preconditions updates with the inverse Fisher information matrix. "
-     "K-FAC approximates the Fisher with a Kronecker product of layer-wise factors. ") * 8,
+    (
+        "Natural gradient descent preconditions updates with the inverse Fisher information matrix. "
+        "K-FAC approximates the Fisher with a Kronecker product of layer-wise factors. "
+    )
+    * 8,
     ("Long passage about second-order optimization and its distributed implementation. " * 60),
     ("Another long mixed passage with math $\\nabla^2 f(x) \\succeq \\mu I$ and tables. " * 120),
     "Query-like text: what update interval was used for the preconditioner in the experiments?",
@@ -105,17 +108,22 @@ def main() -> None:
     # -- reference: upstream documented usage, fp32 CPU, pinned revision
     from sentence_transformers import SentenceTransformer
 
-    ref = SentenceTransformer(MODEL_ID, revision=PINNED_REVISION, device="cpu",
-                              model_kwargs={"dtype": torch.float32})
+    ref = SentenceTransformer(
+        MODEL_ID, revision=PINNED_REVISION, device="cpu", model_kwargs={"dtype": torch.float32}
+    )
     ref.max_seq_length = 4096
     t0 = time.perf_counter()
     ref_doc = ref.encode(TEXTS, convert_to_numpy=True)  # no instruction on documents
     ref_qp = ref.encode(
-        QUERIES + TEXTS[:14], prompt=f"Instruct: {PASSAGE_INSTRUCTION}\nQuery: ",
-        convert_to_numpy=True)
+        QUERIES + TEXTS[:14],
+        prompt=f"Instruct: {PASSAGE_INSTRUCTION}\nQuery: ",
+        convert_to_numpy=True,
+    )
     ref_qpaper = ref.encode(
-        QUERIES + TEXTS[:14], prompt=f"Instruct: {PAPER_INSTRUCTION}\nQuery: ",
-        convert_to_numpy=True)
+        QUERIES + TEXTS[:14],
+        prompt=f"Instruct: {PAPER_INSTRUCTION}\nQuery: ",
+        convert_to_numpy=True,
+    )
     result["reference_seconds"] = round(time.perf_counter() - t0, 1)
 
     qtexts = QUERIES + TEXTS[:14]
@@ -127,10 +135,13 @@ def main() -> None:
         c = cos(a, b)
         norms = np.linalg.norm(a, axis=1)
         return {
-            "n": int(len(a)), "dim": int(a.shape[1]),
-            "cos_min": float(c.min()), "cos_mean": float(c.mean()),
+            "n": int(len(a)),
+            "dim": int(a.shape[1]),
+            "cos_min": float(c.min()),
+            "cos_mean": float(c.mean()),
             "finite": bool(np.isfinite(a).all()),
-            "norm_min": float(norms.min()), "norm_max": float(norms.max()),
+            "norm_min": float(norms.min()),
+            "norm_max": float(norms.max()),
             "norm_ok_1e-3": bool(np.abs(norms - 1).max() < 1e-3),
             "pass_cos_0.999": bool(c.min() >= 0.999),
         }
@@ -148,8 +159,7 @@ def main() -> None:
         "distinct": bool(cos(q_as_doc, q_as_passage).max() < 0.9999),
     }
     ref_q_raw = ref.encode(QUERIES, convert_to_numpy=True)
-    result["checks"]["default_role_is_document_no_prefix"] = summarize(
-        "raw", q_as_doc, ref_q_raw)
+    result["checks"]["default_role_is_document_no_prefix"] = summarize("raw", q_as_doc, ref_q_raw)
     # double prompting guard: a pre-prefixed query sent as query_passage must NOT equal the
     # properly prefixed query (it is prefixed twice) -> proves adapter prefixes exactly once.
     pre = [f"Instruct: {PASSAGE_INSTRUCTION}\nQuery: {q}" for q in QUERIES]
@@ -158,7 +168,8 @@ def main() -> None:
     twice = embed(client, pre, "query_passage")
     result["checks"]["prefix_exactly_once"] = {
         "doc_role_with_manual_prefix_equals_query_role_min_cos": float(
-            cos(once_via_doc, once_via_role).min()),
+            cos(once_via_doc, once_via_role).min()
+        ),
         "double_prefix_differs_max_cos": float(cos(twice, once_via_role).max()),
     }
 
@@ -174,7 +185,9 @@ def main() -> None:
     # -- bounded input: no silent truncation
     over = client.post("/v1/embeddings", json={"input": "word " * 6000})
     result["checks"]["overlong_rejected"] = {
-        "status": over.status_code, "body": over.json().get("error", {}).get("code")}
+        "status": over.status_code,
+        "body": over.json().get("error", {}).get("code"),
+    }
     empty = client.post("/v1/embeddings", json={"input": ["ok", "  "]})
     result["checks"]["empty_rejected"] = {"status": empty.status_code}
     big = client.post("/v1/embeddings", json={"input": ["x"] * 65})
@@ -193,8 +206,11 @@ def main() -> None:
             t = time.perf_counter()
             embed(client, texts, None)
             times.append(time.perf_counter() - t)
-        perf[label] = {"batch": batch, "median_s": round(statistics.median(times), 3),
-                       "texts_per_s": round(batch / statistics.median(times), 1)}
+        perf[label] = {
+            "batch": batch,
+            "median_s": round(statistics.median(times), 3),
+            "texts_per_s": round(batch / statistics.median(times), 1),
+        }
     # query latency (single short query)
     lat = []
     for i in range(40):
@@ -202,8 +218,10 @@ def main() -> None:
         embed(client, [f"preconditioner update cost {i}"], "query_passage")
         lat.append((time.perf_counter() - t) * 1000)
     lat.sort()
-    perf["query_latency_ms"] = {"p50": round(lat[len(lat) // 2], 1),
-                                "p95": round(lat[int(len(lat) * 0.95) - 1], 1)}
+    perf["query_latency_ms"] = {
+        "p50": round(lat[len(lat) // 2], 1),
+        "p95": round(lat[int(len(lat) * 0.95) - 1], 1),
+    }
     result["perf"] = perf
 
     with open(args.out, "w") as f:

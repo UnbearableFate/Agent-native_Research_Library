@@ -1,0 +1,591 @@
+"""Service methods shared by the CLI and the MCP server (one implementation, two front ends)."""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import shutil
+import tempfile
+from pathlib import Path
+from typing import Any
+
+from . import retrieval
+from .identifiers import InvalidIdentifier, parse_identifier
+from .library import Library, LibraryError
+from .registry import filesystem_type
+from .schemas import (
+    Action,
+    JobState,
+    Namespace,
+    PaperIdentifier,
+    PaperRecord,
+    ReadScope,
+    VersionState,
+)
+from .security import UnsafePath, contain_path, redact
+from .storage import hash_file
+from .worker import Worker
+
+DEFAULT_WAIT_TIMEOUT_S = 300.0
+
+
+def _receipt(lib: Library, job: dict[str, Any]) -> dict[str, Any]:
+    res = job.get("result") or {}
+    out: dict[str, Any] = {
+        "job_id": job["job_id"],
+        "state": job["state"],
+        "attempts": job["attempts"],
+        "error_code": job.get("error_code"),
+        "error": job.get("error"),
+        "paper_id": res.get("paper_id"),
+        "version_id": res.get("version_id"),
+        "index_job_id": res.get("index_job_id"),
+    }
+    vid = res.get("version_id")
+    if vid:
+        v = lib.registry.get_version(vid)
+        if v:
+            out.update(
+                version_state=v["state"],
+                access_state=v["access_state"],
+                local_path=v["path"],
+                integrity=v["integrity"],
+            )
+    return out
+
+
+def _parse(ident: str) -> PaperIdentifier:
+    try:
+        return parse_identifier(ident)
+    except InvalidIdentifier as e:
+        raise LibraryError("invalid_identifier", str(e)) from e
+
+
+def fetch_paper(
+    lib: Library,
+    identifier_or_url: str,
+    *,
+    project: str | None = None,
+    task_id: str | None = None,
+    agent: str | None = None,
+    wait: bool = False,
+    wait_timeout_s: float = DEFAULT_WAIT_TIMEOUT_S,
+    refresh: bool = False,
+) -> dict[str, Any]:
+    """Queue (idempotently) an archive+index of a paper and return a durable receipt.
+
+    Requesting the same paper/version again — even concurrently — maps to the same job. With
+    ``wait`` the call drives the queue in-process until the job settles or the timeout passes;
+    on timeout the pending receipt is returned (never a fake success).
+    """
+    ident = _parse(identifier_or_url)
+    key = f"fetch:{ident.namespace.value}:{ident.value}@{ident.version or 'latest'}"
+    if refresh:
+        key += f":refresh:{os.urandom(4).hex()}"
+    job, created = lib.registry.enqueue_job(
+        "fetch",
+        key,
+        {
+            "identifier": ident.model_dump(mode="json"),
+            "url": identifier_or_url,
+            "task_id": task_id,
+            "agent": agent,
+            "refresh": refresh,
+        },
+        project=project,
+    )
+    if wait:
+        rows = Worker(lib).run_until([job["job_id"]], wait_timeout_s)
+        job = rows[job["job_id"]] or job
+        receipt = _receipt(lib, job)
+        idx = rows.get(receipt.get("index_job_id") or "")
+        if idx:
+            receipt["index_state"] = idx["state"]
+            receipt["index_result"] = idx.get("result")
+            receipt["index_error"] = idx.get("error")
+    else:
+        receipt = _receipt(lib, job)
+    receipt["deduplicated"] = not created
+    receipt["identifier"] = str(ident)
+    return receipt
+
+
+def import_pdf(
+    lib: Library,
+    path: str,
+    *,
+    project: str | None = None,
+    agent: str | None = None,
+    task_id: str | None = None,
+    title: str | None = None,
+) -> dict[str, Any]:
+    """Archive a local PDF from an approved directory. Identity is the content digest."""
+    dirs = lib.cfg.library.import_dirs
+    if not dirs:
+        raise LibraryError(
+            "import_not_allowed", "no import_dirs configured; local imports are disabled"
+        )
+    resolved: Path | None = None
+    for base in dirs:
+        try:
+            resolved = contain_path(base.expanduser(), path)
+            break
+        except (UnsafePath, FileNotFoundError):
+            continue
+    if resolved is None or not resolved.is_file():
+        raise LibraryError("path_not_allowed", "file is outside the approved import directories")
+    size = resolved.stat().st_size
+    if size == 0 or size > lib.cfg.library.max_pdf_bytes:
+        raise LibraryError("invalid_file", "empty or larger than max_pdf_bytes")
+    with resolved.open("rb") as f:
+        if b"%PDF-" not in f.read(1024)[:1024]:
+            raise LibraryError("not_pdf", "file does not start with a PDF header")
+    fd, tmp_name = tempfile.mkstemp(dir=lib.tmp_dir(), prefix="import-", suffix=".part")
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as out, resolved.open("rb") as src:
+            shutil.copyfileobj(src, out)
+        digest = hash_file(tmp)
+        archived, _ = lib.archive.adopt(tmp, digest)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+    reg = lib.registry
+    rec = PaperRecord(
+        identifiers=[PaperIdentifier(namespace=Namespace.LOCAL, value=digest)],
+        title=title,
+        source="local",
+    )
+    out_id = reg.upsert_paper(rec, "import")
+    vid = reg.ensure_pending_version(out_id.paper_id, "local", "unversioned", None, {})
+    vid, integrity = reg.attach_artifact(
+        vid,
+        digest=digest,
+        path=str(archived),
+        size=size,
+        final_url="",
+        retrieved_at=_now(),
+        warnings=[],
+        license_=None,
+    )
+    reg.record_observation(
+        f"fetched:import:{digest}:{project or ''}",
+        action=Action.FETCHED.value,
+        paper_id=out_id.paper_id,
+        version_id=vid,
+        project=project,
+        agent=agent,
+        task_id=task_id,
+    )
+    ds = lib.cfg.ragflow.primary_dataset
+    job, _ = reg.enqueue_job(
+        "index", f"index:{vid}:{ds}", {"version_id": vid, "dataset": ds}, project=project
+    )
+    return {
+        "paper_id": out_id.paper_id,
+        "version_id": vid,
+        "digest": digest,
+        "local_path": str(archived),
+        "index_job_id": job["job_id"],
+        "integrity": integrity,
+    }
+
+
+def _now() -> str:
+    from .schemas import utcnow
+
+    return utcnow()
+
+
+def get_paper(lib: Library, id_or_alias: str) -> dict[str, Any]:
+    paper_id = _resolve_paper_id(lib, id_or_alias)
+    paper = lib.registry.get_paper(paper_id)
+    if paper is None:
+        raise LibraryError("not_found", f"unknown paper {id_or_alias}")
+    for v in paper["versions"]:
+        v["index"] = [
+            {
+                "dataset": d["dataset_name"],
+                "state": d["state"],
+                "chunk_count": d["chunk_count"],
+                "error": d["error"],
+            }
+            for d in lib.registry.index_documents_for_version(v["version_id"])
+        ]
+        v.pop("metadata", None)
+    obs = lib.registry.observations_for(paper_id)
+    paper["observations"] = [
+        {k: o[k] for k in ("action", "read_scope", "project", "agent", "locator", "observed_at")}
+        for o in obs
+    ][-20:]
+    return paper
+
+
+def _resolve_paper_id(lib: Library, id_or_alias: str) -> str:
+    s = id_or_alias.strip()
+    if (
+        len(s) == 32
+        and all(c in "0123456789abcdef" for c in s)
+        and lib.registry.get_paper(s) is not None
+    ):
+        return s
+    ident = _parse(s)
+    pid = lib.registry.resolve_paper(ident.namespace.value, ident.value)
+    if pid is None:
+        raise LibraryError("not_found", f"no paper known for {ident}")
+    return pid
+
+
+def status(lib: Library, job_or_version_id: str) -> dict[str, Any]:
+    job = lib.registry.get_job(job_or_version_id)
+    if job is not None:
+        out = _receipt(lib, job)
+        res = job.get("result") or {}
+        if res.get("index_job_id"):
+            idx = lib.registry.get_job(res["index_job_id"])
+            if idx:
+                out["index"] = {
+                    "job_id": idx["job_id"],
+                    "state": idx["state"],
+                    "attempts": idx["attempts"],
+                    "error_code": idx["error_code"],
+                    "error": idx["error"],
+                    "next_run": idx["next_run"],
+                }
+        out["next_run"] = job["next_run"]
+        return out
+    v = lib.registry.get_version(job_or_version_id)
+    if v is None:
+        raise LibraryError("not_found", f"unknown job or version {job_or_version_id}")
+    return {
+        "version_id": v["version_id"],
+        "state": v["state"],
+        "access_state": v["access_state"],
+        "integrity": v["integrity"],
+        "index": [
+            {
+                "dataset": d["dataset_name"],
+                "state": d["state"],
+                "error": d["error"],
+                "chunk_count": d["chunk_count"],
+                "ragflow_doc_id": d["ragflow_doc_id"],
+            }
+            for d in lib.registry.index_documents_for_version(v["version_id"])
+        ],
+    }
+
+
+def retry_job(lib: Library, job_id: str) -> dict[str, Any]:
+    """Manual retry of a permanently failed job (also resets a failed index document)."""
+    job = lib.registry.get_job(job_id)
+    if job is None:
+        raise LibraryError("not_found", f"unknown job {job_id}")
+    if job["type"] == "index":
+        vid = job["payload"]["version_id"]
+        for d in lib.registry.index_documents_for_version(vid):
+            if d["state"] == "parse_failed":
+                lib.registry.update_index_document(
+                    d["id"], state="uploaded", error=None, parse_started_at=None
+                )
+                lib.registry.set_version_state(vid, VersionState.UPLOADED)
+    ok = lib.registry.requeue_job(job_id)
+    if not ok:
+        raise LibraryError("not_retryable", f"job is {job['state']}, only permanent failures retry")
+    return {"job_id": job_id, "state": JobState.QUEUED.value}
+
+
+def record_access(
+    lib: Library,
+    *,
+    event_id: str,
+    identifier: str,
+    action: str,
+    scope: str = "unknown",
+    locator: str | None = None,
+    project: str | None = None,
+    task_id: str | None = None,
+    agent: str | None = None,
+    source_url: str | None = None,
+) -> dict[str, Any]:
+    """Idempotent receipt for 'an agent discovered/fetched/read/cited this paper'."""
+    try:
+        act = Action(action)
+        sc = ReadScope(scope)
+    except ValueError as e:
+        raise LibraryError("invalid_argument", str(e)) from e
+    if not event_id.strip():
+        raise LibraryError("invalid_argument", "event_id is required for idempotency")
+    paper_id = version_id = None
+    try:
+        ident = parse_identifier(identifier)
+        paper_id = lib.registry.resolve_paper(ident.namespace.value, ident.value)
+    except InvalidIdentifier:
+        pass
+    if act is Action.READ and sc is ReadScope.UNKNOWN and locator is None:
+        pass  # allowed: caller says "read" but cannot say how much; stays 'unknown'
+    new = lib.registry.record_observation(
+        event_id,
+        action=act.value,
+        read_scope=sc.value,
+        paper_id=paper_id,
+        version_id=version_id,
+        identifier=redact(identifier)[:500],
+        project=project,
+        agent=agent,
+        task_id=task_id,
+        source_url=redact(source_url)[:1000] if source_url else None,
+        locator=locator,
+    )
+    return {
+        "event_id": event_id,
+        "recorded": new,
+        "duplicate": not new,
+        "paper_id": paper_id,
+        "resolved": paper_id is not None,
+    }
+
+
+def doctor(lib: Library) -> dict[str, Any]:
+    cfg = lib.cfg
+    checks: list[dict[str, Any]] = []
+
+    def add(name: str, level: str, detail: str, **extra: Any) -> None:
+        checks.append({"check": name, "level": level, "detail": detail, **extra})
+
+    # registry + filesystem
+    fs = filesystem_type(cfg.registry_file.parent)
+    mode = lib.registry.journal_mode
+    add(
+        "registry",
+        "warn" if fs in ("nfs", "nfs4", "cifs") else "ok",
+        f"{cfg.registry_file} (fs={fs}, journal={mode}, counts={lib.registry.counts()})",
+    )
+    try:
+        with tempfile.NamedTemporaryFile(dir=cfg.archive_dir, prefix=".doctor-") as f:
+            f.write(b"x")
+        add("archive_writable", "ok", str(cfg.archive_dir))
+    except OSError as e:
+        add("archive_writable", "fail", f"{cfg.archive_dir}: {e}")
+    free = shutil.disk_usage(cfg.home).free / 2**30
+    add("disk_free", "fail" if free < 2 else "warn" if free < 10 else "ok", f"{free:.1f} GiB free")
+    # secrets (names only, never values)
+    for env in (cfg.ragflow.api_key_env,):
+        add(
+            f"secret:{env}",
+            "ok" if cfg.secret(env) else "fail",
+            "set" if cfg.secret(env) else "not set",
+        )
+    # embedding service + fingerprint
+    try:
+        fp = lib.current_fingerprint()
+        add(
+            "embedding",
+            "ok",
+            f"{fp['embedding']['model_id']}@{fp['embedding']['revision'][:8]} "
+            f"dim={fp['embedding']['dimension']} dtype={fp['embedding']['dtype']}",
+        )
+    except LibraryError as e:
+        add("embedding", "fail", f"{e.code}: {e.message}")
+    # RAGFlow
+    try:
+        h = lib.ragflow().health()
+        bad = {k: v for k, v in h.items() if k != "message" and v != "ok"}
+        add("ragflow", "fail" if bad else "ok", f"{h}")
+        ds = lib.registry.get_dataset(cfg.ragflow.primary_dataset)
+        if ds is None:
+            add(
+                "primary_dataset",
+                "warn",
+                f"{cfg.ragflow.primary_dataset} not created yet (created on first index job)",
+            )
+        else:
+            try:
+                remote = lib.ragflow().get_dataset(ds["ragflow_id"])
+                add(
+                    "primary_dataset",
+                    "ok",
+                    f"{ds['name']} chunks={remote.get('chunk_count')} "
+                    f"docs={remote.get('document_count')} fp={ds['fingerprint_id']}",
+                )
+                try:
+                    cur = lib.ensure_dataset(cfg.ragflow.primary_dataset)
+                    add(
+                        "fingerprint", "ok", f"stored fingerprint matches ({cur['fingerprint_id']})"
+                    )
+                except LibraryError as e:
+                    add("fingerprint", "fail", f"{e.code}: {e.message}")
+            except Exception as e:  # noqa: BLE001
+                add("primary_dataset", "fail", redact(str(e)))
+    except Exception as e:  # noqa: BLE001
+        add("ragflow", "fail", redact(f"{type(e).__name__}: {e}"))
+    add(
+        "parser",
+        "warn",
+        f"{cfg.parser.primary} ({cfg.parser.mineru_tier}) is reachable only from inside the "
+        "compose network; validated by indexing, not probed from the host",
+    )
+    # queue
+    js = lib.registry.jobs_summary()
+    failed = js["by_state"].get("permanent_failure", 0)
+    add("queue", "warn" if failed else "ok", f"{js['by_state']} oldest_open={js['oldest_open']}")
+    worst = (
+        "fail"
+        if any(c["level"] == "fail" for c in checks)
+        else "warn"
+        if any(c["level"] == "warn" for c in checks)
+        else "ok"
+    )
+    return {"status": worst, "checks": checks}
+
+
+__all__ = [
+    "doctor",
+    "fetch_paper",
+    "get_paper",
+    "hashlib",
+    "import_pdf",
+    "record_access",
+    "retry_job",
+    "status",
+]
+
+
+# -- online search -----------------------------------------------------------------------------
+async def search_online(
+    lib: Library,
+    query: str,
+    *,
+    sources: list[str] | None = None,
+    limit: int = 20,
+    filters: dict[str, Any] | None = None,
+    cursor: str | None = None,
+) -> dict[str, Any]:
+    """Federated literature search. A source that fails is reported as failed, never as searched."""
+    import asyncio
+
+    from .schemas import SearchFilters
+    from .search.arxiv import ArxivProvider
+    from .search.base import ProviderError
+
+    if not query.strip():
+        raise LibraryError("invalid_query", "query is empty")
+    cfg = lib.cfg.search
+    names = sources or cfg.default_sources
+    limit = max(1, min(limit, cfg.max_results_per_source))
+    flt = SearchFilters.model_validate(filters or {})
+    registry: dict[str, Any] = {"arxiv": lambda: ArxivProvider(contact=lib.cfg.library.contact)}
+    status: list[dict[str, Any]] = []
+    rankings: dict[str, list[str]] = {}
+    by_key: dict[str, dict[str, Any]] = {}
+    next_cursors: dict[str, str | None] = {}
+
+    async def one(name: str) -> None:
+        if name not in registry:
+            status.append(
+                {
+                    "source": name,
+                    "status": "unavailable",
+                    "error": "provider not implemented",
+                    "count": 0,
+                }
+            )
+            return
+        prov = registry[name]()
+        try:
+            page = await asyncio.wait_for(
+                prov.search(query, flt, limit, cursor), timeout=cfg.per_source_timeout_s + 60
+            )
+        except (ProviderError, TimeoutError) as e:
+            status.append(
+                {
+                    "source": name,
+                    "status": "failed",
+                    "error": redact(str(e)),
+                    "count": 0,
+                    "retryable": getattr(e, "retryable", True),
+                }
+            )
+            return
+        finally:
+            await prov.aclose()
+        keys: list[str] = []
+        for rec in page.records:
+            key = _record_key(rec)
+            keys.append(key)
+            if key in by_key:  # same strong identifier from another source: merge attribution
+                by_key[key]["sources"].append(name)
+                continue
+            by_key[key] = {**rec.model_dump(mode="json"), "sources": [name]}
+        rankings[name] = keys
+        next_cursors[name] = page.next_cursor
+        status.append(
+            {
+                "source": name,
+                "status": "ok",
+                "count": len(page.records),
+                "total": page.total,
+                "unsupported_filters": page.unsupported_filters,
+                "query_params": {"limit": limit, "cursor": cursor},
+            }
+        )
+
+    await asyncio.gather(*(one(n) for n in names))
+    fused = retrieval.rrf(rankings)
+    results = []
+    for key, score in sorted(fused.items(), key=lambda kv: -kv[1]):
+        r = by_key[key]
+        r["score"] = round(score, 5)
+        results.append(r)
+    run_id = lib.registry.record_search_run(query, "online", status)
+    local_known = _annotate_and_cache(lib, results, run_id)
+    return {
+        "run_id": run_id,
+        "query": query,
+        "results": results,
+        "sources": status,
+        "next_cursors": next_cursors,
+        "already_in_library": local_known,
+        "searched_at": _now(),
+        "note": "RRF fusion across sources; scores are not comparable across providers. "
+        "Only sources with status 'ok' were searched.",
+    }
+
+
+def _record_key(rec: PaperRecord) -> str:
+    for i in rec.identifiers:
+        if i.namespace in (Namespace.ARXIV, Namespace.DOI):
+            return f"{i.namespace.value}:{i.value}"
+    i = rec.identifiers[0]
+    return f"{i.namespace.value}:{i.value}"
+
+
+def _annotate_and_cache(lib: Library, results: list[dict[str, Any]], run_id: str) -> int:
+    """Mark results already in the library; optionally cache discovery metadata (capped)."""
+    known = 0
+    for r in results:
+        rec = PaperRecord.model_validate(
+            {k: v for k, v in r.items() if k in PaperRecord.model_fields}
+        )
+        pid = None
+        for i in rec.identifiers:
+            pid = lib.registry.resolve_paper(i.namespace.value, i.value)
+            if pid:
+                break
+        if pid is None and lib.cfg.search.cache_discoveries and rec.identifiers:
+            pid = lib.registry.upsert_paper(rec, f"search:{rec.source}").paper_id
+            lib.registry.record_observation(
+                f"discovered:{run_id}:{_record_key(rec)}",
+                action=Action.DISCOVERED.value,
+                paper_id=pid,
+                source_url=rec.source_url,
+            )
+        else:
+            known += 1 if pid else 0
+        r["paper_id"] = pid
+        r["in_library"] = bool(
+            pid
+            and any(
+                v.get("digest") for v in (lib.registry.get_paper(pid) or {}).get("versions", [])
+            )
+        )
+    return sum(1 for r in results if r["in_library"])

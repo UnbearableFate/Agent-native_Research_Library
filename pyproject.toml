@@ -40,6 +40,7 @@ dev = [
     "ruff>=0.9",
     "mypy>=1.14",
     "types-pyyaml",
+    "types-defusedxml",
 ]
 
 [build-system]
@@ -52,7 +53,7 @@ target-version = "py313"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "S", "ASYNC", "SIM"]
-ignore = ["S101"]  # asserts are fine in tests
+ignore = ["S101", "E501"]  # asserts fine in tests; formatter owns line length
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S", "B"]
@@ -60,6 +61,7 @@ ignore = ["S101"]  # asserts are fine in tests
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 markers = [
     "live: needs the real pinned stack (RAGFlow, embedding server, network); opt in with -m live",
     "gpu: needs a CUDA GPU and the downloaded SPECTER3 weights",
@@ -70,3 +72,9 @@ addopts = "-m 'not live and not gpu'"
 python_version = "3.13"
 strict = true
 plugins = ["pydantic.mypy"]
+warn_return_any = false  # JSON-shaped dicts are Any by nature
+disallow_any_generics = false
+
+[[tool.mypy.overrides]]
+module = ["agent_native_research_library.cli", "agent_native_research_library.mcp_server"]
+disallow_untyped_decorators = false  # typer / fastmcp decorators are untyped

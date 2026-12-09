@@ -1,0 +1,183 @@
+"""Library: the wired-up runtime (config, registry, archive, RAGFlow, embedding probe)."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+from collections.abc import Coroutine
+from pathlib import Path
+from typing import Any, TypeVar
+
+import httpx
+
+from .config import Config
+from .embedding.model import DOCUMENT_FORMAT_VERSION, INSTRUCTION_VERSION
+from .ragflow import PINNED_RAGFLOW_VERSION, RagflowClient, RagflowError
+from .registry import Registry
+from .security import UrlPolicy
+from .storage import Archive, ensure_dirs
+
+T = TypeVar("T")
+
+
+class LibraryError(Exception):
+    """A failure with a stable machine-readable ``code``; safe to show to agents."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+class FingerprintMismatch(LibraryError):
+    def __init__(self, message: str) -> None:
+        super().__init__("fingerprint_mismatch", message)
+
+
+def fingerprint_digest(fp: dict[str, Any]) -> str:
+    blob = json.dumps(fp, sort_keys=True, separators=(",", ":")).encode()
+    return hashlib.blake2b(blob, digest_size=16).hexdigest()
+
+
+class Library:
+    def __init__(self, cfg: Config, *, ragflow: RagflowClient | None = None) -> None:
+        self.cfg = cfg
+        ensure_dirs(cfg.home)
+        self.registry = Registry(cfg.registry_file, cfg.library.journal_mode)
+        self.archive = Archive(cfg.home)
+        self._ragflow = ragflow
+
+    # -- clients -----------------------------------------------------------------
+    def ragflow(self) -> RagflowClient:
+        if self._ragflow is None:
+            key = self.cfg.secret(self.cfg.ragflow.api_key_env)
+            if not key:
+                raise LibraryError(
+                    "missing_secret",
+                    f"environment variable {self.cfg.ragflow.api_key_env} is not set",
+                )
+            self._ragflow = RagflowClient(
+                self.cfg.ragflow.base_url, key, self.cfg.ragflow.request_timeout_s
+            )
+        return self._ragflow
+
+    def url_policy(self) -> UrlPolicy:
+        return UrlPolicy(allowed_hosts=frozenset(self.cfg.library.approved_hosts))
+
+    # -- async bridge for sync callers (worker, CLI) --------------------------------
+    @staticmethod
+    def run(coro: Coroutine[Any, Any, T]) -> T:
+        return asyncio.run(coro)
+
+    # -- fingerprint --------------------------------------------------------------------
+    def embedding_health(self) -> dict[str, Any]:
+        try:
+            r = httpx.get(
+                self.cfg.embedding.base_url.rstrip("/") + "/healthz",
+                timeout=self.cfg.embedding.timeout_s,
+            )
+            r.raise_for_status()
+            return r.json()
+        except (httpx.HTTPError, ValueError) as e:
+            raise LibraryError(
+                "embedding_unavailable", f"embedding service not reachable: {type(e).__name__}"
+            ) from e
+
+    def current_fingerprint(self) -> dict[str, Any]:
+        """Everything that decides whether stored vectors are comparable with new ones.
+
+        Raises ``LibraryError`` if the embedding service is down or serves anything other
+        than the pinned model: we fail clearly instead of embedding into another space.
+        """
+        h = self.embedding_health()
+        emb = h.get("fingerprint") or {}
+        c = self.cfg.embedding
+        if h.get("status") != "ok":
+            raise LibraryError("embedding_unavailable", "embedding service is not ready")
+        if (emb.get("model_id"), emb.get("revision"), emb.get("dimension")) != (
+            c.model_id,
+            c.revision,
+            c.dimension,
+        ):
+            raise FingerprintMismatch(
+                f"embedding service serves {emb.get('model_id')}@{emb.get('revision')} "
+                f"dim={emb.get('dimension')}, config pins {c.model_id}@{c.revision} dim={c.dimension}"
+            )
+        r = self.cfg.ragflow
+        return {
+            "embedding": emb,
+            "query_instruction_version": INSTRUCTION_VERSION,
+            "document_format_version": DOCUMENT_FORMAT_VERSION,
+            "parser": {
+                "name": self.cfg.parser.primary,
+                "method": r.parse_method,
+                "mineru_tier": self.cfg.parser.mineru_tier,
+            },
+            "chunker": {
+                "chunk_token_size": r.chunk_token_size,
+                "overlapped_percent": r.overlapped_percent,
+                "filename_embd_weight": 0,
+            },
+            "ragflow": PINNED_RAGFLOW_VERSION,
+        }
+
+    def dataset_parser_config(self) -> dict[str, Any]:
+        r = self.cfg.ragflow
+        return {
+            "Parser:HipSignsRhyme": {
+                "pdf": {"parse_method": r.parse_method, "pages": [[1, 100000]]}
+            },
+            "GeneralChunker:SixApplesFall": {
+                "chunk_token_size": r.chunk_token_size,
+                "overlapped_percent": r.overlapped_percent,
+                "delimiters": ["\n"],
+                "image_context_size": 0,
+                "table_context_size": 0,
+                "parent_child": {"use_parent_child": False, "children_delimiter": "\n"},
+            },
+            # Do not blend the file name into chunk vectors (names are opaque IDs here).
+            "Tokenizer:LegalReadersDecide": {
+                "fields": "text",
+                "filename_embd_weight": 0,
+                "search_method": ["embedding", "full_text"],
+            },
+        }
+
+    def ensure_dataset(self, name: str) -> dict[str, Any]:
+        """Registry-backed get-or-create. Verifies the stored fingerprint on every call."""
+        fp = self.current_fingerprint()
+        fid = fingerprint_digest(fp)
+        row = self.registry.get_dataset(name)
+        if row is not None:
+            if row["fingerprint_id"] != fid:
+                raise FingerprintMismatch(
+                    f"dataset {name!r} was built with fingerprint {row['fingerprint_id']} but the "
+                    f"current model/parser stack is {fid}. Create a new dataset (new name) and "
+                    "rebuild from the archive; do not mix vector spaces."
+                )
+            return row
+        rf = self.ragflow()
+        try:
+            remote = rf.find_dataset(name)
+            if remote is None:
+                remote = rf.create_dataset(
+                    name,
+                    self.cfg.ragflow.embedding_model_ref,
+                    parser_config=self.dataset_parser_config(),
+                )
+            elif remote.get("embedding_model") != self.cfg.ragflow.embedding_model_ref:
+                raise FingerprintMismatch(
+                    f"remote dataset {name!r} uses {remote.get('embedding_model')!r}, expected "
+                    f"{self.cfg.ragflow.embedding_model_ref!r}"
+                )
+        except RagflowError as e:
+            raise LibraryError("ragflow_unavailable", str(e)) from e
+        self.registry.put_dataset(name, remote["id"], fid, fp)
+        return self.registry.get_dataset(name) or {}
+
+    # -- paths ----------------------------------------------------------------------------
+    def tmp_dir(self) -> Path:
+        d = self.cfg.tmp_dir
+        d.mkdir(parents=True, exist_ok=True, mode=0o700)
+        return d

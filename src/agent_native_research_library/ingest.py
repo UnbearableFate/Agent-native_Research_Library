@@ -1,0 +1,375 @@
+"""Job handlers: ``fetch`` (resolve -> download -> archive) and ``index`` (RAGFlow ingest).
+
+Handlers are idempotent and crash-safe: every external side effect is recorded in the
+registry *before* the next step depends on it, and remote documents carry a deterministic
+name so an ambiguous upload can be reconciled by lookup instead of re-uploaded.
+"""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Any
+
+from .download import DownloadError, download_pdf
+from .identifiers import safe_filename_component
+from .library import FingerprintMismatch, Library, LibraryError, fingerprint_digest
+from .ragflow import RagflowError, RemoteDoc
+from .schemas import (
+    Namespace,
+    PaperIdentifier,
+    PaperRecord,
+    VersionState,
+    utcnow,
+)
+from .search.arxiv import ArxivProvider
+from .search.base import ProviderError
+
+log = logging.getLogger("research_library.ingest")
+
+
+# -- handler outcomes ---------------------------------------------------------------
+class Retry(Exception):
+    """Transient failure: try again later (counts against ``max_attempts``)."""
+
+    def __init__(self, code: str, message: str, delay_s: float = 30.0) -> None:
+        super().__init__(message)
+        self.code = code
+        self.delay_s = delay_s
+
+
+class Permanent(Exception):
+    """Do not retry until an operator fixes something and requeues manually."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+class Reschedule(Exception):
+    """Not an error: the work is in progress elsewhere (e.g. RAGFlow is parsing)."""
+
+    def __init__(self, delay_s: float, note: str = "") -> None:
+        super().__init__(note)
+        self.delay_s = delay_s
+
+
+@dataclass(frozen=True)
+class Resolved:
+    record: PaperRecord
+    source: str  # versions.source
+    label: str  # versions.version_label
+    pdf_url: str | None  # None => no legal PDF known: metadata only
+
+
+def remote_filename(version_id: str) -> str:
+    """Deterministic RAGFlow document name for a version (used for crash reconciliation)."""
+    return f"v-{safe_filename_component(version_id)}.pdf"
+
+
+# -- fetch -------------------------------------------------------------------------------
+def resolve_for_fetch(lib: Library, ident: PaperIdentifier, url: str | None) -> Resolved:
+    if ident.namespace is Namespace.ARXIV:
+        provider = ArxivProvider(contact=lib.cfg.library.contact)
+        try:
+            rec = lib.run(_resolve_and_close(provider, ident))
+        except ProviderError as e:
+            if e.code == "not_found":
+                raise Permanent("not_found", str(e)) from e
+            raise Retry(e.code, str(e), e.retry_after or 60.0) from e
+        label = rec.version or ident.version or "unversioned"
+        pdf = f"https://arxiv.org/pdf/{ident.value}{label if label != 'unversioned' else ''}"
+        return Resolved(rec, "arxiv", label, pdf)
+    if ident.namespace is Namespace.OPENREVIEW:
+        rec = PaperRecord(
+            identifiers=[PaperIdentifier(namespace=Namespace.OPENREVIEW, value=ident.value)],
+            source="openreview",
+            source_url=f"https://openreview.net/forum?id={ident.value}",
+            version=ident.version,
+        )
+        return Resolved(
+            rec,
+            "openreview",
+            ident.version or "unversioned",
+            f"https://openreview.net/pdf?id={ident.value}",
+        )
+    if ident.namespace is Namespace.URL:
+        rec = PaperRecord(identifiers=[ident], source="url", source_url=ident.value)
+        return Resolved(rec, "url", "unversioned", ident.value)
+    if ident.namespace is Namespace.DOI:
+        # P1 has no legal open-access resolver (Unpaywall/Crossref arrive in P2): keep the
+        # identity, record that no legal PDF is known, never guess a location.
+        rec = PaperRecord(
+            identifiers=[ident], source="doi", source_url=f"https://doi.org/{ident.value}"
+        )
+        return Resolved(rec, "doi", "unversioned", None)
+    raise Permanent(
+        "unsupported_identifier", f"{ident.namespace.value} identifiers cannot be fetched yet"
+    )
+
+
+async def _resolve_and_close(provider: ArxivProvider, ident: PaperIdentifier) -> PaperRecord:
+    try:
+        return await provider.resolve(ident)
+    finally:
+        await provider.aclose()
+
+
+def handle_fetch(lib: Library, job: dict[str, Any]) -> dict[str, Any]:
+    p = job["payload"]
+    ident = PaperIdentifier.model_validate(p["identifier"])
+    reg = lib.registry
+    resolved = resolve_for_fetch(lib, ident, p.get("url"))
+    out = reg.upsert_paper(resolved.record, provenance=f"fetch:{resolved.source}")
+    paper_id = out.paper_id
+    result: dict[str, Any] = {"paper_id": paper_id, "identity_conflicts": out.conflicts}
+
+    existing = reg.find_version(paper_id, resolved.source, resolved.label)
+    if existing and existing["digest"] and not p.get("refresh"):
+        vid = existing["version_id"]  # already archived: reuse the cached bytes
+        result.update(version_id=vid, cached=True)
+    elif resolved.pdf_url is None:
+        vid = reg.ensure_pending_version(
+            paper_id,
+            resolved.source,
+            resolved.label,
+            resolved.record.source_url,
+            {"record": resolved.record.model_dump(mode="json")},
+        )
+        reg.mark_access_unavailable(vid, "no_legal_pdf_location_known")
+        reg.record_observation(
+            f"fetched:{job['job_id']}",
+            action="fetched",
+            paper_id=paper_id,
+            version_id=vid,
+            project=job.get("project"),
+            agent=p.get("agent"),
+            task_id=p.get("task_id"),
+            source_url=resolved.record.source_url,
+        )
+        result.update(version_id=vid, access="metadata_only")
+        return result
+    else:
+        vid = reg.ensure_pending_version(
+            paper_id,
+            resolved.source,
+            resolved.label,
+            resolved.record.source_url,
+            {"record": resolved.record.model_dump(mode="json")},
+        )
+        try:
+            dl = download_pdf(
+                resolved.pdf_url,
+                tmp_dir=lib.tmp_dir(),
+                policy=lib.url_policy(),
+                max_bytes=lib.cfg.library.max_pdf_bytes,
+            )
+        except DownloadError as e:
+            if e.retryable:
+                raise Retry(e.code, str(e), e.retry_after or 30.0) from e
+            if e.code in ("http_error", "not_pdf", "unsafe_url", "too_large", "empty"):
+                reg.mark_access_unavailable(vid, f"{e.code}:{e.status or ''}")
+            raise Permanent(e.code, str(e)) from e
+        path, _created = lib.archive.adopt(dl.path, dl.digest)
+        vid, integrity = reg.attach_artifact(
+            vid,
+            digest=dl.digest,
+            path=str(path),
+            size=dl.size,
+            final_url=dl.final_url,
+            retrieved_at=dl.retrieved_at,
+            warnings=dl.warnings,
+            license_=resolved.record.license,
+        )
+        lib.archive.write_metadata(
+            paper_id,
+            vid,
+            {
+                "record": resolved.record.model_dump(mode="json"),
+                "source": resolved.source,
+                "version_label": resolved.label,
+                "source_url": dl.source_url,
+                "final_url": dl.final_url,
+                "retrieved_at": dl.retrieved_at,
+                "digest": dl.digest,
+                "hash": "blake2b-256",
+                "integrity": integrity,
+                "warnings": dl.warnings,
+            },
+        )
+        result.update(version_id=vid, integrity=integrity, size=dl.size, cached=False)
+
+    reg.record_observation(
+        f"fetched:{job['job_id']}",
+        action="fetched",
+        paper_id=paper_id,
+        version_id=vid,
+        project=job.get("project"),
+        agent=p.get("agent"),
+        task_id=p.get("task_id"),
+        source_url=resolved.record.source_url,
+    )
+    # Queue indexing. The semantic index may lag; the archive is already durable.
+    dataset = lib.cfg.ragflow.primary_dataset
+    idx, _ = reg.enqueue_job(
+        "index",
+        f"index:{vid}:{dataset}",
+        {"version_id": vid, "dataset": dataset},
+        project=job.get("project"),
+    )
+    result["index_job_id"] = idx["job_id"]
+    return result
+
+
+# -- index -----------------------------------------------------------------------------------
+def handle_index(lib: Library, job: dict[str, Any]) -> dict[str, Any]:
+    p = job["payload"]
+    reg = lib.registry
+    version = reg.get_version(p["version_id"])
+    if version is None or not version.get("path"):
+        raise Permanent("no_archived_pdf", f"version {p['version_id']} has no archived PDF")
+    dataset_name = p["dataset"]
+    try:
+        ds = lib.ensure_dataset(dataset_name)
+    except FingerprintMismatch as e:
+        raise Permanent(e.code, e.message) from e
+    except LibraryError as e:
+        raise Retry(e.code, e.message, 60.0) from e
+    rf = lib.ragflow()
+    row = reg.ensure_index_document(
+        version["version_id"],
+        dataset_name,
+        ds["fingerprint_id"],
+        remote_filename(version["version_id"]),
+    )
+    if row["state"] == "indexed":
+        return {"state": "indexed", "ragflow_doc_id": row["ragflow_doc_id"]}
+    if row["state"] == "parse_failed":
+        raise Permanent(
+            "parse_failed", row.get("error") or "parse failed earlier; requeue to retry"
+        )
+
+    try:
+        # 1. upload (or adopt a document uploaded before a crash)
+        if not row["ragflow_doc_id"]:
+            remote = rf.find_document_by_name(ds["ragflow_id"], row["doc_filename"])
+            if remote is None:
+                remote = rf.upload_document(
+                    ds["ragflow_id"], lib.archive.pdf_path(version["digest"]), row["doc_filename"]
+                )
+            reg.update_index_document(row["id"], ragflow_doc_id=remote.id, state="uploaded")
+            reg.set_version_state(version["version_id"], VersionState.UPLOADED)
+            row = {**row, "ragflow_doc_id": remote.id, "state": "uploaded"}
+            _set_remote_metadata(lib, ds["ragflow_id"], remote.id, version)
+
+        remote = rf.get_document(ds["ragflow_id"], row["ragflow_doc_id"])
+        if remote is None:
+            # Remote document vanished (manual deletion?): forget it and start over.
+            reg.update_index_document(row["id"], ragflow_doc_id=None, state="uploading")
+            raise Retry("remote_document_missing", "document missing in RAGFlow; re-uploading", 5.0)
+
+        # 2. start parsing exactly once
+        if row["state"] == "uploaded" and remote.ingestion_status in ("UNSTART", "CREATED"):
+            rf.start_parse(ds["ragflow_id"], remote.id)
+            reg.update_index_document(row["id"], state="parsing", parse_started_at=utcnow())
+            reg.set_version_state(version["version_id"], VersionState.PARSING)
+            raise Reschedule(lib.cfg.ragflow.poll_interval_s, "parse started")
+
+        # 3. poll
+        return _poll(lib, row, remote, version, ds)
+    except RagflowError as e:
+        if e.retryable:
+            raise Retry("ragflow_error", str(e), 30.0) from e
+        raise Permanent("ragflow_rejected", str(e)) from e
+
+
+def _set_remote_metadata(lib: Library, ds_id: str, doc_id: str, version: dict[str, Any]) -> None:
+    paper = lib.registry.get_paper(version["paper_id"]) or {}
+    meta = {
+        "paper_id": version["paper_id"],
+        "version_id": version["version_id"],
+        "source": version["source"],
+        "version_label": version["version_label"],
+    }
+    for ns, vals in (paper.get("identifiers") or {}).items():
+        meta[f"id_{ns}"] = vals[0]
+    if paper.get("title"):
+        meta["title"] = paper["title"]
+    if paper.get("year"):
+        meta["year"] = str(paper["year"])
+    try:
+        lib.ragflow().set_meta_fields(ds_id, doc_id, meta)
+    except RagflowError as e:  # metadata is an index convenience; the registry stays authoritative
+        log.warning("could not set remote metadata for %s: %s", doc_id, e)
+
+
+def _poll(
+    lib: Library,
+    row: dict[str, Any],
+    remote: RemoteDoc,
+    version: dict[str, Any],
+    ds: dict[str, Any],
+) -> dict[str, Any]:
+    reg = lib.registry
+    cfg = lib.cfg.ragflow
+    if remote.failed:
+        msg = remote.progress_msg or remote.ingestion_status
+        reg.update_index_document(row["id"], state="parse_failed", error=msg)
+        reg.set_version_state(version["version_id"], VersionState.PARSE_FAILED)
+        raise Permanent("parse_failed", msg)
+    if remote.done:
+        if remote.chunk_count <= 0:
+            reg.update_index_document(
+                row["id"], state="parse_failed", error="parser produced no chunks", chunk_count=0
+            )
+            reg.set_version_state(version["version_id"], VersionState.PARSE_FAILED)
+            raise Permanent("empty_parse", "parsing completed with zero chunks")
+        _probe(lib, ds, remote)
+        reg.update_index_document(
+            row["id"], state="indexed", chunk_count=remote.chunk_count, error=None
+        )
+        reg.set_version_state(version["version_id"], VersionState.INDEXED)
+        return {
+            "state": "indexed",
+            "ragflow_doc_id": remote.id,
+            "chunk_count": remote.chunk_count,
+            "tokens": remote.token_count,
+        }
+    started = row.get("parse_started_at")
+    if started:
+        age = (
+            datetime.now(UTC) - datetime.strptime(started, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
+        ).total_seconds()
+        if age > cfg.max_parse_seconds:
+            reg.update_index_document(
+                row["id"], state="parse_failed", error=f"parse exceeded {cfg.max_parse_seconds}s"
+            )
+            reg.set_version_state(version["version_id"], VersionState.PARSE_FAILED)
+            raise Permanent("parse_timeout", f"still {remote.ingestion_status} after {int(age)}s")
+    raise Reschedule(cfg.poll_interval_s, f"{remote.ingestion_status} {remote.progress:.0%}")
+
+
+def _probe(lib: Library, ds: dict[str, Any], remote: RemoteDoc) -> None:
+    """Mark a document indexed only after a real retrieval restricted to it returns evidence."""
+    rf = lib.ragflow()
+    chunks, _ = rf.list_chunks(ds["ragflow_id"], remote.id, page_size=1)
+    if not chunks:
+        raise Retry("probe_no_chunks", "no chunks listed yet", 10.0)
+    text = (chunks[0].get("content") or "")[:300].strip()
+    if not text:
+        return
+    from .retrieval import dense_question  # local import: retrieval depends on this layer
+
+    data = rf.retrieve(
+        dense_question(text),
+        [ds["ragflow_id"]],
+        page_size=1,
+        keywords_similarity_weight=0.0,
+        document_ids=[remote.id],
+    )
+    if not data.get("chunks"):
+        raise Retry("probe_empty", "retrieval probe returned no results yet", 15.0)
+
+
+__all__ = ["Permanent", "Reschedule", "Retry", "fingerprint_digest", "handle_fetch", "handle_index"]

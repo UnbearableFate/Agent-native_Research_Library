@@ -1,0 +1,735 @@
+"""SQLite registry: authoritative metadata, identities, versions, jobs and provenance.
+
+Rules: one short-lived connection per operation (thread-safe), explicit ``BEGIN IMMEDIATE``
+write transactions, no network calls inside a transaction, foreign keys on, busy timeout,
+WAL on local disks (rollback journal on network filesystems), numbered SQL migrations.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import sqlite3
+import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from importlib import resources
+from pathlib import Path
+from typing import Any
+
+from .schemas import (
+    STRONG_NAMESPACES,
+    AccessState,
+    JobState,
+    PaperRecord,
+    VersionState,
+    utcnow,
+)
+
+BUSY_TIMEOUT_MS = 30_000
+NETWORK_FS = {"nfs", "nfs4", "cifs", "smb3", "smbfs", "fuse.sshfs", "9p", "afs", "ceph", "lustre"}
+
+
+def new_id() -> str:
+    return uuid.uuid4().hex
+
+
+def _iso(dt: datetime) -> str:
+    return dt.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def in_seconds(seconds: float) -> str:
+    return _iso(datetime.now(UTC) + timedelta(seconds=seconds))
+
+
+def filesystem_type(path: Path) -> str:
+    """Filesystem type of the mount containing ``path`` (Linux); ``unknown`` elsewhere."""
+    try:
+        target = str(path.resolve())
+        best, fstype = "", "unknown"
+        with open("/proc/self/mountinfo") as f:
+            for line in f:
+                parts = line.split()
+                mount_point = parts[4].replace("\\040", " ")
+                sep = parts.index("-")
+                if (
+                    target == mount_point or target.startswith(mount_point.rstrip("/") + "/")
+                ) and len(mount_point) >= len(best):
+                    best, fstype = mount_point, parts[sep + 1]
+        return fstype
+    except (OSError, ValueError, IndexError):
+        return "unknown"
+
+
+@dataclass(frozen=True)
+class IdentityOutcome:
+    paper_id: str
+    created: bool
+    conflicts: list[tuple[str, str]]  # (namespace, value) claims that disagreed
+
+
+class Registry:
+    def __init__(self, path: Path, journal_mode: str = "auto") -> None:
+        self.path = path
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if journal_mode == "auto":
+            journal_mode = "DELETE" if filesystem_type(path.parent) in NETWORK_FS else "WAL"
+        self.journal_mode = journal_mode.upper()
+        self._migrate()
+        if self.path.exists():
+            os.chmod(self.path, 0o600)
+
+    # -- connections ---------------------------------------------------------
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self.path, timeout=BUSY_TIMEOUT_MS / 1000, isolation_level=None)
+        conn.row_factory = sqlite3.Row
+        conn.execute(f"PRAGMA busy_timeout={BUSY_TIMEOUT_MS}")
+        conn.execute("PRAGMA foreign_keys=ON")
+        conn.execute(f"PRAGMA journal_mode={self.journal_mode}")
+        conn.execute(
+            "PRAGMA synchronous=FULL" if self.journal_mode != "WAL" else "PRAGMA synchronous=NORMAL"
+        )
+        return conn
+
+    @contextmanager
+    def read(self) -> Iterator[sqlite3.Connection]:
+        conn = self._connect()
+        try:
+            yield conn
+        finally:
+            conn.close()
+
+    @contextmanager
+    def write(self) -> Iterator[sqlite3.Connection]:
+        """Short write transaction. Never do I/O other than SQLite inside this block."""
+        conn = self._connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                yield conn
+            except BaseException:
+                conn.execute("ROLLBACK")
+                raise
+            else:
+                conn.execute("COMMIT")
+        finally:
+            conn.close()
+
+    def _migrate(self) -> None:
+        conn = self._connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS schema_migrations "
+                "(version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)"
+            )
+            applied = {r[0] for r in conn.execute("SELECT version FROM schema_migrations")}
+            pkg = resources.files(__package__).joinpath("migrations")
+            for entry in sorted(pkg.iterdir(), key=lambda e: e.name):
+                if not entry.name.endswith(".sql"):
+                    continue
+                version = int(entry.name.split("_", 1)[0])
+                if version in applied:
+                    continue
+                for stmt in _split_sql(entry.read_text()):
+                    conn.execute(stmt)
+                conn.execute("INSERT INTO schema_migrations VALUES (?, ?)", (version, utcnow()))
+            conn.execute("COMMIT")
+        except BaseException:
+            conn.execute("ROLLBACK")
+            raise
+        finally:
+            conn.close()
+
+    # -- papers & identities ---------------------------------------------------
+    def resolve_paper(self, namespace: str, value: str) -> str | None:
+        with self.read() as c:
+            r = c.execute(
+                "SELECT paper_id FROM identifiers WHERE namespace=? AND value=?", (namespace, value)
+            ).fetchone()
+        return r["paper_id"] if r else None
+
+    def upsert_paper(self, record: PaperRecord, provenance: str) -> IdentityOutcome:
+        """Find or create the paper for ``record``.
+
+        Strong identifiers only. If the record's identifiers point at *different* existing
+        papers, nothing is merged: the first identifier's paper wins and the disagreement is
+        quarantined in ``identity_conflicts``. Title/author similarity is never used here.
+        """
+        now = utcnow()
+        strong = [
+            i
+            for i in record.identifiers
+            if i.namespace in STRONG_NAMESPACES or i.namespace.value == "url"
+        ]
+        if not strong:
+            raise ValueError("record has no identifiers")
+        with self.write() as c:
+            found: dict[tuple[str, str], str] = {}
+            for i in strong:
+                r = c.execute(
+                    "SELECT paper_id FROM identifiers WHERE namespace=? AND value=?",
+                    (i.namespace.value, i.value),
+                ).fetchone()
+                if r:
+                    found[(i.namespace.value, i.value)] = r["paper_id"]
+            created = False
+            if found:
+                paper_id = next(iter(found.values()))  # first identifier that resolved
+            else:
+                paper_id = new_id()
+                created = True
+                c.execute(
+                    "INSERT INTO papers (paper_id,title,authors_json,abstract,year,venue,created_at,updated_at)"
+                    " VALUES (?,?,?,?,?,?,?,?)",
+                    (
+                        paper_id,
+                        record.title,
+                        json.dumps(record.authors),
+                        record.abstract,
+                        record.year,
+                        record.venue,
+                        now,
+                        now,
+                    ),
+                )
+            conflicts: list[tuple[str, str]] = []
+            for (ns, val), pid in found.items():
+                if pid != paper_id:
+                    conflicts.append((ns, val))
+                    c.execute(
+                        "INSERT INTO identity_conflicts (namespace,value,existing_paper_id,"
+                        "claimed_paper_id,claimed_by,detail,created_at) VALUES (?,?,?,?,?,?,?)",
+                        (
+                            ns,
+                            val,
+                            pid,
+                            paper_id,
+                            provenance,
+                            "record's identifiers map to different papers; not merged",
+                            now,
+                        ),
+                    )
+            for i in strong:
+                key = (i.namespace.value, i.value)
+                if key in found:
+                    continue
+                c.execute(
+                    "INSERT INTO identifiers (paper_id,namespace,value,provenance,created_at)"
+                    " VALUES (?,?,?,?,?)",
+                    (paper_id, i.namespace.value, i.value, provenance, now),
+                )
+            if not created:
+                self._fill_paper(c, paper_id, record, now)
+        return IdentityOutcome(paper_id, created, conflicts)
+
+    @staticmethod
+    def _fill_paper(c: sqlite3.Connection, paper_id: str, record: PaperRecord, now: str) -> None:
+        """Fill *unknown* fields only; never overwrite metadata that is already set."""
+        row = c.execute("SELECT * FROM papers WHERE paper_id=?", (paper_id,)).fetchone()
+        updates: dict[str, Any] = {}
+        if not row["title"] and record.title:
+            updates["title"] = record.title
+        if row["authors_json"] in (None, "[]") and record.authors:
+            updates["authors_json"] = json.dumps(record.authors)
+        if not row["abstract"] and record.abstract:
+            updates["abstract"] = record.abstract
+        if row["year"] is None and record.year:
+            updates["year"] = record.year
+        if not row["venue"] and record.venue:
+            updates["venue"] = record.venue
+        if updates:
+            sets = ",".join(f"{k}=?" for k in updates)
+            c.execute(
+                f"UPDATE papers SET {sets}, updated_at=? WHERE paper_id=?",  # noqa: S608
+                (*updates.values(), now, paper_id),
+            )
+
+    def get_paper(self, paper_id: str) -> dict[str, Any] | None:
+        with self.read() as c:
+            p = c.execute("SELECT * FROM papers WHERE paper_id=?", (paper_id,)).fetchone()
+            if not p:
+                return None
+            idents = c.execute(
+                "SELECT namespace,value FROM identifiers WHERE paper_id=? ORDER BY id", (paper_id,)
+            ).fetchall()
+            versions = c.execute(
+                "SELECT * FROM versions WHERE paper_id=? ORDER BY created_at, version_label",
+                (paper_id,),
+            ).fetchall()
+        d = dict(p)
+        d["authors"] = json.loads(d.pop("authors_json") or "[]")
+        d["identifiers"] = {}
+        for r in idents:
+            d["identifiers"].setdefault(r["namespace"], []).append(r["value"])
+        d["versions"] = [_version_dict(v) for v in versions]
+        return d
+
+    # -- versions ----------------------------------------------------------------
+    def get_version(self, version_id: str) -> dict[str, Any] | None:
+        with self.read() as c:
+            r = c.execute("SELECT * FROM versions WHERE version_id=?", (version_id,)).fetchone()
+        return _version_dict(r) if r else None
+
+    def find_version(
+        self, paper_id: str, source: str, label: str, digest: str | None = None
+    ) -> dict[str, Any] | None:
+        with self.read() as c:
+            if digest is None:
+                r = c.execute(
+                    "SELECT * FROM versions WHERE paper_id=? AND source=? AND version_label=? "
+                    "ORDER BY (digest IS NULL), created_at LIMIT 1",
+                    (paper_id, source, label),
+                ).fetchone()
+            else:
+                r = c.execute(
+                    "SELECT * FROM versions WHERE paper_id=? AND source=? AND version_label=? "
+                    "AND digest=?",
+                    (paper_id, source, label, digest),
+                ).fetchone()
+        return _version_dict(r) if r else None
+
+    def versions_of(self, paper_id: str) -> list[dict[str, Any]]:
+        with self.read() as c:
+            rows = c.execute(
+                "SELECT * FROM versions WHERE paper_id=? ORDER BY created_at", (paper_id,)
+            ).fetchall()
+        return [_version_dict(r) for r in rows]
+
+    def ensure_pending_version(
+        self,
+        paper_id: str,
+        source: str,
+        label: str,
+        source_url: str | None,
+        metadata: dict[str, Any],
+    ) -> str:
+        """Get-or-create the digest-less row for a source version (idempotent)."""
+        now = utcnow()
+        with self.write() as c:
+            r = c.execute(
+                "SELECT version_id FROM versions WHERE paper_id=? AND source=? AND "
+                "version_label=? AND digest IS NULL",
+                (paper_id, source, label),
+            ).fetchone()
+            if r:
+                return r["version_id"]
+            vid = new_id()
+            c.execute(
+                "INSERT INTO versions (version_id,paper_id,source,version_label,state,access_state,"
+                "source_url,metadata_json,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (
+                    vid,
+                    paper_id,
+                    source,
+                    label,
+                    VersionState.METADATA_ONLY.value,
+                    AccessState.METADATA_ONLY.value,
+                    source_url,
+                    json.dumps(metadata, default=str),
+                    now,
+                    now,
+                ),
+            )
+            return vid
+
+    def attach_artifact(
+        self,
+        pending_version_id: str,
+        *,
+        digest: str,
+        path: str,
+        size: int,
+        final_url: str,
+        retrieved_at: str,
+        warnings: list[str],
+        license_: str | None,
+    ) -> tuple[str, str]:
+        """Attach downloaded bytes to a source version. Returns ``(version_id, integrity)``.
+
+        * pending row without bytes -> filled in.
+        * same source version already archived with the same digest -> that row is reused.
+        * same source version archived with *different* bytes -> a new row flagged
+          ``byte_conflict``; the older artifact is never overwritten.
+        """
+        now = utcnow()
+        with self.write() as c:
+            v = c.execute(
+                "SELECT * FROM versions WHERE version_id=?", (pending_version_id,)
+            ).fetchone()
+            if v is None:
+                raise KeyError(pending_version_id)
+            if v["digest"] is None:
+                same = c.execute(
+                    "SELECT version_id, integrity FROM versions WHERE paper_id=? AND source=? "
+                    "AND version_label=? AND digest=?",
+                    (v["paper_id"], v["source"], v["version_label"], digest),
+                ).fetchone()
+                if same:  # identical bytes already archived: drop the placeholder row
+                    c.execute(
+                        "DELETE FROM versions WHERE version_id=? AND digest IS NULL",
+                        (pending_version_id,),
+                    )
+                    return same["version_id"], same["integrity"]
+                other = c.execute(
+                    "SELECT 1 FROM versions WHERE paper_id=? AND source=? AND version_label=? "
+                    "AND digest IS NOT NULL",
+                    (v["paper_id"], v["source"], v["version_label"]),
+                ).fetchone()
+                integrity = "byte_conflict" if other else "ok"
+                c.execute(
+                    "UPDATE versions SET state=?, access_state=?, digest=?, path=?, size_bytes=?,"
+                    " final_url=?, retrieved_at=?, integrity=?, warnings_json=?, license=?,"
+                    " updated_at=? WHERE version_id=?",
+                    (
+                        VersionState.ARCHIVED.value,
+                        AccessState.FULLTEXT_AVAILABLE.value,
+                        digest,
+                        path,
+                        size,
+                        final_url,
+                        retrieved_at,
+                        integrity,
+                        json.dumps(warnings),
+                        license_,
+                        now,
+                        pending_version_id,
+                    ),
+                )
+                return pending_version_id, integrity
+            if v["digest"] == digest:
+                return pending_version_id, v["integrity"]
+            raise ValueError("pending version already has different bytes")  # caller bug
+
+    def set_version_state(self, version_id: str, state: VersionState) -> None:
+        with self.write() as c:
+            c.execute(
+                "UPDATE versions SET state=?, updated_at=? WHERE version_id=?",
+                (state.value, utcnow(), version_id),
+            )
+
+    def mark_access_unavailable(self, version_id: str, reason: str) -> None:
+        with self.write() as c:
+            c.execute(
+                "UPDATE versions SET state=?, access_state=?, updated_at=?, "
+                "warnings_json=json_insert(warnings_json,'$[#]',?) WHERE version_id=?",
+                (
+                    VersionState.ACCESS_UNAVAILABLE.value,
+                    AccessState.METADATA_ONLY.value,
+                    utcnow(),
+                    reason,
+                    version_id,
+                ),
+            )
+
+    # -- datasets ------------------------------------------------------------------
+    def get_dataset(self, name: str) -> dict[str, Any] | None:
+        with self.read() as c:
+            r = c.execute("SELECT * FROM datasets WHERE name=?", (name,)).fetchone()
+        if not r:
+            return None
+        d = dict(r)
+        d["fingerprint"] = json.loads(d.pop("fingerprint_json"))
+        return d
+
+    def put_dataset(
+        self, name: str, ragflow_id: str, fingerprint_id: str, fingerprint: dict[str, Any]
+    ) -> None:
+        now = utcnow()
+        with self.write() as c:
+            c.execute(
+                "INSERT INTO datasets (name,ragflow_id,fingerprint_id,fingerprint_json,created_at,"
+                "updated_at) VALUES (?,?,?,?,?,?) ON CONFLICT(name) DO NOTHING",
+                (
+                    name,
+                    ragflow_id,
+                    fingerprint_id,
+                    json.dumps(fingerprint, sort_keys=True),
+                    now,
+                    now,
+                ),
+            )
+
+    # -- index documents -----------------------------------------------------------
+    def ensure_index_document(
+        self, version_id: str, dataset: str, fingerprint_id: str, filename: str
+    ) -> dict[str, Any]:
+        now = utcnow()
+        with self.write() as c:
+            c.execute(
+                "INSERT INTO index_documents (version_id,dataset_name,fingerprint_id,doc_filename,"
+                "state,updated_at) VALUES (?,?,?,?,?,?) ON CONFLICT(version_id,dataset_name,"
+                "fingerprint_id) DO NOTHING",
+                (version_id, dataset, fingerprint_id, filename, "uploading", now),
+            )
+            r = c.execute(
+                "SELECT * FROM index_documents WHERE version_id=? AND dataset_name=? AND "
+                "fingerprint_id=?",
+                (version_id, dataset, fingerprint_id),
+            ).fetchone()
+        return dict(r)
+
+    def update_index_document(self, row_id: int, **fields: Any) -> None:
+        allowed = {"ragflow_doc_id", "state", "attempt", "chunk_count", "error", "parse_started_at"}
+        bad = set(fields) - allowed
+        if bad:
+            raise ValueError(f"unknown index_documents fields: {bad}")
+        sets = ",".join(f"{k}=?" for k in fields)
+        with self.write() as c:
+            c.execute(
+                f"UPDATE index_documents SET {sets}, updated_at=? WHERE id=?",  # noqa: S608
+                (*fields.values(), utcnow(), row_id),
+            )
+
+    def index_documents_for_version(self, version_id: str) -> list[dict[str, Any]]:
+        with self.read() as c:
+            rows = c.execute(
+                "SELECT * FROM index_documents WHERE version_id=?", (version_id,)
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def index_document_by_remote(self, dataset: str, ragflow_doc_id: str) -> dict[str, Any] | None:
+        with self.read() as c:
+            r = c.execute(
+                "SELECT d.*, v.paper_id AS paper_id FROM index_documents d JOIN versions v "
+                "ON v.version_id=d.version_id WHERE d.dataset_name=? AND d.ragflow_doc_id=?",
+                (dataset, ragflow_doc_id),
+            ).fetchone()
+        return dict(r) if r else None
+
+    # -- jobs ------------------------------------------------------------------------
+    def enqueue_job(
+        self,
+        type_: str,
+        idempotency_key: str,
+        payload: dict[str, Any],
+        project: str | None = None,
+        delay_s: float = 0,
+    ) -> tuple[dict[str, Any], bool]:
+        """Insert a job unless the idempotency key exists. Returns ``(job, created)``."""
+        now = utcnow()
+        with self.write() as c:
+            r = c.execute(
+                "SELECT * FROM jobs WHERE idempotency_key=?", (idempotency_key,)
+            ).fetchone()
+            if r:
+                return _job_dict(r), False
+            jid = new_id()
+            c.execute(
+                "INSERT INTO jobs (job_id,idempotency_key,type,payload_json,state,next_run,project,"
+                "created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)",
+                (
+                    jid,
+                    idempotency_key,
+                    type_,
+                    json.dumps(payload, sort_keys=True),
+                    JobState.QUEUED.value,
+                    in_seconds(delay_s) if delay_s else now,
+                    project,
+                    now,
+                    now,
+                ),
+            )
+            r = c.execute("SELECT * FROM jobs WHERE job_id=?", (jid,)).fetchone()
+        return _job_dict(r), True
+
+    def get_job(self, job_id: str) -> dict[str, Any] | None:
+        with self.read() as c:
+            r = c.execute("SELECT * FROM jobs WHERE job_id=?", (job_id,)).fetchone()
+        return _job_dict(r) if r else None
+
+    def lease_job(
+        self, owner: str, lease_s: float, types: list[str] | None = None
+    ) -> dict[str, Any] | None:
+        """Atomically lease the oldest due job. Expired leases are reclaimable."""
+        now = utcnow()
+        with self.write() as c:
+            q = (
+                "SELECT * FROM jobs WHERE ((state IN ('queued','retry_wait') AND next_run<=?) "
+                "OR (state='leased' AND lease_expires<=?))"
+            )
+            args: list[Any] = [now, now]
+            if types:
+                q += f" AND type IN ({','.join('?' * len(types))})"
+                args += types
+            q += " ORDER BY next_run, created_at LIMIT 1"
+            r = c.execute(q, args).fetchone()
+            if not r:
+                return None
+            c.execute(
+                "UPDATE jobs SET state='leased', lease_owner=?, lease_expires=?, "
+                "attempts=attempts+1, updated_at=? WHERE job_id=?",
+                (owner, in_seconds(lease_s), now, r["job_id"]),
+            )
+            r = c.execute("SELECT * FROM jobs WHERE job_id=?", (r["job_id"],)).fetchone()
+        return _job_dict(r)
+
+    def finish_job(
+        self,
+        job_id: str,
+        owner: str,
+        state: JobState,
+        *,
+        result: dict | None = None,
+        error_code: str | None = None,
+        error: str | None = None,
+        delay_s: float = 0,
+        refund_attempt: bool = False,
+    ) -> bool:
+        """Transition a leased job. Returns False if the lease was lost (stale worker)."""
+        with self.write() as c:
+            r = c.execute("SELECT lease_owner,state FROM jobs WHERE job_id=?", (job_id,)).fetchone()
+            if not r or r["state"] != "leased" or r["lease_owner"] != owner:
+                return False
+            c.execute(
+                "UPDATE jobs SET state=?, lease_owner=NULL, lease_expires=NULL, error_code=?, "
+                "error=?, result_json=COALESCE(?, result_json), next_run=?, updated_at=?, "
+                "attempts=attempts-? WHERE job_id=?",
+                (
+                    state.value,
+                    error_code,
+                    error,
+                    json.dumps(result, default=str) if result is not None else None,
+                    in_seconds(delay_s) if delay_s else utcnow(),
+                    utcnow(),
+                    1 if refund_attempt else 0,
+                    job_id,
+                ),
+            )
+        return True
+
+    def extend_lease(self, job_id: str, owner: str, lease_s: float) -> bool:
+        with self.write() as c:
+            cur = c.execute(
+                "UPDATE jobs SET lease_expires=?, updated_at=? WHERE job_id=? AND state='leased' "
+                "AND lease_owner=?",
+                (in_seconds(lease_s), utcnow(), job_id, owner),
+            )
+        return cur.rowcount == 1
+
+    def requeue_job(self, job_id: str) -> bool:
+        """Manual retry of a permanently failed job."""
+        with self.write() as c:
+            cur = c.execute(
+                "UPDATE jobs SET state='queued', attempts=0, error_code=NULL, error=NULL, "
+                "next_run=?, updated_at=? WHERE job_id=? AND state='permanent_failure'",
+                (utcnow(), utcnow(), job_id),
+            )
+        return cur.rowcount == 1
+
+    def jobs_summary(self) -> dict[str, Any]:
+        with self.read() as c:
+            by_state = {
+                r["state"]: r["n"]
+                for r in c.execute("SELECT state, COUNT(*) AS n FROM jobs GROUP BY state")
+            }
+            oldest = c.execute(
+                "SELECT MIN(created_at) AS t FROM jobs WHERE state IN ('queued','retry_wait','leased')"
+            ).fetchone()["t"]
+        return {"by_state": by_state, "oldest_open": oldest}
+
+    # -- observations ------------------------------------------------------------------
+    def record_observation(
+        self,
+        event_id: str,
+        *,
+        action: str,
+        read_scope: str = "unknown",
+        paper_id: str | None = None,
+        version_id: str | None = None,
+        identifier: str | None = None,
+        project: str | None = None,
+        agent: str | None = None,
+        task_id: str | None = None,
+        source_url: str | None = None,
+        locator: str | None = None,
+        observed_at: str | None = None,
+    ) -> bool:
+        """Idempotent. Returns True if the event was new, False if it was a duplicate."""
+        now = utcnow()
+        with self.write() as c:
+            cur = c.execute(
+                "INSERT OR IGNORE INTO observations (event_id,paper_id,version_id,identifier,project,"
+                "agent,task_id,source_url,action,read_scope,locator,observed_at,created_at) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    event_id,
+                    paper_id,
+                    version_id,
+                    identifier,
+                    project,
+                    agent,
+                    task_id,
+                    source_url,
+                    action,
+                    read_scope,
+                    locator,
+                    observed_at or now,
+                    now,
+                ),
+            )
+        return cur.rowcount == 1
+
+    def observations_for(self, paper_id: str) -> list[dict[str, Any]]:
+        with self.read() as c:
+            rows = c.execute(
+                "SELECT * FROM observations WHERE paper_id=? ORDER BY observed_at", (paper_id,)
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    # -- search runs ---------------------------------------------------------------------
+    def record_search_run(self, query: str, mode: str, sources: list[dict[str, Any]]) -> str:
+        rid = new_id()
+        with self.write() as c:
+            c.execute(
+                "INSERT INTO search_runs (run_id,query,mode,sources_json,created_at) "
+                "VALUES (?,?,?,?,?)",
+                (rid, query, mode, json.dumps(sources, default=str), utcnow()),
+            )
+        return rid
+
+    # -- misc ------------------------------------------------------------------------------
+    def counts(self) -> dict[str, int]:
+        out: dict[str, int] = {}
+        with self.read() as c:
+            for t in ("papers", "versions", "index_documents", "observations", "jobs"):
+                out[t] = c.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]  # noqa: S608
+        return out
+
+    def backup_to(self, dest: Path) -> None:
+        """Consistent online backup via the SQLite backup API."""
+        dest.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        src = self._connect()
+        try:
+            dst = sqlite3.connect(dest)
+            try:
+                src.backup(dst)
+            finally:
+                dst.close()
+        finally:
+            src.close()
+        os.chmod(dest, 0o600)
+
+
+def _split_sql(script: str) -> list[str]:
+    """Split a migration script into statements (no triggers/semicolons in strings here)."""
+    stripped = re.sub(r"--[^\n]*", "", script)  # no string literal in our migrations has "--"
+    return [s.strip() for s in stripped.split(";") if s.strip()]
+
+
+def _version_dict(r: sqlite3.Row) -> dict[str, Any]:
+    d = dict(r)
+    d["warnings"] = json.loads(d.pop("warnings_json") or "[]")
+    d["metadata"] = json.loads(d.pop("metadata_json") or "{}")
+    return d
+
+
+def _job_dict(r: sqlite3.Row) -> dict[str, Any]:
+    d = dict(r)
+    d["payload"] = json.loads(d.pop("payload_json"))
+    rj = d.pop("result_json")
+    d["result"] = json.loads(rj) if rj else None
+    return d
