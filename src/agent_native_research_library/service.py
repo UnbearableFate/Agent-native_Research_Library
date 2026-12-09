@@ -87,6 +87,47 @@ def _parse(ident: str) -> PaperIdentifier:
         raise LibraryError("invalid_identifier", str(e)) from e
 
 
+def fetch_many(
+    lib: Library,
+    identifiers: list[str],
+    *,
+    project: str | None = None,
+    task_id: str | None = None,
+    agent: str | None = None,
+) -> dict[str, Any]:
+    """Queue many papers without waiting; one bad identifier never aborts the batch.
+
+    Each entry gets its own durable receipt (or its own error). A ``quota_exceeded`` error stops
+    the batch — everything after it would fail the same way — and the rest are reported as
+    ``not_attempted`` so the caller can resubmit them later; repeats are idempotent.
+    """
+    receipts: list[dict[str, Any]] = []
+    stopped = False
+    for ident in identifiers:
+        if stopped:
+            receipts.append({"identifier": ident, "status": "not_attempted"})
+            continue
+        try:
+            r = fetch_paper(lib, ident, project=project, task_id=task_id, agent=agent)
+            receipts.append(
+                {
+                    "identifier": ident,
+                    "status": "queued",
+                    "job_id": r["job_id"],
+                    "state": r["state"],
+                }
+            )
+        except LibraryError as e:
+            receipts.append(
+                {"identifier": ident, "status": "error", "code": e.code, "message": e.message}
+            )
+            stopped = e.code == "quota_exceeded"
+    tally: dict[str, int] = {}
+    for r in receipts:
+        tally[r["status"]] = tally.get(r["status"], 0) + 1
+    return {"count": len(receipts), "tally": tally, "receipts": receipts}
+
+
 def fetch_paper(
     lib: Library,
     identifier_or_url: str | PaperIdentifier,

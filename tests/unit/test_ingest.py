@@ -320,3 +320,31 @@ def test_fetch_rate_limit_applies_to_new_requests_only(lib: Library) -> None:
     assert e.value.code == "quota_exceeded"
     lib.cfg.library.max_new_fetches_per_hour = 0  # disabled
     assert service.fetch_paper(lib, "arXiv:2402.54321")["job_id"]
+
+
+@respx.mock
+def test_fetch_many_isolates_bad_identifiers_and_stops_at_quota(lib: Library) -> None:
+    mock_arxiv(respx.mock, {"2": make_pdf("v2")})
+    lib.cfg.library.max_new_fetches_per_hour = 2
+    out = service.fetch_many(
+        lib, ["arXiv:2402.12345", "not an identifier!!", "arXiv:2402.54321", "arXiv:2402.99999"]
+    )
+    by = {r["identifier"]: r for r in out["receipts"]}
+    assert by["arXiv:2402.12345"]["status"] == "queued" and by["arXiv:2402.12345"]["job_id"]
+    assert by["not an identifier!!"]["status"] == "error"
+    assert by["arXiv:2402.54321"]["status"] == "queued"
+    assert (
+        by["arXiv:2402.99999"]["status"] == "error"
+        and by["arXiv:2402.99999"]["code"] == "quota_exceeded"
+    )
+    again = service.fetch_many(lib, ["arXiv:2402.12345"])  # idempotent: same job
+    assert again["receipts"][0]["job_id"] == by["arXiv:2402.12345"]["job_id"]
+
+
+@respx.mock
+def test_fetch_many_reports_not_attempted_after_quota(lib: Library) -> None:
+    mock_arxiv(respx.mock, {"2": make_pdf("v2")})
+    lib.cfg.library.max_new_fetches_per_hour = 1
+    out = service.fetch_many(lib, ["arXiv:2402.12345", "arXiv:2402.54321", "arXiv:2402.11111"])
+    assert [r["status"] for r in out["receipts"]] == ["queued", "error", "not_attempted"]
+    assert out["tally"] == {"queued": 1, "error": 1, "not_attempted": 1}

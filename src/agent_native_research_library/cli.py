@@ -177,6 +177,31 @@ def fetch(
     _emit(r, json_out)
 
 
+@app.command("fetch-many")
+@_guard
+def fetch_many(
+    file: Annotated[
+        Path, typer.Argument(help="text file: one identifier or URL per line; # comments")
+    ],
+    project: str | None = None,
+    task_id: str | None = None,
+    agent: str | None = None,
+    json_out: JsonOpt = False,
+) -> None:
+    """Queue many papers at once (no waiting). Pair with `worker`; check with `status`/`doctor`."""
+    if not file.is_file():
+        raise LibraryError("not_found", f"{file} is not a file")
+    lines = [ln.split("#", 1)[0].strip() for ln in file.read_text().splitlines()]
+    ids = list(dict.fromkeys(ln for ln in lines if ln))  # de-duplicated, order kept
+    r = service.fetch_many(_lib(), ids, project=project, task_id=task_id, agent=agent)
+    problems = [
+        f"  {x['identifier']}: {x.get('code') or x['status']} {x.get('message', '')}".rstrip()
+        for x in r["receipts"]
+        if x["status"] != "queued"
+    ]
+    _emit(r, json_out, human="\n".join([f"{r['count']} identifiers: {r['tally']}", *problems]))
+
+
 @app.command("import")
 @_guard
 def import_cmd(
