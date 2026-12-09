@@ -38,7 +38,23 @@ RESULTS = ROOT / "reports" / "p1_live_results.json"
 results: dict[str, Any] = {}
 
 
+def _git(*args: str) -> str:
+    import subprocess
+
+    return subprocess.run(  # noqa: S603 - fixed argv, no shell
+        ["git", *args], cwd=ROOT, capture_output=True, text=True, check=False
+    ).stdout.strip()
+
+
 def _save() -> None:
+    # evidence must say which code produced it
+    results["_meta"] = {
+        "commit": _git("rev-parse", "HEAD"),
+        "uncommitted_changes": bool(_git("status", "--porcelain", "src", "compose", "scripts")),
+        "dataset": DATASET,
+        "gate_home": str(GATE_HOME),
+        "saved_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    }
     RESULTS.write_text(json.dumps(results, indent=1, default=str))
 
 
