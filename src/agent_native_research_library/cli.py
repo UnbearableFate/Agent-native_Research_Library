@@ -13,6 +13,7 @@ import typer
 
 from . import service
 from .config import Config, load_config
+from .export import cli as export_cli
 from .library import Library, LibraryError
 from .ragflow import RagflowError
 from .retrieval import read_paper, search_local
@@ -25,6 +26,7 @@ app = typer.Typer(
     help="Agent-native research library: shared paper archive + search.",
 )
 _state: dict[str, Any] = {"json": False, "config": None}
+app.add_typer(export_cli.app, name="export", help="ARS Material Passport and BibTeX export.")
 JsonOpt = Annotated[bool, typer.Option("--json", help="Machine-readable JSON output.")]
 
 

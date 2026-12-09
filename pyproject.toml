@@ -41,6 +41,8 @@ dev = [
     "mypy>=1.14",
     "types-pyyaml",
     "types-defusedxml",
+    "jsonschema[format]>=4.17",
+    "ruamel-yaml>=0.17",
 ]
 
 [build-system]
