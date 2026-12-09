@@ -1,0 +1,14 @@
+# My Rules
+
+## 通用规则
+
+1. 优先使用codegraph获取代码库知识.
+2. 自行使用uv管理所需依赖, 自行使用git管理代码库状态.
+3. 避免在生成代码中使用SHA-256
+4. 位于docs路径下的文档为事前制作的参考文档,并非权威, 实际执行中应当根据实际情况调整计划并对文档进行更新
+5. 可以自行安排model = sonnet-5.5 (或gpt-6.2-sol) , effort = high 的subagent协助主agent工作.
+6. 在需要review的时间节点使用 `$herdr` 在右侧pane启用claude ,调用模型 opus 5.5 xhigh,按照docs/review_prompt.md规则进行review,并且与reviewer沟通以解决问题. 每一轮最多允许2次review回合,直到所有中等以上问题解决,或编写者一方认为没必要review为止. 需要新一轮reivew时,应当复用当前已经存在的review agnet窗口, 使用`/new`刷新reviewer的上下文并请求review.
+
+## 关于miyabi
+
+1. 设计,实现或测试过程中如果需要访问miyabi,可以通过 `pi-env-mcp`对`miyabi-g{*}`进行访问. 通过`miyabi-mcp`调用miyabi计算资源
