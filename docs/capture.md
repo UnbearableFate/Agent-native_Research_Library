@@ -17,6 +17,14 @@ archive and index inside the service, and `read_paper` records an honest `read` 
 (not parsed), agents without the hook. `research-library capture-report` prints observed /
 queued / deduplicated / failed counts and this list. No claim of universal interception.
 
+**Coverage monitoring.** `research-library capture-report` lists the hook events by agent and tool
+with their outcomes, the counts of papers discovered, archive jobs enqueued and duplicates collapsed,
+the latest failures, and the unobservable list above. Run it after a research task: an agent that
+read papers but has no events there was not covered by a hook. Over the hourly fetch quota
+(`library.max_new_fetches_per_hour`) a hook event still records its observation and reports
+`not_queued_quota_exceeded`, but queues no download: the paper is known to have been used and can be
+fetched later.
+
 ## Hook payloads (observed with Claude Code 2.1.340)
 
 - `WebFetch`: `tool_input {url, prompt}`; `tool_response {bytes, code, codeText, result, durationMs, url}`

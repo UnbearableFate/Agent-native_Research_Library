@@ -2,17 +2,17 @@
  "n_staged": 30,
  "workers": 3,
  "kill_every_s": 150.0,
- "seconds": 1317.9,
+ "seconds": 1045.3,
  "concurrent_stage_requests": 4,
  "initial_stage_newly_queued_per_request": [
   30,
-  1,
-  1,
-  1
+  0,
+  0,
+  0
  ],
  "jobs_after_initial_staging": 30,
- "kills_sigkill": 8,
- "restage_requests_during_run": 8,
+ "kills_sigkill": 6,
+ "restage_requests_during_run": 6,
  "jobs_total": 30,
  "final": {
   "index_documents": {
@@ -45,14 +45,12 @@
   "remote_documents_equal_rows": true
  },
  "log": [
-  "t+151s kill worker#1; re-stage -> 0 new, 0 requeued, 1 skipped (leased)",
-  "t+302s kill worker#2; re-stage -> 0 new, 0 requeued, 0 skipped (leased)",
-  "t+453s kill worker#1; re-stage -> 0 new, 0 requeued, 0 skipped (leased)",
-  "t+604s kill worker#1; re-stage -> 0 new, 0 requeued, 0 skipped (leased)",
-  "t+755s kill worker#2; re-stage -> 0 new, 0 requeued, 0 skipped (leased)",
-  "t+905s kill worker#2; re-stage -> 0 new, 0 requeued, 0 skipped (leased)",
-  "t+1056s kill worker#1; re-stage -> 0 new, 0 requeued, 0 skipped (leased)",
-  "t+1207s kill worker#2; re-stage -> 0 new, 1 requeued, 0 skipped (leased)"
+  "t+151s kill worker#1; re-stage -> 0 new, 0 requeued, 0 skipped (leased)",
+  "t+302s kill worker#2; re-stage -> 0 new, 0 requeued, 1 skipped (leased)",
+  "t+452s kill worker#1; re-stage -> 0 new, 0 requeued, 0 skipped (leased)",
+  "t+603s kill worker#1; re-stage -> 0 new, 0 requeued, 0 skipped (leased)",
+  "t+754s kill worker#2; re-stage -> 0 new, 0 requeued, 0 skipped (leased)",
+  "t+905s kill worker#2; re-stage -> 0 new, 0 requeued, 0 skipped (leased)"
  ],
  "ok": true
 }

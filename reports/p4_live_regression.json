@@ -1,0 +1,455 @@
+{
+ "doctor": {
+  "status": "warn",
+  "checks": [
+   {
+    "check": "registry",
+    "level": "ok",
+    "detail": "/tmp/claude-1056/s/719310703428/scratchpad/p4/gate-final/registry.sqlite3 (fs=ext4, journal=WAL, counts={'papers': 0, 'versions': 0, 'index_documents': 0, 'observations': 0, 'jobs': 0})"
+   },
+   {
+    "check": "archive_writable",
+    "level": "ok",
+    "detail": "/tmp/claude-1056/s/719310703428/scratchpad/p4/gate-final/archive"
+   },
+   {
+    "check": "archive_quota",
+    "level": "ok",
+    "detail": "0.00 GiB of 20 GiB (0 %)"
+   },
+   {
+    "check": "disk_free",
+    "level": "ok",
+    "detail": "24.3 GiB free"
+   },
+   {
+    "check": "secret:RAGFLOW_API_KEY",
+    "level": "ok",
+    "detail": "set"
+   },
+   {
+    "check": "embedding",
+    "level": "ok",
+    "detail": "allenai/specter3-base@6bacee4d dim=1024 dtype=bfloat16"
+   },
+   {
+    "check": "embedding_runtime",
+    "level": "ok",
+    "detail": "golden=ok min_cosine=1.0 torch=2.15.0+cu132 transformers=5.27.0 src=eea859ca1c0f55b5ef97ca7c67480d3c"
+   },
+   {
+    "check": "ragflow",
+    "level": "ok",
+    "detail": "{'db': 'ok', 'redis': 'ok', 'doc_engine': 'ok', 'storage': 'ok', 'message_queue': 'ok', 'status': 'ok'}"
+   },
+   {
+    "check": "primary_dataset",
+    "level": "warn",
+    "detail": "papers-gate-p4-final not created yet (created on first index job)"
+   },
+   {
+    "check": "parser",
+    "level": "warn",
+    "detail": "mineru (basic) is reachable only from inside the compose network; validated by indexing, not probed from the host"
+   },
+   {
+    "check": "queue",
+    "level": "ok",
+    "detail": "{} oldest_open=None"
+   }
+  ]
+ },
+ "concurrency": {
+  "requests": 10,
+  "jobs": 1,
+  "versions": 1,
+  "index_documents": 1,
+  "remote_documents": 1
+ },
+ "_meta": {
+  "commit": "a0e29e58dcfe8f6ca2beccbc8b23df9772a6009a",
+  "uncommitted_changes": false,
+  "dataset": "papers-gate-p4-final",
+  "gate_home": "/tmp/claude-1056/s/719310703428/scratchpad/p4/gate-final",
+  "saved_at": "2026-12-09T17:51:21Z"
+ },
+ "corpus": {
+  "papers": 25,
+  "indexed": 25,
+  "elapsed_s": 923,
+  "per_paper": {
+   "1802.09568": {
+    "version_state": "indexed",
+    "index_state": "indexed",
+    "chunks": 42,
+    "error": null,
+    "title_ok": true
+   },
+   "2409.11321": {
+    "version_state": "indexed",
+    "index_state": "indexed",
+    "chunks": 38,
+    "error": null,
+    "title_ok": true
+   },
+   "2502.16982": {
+    "version_state": "indexed",
+    "index_state": "indexed",
+    "chunks": 50,
+    "error": null,
+    "title_ok": true
+   },
+   "1503.05671": {
+    "version_state": "indexed",
+    "index_state": "indexed",
+    "chunks": 83,
+    "error": null,
+    "title_ok": true
+   },
+   "1412.6980": {
+    "version_state": "indexed",
+    "index_state": "indexed",
+    "chunks": 34,
+    "error": null,
+    "title_ok": true
+   },
+   "2305.14342": {
+    "version_state": "indexed",
+    "index_state": "indexed",
+    "chunks": 69,
+    "error": null,
+    "title_ok": true
+   },
+   "1711.05101": {
+    "version_state": "indexed",
+    "index_state": "indexed",
+    "chunks": 32,
+    "error": null,
+    "title_ok": true
+   },
+   "2002.09018": {
+    "version_state": "indexed",
+    "index_state": "indexed",
+    "chunks": 54,
+    "error": null,
+    "title_ok": true
+   },
+   "1904.00962": {
+    "version_state": "indexed",
+    "index_state": "indexed",
+    "chunks": 74,
+    "error": null,
+    "title_ok": true
+   },
+   "1706.02677": {
+    "version_state": "indexed",
+    "index_state": "indexed",
+    "chunks": 40,
+    "error": null,
+    "title_ok": true
+   },
+   "1711.00489": {
+    "version_state": "indexed",
+    "index_state": "indexed",
+    "chunks": 28,
+    "error": null,
+    "title_ok": true
+   },
+   "2409.20325": {
+    "version_state": "indexed",
+    "index_state": "indexed",
+    "chunks": 35,
+    "error": null,
+    "title_ok": true
+   },
+   "2502.07529": {
+    "version_state": "indexed",
+    "index_state": "indexed",
+    "chunks": 100,
+    "error": null,
+    "title_ok": true
+   },
+   "1910.02054": {
+    "version_state": "indexed",
+    "index_state": "indexed",
+    "chunks": 42,
+    "error": null,
+    "title_ok": true
+   },
+   "1909.08053": {
+    "version_state": "indexed",
+    "index_state": "indexed",
+    "chunks": 45,
+    "error": null,
+    "title_ok": true
+   },
+   "2104.04473": {
+    "version_state": "indexed",
+    "index_state": "indexed",
+    "chunks": 49,
+    "error": null,
+    "title_ok": true
+   },
+   "1706.03762": {
+    "version_state": "indexed",
+    "index_state": "indexed",
+    "chunks": 24,
+    "error": null,
+    "title_ok": true
+   },
+   "1512.03385": {
+    "version_state": "indexed",
+    "index_state": "indexed",
+    "chunks": 46,
+    "error": null,
+    "title_ok": true
+   },
+   "1810.04805": {
+    "version_state": "indexed",
+    "index_state": "indexed",
+    "chunks": 40,
+    "error": null,
+    "title_ok": true
+   },
+   "2203.15556": {
+    "version_state": "indexed",
+    "index_state": "indexed",
+    "chunks": 74,
+    "error": null,
+    "title_ok": true
+   },
+   "2302.13971": {
+    "version_state": "indexed",
+    "index_state": "indexed",
+    "chunks": 55,
+    "error": null,
+    "title_ok": true
+   },
+   "2309.06509": {
+    "version_state": "indexed",
+    "index_state": "indexed",
+    "chunks": 83,
+    "error": null,
+    "title_ok": true
+   },
+   "2011.04415": {
+    "version_state": "indexed",
+    "index_state": "indexed",
+    "chunks": 101,
+    "error": null,
+    "title_ok": true
+   },
+   "2007.05348": {
+    "version_state": "indexed",
+    "index_state": "indexed",
+    "chunks": 75,
+    "error": null,
+    "title_ok": true
+   },
+   "1101.0001": {
+    "version_state": "indexed",
+    "index_state": "indexed",
+    "chunks": 35,
+    "error": null,
+    "title_ok": true
+   }
+  },
+  "jobs_unsettled": []
+ },
+ "known_answer": {
+  "queries": 11,
+  "recall_at_10": 1.0,
+  "p50_ms": 309,
+  "max_ms": 345,
+  "rows": [
+   {
+    "q": "Shampoo preconditioned stochastic tensor optimization",
+    "kind": "known_item",
+    "expect": [
+     "1802.09568"
+    ],
+    "rank": 1,
+    "latency_ms": 297,
+    "top3": [
+     "1802.09568",
+     "2002.09018",
+     "2409.11321"
+    ]
+   },
+   {
+    "q": "SOAP improving and stabilizing Shampoo using Adam",
+    "kind": "known_item",
+    "expect": [
+     "2409.11321"
+    ],
+    "rank": 1,
+    "latency_ms": 302,
+    "top3": [
+     "2409.11321",
+     "2409.20325",
+     "2305.14342"
+    ]
+   },
+   {
+    "q": "Kronecker-factored approximate curvature for neural network training",
+    "kind": "known_item",
+    "expect": [
+     "1503.05671"
+    ],
+    "rank": 1,
+    "latency_ms": 328,
+    "top3": [
+     "1503.05671",
+     "2409.11321",
+     "2002.09018"
+    ]
+   },
+   {
+    "q": "ZeRO partitioning optimizer states gradients and parameters across data parallel ranks",
+    "kind": "known_item",
+    "expect": [
+     "1910.02054"
+    ],
+    "rank": 1,
+    "latency_ms": 345,
+    "top3": [
+     "1910.02054",
+     "2502.16982",
+     "2104.04473"
+    ]
+   },
+   {
+    "q": "Muon optimizer orthogonalized updates scaling to large language model training",
+    "kind": "known_item",
+    "expect": [
+     "2502.16982"
+    ],
+    "rank": 1,
+    "latency_ms": 309,
+    "top3": [
+     "2502.16982",
+     "2305.14342",
+     "2502.07529"
+    ]
+   },
+   {
+    "q": "second-order optimizer with cheap diagonal Hessian estimate for language model pre-training",
+    "kind": "conceptual",
+    "expect": [
+     "2305.14342"
+    ],
+    "rank": 1,
+    "latency_ms": 318,
+    "top3": [
+     "2305.14342",
+     "2409.11321",
+     "2002.09018"
+    ]
+   },
+   {
+    "q": "layer-wise adaptive learning rates for very large batch training of BERT",
+    "kind": "conceptual",
+    "expect": [
+     "1904.00962"
+    ],
+    "rank": 1,
+    "latency_ms": 309,
+    "top3": [
+     "1904.00962",
+     "2002.09018",
+     "1810.04805"
+    ]
+   },
+   {
+    "q": "linear scaling rule for learning rate with minibatch size and gradual warmup",
+    "kind": "conceptual",
+    "expect": [
+     "1706.02677"
+    ],
+    "rank": 1,
+    "latency_ms": 301,
+    "top3": [
+     "1706.02677",
+     "1904.00962",
+     "1711.00489"
+    ]
+   },
+   {
+    "q": "infinitesimal homeostasis in input-output networks",
+    "kind": "cross_domain",
+    "expect": [
+     "2309.06509",
+     "2007.05348",
+     "2011.04415"
+    ],
+    "rank": 1,
+    "latency_ms": 295,
+    "top3": [
+     "2309.06509",
+     "2007.05348",
+     "2011.04415"
+    ]
+   },
+   {
+    "q": "decoupling weight decay from the gradient-based update in Adam",
+    "kind": "evidence",
+    "expect": [
+     "1711.05101"
+    ],
+    "rank": 1,
+    "latency_ms": 322,
+    "top3": [
+     "1711.05101",
+     "1412.6980",
+     "2502.16982"
+    ]
+   },
+   {
+    "q": "model size and number of training tokens should be scaled equally for compute-optimal training",
+    "kind": "conceptual",
+    "expect": [
+     "2203.15556"
+    ],
+    "rank": 1,
+    "latency_ms": 300,
+    "top3": [
+     "2203.15556",
+     "2502.16982",
+     "1904.00962"
+    ]
+   }
+  ]
+ },
+ "read_scope": {
+  "window": "sections",
+  "full": "sections"
+ },
+ "hostile_inputs": {
+  "file:///etc/passwd": "invalid_identifier",
+  "http://169.254.169.254/latest/meta-data": "permanent_failure",
+  "https://127.0.0.1:8610/healthz": "permanent_failure",
+  "https://user:pw@arxiv.org/abs/1802.09568": "invalid_identifier"
+ },
+ "missing_paper": {
+  "state": "permanent_failure",
+  "error_code": "not_found"
+ },
+ "garbage_pdf": {
+  "job_state": "permanent_failure",
+  "error_code": "parse_failed",
+  "version_state": "parse_failed"
+ },
+ "worker_kill": {
+  "killed_in_state": "parsing",
+  "final_state": "indexed",
+  "remote_docs_before_restart": 27,
+  "remote_docs_after": 27,
+  "duplicate_names": 0
+ },
+ "version_update": {
+  "versions_before": 1,
+  "versions_after": 2,
+  "new_version_state": "indexed",
+  "new_version_label": "v1"
+ }
+}
