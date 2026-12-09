@@ -506,7 +506,15 @@ class Registry:
         return dict(r)
 
     def update_index_document(self, row_id: int, **fields: Any) -> None:
-        allowed = {"ragflow_doc_id", "state", "attempt", "chunk_count", "error", "parse_started_at"}
+        allowed = {
+            "ragflow_doc_id",
+            "state",
+            "attempt",
+            "chunk_count",
+            "error",
+            "parse_started_at",
+            "running_since",
+        }
         bad = set(fields) - allowed
         if bad:
             raise ValueError(f"unknown index_documents fields: {bad}")
@@ -518,6 +526,21 @@ class Registry:
             )
         if cur.rowcount != 1:
             raise LookupError(f"index_documents row {row_id} no longer exists")
+
+    def parse_activity_since(self, dataset: str) -> str | None:
+        """Latest moment a document of this dataset started parsing or reached a final state: the
+        evidence that the parse queue is moving (used to tell a long queue from a dead one)."""
+        with self.read() as c:
+            row = c.execute(
+                "SELECT MAX(ts) FROM ("
+                " SELECT running_since AS ts FROM index_documents"
+                "  WHERE dataset_name=? AND running_since IS NOT NULL"
+                " UNION ALL"
+                " SELECT updated_at AS ts FROM index_documents"
+                "  WHERE dataset_name=? AND state IN ('indexed','parse_failed'))",
+                (dataset, dataset),
+            ).fetchone()
+        return row[0] if row and row[0] else None
 
     def index_documents_for_dataset(self, dataset: str) -> list[dict[str, Any]]:
         with self.read() as c:

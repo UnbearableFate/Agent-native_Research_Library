@@ -79,8 +79,13 @@ class RagflowConfig(_Model):
     overlapped_percent: int = 10
     parse_method: str = "MinerU"  # pdf.parse_method in the RAGFlow ingestion pipeline
     request_timeout_s: float = 60.0
-    # Upper bound on how long one document may stay in parsing before we give up.
+    # Upper bound on how long one document may be *actively parsed* (counted from the first time
+    # the parser reports it RUNNING) before we give up.
     max_parse_seconds: int = 3600
+    # A document that has not started parsing waits its turn (the parser handles one at a time).
+    # It is only failed when the whole dataset's parse queue has shown no progress at all - no
+    # document started or finished - for this long (a dead task executor, not a long batch).
+    max_queue_stall_seconds: int = 5400
     poll_interval_s: int = 10
 
 

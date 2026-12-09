@@ -393,7 +393,7 @@ def handle_index(lib: Library, job: dict[str, Any]) -> dict[str, Any]:
             empty_done = remote.done and remote.chunk_count <= 0  # operator retry of empty_parse
             if remote.ingestion_status in ("UNSTART", "FAILED", "STOPPED") or empty_done:
                 rf.start_parse(ds["ragflow_id"], remote.id)
-            _upd(reg, row["id"], state="parsing", parse_started_at=utcnow())
+            _upd(reg, row["id"], state="parsing", parse_started_at=utcnow(), running_since=None)
             vstate(VersionState.PARSING)
             raise Reschedule(lib.cfg.ragflow.poll_interval_s, "parse started")
 
@@ -471,12 +471,18 @@ def _poll(
             "chunk_count": remote.chunk_count,
             "tokens": remote.token_count,
         }
-    started = row.get("parse_started_at")
-    if started:
-        age = (
-            datetime.now(UTC) - datetime.strptime(started, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
+
+    def age(ts: str) -> float:
+        return (
+            datetime.now(UTC) - datetime.strptime(ts, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
         ).total_seconds()
-        if age > cfg.max_parse_seconds:
+
+    running = row.get("running_since")
+    if remote.ingestion_status == "RUNNING" and not running:
+        running = utcnow()  # the parse clock starts when the parser actually takes the document
+        _upd(reg, row["id"], running_since=running)
+    if running:
+        if age(running) > cfg.max_parse_seconds:
             _upd(
                 reg,
                 row["id"],
@@ -484,7 +490,27 @@ def _poll(
                 error=f"parse exceeded {cfg.max_parse_seconds}s",
             )
             vstate(VersionState.PARSE_FAILED)
-            raise Permanent("parse_timeout", f"still {remote.ingestion_status} after {int(age)}s")
+            raise Permanent(
+                "parse_timeout", f"still {remote.ingestion_status} after {int(age(running))}s"
+            )
+    else:
+        # waiting its turn behind other documents: fail only if the queue itself is not moving
+        marks = [
+            m for m in (row.get("parse_started_at"), reg.parse_activity_since(ds["name"])) if m
+        ]
+        if marks and age(max(marks)) > cfg.max_queue_stall_seconds:
+            _upd(
+                reg,
+                row["id"],
+                state="parse_failed",
+                error=f"parse queue made no progress for {cfg.max_queue_stall_seconds}s",
+            )
+            vstate(VersionState.PARSE_FAILED)
+            raise Permanent(
+                "parse_timeout",
+                f"{remote.ingestion_status}: no document of {ds['name']} started or finished "
+                f"parsing for {int(age(max(marks)))}s",
+            )
     raise Reschedule(cfg.poll_interval_s, f"{remote.ingestion_status} {remote.progress:.0%}")
 
 

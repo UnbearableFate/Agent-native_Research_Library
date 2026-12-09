@@ -346,7 +346,11 @@ def retry_job(lib: Library, job_id: str) -> dict[str, Any]:
         for d in lib.registry.index_documents_for_version(vid):
             if d["state"] == "parse_failed":
                 lib.registry.update_index_document(
-                    d["id"], state="uploaded", error=None, parse_started_at=None
+                    d["id"],
+                    state="uploaded",
+                    error=None,
+                    parse_started_at=None,
+                    running_since=None,
                 )
                 lib.registry.set_version_state(vid, VersionState.UPLOADED)
     ok = lib.registry.requeue_job(job_id)

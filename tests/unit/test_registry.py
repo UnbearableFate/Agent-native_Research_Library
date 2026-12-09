@@ -34,7 +34,7 @@ def test_migrations_idempotent(tmp_path: Path) -> None:
     Registry(p)
     r = Registry(p)
     with r.read() as c:
-        assert c.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 2  # 0001, 0002
+        assert c.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 3  # 0001..0003
 
 
 def test_upsert_dedupes_on_strong_id(reg: Registry) -> None:

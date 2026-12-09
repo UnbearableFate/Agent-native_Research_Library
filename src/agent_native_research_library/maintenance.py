@@ -206,7 +206,11 @@ def reindex(
         for d in reg.index_documents_for_version(r["version_id"]):
             if d["dataset_name"] == dataset and d["state"] == "parse_failed":
                 reg.update_index_document(
-                    d["id"], state="uploaded", error=None, parse_started_at=None
+                    d["id"],
+                    state="uploaded",
+                    error=None,
+                    parse_started_at=None,
+                    running_since=None,
                 )
                 reset = True
         reg.set_version_state(
