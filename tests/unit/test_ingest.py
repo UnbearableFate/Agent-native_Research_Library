@@ -8,7 +8,7 @@ import pytest
 import respx
 
 from agent_native_research_library import service
-from agent_native_research_library.library import FingerprintMismatch, Library
+from agent_native_research_library.library import FingerprintMismatch, Library, LibraryError
 from agent_native_research_library.ragflow import RagflowError
 from agent_native_research_library.worker import Worker
 from tests.conftest import PINNED, FakeRagflow, make_pdf
@@ -288,3 +288,35 @@ def test_import_is_confined_to_approved_directories(lib: Library, tmp_path: Path
     with pytest.raises(Exception) as ei:
         service.import_pdf(lib, str(ok / "fake.pdf"))
     assert getattr(ei.value, "code", "") == "not_pdf"
+
+
+@respx.mock
+def test_archive_quota_blocks_new_pdfs_and_names_the_limit(lib: Library) -> None:
+    mock_arxiv(respx.mock, {"2": make_pdf("v2")})
+    lib.cfg.library.max_archive_bytes = 10  # smaller than any PDF
+    r = service.fetch_paper(lib, "arXiv:2402.12345", wait=True, wait_timeout_s=30)
+    assert r["state"] == "permanent_failure" and r["error_code"] == "quota_exceeded"
+    assert lib.registry.archive_bytes() == 0  # nothing was stored
+    assert not list(lib.archive.root.rglob("*.pdf"))
+
+
+@respx.mock
+def test_archive_quota_zero_disables_the_limit(lib: Library) -> None:
+    mock_arxiv(respx.mock, {"2": make_pdf("v2")})
+    lib.cfg.library.max_archive_bytes = 0
+    r = service.fetch_paper(lib, "arXiv:2402.12345", wait=True, wait_timeout_s=30)
+    assert r["state"] == "succeeded" and lib.registry.archive_bytes() > 0
+
+
+@respx.mock
+def test_fetch_rate_limit_applies_to_new_requests_only(lib: Library) -> None:
+    mock_arxiv(respx.mock, {"2": make_pdf("v2")})
+    lib.cfg.library.max_new_fetches_per_hour = 1
+    first = service.fetch_paper(lib, "arXiv:2402.12345")
+    again = service.fetch_paper(lib, "arXiv:2402.12345")  # same request: not a new job
+    assert again["job_id"] == first["job_id"]
+    with pytest.raises(LibraryError) as e:
+        service.fetch_paper(lib, "arXiv:2402.54321")
+    assert e.value.code == "quota_exceeded"
+    lib.cfg.library.max_new_fetches_per_hour = 0  # disabled
+    assert service.fetch_paper(lib, "arXiv:2402.54321")["job_id"]

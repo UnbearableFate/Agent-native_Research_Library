@@ -236,6 +236,13 @@ def handle_fetch(lib: Library, job: dict[str, Any]) -> dict[str, Any]:
             {"record": resolved.record.model_dump(mode="json")},
         )
         _check_lease(job)
+        quota = lib.cfg.library.max_archive_bytes
+        if quota and reg.archive_bytes() >= quota:
+            raise Permanent(
+                "quota_exceeded",
+                f"the archive holds {reg.archive_bytes()} bytes (limit {quota}); the owner must "
+                "raise library.max_archive_bytes or prune before more papers are stored",
+            )
         dl = None
         failure: DownloadError | None = None
         locations = [resolved.pdf_url, *resolved.alt_urls]
@@ -258,6 +265,12 @@ def handle_fetch(lib: Library, job: dict[str, Any]) -> dict[str, Any]:
                 reg.mark_access_unavailable(vid, f"{failure.code}:{failure.status or ''}")
             raise Permanent(failure.code, str(failure)) from failure
         _check_lease(job)
+        if quota and reg.archive_bytes() + dl.size > quota and not lib.archive.exists(dl.digest):
+            dl.path.unlink(missing_ok=True)
+            raise Permanent(
+                "quota_exceeded",
+                f"storing this {dl.size}-byte PDF would exceed the archive limit of {quota} bytes",
+            )
         path, _created = lib.archive.adopt(dl.path, dl.digest)
         vid, integrity = reg.attach_artifact(
             vid,

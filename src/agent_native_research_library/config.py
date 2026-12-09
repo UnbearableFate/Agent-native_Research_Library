@@ -28,6 +28,12 @@ class _Model(BaseModel):
 class LibraryConfig(_Model):
     home: Path = DEFAULT_HOME
     max_pdf_bytes: int = 64 * 1024 * 1024
+    # Quotas protect the owner's disk and the upstream providers from a runaway agent. 0 disables.
+    # Archive: no new PDF is stored once the archive (distinct files) would exceed this size.
+    max_archive_bytes: int = 20 * 1024**3
+    # Fetch rate: at most this many *new* fetch jobs may be created per rolling hour (repeats of
+    # an existing request are free: they map to the existing job).
+    max_new_fetches_per_hour: int = 200
     max_attempts: int = 5
     # How long a worker owns a job before another worker may take it over (crash recovery).
     lease_seconds: float = 120.0

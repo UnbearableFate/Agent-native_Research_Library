@@ -7,6 +7,7 @@ import os
 import shutil
 import tempfile
 import time
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -113,6 +114,16 @@ def fetch_paper(
     if refresh:
         # one refresh per paper per 10 minutes: repeated calls are deduplicated, not stacked
         key += f":refresh:{int(time.time() // 600)}"
+    cfgl = lib.cfg.library
+    if cfgl.max_new_fetches_per_hour and lib.registry.find_job_by_key(key) is None:
+        since = (datetime.now(UTC) - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        recent = lib.registry.fetch_jobs_created_since(since)
+        if recent >= cfgl.max_new_fetches_per_hour:
+            raise LibraryError(
+                "quota_exceeded",
+                f"{recent} new fetches were queued in the last hour (limit "
+                f"{cfgl.max_new_fetches_per_hour}); wait, or raise library.max_new_fetches_per_hour",
+            )
     job, created = lib.registry.enqueue_job(
         "fetch",
         key,
@@ -442,6 +453,14 @@ def doctor(lib: Library) -> dict[str, Any]:
         add("archive_writable", "ok", str(cfg.archive_dir))
     except OSError as e:
         add("archive_writable", "fail", f"{cfg.archive_dir}: {e}")
+    used = lib.registry.archive_bytes()
+    if cfg.library.max_archive_bytes:
+        pct = 100 * used / cfg.library.max_archive_bytes
+        add(
+            "archive_quota",
+            "fail" if pct >= 100 else "warn" if pct >= 80 else "ok",
+            f"{used / 2**30:.2f} GiB of {cfg.library.max_archive_bytes / 2**30:.0f} GiB ({pct:.0f} %)",
+        )
     free = shutil.disk_usage(cfg.home).free / 2**30
     add("disk_free", "fail" if free < 2 else "warn" if free < 10 else "ok", f"{free:.1f} GiB free")
     # secrets (names only, never values)

@@ -804,6 +804,23 @@ class Registry:
         return rid
 
     # -- misc ------------------------------------------------------------------------------
+    def archive_bytes(self) -> int:
+        """Bytes held by the archive: distinct files only (a file shared by versions counts once)."""
+        with self.read() as c:
+            r = c.execute(
+                "SELECT COALESCE(SUM(size_bytes), 0) FROM "
+                "(SELECT digest, MAX(size_bytes) AS size_bytes FROM versions "
+                "WHERE digest IS NOT NULL GROUP BY digest)"
+            ).fetchone()
+        return int(r[0])
+
+    def fetch_jobs_created_since(self, iso_ts: str) -> int:
+        with self.read() as c:
+            r = c.execute(
+                "SELECT COUNT(*) FROM jobs WHERE type='fetch' AND created_at >= ?", (iso_ts,)
+            ).fetchone()
+        return int(r[0])
+
     def counts(self) -> dict[str, int]:
         out: dict[str, int] = {}
         with self.read() as c:
