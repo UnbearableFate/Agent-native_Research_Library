@@ -378,7 +378,7 @@
    "expect_papers": [
     "2211.05100"
    ],
-   "evidence_regex": "46 natural languages|176B"
+   "evidence_regex": "46 natural (and|languages)|176 billion parameter"
   },
   {
    "id": "ev-10",
@@ -398,7 +398,7 @@
    "expect_papers": [
     "1707.06347"
    ],
-   "evidence_regex": "epsilon\\s*=\\s*0\\.2|\\\\epsilon\\s*=\\s*0\\.2|ϵ\\s*=\\s*0\\.2|ε\\s*=\\s*0\\.2"
+   "evidence_regex": "(€|ε|ϵ|\\\\epsilon|epsilon)\\s*=\\s*0\\.2"
   },
   {
    "id": "ev-12",
@@ -428,7 +428,7 @@
    "expect_papers": [
     "2502.16982"
    ],
-   "evidence_regex": "RMS"
+   "evidence_regex": "update RMS"
   },
   {
    "id": "ma-01",

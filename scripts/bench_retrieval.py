@@ -242,6 +242,9 @@ def main() -> int:
     coverage = {
         "queries": len(queries),
         "with_passage_judgement": sum(m is not None for m in masks.values()),
+        "evidence_relevant_passages_per_query": {
+            q["id"]: int(masks[q["id"]].sum()) for q in queries if masks[q["id"]] is not None
+        },
         "passage_queries_without_any_matching_chunk": [
             q["id"] for q in queries if masks[q["id"]] is not None and not masks[q["id"]].any()
         ],
