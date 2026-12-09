@@ -24,6 +24,11 @@ from .schemas import ReadScope
 from .security import redact
 
 RRF_K = 60
+RERANK_CANDIDATES = 64  # RAGFlow's default rerank_candidates_count
+# Passages kept per paper in a passage-level result. Chosen on the benchmark dev queries (5 vs 3: more
+# exact-evidence passages found, 3.6 vs 4.7 distinct papers per top-10); see reports/P3.md.
+PER_PAPER_CAP = 5
+MATCHES_PER_PAPER = 3  # supporting passages shown under each paper in a paper-level result
 MAX_EXCERPT_CHARS = 700
 
 
@@ -61,7 +66,7 @@ def search_local(
     level: str = "passage",
     filters: dict[str, Any] | None = None,
     dataset: str | None = None,
-    per_paper_cap: int = 3,
+    per_paper_cap: int | None = None,
 ) -> dict[str, Any]:
     if not query.strip():
         raise LibraryError("invalid_query", "query is empty")
@@ -84,7 +89,9 @@ def search_local(
                 lib, name, ds, query, level, [], {}, note="no indexed documents match filters"
             )
 
-    cand = min(100, max(30, top_k * 4))
+    # RAGFlow rejects page * page_size above its rerank candidate count (default 64) with code 102,
+    # so a deeper request (top_k > 16) used to fail BOTH legs. Never ask for more than it can rerank.
+    cand = min(RERANK_CANDIDATES, max(30, top_k * 4))
     rf = lib.ragflow()
     legs: dict[str, dict[str, Any]] = {}
     ranked: dict[str, list[str]] = {}
@@ -174,10 +181,12 @@ def _envelope(
     legs: dict[str, Any],
     *,
     top_k: int = 10,
-    per_paper_cap: int = 3,
+    per_paper_cap: int | None = None,
     note: str | None = None,
 ) -> dict[str, Any]:
     reg = lib.registry
+    if per_paper_cap is None:
+        per_paper_cap = PER_PAPER_CAP if level == "passage" else MATCHES_PER_PAPER
     if level == "passage":
         # Cap hits per paper so one paper cannot crowd out the rest.
         per: dict[str, int] = {}

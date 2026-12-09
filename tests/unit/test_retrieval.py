@@ -259,3 +259,44 @@ async def test_online_search_partial_failure_and_dedup(lib: Library) -> None:
     respx.mock.get("https://export.arxiv.org/api/query").mock(return_value=httpx.Response(500))
     out2 = await service.search_online(lib, "other", sources=["arxiv"], limit=5)
     assert out2["sources"][0]["status"] == "failed" and out2["results"] == []
+
+
+def test_deep_requests_never_exceed_ragflows_rerank_window(
+    lib: Library, fake_rf: FakeRagflow
+) -> None:
+    """Found by running the benchmark through the real stack: top_k=20 asked for 80 candidates per
+    leg and RAGFlow answered code 102 (rerank_candidates_count 64 < page_size 80) on both legs."""
+    _indexed_paper(lib, fake_rf)
+    sizes: list[int] = []
+
+    def retrieve(question: str, dataset_ids: list[str], **kw: object) -> dict:
+        sizes.append(kw["page_size"])  # type: ignore[arg-type]
+        if kw["page_size"] > 64:  # type: ignore[operator]
+            raise RagflowError(
+                "code=102 rerank_candidates_count(64) must be >= page_size", code=102
+            )
+        return {"chunks": []}
+
+    fake_rf.retrieve = retrieve  # type: ignore[method-assign]
+    for top_k in (1, 10, 16, 20, 50):
+        search_local(lib, "refresh interval", top_k=top_k)
+    assert max(sizes) <= 64 and min(sizes) >= 30
+
+
+def test_default_caps_passage_level_five_per_paper_paper_level_three_matches(
+    lib: Library, fake_rf: FakeRagflow
+) -> None:
+    """Defaults were chosen on the benchmark dev queries (reports/P3.md); pin them."""
+    _, doc = _indexed_paper(lib, fake_rf)
+    fake_rf.retrieve_results = [
+        {
+            "id": f"{doc}-{i}",
+            "document_id": doc,
+            "content": f"t{i}",
+            "positions": [[i + 1, 0, 1, 0, 1]],
+        }
+        for i in range(8)
+    ]
+    assert len(search_local(lib, "q", top_k=10)["results"]) == 5
+    paper = search_local(lib, "q", top_k=10, level="paper")["results"]
+    assert len(paper) == 1 and len(paper[0]["matches"]) == 3

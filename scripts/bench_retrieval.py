@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import re
 import time
 from collections import Counter, defaultdict
@@ -83,10 +84,23 @@ class Specter3:
         self.enc = Specter3Encoder(EncoderConfig(local_files_only=True))
         self.enc.load()
 
+    MAX_TOKENS = 4000  # the adapter refuses > 4096 tokens; RAGFlow cuts oversize chunks first
+
     def docs(self, texts: list[str]) -> np.ndarray:
+        # Production never sees a >4096-token chunk (RAGFlow truncates before calling the adapter;
+        # all 731 indexing requests returned 200). Mirror that for the handful of giant tables.
+        tok = self.enc._model.tokenizer
+        safe, cut = [], 0
+        for t in texts:
+            if len(t) > self.MAX_TOKENS:  # a token is >= 1 char, so shorter texts cannot overflow
+                ids = tok(t, add_special_tokens=False)["input_ids"]
+                if len(ids) > self.MAX_TOKENS:
+                    t, cut = tok.decode(ids[: self.MAX_TOKENS]), cut + 1
+            safe.append(t)
+        self.truncated = cut
         out = [
-            self.enc.encode(texts[i : i + 16], self.Role.DOCUMENT).vectors
-            for i in range(0, len(texts), 16)
+            self.enc.encode(safe[i : i + 16], self.Role.DOCUMENT).vectors
+            for i in range(0, len(safe), 16)
         ]
         return np.vstack(out)
 
@@ -101,8 +115,18 @@ class Qwen3:
         from sentence_transformers import SentenceTransformer
 
         self.name = f"qwen3-{size}"
+        self.repo = f"Qwen/Qwen3-Embedding-{size.upper()}"
+        # The local HF cache here has no refs/ entry, so a bare repo id cannot be resolved offline.
+        # Load the (single, pinned) snapshot directory itself and record its revision.
+        snaps = sorted(
+            (Path.home() / ".cache/huggingface/hub" / f"models--{self.repo.replace('/', '--')}")
+            .joinpath("snapshots")
+            .iterdir()
+        )
+        assert len(snaps) == 1, f"expected exactly one cached snapshot of {self.repo}: {snaps}"
+        self.revision = snaps[0].name
         self.m = SentenceTransformer(
-            f"Qwen/Qwen3-Embedding-{size.upper()}",
+            str(snaps[0]),
             device="cuda",
             model_kwargs={"dtype": torch.bfloat16},
             tokenizer_kwargs={"padding_side": "left"},
@@ -110,10 +134,16 @@ class Qwen3:
         self.m.max_seq_length = 1024
 
     def docs(self, texts: list[str]) -> np.ndarray:
+        tok = self.m.tokenizer  # sentence-transformers truncates silently at max_seq_length
+        self.truncated = sum(
+            1
+            for ids in tok(texts, add_special_tokens=True)["input_ids"]
+            if len(ids) > self.m.max_seq_length
+        )
         order = np.argsort([len(t) for t in texts])  # length-sorted batches: far less padding
         v = self.m.encode(
             [texts[i] for i in order],
-            batch_size=16,
+            batch_size=int(os.environ.get("BENCH_QWEN_BATCH", "16")),  # the L4 is shared
             normalize_embeddings=True,
             convert_to_numpy=True,
             show_progress_bar=False,
@@ -130,12 +160,29 @@ class Qwen3:
 
 
 # -- ranking + metrics ---------------------------------------------------------------------
-def rrf(rankings: list[np.ndarray]) -> np.ndarray:
-    n = len(rankings[0])
-    score = np.zeros(n, dtype=np.float64)
-    for r in rankings:
-        score[r] += 1.0 / (RRF_K + np.arange(1, n + 1))
-    return score
+# retrieval.py fetches ``min(100, max(30, 4 * top_k))`` chunks per leg: 40 at the default top_k=10.
+# The benchmark mirrors the product's depth and fusion so its numbers describe what an agent gets.
+CANDIDATES = 40
+
+
+def lexical_order(scores: np.ndarray, n: int = CANDIDATES) -> np.ndarray:
+    """What the lexical leg returns: only chunks that match (score > 0), best first, at most n."""
+    order = np.argsort(-scores)[:n]
+    return order[scores[order] > 0]
+
+
+def dense_order(scores: np.ndarray, n: int = CANDIDATES) -> np.ndarray:
+    return np.argsort(-scores)[:n]
+
+
+def fuse(dense_scores: np.ndarray, lex_scores: np.ndarray) -> np.ndarray:
+    """RRF(k=60) over each leg's candidate list, as retrieval.py does. A leg with no match (e.g. a
+    Japanese query against English text) contributes nothing instead of an arbitrary ordering."""
+    score: dict[int, float] = {}
+    for leg in (dense_order(dense_scores), lexical_order(lex_scores)):
+        for rank, i in enumerate(leg, start=1):
+            score[int(i)] = score.get(int(i), 0.0) + 1.0 / (RRF_K + rank)
+    return np.array(sorted(score, key=lambda i: -score[i]), dtype=np.int64)
 
 
 def paper_ranking(order: np.ndarray, chunk_paper: list[str]) -> list[str]:
@@ -314,11 +361,13 @@ def main() -> int:
         entry["per_query"] = per
         variants[name] = entry
 
-    run_variant("bm25", lambda q: (lambda s: (np.argsort(-s), float(s.max())))(bm25.scores(q["q"])))
-    bm_rank = {q["id"]: np.argsort(-bm25.scores(q["q"])) for q in queries + ml_en}
+    run_variant(
+        "bm25", lambda q: (lambda s: (lexical_order(s), float(s.max())))(bm25.scores(q["q"]))
+    )
+    bm_scores = {q["id"]: bm25.scores(q["q"]) for q in queries + ml_en}
     run_variant(
         "bm25-translated",
-        lambda q: (lambda s: (np.argsort(-s), float(s.max())))(bm25.scores(q["q"])),
+        lambda q: (lambda s: (lexical_order(s), float(s.max())))(bm25.scores(q["q"])),
         qs=ml_en,
     )
     # Does an instruction prefix contaminate lexical matching? (why the lexical leg gets the raw query)
@@ -327,7 +376,7 @@ def main() -> int:
     pfx = prompt_for(Role.QUERY_PASSAGE)
     run_variant(
         "bm25-with-instruction-prefix",
-        lambda q: (lambda s: (np.argsort(-s), float(s.max())))(bm25.scores(pfx + q["q"])),
+        lambda q: (lambda s: (lexical_order(s), float(s.max())))(bm25.scores(pfx + q["q"])),
     )
 
     for spec in args.models:
@@ -347,6 +396,9 @@ def main() -> int:
                 "chunks_per_second": round(len(texts) / dt, 2),
                 "gpu_peak_gib": round(torch.cuda.max_memory_allocated() / 2**30, 2),
                 "dim": int(D.shape[1]),
+                "docs_truncated": int(getattr(model, "truncated", 0)),
+                "repo": getattr(model, "repo", "allenai/specter3-base"),
+                "revision": getattr(model, "revision", "6bacee4d34e870d3ea41680d2e176f46d844e5d4"),
             }
             if f:
                 np.save(f, D)
@@ -363,14 +415,13 @@ def main() -> int:
                 q: dict[str, Any], Q: dict[str, np.ndarray] = Q, D: np.ndarray = D
             ) -> tuple[np.ndarray, float]:
                 s = D @ Q[q["id"]]
-                return np.argsort(-s), float(s.max())
+                return dense_order(s), float(s.max())
 
             def hybrid(
                 q: dict[str, Any], Q: dict[str, np.ndarray] = Q, D: np.ndarray = D
             ) -> tuple[np.ndarray, float]:
                 s = D @ Q[q["id"]]
-                fused = rrf([np.argsort(-s), bm_rank[q["id"]]])
-                return np.argsort(-fused), float(s.max())
+                return fuse(s, bm_scores[q["id"]]), float(s.max())
 
             run_variant(tag + "-dense", dense, True)
             run_variant(tag + "-hybrid", hybrid, True)
@@ -386,13 +437,13 @@ def main() -> int:
                     q: dict[str, Any], Q: dict[str, np.ndarray] = Qe, D: np.ndarray = D
                 ) -> tuple[np.ndarray, float]:
                     s = D @ Q[q["id"]]
-                    return np.argsort(-s), float(s.max())
+                    return dense_order(s), float(s.max())
 
                 def hybrid_en(
                     q: dict[str, Any], Q: dict[str, np.ndarray] = Qe, D: np.ndarray = D
                 ) -> tuple[np.ndarray, float]:
                     s = D @ Q[q["id"]]
-                    return np.argsort(-rrf([np.argsort(-s), bm_rank[q["id"]]])), float(s.max())
+                    return fuse(s, bm_scores[q["id"]]), float(s.max())
 
                 run_variant(tag + "-dense-translated", dense_en, qs=ml_en)
                 run_variant(tag + "-hybrid-translated", hybrid_en, qs=ml_en)
@@ -484,6 +535,7 @@ def main() -> int:
         "failures_not_in_top10": failures,
         "variants": variants,
         "rrf_k": RRF_K,
+        "candidates_per_leg": CANDIDATES,
         "bootstrap": "2000 resamples, seed 20261209",
         "note": "qrels are paper-level (+ regex evidence for a subset); unjudged chunks count as non-relevant",
     }

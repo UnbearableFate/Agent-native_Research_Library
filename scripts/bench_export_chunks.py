@@ -4,6 +4,8 @@
 The chunks are RAGFlow's own parse output, so every model/lexical variant in the benchmark is
 evaluated on *identical* candidates.   usage: bench_export_chunks.py OUT.jsonl [CORPUS.json ...]
 
+BENCH_ALL_VERSIONS=1 also exports older versions (used to look up chunks returned by live search).
+
 With one or more CORPUS.json ({"papers": {arxiv_id: title}}) only those papers are exported, and only the newest
 indexed version of each (the dataset may hold other test documents).
 """
@@ -11,6 +13,7 @@ indexed version of each (the dataset may hold other test documents).
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -41,7 +44,7 @@ def main() -> int:
     ndocs = 0
     with out.open("w") as f:
         for d in docs:
-            if d["paper_id"] in done:
+            if d["paper_id"] in done and not os.environ.get("BENCH_ALL_VERSIONS"):
                 continue  # an older version of a paper already exported
             arx = lib.registry.get_paper(d["paper_id"])["identifiers"].get("arxiv", [None])[0]
             if only is not None and arx not in only:
