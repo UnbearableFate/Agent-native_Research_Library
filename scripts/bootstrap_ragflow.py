@@ -26,7 +26,9 @@ from pathlib import Path
 
 import httpx
 
-SECRETS = Path(os.environ.get("RESEARCH_LIBRARY_SECRETS", "~/.config/research-library/secrets.env")).expanduser()
+SECRETS = Path(
+    os.environ.get("RESEARCH_LIBRARY_SECRETS", "~/.config/research-library/secrets.env")
+).expanduser()
 API = os.environ.get("LIB_RAGFLOW_API", "http://127.0.0.1:19380/api/v1")
 EMAIL = os.environ.get("LIB_RAGFLOW_EMAIL", "library@research-library.local")
 EMBED_URL = os.environ.get("LIB_EMBED_URL_FROM_RAGFLOW", "http://embedding:8610/v1")
@@ -80,16 +82,24 @@ def main() -> int:
         pw = secrets.token_urlsafe(24)
         r = http.post(f"{API}/users", json={"email": EMAIL, "password": pw, "nickname": "library"})
         if r.status_code >= 400 or r.json().get("code") not in (0, None):
-            print("registration failed (is LIB_ENABLE_REGISTER=1 and the stack restarted?)",
-                  file=sys.stderr)
+            print(
+                "registration failed (is LIB_ENABLE_REGISTER=1 and the stack restarted?)",
+                file=sys.stderr,
+            )
             return 2
         token = r.headers.get("Authorization")
         if not token:
             print("registration returned no Authorization header", file=sys.stderr)
             return 2
         save_env("RAGFLOW_USER_PASSWORD", pw)  # lets an operator log in to the web UI
-        t = check(http.post(f"{API}/system/tokens", headers={"Authorization": token},
-                            json={"name": "research-library"}), "create token")
+        t = check(
+            http.post(
+                f"{API}/system/tokens",
+                headers={"Authorization": token},
+                json={"name": "research-library"},
+            ),
+            "create token",
+        )
         key = t["data"]["token"]
         save_env("RAGFLOW_API_KEY", key)
         print("created API key (stored in secrets.env)")
@@ -102,12 +112,28 @@ def main() -> int:
         return [i["instance_name"] for i in r.json().get("data") or []]
 
     plan = [
-        ("OpenAI-API-Compatible", "specter3", {
-            "api_key": env.get("EMBED_API_KEY", ""), "base_url": EMBED_URL,
-            "model_info": [{"model_name": MODEL, "model_type": ["embedding"], "max_tokens": 4096}]}),
-        ("MinerU", "local", {
-            "api_key": env.get("MINERU_API_KEY", ""), "base_url": MINERU_URL,
-            "model_info": [{"model_name": "MinerU-model", "model_type": ["ocr"], "max_tokens": 8192}]}),
+        (
+            "OpenAI-API-Compatible",
+            "specter3",
+            {
+                "api_key": env.get("EMBED_API_KEY", ""),
+                "base_url": EMBED_URL,
+                "model_info": [
+                    {"model_name": MODEL, "model_type": ["embedding"], "max_tokens": 4096}
+                ],
+            },
+        ),
+        (
+            "MinerU",
+            "local",
+            {
+                "api_key": env.get("MINERU_API_KEY", ""),
+                "base_url": MINERU_URL,
+                "model_info": [
+                    {"model_name": "MinerU-model", "model_type": ["ocr"], "max_tokens": 8192}
+                ],
+            },
+        ),
     ]
     rc = 0
     for provider, name, body in plan:
@@ -121,10 +147,18 @@ def main() -> int:
         if not body["api_key"]:
             print(f"cannot add {provider}/{name}: API key missing in secrets.env", file=sys.stderr)
             return 2
-        check(http.put(f"{API}/providers", headers=auth, json={"provider_name": provider}),
-              f"enable {provider}")
-        check(http.post(f"{API}/providers/{provider}/instances", headers=auth,
-                        json={"instance_name": name, **body}), f"add {provider}/{name}")
+        check(
+            http.put(f"{API}/providers", headers=auth, json={"provider_name": provider}),
+            f"enable {provider}",
+        )
+        check(
+            http.post(
+                f"{API}/providers/{provider}/instances",
+                headers=auth,
+                json={"instance_name": name, **body},
+            ),
+            f"add {provider}/{name}",
+        )
         print(f"added: {provider}/{name}")
     return rc
 

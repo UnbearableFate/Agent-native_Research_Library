@@ -1,0 +1,64 @@
+#!/usr/bin/env python3
+"""Export every indexed chunk (text + page + paper identity) from a library's dataset to JSONL.
+
+The chunks are RAGFlow's own parse output, so every model/lexical variant in the benchmark is
+evaluated on *identical* candidates.   usage: bench_export_chunks.py OUT.jsonl
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+from agent_native_research_library.config import load_config
+from agent_native_research_library.library import Library
+
+
+def main() -> int:
+    out = Path(sys.argv[1])
+    lib = Library(load_config())
+    ds = lib.registry.get_dataset(lib.cfg.ragflow.primary_dataset)
+    assert ds, "dataset not found"
+    rf = lib.ragflow()
+    n = 0
+    with lib.registry.read() as c:
+        docs = c.execute(
+            "SELECT d.ragflow_doc_id, d.version_id, v.paper_id FROM index_documents d "
+            "JOIN versions v ON v.version_id = d.version_id WHERE d.state='indexed' "
+            "AND d.dataset_name=?",
+            (ds["name"],),
+        ).fetchall()
+    with out.open("w") as f:
+        for d in docs:
+            arx = lib.registry.get_paper(d["paper_id"])["identifiers"].get("arxiv", [None])[0]
+            page = 1
+            while True:
+                chunks, total = rf.list_chunks(
+                    ds["ragflow_id"], d["ragflow_doc_id"], page=page, page_size=100
+                )
+                for ch in chunks:
+                    pos = ch.get("positions") or []
+                    f.write(
+                        json.dumps(
+                            {
+                                "chunk_id": ch["id"],
+                                "paper_id": d["paper_id"],
+                                "arxiv": arx,
+                                "page": pos[0][0] if pos and pos[0] else None,
+                                "text": ch.get("content") or "",
+                            },
+                            ensure_ascii=False,
+                        )
+                        + "\n"
+                    )
+                    n += 1
+                if page * 100 >= total or not chunks:
+                    break
+                page += 1
+    print(json.dumps({"docs": len(docs), "chunks": n, "out": str(out)}))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

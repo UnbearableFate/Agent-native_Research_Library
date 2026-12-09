@@ -1,0 +1,354 @@
+#!/usr/bin/env python3
+"""P3 retrieval benchmark on IDENTICAL parsed chunks (RAGFlow's own parse output).
+
+Variants: BM25 (lexical), SPECTER3 dense (+prompt / no prompt), SPECTER3 hybrid (RRF with BM25),
+Qwen3-Embedding dense/hybrid (+prompt / no prompt). Same chunks, same qrels, same fusion.
+
+    uv run --extra embedding python scripts/bench_retrieval.py CHUNKS.jsonl QUERIES.json \
+        --models specter3 qwen3-4b --out reports/p3_benchmark.json
+
+Qrels (queries file): expect_papers (arXiv ids) + optional evidence_regex (a chunk of an expected
+paper matches). Unjudged chunks are treated as not relevant, which is conservative for any
+method that finds other genuinely relevant passages: label coverage is reported, not hidden.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import re
+import time
+from collections import Counter, defaultdict
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+KS = (1, 5, 10, 20)
+RRF_K = 60
+TOK = re.compile(r"[\w぀-ヿ一-鿿]+", re.UNICODE)
+
+
+# -- lexical ------------------------------------------------------------------------------
+class BM25:
+    def __init__(self, docs: list[str], k1: float = 1.2, b: float = 0.75) -> None:
+        self.k1, self.b = k1, b
+        self.tf = [Counter(self.tok(d)) for d in docs]
+        self.len = np.array([sum(t.values()) for t in self.tf], dtype=np.float32)
+        self.avg = float(self.len.mean()) or 1.0
+        df: Counter[str] = Counter()
+        for t in self.tf:
+            df.update(t.keys())
+        n = len(docs)
+        self.idf = {w: math.log(1 + (n - c + 0.5) / (c + 0.5)) for w, c in df.items()}
+        self.inv: dict[str, list[int]] = defaultdict(list)
+        for i, t in enumerate(self.tf):
+            for w in t:
+                self.inv[w].append(i)
+
+    @staticmethod
+    def tok(s: str) -> list[str]:
+        return [w.lower() for w in TOK.findall(s)]
+
+    def scores(self, q: str) -> np.ndarray:
+        s = np.zeros(len(self.tf), dtype=np.float32)
+        for w in set(self.tok(q)):
+            idf = self.idf.get(w)
+            if idf is None:
+                continue
+            for i in self.inv[w]:
+                f = self.tf[i][w]
+                s[i] += (
+                    idf
+                    * f
+                    * (self.k1 + 1)
+                    / (f + self.k1 * (1 - self.b + self.b * self.len[i] / self.avg))
+                )
+        return s
+
+
+# -- dense models --------------------------------------------------------------------------
+class Specter3:
+    name = "specter3"
+
+    def __init__(self) -> None:
+        from agent_native_research_library.embedding.model import (
+            EncoderConfig,
+            Role,
+            Specter3Encoder,
+        )
+
+        self.Role = Role
+        self.enc = Specter3Encoder(EncoderConfig(local_files_only=True))
+        self.enc.load()
+
+    def docs(self, texts: list[str]) -> np.ndarray:
+        out = [
+            self.enc.encode(texts[i : i + 16], self.Role.DOCUMENT).vectors
+            for i in range(0, len(texts), 16)
+        ]
+        return np.vstack(out)
+
+    def query(self, qs: list[str], prompt: bool) -> np.ndarray:
+        role = self.Role.QUERY_PASSAGE if prompt else self.Role.DOCUMENT
+        return self.enc.encode(qs, role).vectors
+
+
+class Qwen3:
+    def __init__(self, size: str) -> None:
+        import torch
+        from sentence_transformers import SentenceTransformer
+
+        self.name = f"qwen3-{size}"
+        self.m = SentenceTransformer(
+            f"Qwen/Qwen3-Embedding-{size.upper()}",
+            device="cuda",
+            model_kwargs={"dtype": torch.bfloat16},
+            tokenizer_kwargs={"padding_side": "left"},
+        )
+        self.m.max_seq_length = 1024
+
+    def docs(self, texts: list[str]) -> np.ndarray:
+        order = np.argsort([len(t) for t in texts])  # length-sorted batches: far less padding
+        v = self.m.encode(
+            [texts[i] for i in order],
+            batch_size=16,
+            normalize_embeddings=True,
+            convert_to_numpy=True,
+            show_progress_bar=False,
+        )
+        out = np.empty_like(v)
+        out[order] = v
+        return out.astype(np.float32)
+
+    def query(self, qs: list[str], prompt: bool) -> np.ndarray:
+        kw = {"prompt_name": "query"} if prompt else {}
+        return self.m.encode(qs, normalize_embeddings=True, convert_to_numpy=True, **kw).astype(
+            np.float32
+        )
+
+
+# -- ranking + metrics ---------------------------------------------------------------------
+def rrf(rankings: list[np.ndarray]) -> np.ndarray:
+    n = len(rankings[0])
+    score = np.zeros(n, dtype=np.float64)
+    for r in rankings:
+        score[r] += 1.0 / (RRF_K + np.arange(1, n + 1))
+    return score
+
+
+def paper_ranking(order: np.ndarray, chunk_paper: list[str]) -> list[str]:
+    seen: list[str] = []
+    s: set[str] = set()
+    for i in order[:200]:
+        p = chunk_paper[i]
+        if p not in s:
+            s.add(p)
+            seen.append(p)
+    return seen
+
+
+def ndcg(ranked: list[str], rel: set[str], k: int) -> float:
+    dcg = sum(1 / math.log2(i + 2) for i, p in enumerate(ranked[:k]) if p in rel)
+    ideal = sum(1 / math.log2(i + 2) for i in range(min(len(rel), k)))
+    return dcg / ideal if ideal else 0.0
+
+
+def evaluate_query(
+    order: np.ndarray,
+    q: dict[str, Any],
+    chunks: list[dict[str, Any]],
+    chunk_paper: list[str],
+    hit_mask: np.ndarray | None,
+) -> dict[str, Any]:
+    rel = set(q["expect_papers"])
+    ranked = paper_ranking(order, chunk_paper)
+    first = next((i + 1 for i, p in enumerate(ranked) if p in rel), None)
+    out: dict[str, Any] = {
+        "paper_rank": first,
+        "paper_ndcg10": ndcg(ranked, rel, 10),
+        "paper_recall": {k: len(rel & set(ranked[:k])) / len(rel) for k in KS},
+    }
+    if hit_mask is not None:
+        pos = np.flatnonzero(hit_mask[order[:200]])
+        out["passage_rank"] = int(pos[0]) + 1 if len(pos) else None
+    return out
+
+
+def summarise(rows: list[dict[str, Any]], rng: np.random.Generator) -> dict[str, Any]:
+    def mean_ci(vals: list[float]) -> dict[str, float]:
+        a = np.array(vals, dtype=np.float64)
+        if len(a) == 0:
+            return {"mean": float("nan"), "lo": float("nan"), "hi": float("nan"), "n": 0}
+        boots = [rng.choice(a, len(a)).mean() for _ in range(2000)]
+        return {
+            "mean": float(a.mean()),
+            "lo": float(np.percentile(boots, 2.5)),
+            "hi": float(np.percentile(boots, 97.5)),
+            "n": len(a),
+        }
+
+    out: dict[str, Any] = {}
+    for k in (5, 10, 20):
+        out[f"paper_recall@{k}"] = mean_ci([r["paper_recall"][k] for r in rows])
+    out["paper_mrr@10"] = mean_ci(
+        [1 / r["paper_rank"] if r["paper_rank"] and r["paper_rank"] <= 10 else 0.0 for r in rows]
+    )
+    out["paper_ndcg@10"] = mean_ci([r["paper_ndcg10"] for r in rows])
+    pr = [r for r in rows if "passage_rank" in r]
+    for k in (1, 5, 10):
+        out[f"passage_recall@{k}"] = mean_ci(
+            [1.0 if r["passage_rank"] and r["passage_rank"] <= k else 0.0 for r in pr]
+        )
+    out["passage_mrr@10"] = mean_ci(
+        [
+            1 / r["passage_rank"] if r["passage_rank"] and r["passage_rank"] <= 10 else 0.0
+            for r in pr
+        ]
+    )
+    return out
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("chunks")
+    ap.add_argument("queries")
+    ap.add_argument("--models", nargs="+", default=["specter3"])
+    ap.add_argument("--out", default="reports/p3_benchmark.json")
+    ap.add_argument("--cache", default=None, help="dir for cached chunk embeddings")
+    args = ap.parse_args()
+    rng = np.random.default_rng(20261209)
+
+    chunks = [json.loads(line) for line in Path(args.chunks).read_text().splitlines()]
+    texts = [c["text"] for c in chunks]
+    chunk_paper = [c["arxiv"] or c["paper_id"] for c in chunks]
+    queries = json.loads(Path(args.queries).read_text())["queries"]
+    cache = Path(args.cache) if args.cache else None
+    if cache:
+        cache.mkdir(parents=True, exist_ok=True)
+
+    # judged evidence masks (passage level)
+    masks: dict[str, np.ndarray | None] = {}
+    for q in queries:
+        if q.get("evidence_regex"):
+            rx = re.compile(q["evidence_regex"], re.IGNORECASE | re.DOTALL)
+            exp = set(q["expect_papers"])
+            masks[q["id"]] = np.array(
+                [chunk_paper[i] in exp and bool(rx.search(texts[i])) for i in range(len(chunks))]
+            )
+        else:
+            masks[q["id"]] = None
+    coverage = {
+        "queries": len(queries),
+        "with_passage_judgement": sum(m is not None for m in masks.values()),
+        "passage_queries_without_any_matching_chunk": [
+            q["id"] for q in queries if masks[q["id"]] is not None and not masks[q["id"]].any()
+        ],
+        "by_type": dict(Counter(q["type"] for q in queries)),
+        "by_split": dict(Counter(q.get("split", "?") for q in queries)),
+        "chunks": len(chunks),
+        "papers": len(set(chunk_paper)),
+    }
+    pos_q = [q for q in queries if q["type"] != "negative"]
+    neg_q = [q for q in queries if q["type"] == "negative"]
+
+    bm25 = BM25(texts)
+    variants: dict[str, dict[str, Any]] = {}
+
+    def run_variant(name: str, rank_fn: Any, top1_fn: Any = None) -> None:
+        per: dict[str, dict[str, Any]] = {}
+        lat: list[float] = []
+        top1: dict[str, float] = {}
+        for q in pos_q:
+            t = time.perf_counter()
+            order, t1 = rank_fn(q)
+            lat.append((time.perf_counter() - t) * 1000)
+            per[q["id"]] = evaluate_query(order, q, chunks, chunk_paper, masks[q["id"]])
+            top1[q["id"]] = t1
+        neg_top1 = {q["id"]: rank_fn(q)[1] for q in neg_q}
+        rows = [per[q["id"]] for q in pos_q]
+        entry = {
+            "overall": summarise(rows, rng),
+            "latency_ms": {
+                "p50": float(np.percentile(lat, 50)),
+                "p95": float(np.percentile(lat, 95)),
+            },
+        }
+        for t in sorted({q["type"] for q in pos_q}):
+            entry[f"type:{t}"] = summarise([per[q["id"]] for q in pos_q if q["type"] == t], rng)
+        for sp in ("dev", "test"):
+            sub = [per[q["id"]] for q in pos_q if q.get("split") == sp]
+            if sub:
+                entry[f"split:{sp}"] = summarise(sub, rng)
+        if top1_fn is not None and neg_q:
+            thr = float(np.percentile(list(top1.values()), 10))  # keeps 90% of positives
+            entry["abstention"] = {
+                "threshold_keep90pct_positives": thr,
+                "false_evidence_rate_negatives": float(
+                    np.mean([v >= thr for v in neg_top1.values()])
+                ),
+                "n_negative": len(neg_q),
+            }
+        entry["per_query"] = per
+        variants[name] = entry
+
+    run_variant("bm25", lambda q: (lambda s: (np.argsort(-s), float(s.max())))(bm25.scores(q["q"])))
+    bm_rank = {q["id"]: np.argsort(-bm25.scores(q["q"])) for q in queries}
+
+    for spec in args.models:
+        model = Specter3() if spec == "specter3" else Qwen3(spec.split("-", 1)[1])
+        f = cache / f"{model.name}.npy" if cache else None
+        if f and f.exists():
+            D = np.load(f)
+        else:
+            t = time.time()
+            D = model.docs(texts)
+            print(f"{model.name}: encoded {len(texts)} chunks in {time.time() - t:.0f}s")
+            if f:
+                np.save(f, D)
+        for prompt in (True, False):
+            Q = {
+                q["id"]: v
+                for q, v in zip(
+                    queries, model.query([q["q"] for q in queries], prompt), strict=True
+                )
+            }
+            tag = f"{model.name}{'' if prompt else '-noprompt'}"
+
+            def dense(
+                q: dict[str, Any], Q: dict[str, np.ndarray] = Q, D: np.ndarray = D
+            ) -> tuple[np.ndarray, float]:
+                s = D @ Q[q["id"]]
+                return np.argsort(-s), float(s.max())
+
+            def hybrid(
+                q: dict[str, Any], Q: dict[str, np.ndarray] = Q, D: np.ndarray = D
+            ) -> tuple[np.ndarray, float]:
+                s = D @ Q[q["id"]]
+                fused = rrf([np.argsort(-s), bm_rank[q["id"]]])
+                return np.argsort(-fused), float(s.max())
+
+            run_variant(tag + "-dense", dense, True)
+            run_variant(tag + "-hybrid", hybrid, True)
+        del model
+
+    result = {
+        "coverage": coverage,
+        "variants": variants,
+        "rrf_k": RRF_K,
+        "bootstrap": "2000 resamples, seed 20261209",
+        "note": "qrels are paper-level (+ regex evidence for a subset); unjudged chunks count as non-relevant",
+    }
+    Path(args.out).write_text(json.dumps(result, indent=1, default=float))
+    print(f"{'variant':34s} R@10   MRR@10 nDCG@10 pass.R@10 p50ms")
+    for n, v in variants.items():
+        o = v["overall"]
+        print(
+            f"{n:34s} {o['paper_recall@10']['mean']:.3f}  {o['paper_mrr@10']['mean']:.3f}  {o['paper_ndcg@10']['mean']:.3f}   {o['passage_recall@10']['mean']:.3f}    {v['latency_ms']['p50']:.1f}"
+        )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
