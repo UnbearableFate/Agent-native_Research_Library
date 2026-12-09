@@ -128,3 +128,28 @@ def test_readable_names_are_ascii_bounded_and_unique_per_paper() -> None:
     assert readable_name(other, v) != n
     odd = readable_name({"paper_id": "c" * 32, "title": None, "authors": [], "year": 2000}, {})
     assert odd.startswith("Unknown-2000-untitled--")
+
+
+def test_newest_published_version_is_exported_even_if_an_older_one_was_archived_later(
+    lib: Library, two: dict[str, str], tmp_path: Path
+) -> None:
+    pid = two["a"]
+    src = lib.tmp_dir() / "old.part"
+    src.write_bytes(b"%PDF-1.4 an older revision, archived later")
+    digest = hash_file(src)
+    path, _ = lib.archive.adopt(src, digest)
+    vid = lib.registry.ensure_pending_version(pid, "arxiv", "v0", None, {})
+    lib.registry.attach_artifact(
+        vid, digest=digest, path=str(path), size=path.stat().st_size, final_url="",
+        retrieved_at="2026-12-31T00:00:00Z", warnings=[], license_=None,
+    )  # fmt: skip
+    with lib.registry.write() as c:  # make the old label look like the newest archive
+        c.execute(
+            "UPDATE versions SET created_at='2099-01-01T00:00:00Z' WHERE version_id=?", (vid,)
+        )
+    ver = select_candidates(lib, SelectionParams(paper_ids=[pid])).candidates[0].paper["versions"]
+    assert len(ver) == 2
+    r = export_pdfs(lib, _sel(lib, [pid]), tmp_path / "mac")
+    idx = json.loads((tmp_path / "mac" / INDEX_JSON).read_text())["papers"]
+    assert r["papers"] == 1 and idx[0]["version"] == "v1"  # v1 beats v0 regardless of archive time
+    assert not ((tmp_path / "mac" / INDEX_JSON).stat().st_mode & stat.S_IWUSR)

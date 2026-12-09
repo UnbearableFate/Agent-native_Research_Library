@@ -52,7 +52,15 @@ def _pick_version(paper: dict[str, Any]) -> dict[str, Any] | None:
         for v in paper.get("versions", [])
         if v.get("digest") and v.get("integrity") == "ok" and v.get("path")
     ]
-    return max(ok, key=lambda v: v.get("created_at") or "") if ok else None
+    if not ok:
+        return None
+
+    def rank(v: dict[str, Any]) -> tuple[int, str]:
+        # newest *published* version first (v7 over v1 even if v1 was archived later), then newest
+        m = re.fullmatch(r"v(\d+)", str(v.get("version_label") or ""))
+        return (int(m.group(1)) if m else -1, v.get("created_at") or "")
+
+    return max(ok, key=rank)
 
 
 def export_pdfs(lib: Library, sel: Selection, dest: Path, *, prune: bool = False) -> dict[str, Any]:
@@ -133,6 +141,7 @@ def export_pdfs(lib: Library, sel: Selection, dest: Path, *, prune: bool = False
         idx_path,
         json.dumps({"format": 1, "papers": entries}, indent=1, ensure_ascii=False) + "\n",
     )
+    os.chmod(idx_path, 0o444)
     lines = [
         "# Library PDFs (read-only export)",
         "",
@@ -144,6 +153,7 @@ def export_pdfs(lib: Library, sel: Selection, dest: Path, *, prune: bool = False
         for e in entries
     ]
     write_text_atomic(dest / INDEX_MD, "\n".join(lines) + "\n")
+    os.chmod(dest / INDEX_MD, 0o444)
     return {
         "destination": str(dest),
         "papers": len(entries),

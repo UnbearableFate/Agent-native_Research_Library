@@ -283,6 +283,11 @@ def pdfs(
             f"{report['unchanged']} unchanged, {len(report['pruned'])} pruned, "
             f"{len(report['skipped'])} skipped"
         )
+        for sk in report["skipped"]:
+            typer.echo(f"skipped {sk['paper_id']}: {sk['reason']}", err=True)
+        for om in report["omitted_by_selection"]:
+            who = om.get("paper_id") or om.get("requested_id")
+            typer.echo(f"omitted {who}: {om['reason']} {om.get('detail') or ''}", err=True)
 
 
 def main() -> None:
