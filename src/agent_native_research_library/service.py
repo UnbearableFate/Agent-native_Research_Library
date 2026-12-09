@@ -125,6 +125,27 @@ def fetch_paper(
         },
         project=project,
     )
+    if not created and (agent or project or task_id):
+        first = job["payload"]
+        if (first.get("agent"), job.get("project"), first.get("task_id")) != (
+            agent,
+            project,
+            task_id,
+        ):
+            # the archive job already exists (another agent/project asked first): this request is
+            # still a durable, attributable "fetched" receipt, not a silent no-op
+            res = job.get("result") or {}
+            lib.registry.record_observation(
+                f"fetched:{job['job_id']}:{agent or ''}:{project or ''}:{task_id or ''}",
+                action="fetched",
+                paper_id=res.get("paper_id")
+                or lib.registry.resolve_paper(ident.namespace.value, ident.value),
+                version_id=res.get("version_id"),
+                identifier=str(ident),
+                project=project,
+                agent=agent,
+                task_id=task_id,
+            )
     requeued = False
     if not created and not refresh:
         cfg = lib.cfg.library

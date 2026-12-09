@@ -224,7 +224,37 @@ class Registry:
                 )
             if not created:
                 self._fill_paper(c, paper_id, record, now)
+            self._link_orphan_observations(c, paper_id)
         return IdentityOutcome(paper_id, created, conflicts)
+
+    @staticmethod
+    def _link_orphan_observations(c: sqlite3.Connection, paper_id: str) -> None:
+        """Observations recorded before their paper existed (hook capture, ``record_access`` of a
+        not-yet-fetched id, a second agent's deduplicated fetch) carry only an identifier string.
+        Once the paper has that identifier, attach them, so per-project provenance and exports
+        see them. Version suffixes are ignored: identity is the paper, not the version."""
+        from .identifiers import InvalidIdentifier, parse_identifier
+
+        mine = {
+            (r["namespace"], r["value"])
+            for r in c.execute(
+                "SELECT namespace, value FROM identifiers WHERE paper_id=?", (paper_id,)
+            )
+        }
+        rows = c.execute(
+            "SELECT event_id, identifier FROM observations "
+            "WHERE paper_id IS NULL AND identifier IS NOT NULL LIMIT 2000"
+        ).fetchall()
+        for r in rows:
+            try:
+                ident = parse_identifier(r["identifier"])
+            except InvalidIdentifier:
+                continue
+            if (ident.namespace.value, ident.value) in mine:
+                c.execute(
+                    "UPDATE observations SET paper_id=? WHERE event_id=? AND paper_id IS NULL",
+                    (paper_id, r["event_id"]),
+                )
 
     @staticmethod
     def _fill_paper(c: sqlite3.Connection, paper_id: str, record: PaperRecord, now: str) -> None:

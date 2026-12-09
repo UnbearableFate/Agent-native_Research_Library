@@ -1,0 +1,172 @@
+{
+ "_meta": {
+  "date": "2026-12-09",
+  "claude_code": "2.1.340 (model haiku)",
+  "codex": "0.173.0 (gpt-6.2-sol, reasoning low)",
+  "commit": "dcb0217+"
+ },
+ "online_search": {
+  "query": "attention is all you need transformer",
+  "sources": [
+   {
+    "source": "arxiv",
+    "status": "ok",
+    "count": 10,
+    "skipped_records": 0,
+    "error": null,
+    "retryable": null
+   },
+   {
+    "source": "openreview",
+    "status": "ok",
+    "count": 10,
+    "skipped_records": 0,
+    "error": null,
+    "retryable": null
+   },
+   {
+    "source": "openalex",
+    "status": "ok",
+    "count": 10,
+    "skipped_records": 0,
+    "error": null,
+    "retryable": null
+   },
+   {
+    "source": "crossref",
+    "status": "ok",
+    "count": 10,
+    "skipped_records": 0,
+    "error": null,
+    "retryable": null
+   },
+   {
+    "source": "semantic_scholar",
+    "status": "failed",
+    "count": 0,
+    "skipped_records": null,
+    "error": "semantic_scholar: rate_limited: HTTP 429",
+    "retryable": true
+   }
+  ],
+  "multi_source_results": [
+   {
+    "title": "Attention Is All You Need: The Transformer Revolution",
+    "sources": [
+     "openalex",
+     "crossref"
+    ],
+    "identifiers": [
+     "openalex:W7241668571",
+     "doi:10.1007/978-3-032-28785-4_18"
+    ]
+   },
+   {
+    "title": "Attention is all you need: An interpretable transformer-based asset allocation approach",
+    "sources": [
+     "openalex",
+     "crossref"
+    ],
+    "identifiers": [
+     "openalex:W4385478480",
+     "doi:10.1016/j.irfa.2023.102876"
+    ]
+   }
+  ]
+ },
+ "concurrent_fetch": {
+  "claude_output": [
+   "arxiv:2103.00020, 47d86efbdd464bd7b8425f713d21604c, deduplicated=false, state=queued",
+   "arxiv:2001.08361, 8f4572784e6640bf9763c4a4aa66a8aa, deduplicated=false, state=queued",
+   "claude exit 0"
+  ],
+  "codex_output": [
+   "arxiv:1409.3215, bbaf8967538b4f3693a65ebdcb237d0d, false, queued",
+   "arxiv:2001.08361, 8f4572784e6640bf9763c4a4aa66a8aa, true, succeeded",
+   "codex exit 0"
+  ]
+ },
+ "cross_agent_search": {
+  "claude_searched_for_paper_codex_fetched": [
+   "- **Top result title:** \"Sequence to Sequence Learning with Neural Networks\" (Sutskever, Vinyals, Le; arXiv 1409.3215; 2014)",
+   "- **Top result paper_id:** `66e9b89be70d4c1fa27515b2446417e4`"
+  ],
+  "codex_searched_for_paper_claude_fetched": [
+   "- **Number of results** \u2014 1",
+   "- **Top result** \u2014 Learning Transferable Visual Models From Natural Language Supervision",
+   "- **`paper_id`** \u2014 `26c1e350508e49ffa6f4a2c0469f1e01`",
+   "- **`fingerprint_id`** \u2014 `faee635abf8ec2274b8386ec74525205`",
+   "- **Number of results** \u2014 1",
+   "- **Top result** \u2014 Learning Transferable Visual Models From Natural Language Supervision",
+   "- **`paper_id`** \u2014 `26c1e350508e49ffa6f4a2c0469f1e01`",
+   "- **`fingerprint_id`** \u2014 `faee635abf8ec2274b8386ec74525205`"
+  ]
+ },
+ "production_jobs_after": [
+  {
+   "type": "fetch",
+   "state": "succeeded",
+   "attempts": 1,
+   "idempotency_key": "fetch:arxiv:1802.09568@latest"
+  },
+  {
+   "type": "index",
+   "state": "succeeded",
+   "attempts": 1,
+   "idempotency_key": "index:aafe6de5679a450e8c415bc8305db61b:papers-passages-specter3-v1"
+  },
+  {
+   "type": "fetch",
+   "state": "succeeded",
+   "attempts": 1,
+   "idempotency_key": "fetch:arxiv:2103.00020@latest"
+  },
+  {
+   "type": "index",
+   "state": "succeeded",
+   "attempts": 1,
+   "idempotency_key": "index:ddf3fc1b7a9245ad8c88e5fff551ce39:papers-passages-specter3-v1"
+  },
+  {
+   "type": "fetch",
+   "state": "succeeded",
+   "attempts": 1,
+   "idempotency_key": "fetch:arxiv:2001.08361@latest"
+  },
+  {
+   "type": "index",
+   "state": "succeeded",
+   "attempts": 1,
+   "idempotency_key": "index:b3fe0a0b94dd489ca387b69673ca720b:papers-passages-specter3-v1"
+  },
+  {
+   "type": "fetch",
+   "state": "succeeded",
+   "attempts": 1,
+   "idempotency_key": "fetch:arxiv:1409.3215@latest"
+  },
+  {
+   "type": "index",
+   "state": "succeeded",
+   "attempts": 1,
+   "idempotency_key": "index:949e606f3b5c40388e3ba9868d8bd0cd:papers-passages-specter3-v1"
+  }
+ ],
+ "agent_observations": [
+  {
+   "action": "fetched",
+   "identifier": null,
+   "agent": "claude-code"
+  },
+  {
+   "action": "fetched",
+   "identifier": null,
+   "agent": "claude-code"
+  },
+  {
+   "action": "fetched",
+   "identifier": null,
+   "agent": "codex"
+  }
+ ]
+}
