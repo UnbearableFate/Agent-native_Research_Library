@@ -1,0 +1,169 @@
+{
+ "checks": {
+  "same_job_for_both_agents": true,
+  "indexed_after_concurrent_fetch": true,
+  "b_finds_paper_a_archived": true,
+  "b_reads_bounded_text": true,
+  "project_filter_includes_observed_paper": true,
+  "project_filter_excludes_unobserved": true,
+  "a_sees_paper_b_archived": true,
+  "a_finds_paper_b_archived": true,
+  "repeat_fetch_same_job": true,
+  "two_papers_two_versions_two_docs": true,
+  "one_fetch_job_per_paper": true,
+  "remote_docs_unique": true,
+  "fetch_attributed_to_both_agents": true,
+  "read_attributed_to_b_only": true
+ },
+ "evidence": {
+  "dataset": "papers-two-agent-20261209164440",
+  "concurrent_fetch": {
+   "a": {
+    "job_id": "bc93b8a74e2b446abfe11812796f0923",
+    "state": "succeeded",
+    "attempts": 1,
+    "error_code": null,
+    "error": null,
+    "paper_id": "fdced11fa2b7406fbc34b6faa2391af9",
+    "version_id": "bf71a9576ed642c09ccec403b318b1be",
+    "index_job_id": "cd028eb0712d4272a59e0e0e7a04721b",
+    "index_state": "succeeded",
+    "index_error_code": null,
+    "index_error": null,
+    "version_state": "indexed",
+    "access_state": "fulltext_available",
+    "local_path": "/tmp/claude-1056/s/719310703428/scratchpad/p4/two-agent/home/archive/blake2b/76/7679cc987f726301921940ebb9d37671dd04d90816b120f751056e210088e0de.pdf",
+    "integrity": "ok",
+    "index_result": {
+     "state": "indexed",
+     "ragflow_doc_id": "e5887536615341a6abac030938203a63",
+     "chunk_count": 34,
+     "tokens": 22114
+    },
+    "deduplicated": false,
+    "requeued": false,
+    "identifier": "arxiv:1412.6980"
+   },
+   "b": {
+    "job_id": "bc93b8a74e2b446abfe11812796f0923",
+    "state": "succeeded",
+    "attempts": 1,
+    "error_code": null,
+    "error": null,
+    "paper_id": "fdced11fa2b7406fbc34b6faa2391af9",
+    "version_id": "bf71a9576ed642c09ccec403b318b1be",
+    "index_job_id": "cd028eb0712d4272a59e0e0e7a04721b",
+    "index_state": "succeeded",
+    "index_error_code": null,
+    "index_error": null,
+    "version_state": "indexed",
+    "access_state": "fulltext_available",
+    "local_path": "/tmp/claude-1056/s/719310703428/scratchpad/p4/two-agent/home/archive/blake2b/76/7679cc987f726301921940ebb9d37671dd04d90816b120f751056e210088e0de.pdf",
+    "integrity": "ok",
+    "index_result": {
+     "state": "indexed",
+     "ragflow_doc_id": "e5887536615341a6abac030938203a63",
+     "chunk_count": 34,
+     "tokens": 22114
+    },
+    "deduplicated": true,
+    "requeued": false,
+    "identifier": "arxiv:1412.6980"
+   }
+  },
+  "b_search_top": [
+   "fdced11fa2b7406fbc34b6faa2391af9"
+  ],
+  "b_read_scope": {
+   "read_scope": "sections",
+   "coverage": {
+    "chars_returned": 500,
+    "chars_available": 65371,
+    "offset": 0,
+    "truncated": true,
+    "chunks_available": 34,
+    "chunks_expected": 34,
+    "chunk_list_complete": true,
+    "pages_in_selection": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15
+    ],
+    "page_mapping": "from parser positions"
+   },
+   "scope": null
+  },
+  "second_fetch": {
+   "job_id": "b6d68690bf0d4ceeaafcf8a6abed5fda",
+   "state": "succeeded",
+   "attempts": 1,
+   "error_code": null,
+   "error": null,
+   "paper_id": "c266c5419af94d2abbc12cb73e836fe9",
+   "version_id": "bdef90e47f674f598b48e354a8b036bf",
+   "index_job_id": "168cbd8675e24df7829763cafabee423",
+   "index_state": "succeeded",
+   "index_error_code": null,
+   "index_error": null,
+   "version_state": "indexed",
+   "access_state": "fulltext_available",
+   "local_path": "/tmp/claude-1056/s/719310703428/scratchpad/p4/two-agent/home/archive/blake2b/79/79c8604e558f21e047e037f5a390b55ace0a5ac6622d746ad55451f3cfdc44ea.pdf",
+   "integrity": "ok",
+   "index_result": {
+    "state": "indexed",
+    "ragflow_doc_id": "fde8d6d5bbe24d0b8396a3407f4dce97",
+    "chunk_count": 32,
+    "tokens": 17112
+   },
+   "deduplicated": false,
+   "requeued": false,
+   "identifier": "arxiv:1711.05101"
+  },
+  "counts": {
+   "papers": 2,
+   "versions": 2,
+   "index_documents": 2
+  },
+  "fetch_jobs": 2,
+  "observations": [
+   [
+    "fetched",
+    "agent-b",
+    "proj-b"
+   ],
+   [
+    "fetched",
+    "agent-a",
+    "proj-a"
+   ],
+   [
+    "read",
+    "agent-b",
+    "proj-b"
+   ],
+   [
+    "fetched",
+    "agent-b",
+    "proj-b"
+   ],
+   [
+    "fetched",
+    "agent-a",
+    "proj-a"
+   ]
+  ]
+ },
+ "ok": true
+}
