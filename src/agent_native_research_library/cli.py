@@ -265,6 +265,106 @@ def record_access(
     )
 
 
+@app.command("capture")
+def capture_cmd(
+    agent: Annotated[str, typer.Option(help="claude-code | codex | other")] = "claude-code",
+    project: str | None = None,
+) -> None:
+    """Hook entry point: read ONE hook event (JSON) on stdin, record + enqueue, never block.
+
+    Always exits 0 for ignorable events; exits 1 (non-blocking for the host) if capture failed.
+    """
+    from . import capture
+
+    try:
+        event = capture.read_stdin_event(sys.stdin.read())
+        out = capture.capture_event(_lib(), event, agent=agent, project=project)
+    except Exception as e:  # noqa: BLE001 - fail open with an explicit warning
+        typer.echo(f"research-library capture unavailable: {type(e).__name__}", err=True)
+        raise typer.Exit(1) from None
+    if out["status"] == "failed":
+        typer.echo(f"research-library capture failed: {out.get('error')}", err=True)
+        raise typer.Exit(1)
+
+
+@app.command("capture-report")
+@_guard
+def capture_report(json_out: JsonOpt = False) -> None:
+    """Coverage of automatic capture: observed / queued / deduped / failed / unobservable."""
+    from . import capture
+
+    _emit(capture.coverage_report(_lib()), json_out)
+
+
+@app.command("reconcile")
+@_guard
+def reconcile(
+    report_file: Annotated[Path, typer.Argument(help="agent report or bibliography (text)")],
+    agent: str = "unknown",
+    task_id: str | None = None,
+    project: str | None = None,
+    json_out: JsonOpt = False,
+) -> None:
+    """Record 'cited' observations for identifiers found in a task report (scope stays unknown)."""
+    from . import capture
+
+    text = report_file.read_text(encoding="utf-8", errors="replace")
+    _emit(
+        capture.reconcile_report(_lib(), text, agent=agent, task_id=task_id, project=project),
+        json_out,
+    )
+
+
+@app.command("verify-archive")
+@_guard
+def verify_archive_cmd(json_out: JsonOpt = False) -> None:
+    """Re-hash every archived PDF against the registry (read-only)."""
+    from . import maintenance
+
+    r = maintenance.verify_archive(_lib())
+    _emit(r, json_out)
+    if not r["ok"]:
+        raise typer.Exit(1)
+
+
+@app.command()
+@_guard
+def backup(
+    dest: Annotated[Path, typer.Argument(help="directory that will hold the timestamped backup")],
+    include_archive: Annotated[bool, typer.Option(help="also copy archived PDFs")] = False,
+    json_out: JsonOpt = False,
+) -> None:
+    """Consistent registry snapshot + metadata (+ archive). Never overwrites; no secrets."""
+    from . import maintenance
+
+    _emit(maintenance.backup(_lib(), dest, include_archive=include_archive), json_out)
+
+
+@app.command()
+@_guard
+def restore(
+    source: Annotated[Path, typer.Argument(help="a backup directory")],
+    home: Annotated[Path, typer.Option(help="target library home (must be empty)")],
+    json_out: JsonOpt = False,
+) -> None:
+    """Restore a backup into an empty library home."""
+    from . import maintenance
+
+    _emit(maintenance.restore(source, home), json_out)
+
+
+@app.command()
+@_guard
+def reindex(
+    dataset: Annotated[str | None, typer.Option(help="default: configured primary dataset")] = None,
+    json_out: JsonOpt = False,
+) -> None:
+    """Queue indexing of every archived paper missing from a dataset (rebuild from archive)."""
+    from . import maintenance
+
+    _emit(maintenance.reindex(_lib(), dataset), json_out)
+
+
 @app.command()
 @_guard
 def worker(

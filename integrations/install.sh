@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Register the research-library MCP server + skill for Claude Code and/or Codex.
+#   integrations/install.sh [--claude] [--codex] [--dry-run]
+# Idempotent. Never edits CLAUDE.md / AGENTS.md / settings.json / hooks (prints what to merge).
+set -euo pipefail
+repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+bin="$repo/.venv/bin/research-library-mcp"
+do_claude=0; do_codex=0; dry=0
+for a in "$@"; do case "$a" in
+  --claude) do_claude=1;; --codex) do_codex=1;; --dry-run) dry=1;;
+  *) echo "usage: $0 [--claude] [--codex] [--dry-run]" >&2; exit 2;; esac; done
+[ $((do_claude + do_codex)) -gt 0 ] || { do_claude=1; do_codex=1; }
+[ -x "$bin" ] || { echo "missing $bin (run: uv sync)" >&2; exit 2; }
+run() { if [ "$dry" = 1 ]; then echo "DRY: $*"; else "$@"; fi; }
+link_skill() {  # $1 = skills root
+  mkdir -p "$1"
+  if [ -e "$1/research-library" ] && [ ! -L "$1/research-library" ]; then
+    echo "skip: $1/research-library exists and is not a symlink"; return; fi
+  run ln -sfn "$repo/skills/research-library" "$1/research-library"; echo "skill -> $1/research-library"
+}
+if [ "$do_claude" = 1 ]; then
+  if claude mcp get research-library >/dev/null 2>&1; then echo "claude: MCP already registered"
+  else run claude mcp add --scope user research-library -- "$bin"; fi
+  link_skill "$HOME/.claude/skills"
+  echo "claude: merge integrations/claude/CLAUDE.example.md and hooks.example.json manually"
+fi
+if [ "$do_codex" = 1 ]; then
+  if codex mcp get research-library >/dev/null 2>&1; then echo "codex: MCP already registered"
+  else run codex mcp add research-library -- "$bin"; fi
+  link_skill "$HOME/.agents/skills"
+  echo "codex: merge integrations/codex/AGENTS.example.md manually (hosted web search is not hookable)"
+fi

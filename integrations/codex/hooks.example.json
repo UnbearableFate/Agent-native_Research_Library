@@ -1,0 +1,4 @@
+{
+  "_comment": "Codex hosted web search does NOT run PostToolUse (documented), so it is unobservable. Only shell/MCP tool events can be hooked; the library MCP gateway and task-end reconciliation (research-library reconcile REPORT.md --agent codex) are the supported capture paths. No default hook is installed.",
+  "hooks": {}
+}

@@ -1,0 +1,16 @@
+# Copy to ~/.config/research-library/config.yaml (or set RESEARCH_LIBRARY_CONFIG).
+# Secrets are NEVER put here; they live in ~/.config/research-library/secrets.env (mode 0600).
+library:
+  home: ~/.local/share/research-library   # registry, archive, metadata, logs
+  contact: null                            # optional public contact for provider User-Agents/Unpaywall
+  import_dirs: []                          # directories allowed for `research-library import`
+  lease_seconds: 120
+  max_attempts: 5
+  journal_mode: auto                       # auto: WAL locally, DELETE on NFS
+ragflow:
+  base_url: http://127.0.0.1:19380
+  primary_dataset: papers-passages-specter3-v1
+embedding:
+  base_url: http://127.0.0.1:8610
+search:
+  default_sources: [arxiv, openalex, semantic_scholar]

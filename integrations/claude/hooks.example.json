@@ -1,0 +1,18 @@
+{
+  "_comment": "Merge the PostToolUse block into ~/.claude/settings.json (or .claude/settings.json). Best-effort capture; see docs/capture.md. Replace /path/to/repo and the config path.",
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "WebSearch|WebFetch",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/path/to/repo/.venv/bin/research-library capture --agent claude-code",
+            "timeout": 30,
+            "async": true
+          }
+        ]
+      }
+    ]
+  }
+}
