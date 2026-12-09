@@ -118,15 +118,18 @@ class CrossrefProvider:
             params["filter"] = ",".join(flt)
         unsupported = ["relevance is bibliographic matching, not semantic search"]
         msg = await self._get("/works", params)
-        recs, skipped = convert_records(msg.get("items", []), item_to_record)
-        off = params["offset"] + len(recs)
+        items = msg.get("items", [])
+        recs, skipped = convert_records(items, item_to_record)
+        # advance by what the provider *returned* (consumed), not by what converted: a skipped
+        # record must neither be served again on the next page nor end pagination early
+        off = params["offset"] + len(items)
         return SearchPage(
             provider=self.name,
             query=query,
             records=recs,
             total=msg.get("total-results"),
             skipped_records=skipped,
-            next_cursor=str(off) if recs and off < (msg.get("total-results") or 0) else None,
+            next_cursor=str(off) if items and off < (msg.get("total-results") or 0) else None,
             unsupported_filters=unsupported,
         )
 

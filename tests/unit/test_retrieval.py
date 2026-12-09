@@ -261,26 +261,32 @@ async def test_online_search_partial_failure_and_dedup(lib: Library) -> None:
     assert out2["sources"][0]["status"] == "failed" and out2["results"] == []
 
 
-def test_deep_requests_never_exceed_ragflows_rerank_window(
+def test_deep_requests_raise_ragflows_rerank_window_to_the_depth_they_ask_for(
     lib: Library, fake_rf: FakeRagflow
 ) -> None:
     """Found by running the benchmark through the real stack: top_k=20 asked for 80 candidates per
-    leg and RAGFlow answered code 102 (rerank_candidates_count 64 < page_size 80) on both legs."""
+    leg and RAGFlow answered code 102 (rerank_candidates_count 64 < page_size 80) on both legs.
+    ``rerank_candidates_count`` is a per-request field (live-checked: 100 works, page_size > 100
+    is refused), so the window follows the depth instead of capping it."""
     _indexed_paper(lib, fake_rf)
-    sizes: list[int] = []
+    calls: list[tuple[int, int | None]] = []
 
     def retrieve(question: str, dataset_ids: list[str], **kw: object) -> dict:
-        sizes.append(kw["page_size"])  # type: ignore[arg-type]
-        if kw["page_size"] > 64:  # type: ignore[operator]
-            raise RagflowError(
-                "code=102 rerank_candidates_count(64) must be >= page_size", code=102
-            )
+        size, window = kw["page_size"], kw.get("rerank_candidates_count")
+        calls.append((size, window))  # type: ignore[arg-type]
+        if size > (window or 64):  # type: ignore[operator]
+            raise RagflowError("code=102 rerank_candidates_count must be >= page_size", code=102)
+        if size > 100:  # type: ignore[operator]
+            raise RagflowError("code=101 page_size must be between 1 and 100", code=101)
         return {"chunks": []}
 
     fake_rf.retrieve = retrieve  # type: ignore[method-assign]
     for top_k in (1, 10, 16, 20, 50):
-        search_local(lib, "refresh interval", top_k=top_k)
-    assert max(sizes) <= 64 and min(sizes) >= 30
+        out = search_local(lib, "refresh interval", top_k=top_k)
+        assert all(leg["status"] != "error" for leg in out["legs"].values()), (top_k, out["legs"])
+    assert max(s for s, _ in calls) == 100 and min(s for s, _ in calls) == 30
+    assert all(w is None for s, w in calls if s <= 64)  # the common case is unchanged
+    assert all(w == s for s, w in calls if s > 64)
 
 
 def test_default_caps_passage_level_five_per_paper_paper_level_three_matches(

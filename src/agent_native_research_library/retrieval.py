@@ -24,7 +24,8 @@ from .schemas import ReadScope
 from .security import redact
 
 RRF_K = 60
-RERANK_CANDIDATES = 64  # RAGFlow's default rerank_candidates_count
+RERANK_CANDIDATES = 64  # RAGFlow's default rerank_candidates_count (a per-request field)
+MAX_CANDIDATES_PER_LEG = 100  # RAGFlow v1.1.0 refuses page_size above 100
 # Passages kept per paper in a passage-level result. Chosen on the benchmark dev queries (5 vs 3: more
 # exact-evidence passages found, 3.6 vs 4.7 distinct papers per top-10); see reports/P3.md.
 PER_PAPER_CAP = 5
@@ -89,9 +90,11 @@ def search_local(
                 lib, name, ds, query, level, [], {}, note="no indexed documents match filters"
             )
 
-    # RAGFlow rejects page * page_size above its rerank candidate count (default 64) with code 102,
-    # so a deeper request (top_k > 16) used to fail BOTH legs. Never ask for more than it can rerank.
-    cand = min(RERANK_CANDIDATES, max(30, top_k * 4))
+    # RAGFlow rejects page * page_size above the request's rerank_candidates_count (default 64)
+    # with code 102, so a deeper request (top_k > 16) used to fail BOTH legs. Ask for the depth we
+    # need and raise the window to match; the API caps page_size at 100.
+    cand = min(MAX_CANDIDATES_PER_LEG, max(30, top_k * 4))
+    window = cand if cand > RERANK_CANDIDATES else None
     rf = lib.ragflow()
     legs: dict[str, dict[str, Any]] = {}
     ranked: dict[str, list[str]] = {}
@@ -104,6 +107,7 @@ def search_local(
                 page_size=cand,
                 keywords_similarity_weight=weight,
                 document_ids=doc_ids,
+                rerank_candidates_count=window,
             )
         except RagflowError as e:
             legs[leg] = {"status": "error", "error": str(e)}

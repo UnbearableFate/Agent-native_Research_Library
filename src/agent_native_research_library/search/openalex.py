@@ -160,7 +160,7 @@ class OpenAlexProvider:
         recs, skipped = convert_records(results[skip:], work_to_record)
         meta = body.get("meta") or {}
         consumed = offset + max(0, len(results) - skip)
-        nxt = str(consumed) if recs and consumed < (meta.get("count") or 0) else None
+        nxt = str(consumed) if results[skip:] and consumed < (meta.get("count") or 0) else None
         return SearchPage(
             provider=self.name,
             query=query,

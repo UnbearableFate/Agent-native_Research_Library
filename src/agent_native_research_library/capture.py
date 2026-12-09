@@ -140,14 +140,21 @@ def capture_event(
                 "duplicates": 0,
             }
         else:
-            discovered = enqueued = dupes = 0
+            discovered = enqueued = dupes = over_quota = 0
             for ident in idents[:MAX_CANDIDATES]:
                 ref = str(ident)  # canonical, version kept; round-trips through parse_identifier
                 if kind == "fetched":
                     # Queue the archive FIRST and always: it is idempotent, so a replayed or
                     # previously half-failed event can never leave "observed but never queued".
-                    receipt = service.fetch_paper(lib, ident, project=project, agent=agent)
-                    enqueued += 0 if receipt["deduplicated"] and not receipt["requeued"] else 1
+                    try:
+                        receipt = service.fetch_paper(lib, ident, project=project, agent=agent)
+                        enqueued += 0 if receipt["deduplicated"] and not receipt["requeued"] else 1
+                    except LibraryError as e:
+                        if e.code != "quota_exceeded":
+                            raise
+                        # the agent did fetch it: keep the provenance event (hooks are not
+                        # replayed), report that the archive job was not queued
+                        over_quota += 1
                 rec = service.record_access(
                     lib,
                     event_id=f"{eid}:{ref}",
@@ -168,6 +175,7 @@ def capture_event(
                 "discovered": discovered,
                 "enqueued": enqueued,
                 "duplicates": dupes,
+                **({"not_queued_quota_exceeded": over_quota} if over_quota else {}),
             }
     except (LibraryError, OSError, ValueError, KeyError) as e:
         out = {

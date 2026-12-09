@@ -323,7 +323,9 @@ def test_fetch_rate_limit_applies_to_new_requests_only(lib: Library) -> None:
 
 
 @respx.mock
-def test_fetch_many_isolates_bad_identifiers_and_stops_at_quota(lib: Library) -> None:
+def test_fetch_many_isolates_bad_identifiers_and_fails_over_quota_ones_individually(
+    lib: Library,
+) -> None:
     mock_arxiv(respx.mock, {"2": make_pdf("v2")})
     lib.cfg.library.max_new_fetches_per_hour = 2
     out = service.fetch_many(
@@ -333,18 +335,44 @@ def test_fetch_many_isolates_bad_identifiers_and_stops_at_quota(lib: Library) ->
     assert by["arXiv:2402.12345"]["status"] == "queued" and by["arXiv:2402.12345"]["job_id"]
     assert by["not an identifier!!"]["status"] == "error"
     assert by["arXiv:2402.54321"]["status"] == "queued"
-    assert (
-        by["arXiv:2402.99999"]["status"] == "error"
-        and by["arXiv:2402.99999"]["code"] == "quota_exceeded"
-    )
-    again = service.fetch_many(lib, ["arXiv:2402.12345"])  # idempotent: same job
-    assert again["receipts"][0]["job_id"] == by["arXiv:2402.12345"]["job_id"]
+    assert by["arXiv:2402.99999"]["code"] == "quota_exceeded"
+    # an identifier that already has a job costs no quota, even after the quota was hit
+    again = service.fetch_many(lib, ["arXiv:2402.99999", "arXiv:2402.12345"])
+    assert [r["status"] for r in again["receipts"]] == ["error", "queued"]
+    assert again["receipts"][1]["job_id"] == by["arXiv:2402.12345"]["job_id"]
 
 
 @respx.mock
-def test_fetch_many_reports_not_attempted_after_quota(lib: Library) -> None:
+def test_fetch_many_still_serves_known_papers_after_the_quota_is_reached(lib: Library) -> None:
     mock_arxiv(respx.mock, {"2": make_pdf("v2")})
     lib.cfg.library.max_new_fetches_per_hour = 1
-    out = service.fetch_many(lib, ["arXiv:2402.12345", "arXiv:2402.54321", "arXiv:2402.11111"])
-    assert [r["status"] for r in out["receipts"]] == ["queued", "error", "not_attempted"]
-    assert out["tally"] == {"queued": 1, "error": 1, "not_attempted": 1}
+    first = service.fetch_many(lib, ["arXiv:2402.12345"])
+    out = service.fetch_many(lib, ["arXiv:2402.54321", "arXiv:2402.12345"], project="p2")
+    assert [r["status"] for r in out["receipts"]] == ["error", "queued"]  # not "not_attempted"
+    assert out["receipts"][1]["job_id"] == first["receipts"][0]["job_id"]
+    assert out["tally"] == {"error": 1, "queued": 1}
+
+
+def test_identifier_file_comments_do_not_cut_identifiers_that_contain_a_hash() -> None:
+    from agent_native_research_library.cli import _identifier_lines
+
+    text = "# header\narxiv:2402.12345  # trailing comment\n10.1002/(SICI)1097-4571(199806)49:8<693::AID-ASI4>3.0.CO;2-O#x\n\n  doi:10.1234/abc#frag\n"
+    assert _identifier_lines(text) == [
+        "arxiv:2402.12345",
+        "10.1002/(SICI)1097-4571(199806)49:8<693::AID-ASI4>3.0.CO;2-O#x",
+        "doi:10.1234/abc#frag",
+    ]
+
+
+@respx.mock
+def test_archive_quota_is_checked_before_downloading(lib: Library) -> None:
+    """A full archive must not even start the download (bandwidth, provider goodwill)."""
+    mock_arxiv(respx.mock, {"2": make_pdf("v2")})
+    pdf_route = next(r for r in respx.mock.routes if "pdf" in str(r.pattern))
+    first = service.fetch_paper(lib, "arXiv:2402.12345", wait=True, wait_timeout_s=30)
+    assert first["state"] == "succeeded"
+    lib.cfg.library.max_archive_bytes = lib.registry.archive_bytes()  # exactly full
+    calls_before = pdf_route.call_count
+    r = service.fetch_paper(lib, "arXiv:2402.12345", refresh=True, wait=True, wait_timeout_s=30)
+    assert r["state"] == "permanent_failure" and r["error_code"] == "quota_exceeded"
+    assert pdf_route.call_count == calls_before  # refused before the request was made

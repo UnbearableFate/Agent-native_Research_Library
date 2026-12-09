@@ -197,6 +197,24 @@ class RagflowClient:
                 return RemoteDoc.from_json(d)
         return None
 
+    def any_document_running(self) -> bool:
+        """Is the shared parser busy with any document of any dataset this API key can see?"""
+        body = self._call("GET", "/datasets", params={"page_size": 100})
+        for ds in body.get("data") or []:
+            try:
+                docs = self._call(
+                    "GET",
+                    f"/datasets/{ds['id']}/documents",
+                    params={"run": "RUNNING", "page_size": 1},
+                )
+            except RagflowError as e:
+                if _is_document_miss(e):  # v1.1.0 may answer "no match" with code 102
+                    continue
+                raise
+            if (docs.get("data") or {}).get("docs"):
+                return True
+        return False
+
     def upload_document(self, dataset_id: str, file_path: Path, remote_name: str) -> RemoteDoc:
         with file_path.open("rb") as f:
             body = self._call(
@@ -253,6 +271,7 @@ class RagflowClient:
         similarity_threshold: float = 0.0,
         document_ids: list[str] | None = None,
         metadata_condition: dict[str, Any] | None = None,
+        rerank_candidates_count: int | None = None,
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "question": question,
@@ -266,5 +285,9 @@ class RagflowClient:
             payload["document_ids"] = document_ids
         if metadata_condition:
             payload["metadata_condition"] = metadata_condition
+        if (
+            rerank_candidates_count is not None
+        ):  # the server default is 64; page_size may not exceed it
+            payload["rerank_candidates_count"] = rerank_candidates_count
         body = self._call("POST", "/retrieval", json=payload)
         return body["data"]

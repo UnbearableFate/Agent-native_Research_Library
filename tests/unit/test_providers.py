@@ -312,10 +312,10 @@ async def test_unpaywall_returns_legal_oa_only() -> None:
         "https://repo.org/x.pdf",
         "cc-by",
     )
-    respx.get("https://api.unpaywall.org/v2/10.1/closed").mock(
+    respx.get("https://api.unpaywall.org/v2/10.1234/closed").mock(
         return_value=httpx.Response(200, json={"best_oa_location": None})
     )
-    assert await best_oa_pdf("10.1/closed", "ops@example.org") == (None, None)
+    assert await best_oa_pdf("10.1234/closed", "ops@example.org") == (None, None)
     respx.get("https://api.unpaywall.org/v2/10.1/none").mock(return_value=httpx.Response(404))
     assert await best_oa_pdf("10.1/none", "ops@example.org") == (None, None)
 
@@ -330,3 +330,42 @@ async def test_crossref_publisher_terms_are_not_reported_as_a_license() -> None:
     r = await p.resolve(ident(Namespace.DOI, "10.1145/3593013.3594088"))
     await p.aclose()
     assert r.license is None
+
+
+def _crossref_item(doi: str) -> dict[str, object]:
+    return {"DOI": doi, "title": [f"Title {doi}"], "issued": {"date-parts": [[2024]]},
+            "author": [{"given": "A", "family": "B"}]}  # fmt: skip
+
+
+@respx.mock
+async def test_crossref_cursor_advances_by_items_returned_even_when_some_are_skipped() -> None:
+    items = [_crossref_item("10.1234/a"), {"DOI": None}, _crossref_item("10.1234/c")]
+    respx.get("https://api.crossref.org/works").mock(
+        return_value=httpx.Response(200, json={"message": {"items": items, "total-results": 7}})
+    )
+    p = CrossrefProvider(limiter=NOWAIT, sleep=nosleep)
+    page = await p.search("q", SearchFilters(), 3, None)
+    assert len(page.records) == 2
+    assert page.next_cursor == "3"  # not "2": the skipped record would otherwise be served again
+    # a page in which nothing converts still continues while results remain
+    respx.get("https://api.crossref.org/works").mock(
+        return_value=httpx.Response(
+            200, json={"message": {"items": [{"DOI": None}] * 3, "total-results": 10}}
+        )
+    )
+    page2 = await p.search("q", SearchFilters(), 3, "3")
+    await p.aclose()
+    assert page2.records == [] and page2.next_cursor == "6"
+
+
+@respx.mock
+async def test_openalex_pagination_continues_past_a_page_where_every_record_is_skipped() -> None:
+    respx.get("https://api.openalex.org/works").mock(
+        return_value=httpx.Response(
+            200, json={"meta": {"count": 9}, "results": [{"id": None}, {"id": None}, {"id": None}]}
+        )
+    )
+    p = OpenAlexProvider(limiter=NOWAIT, sleep=nosleep)
+    page = await p.search("q", SearchFilters(), 3, None)
+    await p.aclose()
+    assert page.records == [] and page.next_cursor == "3"

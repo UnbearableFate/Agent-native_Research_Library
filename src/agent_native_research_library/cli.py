@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import sys
 from pathlib import Path
 from typing import Annotated, Any
@@ -177,6 +178,13 @@ def fetch(
     _emit(r, json_out)
 
 
+def _identifier_lines(text: str) -> list[str]:
+    """One identifier per line. ``#`` starts a comment only at the start of a line or after
+    whitespace: a DOI may legitimately contain ``#``."""
+    out = [re.split(r"(?:^|\s)#", ln, maxsplit=1)[0].strip() for ln in text.splitlines()]
+    return [ln for ln in out if ln]
+
+
 @app.command("fetch-many")
 @_guard
 def fetch_many(
@@ -191,8 +199,8 @@ def fetch_many(
     """Queue many papers at once (no waiting). Pair with `worker`; check with `status`/`doctor`."""
     if not file.is_file():
         raise LibraryError("not_found", f"{file} is not a file")
-    lines = [ln.split("#", 1)[0].strip() for ln in file.read_text().splitlines()]
-    ids = list(dict.fromkeys(ln for ln in lines if ln))  # de-duplicated, order kept
+    lines = _identifier_lines(file.read_text())
+    ids = list(dict.fromkeys(lines))  # de-duplicated, order kept
     r = service.fetch_many(_lib(), ids, project=project, task_id=task_id, agent=agent)
     problems = [
         f"  {x['identifier']}: {x.get('code') or x['status']} {x.get('message', '')}".rstrip()
@@ -220,9 +228,15 @@ def status(job_or_version_id: str, json_out: JsonOpt = False) -> None:
 
 @app.command()
 @_guard
-def retry(job_id: str, json_out: JsonOpt = False) -> None:
+def retry(
+    job_id: str,
+    force: Annotated[
+        bool, typer.Option(help="also restart an index job stuck waiting (retry_wait)")
+    ] = False,
+    json_out: JsonOpt = False,
+) -> None:
     """Requeue a permanently failed job (after fixing the cause)."""
-    _emit(service.retry_job(_lib(), job_id), json_out)
+    _emit(service.retry_job(_lib(), job_id, force=force), json_out)
 
 
 @app.command()
@@ -389,14 +403,18 @@ def restore(
 def reindex(
     dataset: Annotated[str | None, typer.Option(help="default: configured primary dataset")] = None,
     limit: Annotated[
-        int | None, typer.Option(help="queue at most N missing papers (staged ingestion)")
+        int | None,
+        typer.Option(help="window of N papers at a time: the oldest N still missing (staging)"),
     ] = None,
+    retry_failed: Annotated[
+        bool, typer.Option(help="also retry papers whose last index job failed for good")
+    ] = False,
     json_out: JsonOpt = False,
 ) -> None:
     """Queue indexing of every archived paper missing from a dataset (rebuild from archive)."""
     from . import maintenance
 
-    _emit(maintenance.reindex(_lib(), dataset, limit=limit), json_out)
+    _emit(maintenance.reindex(_lib(), dataset, limit=limit, retry_failed=retry_failed), json_out)
 
 
 @app.command()
