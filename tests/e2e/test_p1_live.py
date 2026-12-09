@@ -330,3 +330,29 @@ def test_70_worker_kill_resumes_without_duplicate_remote_document(
     assert not [n for n in names if "(" in n]
     assert len(after) == before  # restart did not upload a second copy
     assert r["job_id"]
+
+
+def test_65_explicit_version_update_keeps_both_versions(lib: Library) -> None:
+    """A later explicit version request adds a version; nothing is overwritten or merged away."""
+    latest = service.get_paper(lib, "arxiv:1706.03762")
+    before = {v["version_id"]: v["digest"] for v in latest["versions"]}
+    assert before, "stage 20 must have archived the paper's latest version"
+    r = service.fetch_paper(
+        lib, "arxiv:1706.03762v1", project="gate", wait=True, wait_timeout_s=900
+    )
+    assert r["state"] == "succeeded", r
+    after = service.get_paper(lib, "arxiv:1706.03762")
+    versions = {v["version_id"]: v for v in after["versions"]}
+    assert set(before) < set(versions), "the original version must still be there"
+    assert all(versions[vid]["digest"] == d for vid, d in before.items())  # bytes untouched
+    new = [v for vid, v in versions.items() if vid not in before]
+    assert len(new) == 1 and new[0]["digest"] not in before.values()
+    assert new[0]["state"] == "indexed", new[0]
+    assert all(Path(v["path"]).is_file() for v in versions.values() if v.get("path"))
+    results["version_update"] = {
+        "versions_before": len(before),
+        "versions_after": len(versions),
+        "new_version_state": new[0]["state"],
+        "new_version_label": new[0].get("version_label"),
+    }
+    _save()
