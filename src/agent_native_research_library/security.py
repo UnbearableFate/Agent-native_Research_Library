@@ -10,7 +10,6 @@ from __future__ import annotations
 import ipaddress
 import re
 import socket
-import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -27,7 +26,6 @@ __all__ = [
     "contain_path",
     "is_public_ip",
     "redact",
-    "sanitize_download_filename",
     "validate_url",
 ]
 
@@ -336,21 +334,6 @@ def contain_path(base: Path, candidate: str | Path, *, must_exist: bool = True) 
 
 
 _MAX_FILENAME = 120
-
-
-def sanitize_download_filename(name: str) -> str:
-    """Return a safe basename: no separators, control chars or leading dots, <= 120 chars."""
-    name = name.replace("\x00", "")
-    name = re.split(r"[\\/]", name)[-1]
-    name = "".join(c for c in name if unicodedata.category(c) not in {"Cc", "Cf", "Cs", "Co", "Cn"})
-    name = name.replace(":", "_").strip().lstrip(".").rstrip(". ")
-    if len(name) > _MAX_FILENAME:
-        stem, dot, ext = name.rpartition(".")
-        if dot and 0 < len(ext) <= 16 and stem:
-            name = stem[: _MAX_FILENAME - len(ext) - 1] + "." + ext
-        else:
-            name = name[:_MAX_FILENAME]
-    return name or "download"
 
 
 # --------------------------------------------------------------------------- redact

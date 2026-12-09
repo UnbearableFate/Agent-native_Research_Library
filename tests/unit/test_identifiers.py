@@ -13,8 +13,6 @@ from agent_native_research_library.identifiers import (
     parse_identifier,
     parse_openreview,
     safe_filename_component,
-    same_paper,
-    version_key,
 )
 from agent_native_research_library.schemas import Namespace, PaperIdentifier
 
@@ -477,7 +475,7 @@ def test_invalid_identifier_is_value_error() -> None:
     assert issubclass(InvalidIdentifier, ValueError)
 
 
-# ----------------------------------------------------------- keys and same_paper
+# ----------------------------------------------------------- keys
 
 
 def test_identity_and_version_keys() -> None:
@@ -485,25 +483,8 @@ def test_identity_and_version_keys() -> None:
     bare = pid(Namespace.ARXIV, "2402.12345")
     assert identity_key(v2) == "arxiv:2402.12345"
     assert identity_key(bare) == "arxiv:2402.12345"
-    assert version_key(v2) == "arxiv:2402.12345@v2"
-    assert version_key(bare) == "arxiv:2402.12345@unspecified"
     assert identity_key(pid(Namespace.DOI, "10.1000/x")) == "doi:10.1000/x"
     assert identity_key(pid(Namespace.URL, "https://e.org/x")) == "url:https://e.org/x"
-
-
-def test_same_paper_semantics() -> None:
-    a1 = pid(Namespace.ARXIV, "2402.12345", "v1")
-    a2 = pid(Namespace.ARXIV, "2402.12345", "v2")
-    a_none = pid(Namespace.ARXIV, "2402.12345")
-    assert same_paper(a1, a2)
-    assert same_paper(a1, a_none)
-    assert not same_paper(a1, pid(Namespace.ARXIV, "2402.12346", "v1"))
-    # same value text in another namespace is never the same paper here
-    assert not same_paper(pid(Namespace.DOI, "10.1000/x"), pid(Namespace.URL, "10.1000/x"))
-    # arXiv preprint and its published DOI are not merged without source metadata
-    assert not same_paper(
-        pid(Namespace.ARXIV, "1706.03762"), pid(Namespace.DOI, "10.48550/arxiv.1706.03762")
-    )
 
 
 # --------------------------------------------------------- safe_filename_component

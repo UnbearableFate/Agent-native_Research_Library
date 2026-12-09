@@ -21,6 +21,7 @@ from .embedding.model import MODEL_ID, Role, prompt_for
 from .library import Library, LibraryError
 from .ragflow import RagflowError
 from .schemas import ReadScope
+from .security import redact
 
 RRF_K = 60
 MAX_EXCERPT_CHARS = 700
@@ -301,12 +302,27 @@ def read_paper(
     rf = lib.ragflow()
     all_chunks: list[dict[str, Any]] = []
     pg = 1
-    while True:
-        batch, total = rf.list_chunks(ds["ragflow_id"], d["ragflow_doc_id"], page=pg, page_size=100)
-        all_chunks += batch
-        if len(all_chunks) >= total or not batch:
-            break
-        pg += 1
+    try:
+        while True:
+            batch, total = rf.list_chunks(
+                ds["ragflow_id"], d["ragflow_doc_id"], page=pg, page_size=100
+            )
+            all_chunks += batch
+            if len(all_chunks) >= total or not batch:
+                break
+            pg += 1
+    except RagflowError as e:
+        # index lost or RAGFlow down: the archived PDF is still authoritative
+        out.update(
+            version_id=v["version_id"],
+            text=None,
+            index_state="unavailable",
+            pdf_path=v["path"],
+            read_scope=ReadScope.UNKNOWN.value,
+            note=f"the semantic index could not be read ({redact(str(e))[:160]}); "
+            "read the archived PDF directly. `research-library reindex` rebuilds the index.",
+        )
+        return out
     expected = d.get("chunk_count")
     complete = expected is None or len(all_chunks) == int(expected)
     all_chunks.sort(key=_chunk_sort_key)

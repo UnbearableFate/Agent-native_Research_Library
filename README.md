@@ -27,7 +27,7 @@ scripts/stack.sh init                    # pinned RAGFlow v1.1.0 checkout, data 
 scripts/download_models.sh               # SPECTER3-base (pinned revision) + MinerU 4.4.1 weights
 scripts/stack.sh freeze-embedding        # frozen copy of the adapter source (decoupled from this checkout)
 sed -i 's/^LIB_ENABLE_REGISTER=.*/LIB_ENABLE_REGISTER=1/' compose/ragflow.env
-LIB_EMBED_GOLDEN_WRITE=1 scripts/stack.sh up   # first start only: records the golden probe vectors
+LIB_EMBED_GOLDEN_WRITE=1 scripts/stack.sh up   # first start only: records the golden probe vectors (dir is read-only otherwise)
 scripts/stack.sh up                      # RAGFlow, ES, MySQL, MinIO, Kvrocks, NATS, embedding, MinerU
 uv run python scripts/bootstrap_ragflow.py          # service user, API key, model providers
 sed -i 's/^LIB_ENABLE_REGISTER=.*/LIB_ENABLE_REGISTER=0/' compose/ragflow.env && scripts/stack.sh up

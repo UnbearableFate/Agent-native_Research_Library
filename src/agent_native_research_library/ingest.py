@@ -43,6 +43,19 @@ class Retry(Exception):
         self.delay_s = delay_s
 
 
+class Outage(Exception):
+    """A dependency (embedding service, RAGFlow) is down or restarting: not the paper's fault.
+
+    Retried with capped exponential backoff and a much larger budget than ``Retry``
+    (``library.outage_max_attempts``), so a restart or a short outage never parks a job.
+    """
+
+    def __init__(self, code: str, message: str, delay_s: float = 30.0) -> None:
+        super().__init__(message)
+        self.code = code
+        self.delay_s = delay_s
+
+
 class Permanent(Exception):
     """Do not retry until an operator fixes something and requeues manually."""
 
@@ -297,6 +310,13 @@ def handle_fetch(lib: Library, job: dict[str, Any]) -> dict[str, Any]:
 
 
 # -- index -----------------------------------------------------------------------------------
+def _upd(reg: Any, row_id: int, **fields: Any) -> None:
+    try:
+        reg.update_index_document(row_id, **fields)
+    except LookupError as e:  # reindex dropped the row while this job ran: start over cleanly
+        raise Retry("index_row_missing", str(e), 5.0) from e
+
+
 def handle_index(lib: Library, job: dict[str, Any]) -> dict[str, Any]:
     p = job["payload"]
     reg = lib.registry
@@ -304,12 +324,25 @@ def handle_index(lib: Library, job: dict[str, Any]) -> dict[str, Any]:
     if version is None or not version.get("path"):
         raise Permanent("no_archived_pdf", f"version {p['version_id']} has no archived PDF")
     dataset_name = p["dataset"]
-    try:
-        ds = lib.ensure_dataset(dataset_name)
-    except FingerprintMismatch as e:
-        raise Permanent(e.code, e.message) from e
-    except LibraryError as e:
-        raise Retry(e.code, e.message, 60.0) from e
+    # While a parse is in flight we only poll RAGFlow: the (embedding) fingerprint was checked at
+    # upload/parse-start and is checked again before the document is marked indexed. Re-checking
+    # the embedding service on every poll would turn a restart mid-parse into job failures.
+    ds = reg.get_dataset(dataset_name)
+    polling = ds is not None and any(
+        d["dataset_name"] == dataset_name and d["state"] == "parsing"
+        for d in reg.index_documents_for_version(version["version_id"])
+    )
+    if not polling or ds is None:
+        try:
+            ds = lib.ensure_dataset(dataset_name)
+        except FingerprintMismatch as e:
+            raise Permanent(e.code, e.message) from e
+        except LibraryError as e:
+            raise Outage(e.code, e.message, 60.0) from e
+        except RagflowError as e:
+            if e.retryable:
+                raise Outage("ragflow_error", str(e), 30.0) from e
+            raise Permanent("ragflow_rejected", str(e)) from e
     rf = lib.ragflow()
     row = reg.ensure_index_document(
         version["version_id"],
@@ -341,7 +374,7 @@ def handle_index(lib: Library, job: dict[str, Any]) -> dict[str, Any]:
                 remote = rf.upload_document(
                     ds["ragflow_id"], lib.archive.pdf_path(version["digest"]), row["doc_filename"]
                 )
-            reg.update_index_document(row["id"], ragflow_doc_id=remote.id, state="uploaded")
+            _upd(reg, row["id"], ragflow_doc_id=remote.id, state="uploaded")
             vstate(VersionState.UPLOADED)
             row = {**row, "ragflow_doc_id": remote.id, "state": "uploaded"}
             _set_remote_metadata(lib, ds["ragflow_id"], remote.id, version)
@@ -349,7 +382,7 @@ def handle_index(lib: Library, job: dict[str, Any]) -> dict[str, Any]:
         remote = rf.get_document(ds["ragflow_id"], row["ragflow_doc_id"])
         if remote is None:
             # Remote document vanished (manual deletion?): forget it and start over.
-            reg.update_index_document(row["id"], ragflow_doc_id=None, state="uploading")
+            _upd(reg, row["id"], ragflow_doc_id=None, state="uploading")
             raise Retry("remote_document_missing", "document missing in RAGFlow; re-uploading", 5.0)
 
         # 2. start parsing exactly once. UNSTART (fresh upload) and FAILED/STOPPED (operator
@@ -360,7 +393,7 @@ def handle_index(lib: Library, job: dict[str, Any]) -> dict[str, Any]:
             empty_done = remote.done and remote.chunk_count <= 0  # operator retry of empty_parse
             if remote.ingestion_status in ("UNSTART", "FAILED", "STOPPED") or empty_done:
                 rf.start_parse(ds["ragflow_id"], remote.id)
-            reg.update_index_document(row["id"], state="parsing", parse_started_at=utcnow())
+            _upd(reg, row["id"], state="parsing", parse_started_at=utcnow())
             vstate(VersionState.PARSING)
             raise Reschedule(lib.cfg.ragflow.poll_interval_s, "parse started")
 
@@ -368,7 +401,7 @@ def handle_index(lib: Library, job: dict[str, Any]) -> dict[str, Any]:
         return _poll(lib, row, remote, version, ds, primary)
     except RagflowError as e:
         if e.retryable:
-            raise Retry("ragflow_error", str(e), 30.0) from e
+            raise Outage("ragflow_error", str(e), 30.0) from e
         raise Permanent("ragflow_rejected", str(e)) from e
 
 
@@ -409,20 +442,28 @@ def _poll(
 
     if remote.failed:
         msg = remote.progress_msg or remote.ingestion_status
-        reg.update_index_document(row["id"], state="parse_failed", error=msg)
+        _upd(reg, row["id"], state="parse_failed", error=msg)
         vstate(VersionState.PARSE_FAILED)
         raise Permanent("parse_failed", msg)
     if remote.done:
         if remote.chunk_count <= 0:
-            reg.update_index_document(
-                row["id"], state="parse_failed", error="parser produced no chunks", chunk_count=0
+            _upd(
+                reg,
+                row["id"],
+                state="parse_failed",
+                error="parser produced no chunks",
+                chunk_count=0,
             )
             vstate(VersionState.PARSE_FAILED)
             raise Permanent("empty_parse", "parsing completed with zero chunks")
+        try:
+            lib.ensure_dataset(row["dataset_name"])  # fingerprint + drift check, once, at the end
+        except FingerprintMismatch as e:
+            raise Permanent(e.code, e.message) from e
+        except LibraryError as e:
+            raise Outage(e.code, e.message, 60.0) from e
         _probe(lib, ds, remote)
-        reg.update_index_document(
-            row["id"], state="indexed", chunk_count=remote.chunk_count, error=None
-        )
+        _upd(reg, row["id"], state="indexed", chunk_count=remote.chunk_count, error=None)
         vstate(VersionState.INDEXED)
         return {
             "state": "indexed",
@@ -436,8 +477,11 @@ def _poll(
             datetime.now(UTC) - datetime.strptime(started, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
         ).total_seconds()
         if age > cfg.max_parse_seconds:
-            reg.update_index_document(
-                row["id"], state="parse_failed", error=f"parse exceeded {cfg.max_parse_seconds}s"
+            _upd(
+                reg,
+                row["id"],
+                state="parse_failed",
+                error=f"parse exceeded {cfg.max_parse_seconds}s",
             )
             vstate(VersionState.PARSE_FAILED)
             raise Permanent("parse_timeout", f"still {remote.ingestion_status} after {int(age)}s")
@@ -449,7 +493,7 @@ def _probe(lib: Library, ds: dict[str, Any], remote: RemoteDoc) -> None:
     rf = lib.ragflow()
     chunks, _ = rf.list_chunks(ds["ragflow_id"], remote.id, page_size=1)
     if not chunks:
-        raise Retry("probe_no_chunks", "no chunks listed yet", 10.0)
+        raise Outage("probe_no_chunks", "no chunks listed yet", 10.0)
     text = (chunks[0].get("content") or "")[:300].strip()
     if not text:
         return
@@ -463,7 +507,15 @@ def _probe(lib: Library, ds: dict[str, Any], remote: RemoteDoc) -> None:
         document_ids=[remote.id],
     )
     if not data.get("chunks"):
-        raise Retry("probe_empty", "retrieval probe returned no results yet", 15.0)
+        raise Outage("probe_empty", "retrieval probe returned no results yet", 15.0)
 
 
-__all__ = ["Permanent", "Reschedule", "Retry", "fingerprint_digest", "handle_fetch", "handle_index"]
+__all__ = [
+    "Outage",
+    "Permanent",
+    "Reschedule",
+    "Retry",
+    "fingerprint_digest",
+    "handle_fetch",
+    "handle_index",
+]

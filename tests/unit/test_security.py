@@ -15,7 +15,6 @@ from agent_native_research_library.security import (
     contain_path,
     is_public_ip,
     redact,
-    sanitize_download_filename,
     validate_url,
 )
 
@@ -462,44 +461,6 @@ def test_contain_symlink_loop(base: Path) -> None:
 
 
 # ------------------------------------------------------------------ filenames
-
-
-@pytest.mark.parametrize(
-    ("raw", "expected"),
-    [
-        ("paper.pdf", "paper.pdf"),
-        ("../../etc/passwd", "passwd"),
-        ("..\\..\\windows\\system32\\evil.pdf", "evil.pdf"),
-        (".bashrc", "bashrc"),
-        ("...hidden.pdf", "hidden.pdf"),
-        ("a\x00b\x1f\x7fc.pdf", "abc.pdf"),
-        ("evil‮gnp.pdf", "evilgnp.pdf"),
-        ("/abs/path/file.pdf", "file.pdf"),
-        ("", "download"),
-        ("..", "download"),
-        ("   ", "download"),
-        ("dir/", "download"),
-        ("\x00\x01", "download"),
-        ("name. ", "name"),
-    ],
-)
-def test_sanitize_filename(raw: str, expected: str) -> None:
-    assert sanitize_download_filename(raw) == expected
-
-
-def test_sanitize_filename_long_keeps_extension() -> None:
-    out = sanitize_download_filename("a" * 500 + ".pdf")
-    assert len(out) == 120
-    assert out.endswith(".pdf")
-
-
-def test_sanitize_filename_long_no_extension() -> None:
-    assert len(sanitize_download_filename("b" * 500)) == 120
-
-
-def test_sanitize_filename_never_contains_separators() -> None:
-    out = sanitize_download_filename("a/b\\c:d.pdf")
-    assert "/" not in out and "\\" not in out and ":" not in out
 
 
 # ------------------------------------------------------------------ redact

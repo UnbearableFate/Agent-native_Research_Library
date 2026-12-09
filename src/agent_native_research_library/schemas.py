@@ -93,7 +93,14 @@ class PaperIdentifier(BaseModel):
     version: str | None = None  # e.g. "v2" for arXiv; None when unspecified
 
     def __str__(self) -> str:
-        v = f"{self.value}{self.version or ''}"
+        """Canonical form accepted back by ``parse_identifier`` (round-trips).
+
+        arXiv versions are suffixed (``2402.12345v2``); other namespaces use ``@``, because a
+        bare concatenation would name a different identifier (OpenReview forum + revision).
+        """
+        if self.namespace is Namespace.ARXIV:
+            return f"arxiv:{self.value}{self.version or ''}"
+        v = f"{self.value}@{self.version}" if self.version else self.value
         return f"{self.namespace.value}:{v}"
 
 

@@ -84,6 +84,10 @@ class Library:
                 params={"deep": "1"} if deep else None,
                 timeout=self.cfg.embedding.timeout_s,
             )
+            if r.status_code == 503:
+                body = r.json()  # drift: the adapter refuses to serve and says why
+                if isinstance(body, dict) and body.get("status") in ("drift", "loading"):
+                    return body
             r.raise_for_status()
             return r.json()
         except (httpx.HTTPError, ValueError) as e:

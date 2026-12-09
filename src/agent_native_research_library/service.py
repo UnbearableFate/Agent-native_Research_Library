@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import shutil
 import tempfile
+import time
 from pathlib import Path
 from typing import Any
 
@@ -22,12 +22,29 @@ from .schemas import (
     PaperRecord,
     ReadScope,
     VersionState,
+    utcnow,
 )
 from .security import UnsafePath, contain_path, redact
 from .storage import hash_file
 from .worker import Worker
 
 DEFAULT_WAIT_TIMEOUT_S = 300.0
+
+
+# index-job failures caused by a dependency being unavailable, not by the document itself
+TRANSIENT_INDEX_ERRORS = frozenset(
+    {
+        "embedding_unavailable",
+        "embedding_drift",
+        "ragflow_error",
+        "ragflow_unavailable",
+        "remote_document_missing",
+        "index_row_missing",
+        "probe_no_chunks",
+        "probe_empty",
+        "internal_error",
+    }
+)
 
 
 def _receipt(lib: Library, job: dict[str, Any]) -> dict[str, Any]:
@@ -42,6 +59,13 @@ def _receipt(lib: Library, job: dict[str, Any]) -> dict[str, Any]:
         "version_id": res.get("version_id"),
         "index_job_id": res.get("index_job_id"),
     }
+    idx = lib.registry.get_job(res["index_job_id"]) if res.get("index_job_id") else None
+    if idx:
+        out.update(
+            index_state=idx["state"],
+            index_error_code=idx.get("error_code"),
+            index_error=idx["error"],
+        )
     vid = res.get("version_id")
     if vid:
         v = lib.registry.get_version(vid)
@@ -87,7 +111,8 @@ def fetch_paper(
     wait_timeout_s = max(0.0, min(wait_timeout_s, lib.cfg.library.max_wait_seconds))
     key = f"fetch:{ident.namespace.value}:{ident.value}@{ident.version or 'latest'}"
     if refresh:
-        key += f":refresh:{os.urandom(4).hex()}"
+        # one refresh per paper per 10 minutes: repeated calls are deduplicated, not stacked
+        key += f":refresh:{int(time.time() // 600)}"
     job, created = lib.registry.enqueue_job(
         "fetch",
         key,
@@ -111,6 +136,18 @@ def fetch_paper(
             requeued = lib.registry.requeue_job(
                 job["job_id"], min_age_s=cfg.refetch_metadata_only_after_s, states=("succeeded",)
             )
+        # a fetch that succeeded but whose *index* job was parked by a transient failure (an
+        # embedding/RAGFlow outage longer than its budget) is revived by asking again
+        idx_id = (job.get("result") or {}).get("index_job_id")
+        idx = lib.registry.get_job(idx_id) if idx_id else None
+        if (
+            idx is not None
+            and idx_id is not None
+            and idx["state"] == "permanent_failure"
+            and idx.get("error_code") in TRANSIENT_INDEX_ERRORS
+            and lib.registry.requeue_job(idx_id, min_age_s=cfg.refetch_failed_after_s)
+        ):
+            requeued = True
         if requeued:
             job = lib.registry.get_job(job["job_id"]) or job
     if wait:
@@ -184,7 +221,7 @@ def import_pdf(
         path=str(archived),
         size=size,
         final_url="",
-        retrieved_at=_now(),
+        retrieved_at=utcnow(),
         warnings=[],
         license_=None,
     )
@@ -209,12 +246,6 @@ def import_pdf(
         "index_job_id": job["job_id"],
         "integrity": integrity,
     }
-
-
-def _now() -> str:
-    from .schemas import utcnow
-
-    return utcnow()
 
 
 def get_paper(lib: Library, id_or_alias: str) -> dict[str, Any]:
@@ -479,7 +510,6 @@ __all__ = [
     "doctor",
     "fetch_paper",
     "get_paper",
-    "hashlib",
     "import_pdf",
     "record_access",
     "retry_job",
@@ -598,8 +628,12 @@ async def search_online(
         r = by_key[key]
         r["score"] = round(score, 5)
         results.append(r)
-    run_id = lib.registry.record_search_run(query, "online", status)
-    local_known = _annotate_and_cache(lib, results, run_id)
+
+    def persist() -> tuple[str, int]:
+        rid = lib.registry.record_search_run(query, "online", status)
+        return rid, _annotate_and_cache(lib, results, rid)
+
+    run_id, local_known = await asyncio.to_thread(persist)
     return {
         "run_id": run_id,
         "query": query,
@@ -607,7 +641,7 @@ async def search_online(
         "sources": status,
         "next_cursors": next_cursors,
         "already_in_library": local_known,
-        "searched_at": _now(),
+        "searched_at": utcnow(),
         "note": "RRF fusion across sources; scores are not comparable across providers. "
         "Only sources with status 'ok' were searched.",
     }

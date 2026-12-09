@@ -41,19 +41,13 @@ freeze_embedding() {
   mkdir -p "$dst/embedding" "$stack/embedding-golden"
   : > "$dst/__init__.py"
   cp "$here"/src/agent_native_research_library/embedding/*.py "$dst/embedding/"
-  chmod -R a+rX "$stack/embedding-src"; chmod a+rwx "$stack/embedding-golden"
-  python3 - "$stack/embedding-src" <<'PY'
-import hashlib, pathlib, sys
-root = pathlib.Path(sys.argv[1])
-lines = []
-for f in sorted(root.rglob("*.py")):
-    lines.append(f"{hashlib.blake2b(f.read_bytes(), digest_size=16).hexdigest()}  {f.relative_to(root)}")
-(root / "MANIFEST.blake2b").write_text("\n".join(lines) + "\n")
-print("\n".join(lines))
-PY
-  echo "frozen adapter source in $stack/embedding-src"
+  chmod -R a+rX "$stack/embedding-src"; chmod 755 "$stack/embedding-golden"
+  echo "frozen adapter source in $stack/embedding-src (running code identifies itself in"
+  echo "/healthz runtime.source_digest; 'research-library doctor' shows it next to the golden check)"
 }
 
+# The golden directory is writable by the container only on the one deliberate first start.
+if [ "${LIB_EMBED_GOLDEN_WRITE:-0}" = "1" ]; then export LIB_EMBED_GOLDEN_MODE=rw; fi
 export LIB_REPO_DIR="$here" LIB_STACK_DIR="$stack" LIB_UID="$(id -u)" LIB_GID="$(id -g)"
 if [ "${1:-}" = "init" ]; then init; exit 0; fi
 if [ "${1:-}" = "freeze-embedding" ]; then freeze_embedding; exit 0; fi

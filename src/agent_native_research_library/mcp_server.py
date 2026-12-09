@@ -38,24 +38,39 @@ def lib() -> Library:
     return _lib
 
 
+def _mask(fn_name: str, e: BaseException) -> ToolError:
+    if isinstance(e, ToolError):
+        return e
+    if isinstance(e, LibraryError):
+        return ToolError(f"{e.code}: {redact(e.message)}")
+    if isinstance(e, RagflowError):
+        return ToolError(f"ragflow_error: {redact(str(e))}")
+    log.error("unexpected error in MCP tool %s", fn_name, exc_info=e)  # details stay in the log
+    return ToolError(f"internal_error: {type(e).__name__} (details in the server log)")
+
+
 def _wrap(fn):  # type: ignore[no-untyped-def]
+    """Stable ``code: message`` errors for every tool, sync or async; internals never leak."""
     import functools
+    import inspect
+
+    if inspect.iscoroutinefunction(fn):
+
+        @functools.wraps(fn)
+        async def ainner(*a: Any, **kw: Any) -> Any:
+            try:
+                return await fn(*a, **kw)
+            except Exception as e:  # noqa: BLE001
+                raise _mask(fn.__name__, e) from None
+
+        return ainner
 
     @functools.wraps(fn)
     def inner(*a: Any, **kw: Any) -> Any:
         try:
             return fn(*a, **kw)
-        except LibraryError as e:
-            raise ToolError(f"{e.code}: {redact(e.message)}") from None
-        except RagflowError as e:
-            raise ToolError(f"ragflow_error: {redact(str(e))}") from None
-        except ToolError:
-            raise
-        except Exception as e:  # noqa: BLE001 - never leak paths/URLs/SQL from internals
-            log.exception("unexpected error in MCP tool %s", fn.__name__)
-            raise ToolError(
-                f"internal_error: {type(e).__name__} (details in the server log)"
-            ) from None
+        except Exception as e:  # noqa: BLE001
+            raise _mask(fn.__name__, e) from None
 
     return inner
 
@@ -81,6 +96,7 @@ def search_local_tool(
 
 
 @mcp.tool
+@_wrap
 async def search_online(
     query: str,
     sources: list[str] | None = None,
@@ -90,17 +106,14 @@ async def search_online(
     cursor: str | None = None,
 ) -> dict[str, Any]:
     """Search online literature sources. Reports per-source status; failures are not 'searched'."""
-    try:
-        return await service.search_online(
-            lib(),
-            query,
-            sources=sources,
-            limit=limit,
-            filters={"year_from": year_from, "year_to": year_to},
-            cursor=cursor,
-        )
-    except LibraryError as e:
-        raise ToolError(f"{e.code}: {redact(e.message)}") from None
+    return await service.search_online(
+        lib(),
+        query,
+        sources=sources,
+        limit=limit,
+        filters={"year_from": year_from, "year_to": year_to},
+        cursor=cursor,
+    )
 
 
 @mcp.tool
@@ -138,14 +151,12 @@ def get_paper(id_or_alias: str) -> dict[str, Any]:
 
 
 @mcp.tool
+@_wrap
 async def get_related_papers(
     id_or_alias: str, relation: str = "references", limit: int = 20, provider: str = "openalex"
 ) -> dict[str, Any]:
     """Citation neighbours of a paper (depth 1): relation = references | citations."""
-    try:
-        return await service.get_related_papers(lib(), id_or_alias, relation, limit, provider)
-    except LibraryError as e:
-        raise ToolError(f"{e.code}: {e}") from e
+    return await service.get_related_papers(lib(), id_or_alias, relation, limit, provider)
 
 
 @mcp.tool(name="read_paper")

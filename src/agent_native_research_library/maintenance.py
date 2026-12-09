@@ -161,6 +161,12 @@ def reindex(
                         doc = rf.get_document(ds["ragflow_id"], row["ragflow_doc_id"])
                         if doc is None or not doc.done or doc.chunk_count <= 0:
                             lost_rows.append(row["id"])
+                            continue
+                        # document metadata lives in MySQL; the chunks live in the doc store.
+                        # A rebuilt/lost Elasticsearch volume leaves the former intact.
+                        chunks, _ = rf.list_chunks(ds["ragflow_id"], doc.id, page_size=1)
+                        if not chunks:
+                            lost_rows.append(row["id"])
                     reg.drop_index_documents([r for r in lost_rows if r > 0])
                 report["stale_index_rows"] = len([r for r in lost_rows if r != -1]) or (
                     "all" if lost_rows == [-1] else 0
@@ -177,13 +183,16 @@ def reindex(
             "WHERE d.version_id = v.version_id AND d.dataset_name = ? AND d.state = 'indexed')",
             (dataset,),
         ).fetchall()
-    queued = requeued = skipped = 0
+    queued = requeued = skipped = active = 0
     for r in rows:
         if r["digest"] in bad:
             skipped += 1
             continue
         key = f"index:{r['version_id']}:{dataset}"
         existing = reg.find_job_by_key(key)
+        if existing is not None and existing["state"] == "leased":
+            active += 1  # a worker is on it right now; do not pull its rows from under it
+            continue
         if existing is None:
             reg.enqueue_job(
                 "index", key, {"version_id": r["version_id"], "dataset": dataset}, project=project
@@ -208,6 +217,7 @@ def reindex(
         newly_queued=queued,
         requeued=requeued,
         skipped_missing_or_corrupt=skipped,
+        skipped_active_jobs=active,
     )
     return report
 

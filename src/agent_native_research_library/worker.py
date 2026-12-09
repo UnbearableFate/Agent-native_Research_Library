@@ -11,7 +11,7 @@ import uuid
 from collections.abc import Callable
 from typing import Any
 
-from .ingest import LeaseLost, Permanent, Reschedule, Retry, handle_fetch, handle_index
+from .ingest import LeaseLost, Outage, Permanent, Reschedule, Retry, handle_fetch, handle_index
 from .library import Library, LibraryError
 from .schemas import JobState
 from .security import redact
@@ -24,6 +24,9 @@ HANDLERS: dict[str, Handler] = {"fetch": handle_fetch, "index": handle_index}
 
 def backoff(attempt: int) -> float:
     return min(1800.0, 15.0 * (2 ** max(0, attempt - 1)))
+
+
+OUTAGE_MAX_DELAY_S = 600.0
 
 
 class LeaseGuard:
@@ -100,6 +103,26 @@ class Worker:
             reg.finish_job(
                 jid, self.owner, JobState.RETRY_WAIT, delay_s=r.delay_s, refund_attempt=True
             )  # progress, not failure
+        except Outage as o:
+            limit = self.lib.cfg.library.outage_max_attempts
+            if attempts >= limit:
+                reg.finish_job(
+                    jid,
+                    self.owner,
+                    JobState.PERMANENT_FAILURE,
+                    error_code=o.code,
+                    error=redact(f"dependency still unavailable after {attempts} attempts: {o}"),
+                )
+            else:
+                delay = min(OUTAGE_MAX_DELAY_S, o.delay_s * 2 ** min(max(attempts - 1, 0), 6))
+                reg.finish_job(
+                    jid,
+                    self.owner,
+                    JobState.RETRY_WAIT,
+                    error_code=o.code,
+                    error=redact(str(o)),
+                    delay_s=delay,
+                )
         except Retry as r:
             if attempts >= max_attempts:
                 reg.finish_job(

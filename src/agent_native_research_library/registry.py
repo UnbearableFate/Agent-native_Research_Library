@@ -482,10 +482,12 @@ class Registry:
             raise ValueError(f"unknown index_documents fields: {bad}")
         sets = ",".join(f"{k}=?" for k in fields)
         with self.write() as c:
-            c.execute(
+            cur = c.execute(
                 f"UPDATE index_documents SET {sets}, updated_at=? WHERE id=?",  # noqa: S608
                 (*fields.values(), utcnow(), row_id),
             )
+        if cur.rowcount != 1:
+            raise LookupError(f"index_documents row {row_id} no longer exists")
 
     def index_documents_for_dataset(self, dataset: str) -> list[dict[str, Any]]:
         with self.read() as c:

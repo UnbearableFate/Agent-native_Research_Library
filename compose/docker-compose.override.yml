@@ -57,7 +57,8 @@ services:
       - ${LIB_REPO_DIR}/services/embedding/.venv/lib/python3.13/site-packages:/opt/site:ro
       - ${LIB_STACK_DIR}/embedding-src:/opt/src:ro
       - ${LIB_STACK_DIR}/models:/models:ro
-      - ${LIB_STACK_DIR}/embedding-golden:/golden
+      # read-only except for the one deliberate first start (LIB_EMBED_GOLDEN_WRITE=1, see stack.sh)
+      - ${LIB_STACK_DIR}/embedding-golden:/golden:${LIB_EMBED_GOLDEN_MODE:-ro}
     ports:
       - "127.0.0.1:${LIB_EMBED_PORT:-8610}:8610"   # loopback only: host-side tests / doctor
     networks:

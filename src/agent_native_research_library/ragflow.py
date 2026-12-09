@@ -65,6 +65,10 @@ class RemoteDoc:
         )
 
 
+def _is_document_miss(e: RagflowError) -> bool:
+    return e.code == 102 and "own the document" in str(e)
+
+
 class RagflowClient:
     def __init__(
         self, base_url: str, api_key: str, timeout: float = 60.0, client: httpx.Client | None = None
@@ -179,7 +183,7 @@ class RagflowClient:
             )
         except RagflowError as e:
             # v1.1.0 answers a name filter with no match as code 102 "you don't own the document".
-            if e.code == 102 and "own the document" in str(e):
+            if _is_document_miss(e):
                 return None
             raise
         for d in (body.get("data") or {}).get("docs") or []:
@@ -204,7 +208,12 @@ class RagflowClient:
         return RemoteDoc.from_json(items[0])
 
     def get_document(self, dataset_id: str, doc_id: str) -> RemoteDoc | None:
-        body = self._call("GET", f"/datasets/{dataset_id}/documents", params={"id": doc_id})
+        try:
+            body = self._call("GET", f"/datasets/{dataset_id}/documents", params={"id": doc_id})
+        except RagflowError as e:
+            if _is_document_miss(e):  # v1.1.0: a missing id is code 102, not an empty list
+                return None
+            raise
         docs = (body.get("data") or {}).get("docs") or []
         return RemoteDoc.from_json(docs[0]) if docs else None
 
@@ -215,9 +224,6 @@ class RagflowClient:
 
     def start_parse(self, dataset_id: str, doc_id: str) -> None:
         self._call("POST", f"/datasets/{dataset_id}/chunks", json={"document_ids": [doc_id]})
-
-    def delete_documents(self, dataset_id: str, doc_ids: list[str]) -> None:
-        self._call("DELETE", f"/datasets/{dataset_id}/documents", json={"ids": doc_ids})
 
     def list_chunks(
         self, dataset_id: str, doc_id: str, *, page: int = 1, page_size: int = 100

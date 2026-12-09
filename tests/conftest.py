@@ -44,6 +44,7 @@ class FakeRagflow:
         self.polls_until_done = 1
         self.crash_after_upload = False
         self.retrieve_results: list[dict[str, Any]] = []
+        self.es_lost = False  # doc store (Elasticsearch) wiped while MySQL metadata survives
 
     # -- datasets
     def health(self) -> dict[str, Any]:
@@ -138,7 +139,7 @@ class FakeRagflow:
     def list_chunks(
         self, dataset_id: str, doc_id: str, *, page: int = 1, page_size: int = 100
     ) -> tuple[list[dict[str, Any]], int]:
-        chunks = self.docs[doc_id]["chunks"]
+        chunks = [] if self.es_lost else self.docs[doc_id]["chunks"]
         return chunks[(page - 1) * page_size : page * page_size], len(chunks)
 
     def retrieve(self, question: str, dataset_ids: list[str], **kw: Any) -> dict[str, Any]:

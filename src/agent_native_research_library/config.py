@@ -9,6 +9,7 @@ environment without overriding variables that are already set.
 
 from __future__ import annotations
 
+import ipaddress
 import os
 from pathlib import Path
 from urllib.parse import urlparse
@@ -56,6 +57,10 @@ class LibraryConfig(_Model):
     # for a newly available open-access copy after the second interval.
     refetch_failed_after_s: float = 600.0
     refetch_metadata_only_after_s: float = 86400.0
+    # Dependency outages (embedding/RAGFlow down or restarting) do not count as the paper's
+    # fault: index jobs retry with capped exponential backoff (<= 10 min) for this many attempts
+    # (~6 h at the cap) before being parked as permanent_failure.
+    outage_max_attempts: int = 40
     # Upper bound for --wait / MCP wait_timeout_s.
     max_wait_seconds: float = 300.0
     # Registry journal mode. "auto": WAL on local filesystems, DELETE on network ones (NFS).
@@ -104,6 +109,16 @@ class SearchConfig(_Model):
     per_source_timeout_s: float = 20.0
 
 
+def _is_loopback_host(host: str) -> bool:
+    """``localhost`` or a literal loopback IP; DNS names (even ``127.evil.example``) never count."""
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
 class Config(_Model):
     library: LibraryConfig = Field(default_factory=LibraryConfig)
     ragflow: RagflowConfig = Field(default_factory=RagflowConfig)
@@ -120,7 +135,7 @@ class Config(_Model):
             ("embedding.base_url", self.embedding.base_url),
         ):
             host = (urlparse(url).hostname or "").lower()
-            if host not in ("localhost", "::1") and not host.startswith("127."):
+            if not _is_loopback_host(host):
                 raise ValueError(
                     f"{name}={url!r} is not loopback; set library.allow_remote_services: true "
                     "only if you trust that host with the API key and paper text"

@@ -46,6 +46,8 @@ from .model import (
 
 log = logging.getLogger("research_library.embedding")
 
+# golden states that make the adapter refuse to embed (an unverified runtime still serves)
+BLOCKING_GOLDEN = frozenset({"drift", "mismatch_config"})
 MAX_BATCH = 64
 MAX_CHARS_PER_INPUT = 200_000  # ~4096 tokens of dense text is far below this; cheap pre-filter
 MAX_QUEUE_WAIT_S = 30.0
@@ -98,7 +100,10 @@ def create_app(
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         if not encoder.loaded:
             encoder.load()
-        state["runtime"] = runtime_info(encoder.config.device)
+        try:
+            state["runtime"] = runtime_info(encoder.config.device)
+        except Exception as e:  # noqa: BLE001 - informational only; never block serving on it
+            state["runtime"] = {"error": type(e).__name__}
         state["golden"] = verify()
         log.info("runtime=%s golden=%s", state["runtime"], state["golden"])
         yield
@@ -113,7 +118,20 @@ def create_app(
         if not hmac.compare_digest(token, api_key):
             raise ApiError(401, "invalid_api_key", "missing or invalid bearer token")
 
+    def refuse_on_drift() -> None:
+        """Fail closed *where vectors are produced*: RAGFlow calls /v1/embeddings directly, so
+        the library's own checks cannot protect parses that are queued or already running."""
+        g = state["golden"].get("status")
+        if g in BLOCKING_GOLDEN:
+            raise ApiError(
+                503,
+                "embedding_drift",
+                f"golden-vector check is {g!r}: this runtime does not reproduce the recorded "
+                "vectors, so it refuses to embed (restore the pinned environment or re-record)",
+            )
+
     guard = [Depends(auth)]
+    serving = [Depends(auth), Depends(refuse_on_drift)]
 
     @app.exception_handler(ApiError)
     async def _api_error(_: Request, exc: ApiError) -> JSONResponse:
@@ -161,7 +179,7 @@ def create_app(
         return res.vectors, res.token_counts
 
     @app.get("/healthz")
-    async def healthz(deep: bool = False) -> dict[str, Any]:
+    async def healthz(deep: bool = False) -> JSONResponse:
         """``deep=1`` re-runs the golden-vector comparison (a few GPU forward passes).
 
         ``status`` is ``drift`` when this runtime no longer reproduces the recorded vectors:
@@ -173,8 +191,8 @@ def create_app(
         golden = state["golden"]
         status = "loading"
         if encoder.loaded:
-            status = "drift" if golden.get("status") == "drift" else "ok"
-        return {
+            status = "drift" if golden.get("status") in BLOCKING_GOLDEN else "ok"
+        body = {
             "status": status,
             "model": MODEL_ID,
             "dimension": OUTPUT_DIM,
@@ -184,6 +202,8 @@ def create_app(
             "runtime": state["runtime"],  # informational: not part of the fingerprint
             "golden": golden,
         }
+        # 503 makes the compose healthcheck (and any load balancer) see the drift as unhealthy
+        return JSONResponse(body, status_code=503) if status == "drift" else JSONResponse(body)
 
     @app.get("/v1/models", dependencies=guard)
     async def models() -> dict[str, Any]:
@@ -192,7 +212,7 @@ def create_app(
             "data": [{"id": MODEL_ID, "object": "model", "created": 0, "owned_by": "allenai"}],
         }
 
-    @app.post("/v1/embeddings", dependencies=guard)
+    @app.post("/v1/embeddings", dependencies=serving)
     async def embeddings(req: EmbeddingRequest) -> dict[str, Any]:
         if req.model not in (None, MODEL_ID, "specter3-base"):
             raise ApiError(404, "model_not_found", f"only {MODEL_ID} is served")
@@ -216,7 +236,7 @@ def create_app(
             "usage": {"prompt_tokens": total, "total_tokens": total},
         }
 
-    @app.post("/internal/encode", dependencies=guard)
+    @app.post("/internal/encode", dependencies=serving)
     async def internal_encode(req: InternalEncodeRequest) -> dict[str, Any]:
         vecs, counts = await _encode(req.texts, req.role)
         return {

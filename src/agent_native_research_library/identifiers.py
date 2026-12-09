@@ -24,8 +24,6 @@ __all__ = [
     "parse_identifier",
     "parse_openreview",
     "safe_filename_component",
-    "same_paper",
-    "version_key",
 ]
 
 MAX_INPUT_LEN = 2048
@@ -295,6 +293,7 @@ _KNOWN_HOST_RE = re.compile(
 )
 _SCHEME_RE = re.compile(r"^([A-Za-z][A-Za-z0-9+.-]*):")
 _CANON_OPENREVIEW_RE = re.compile(r"^openreview\s*:(?!//)\s*", re.IGNORECASE)
+_CANON_LOCAL_RE = re.compile(r"^local\s*:\s*([0-9a-f]{64})$", re.IGNORECASE)
 _CANON_OPENALEX_RE = re.compile(r"^openalex\s*:(?!//)\s*", re.IGNORECASE)
 _CANON_URL_RE = re.compile(r"^url\s*:(?=\s*https?://)\s*", re.IGNORECASE)
 
@@ -337,10 +336,12 @@ def parse_identifier(text: str) -> PaperIdentifier:
 
     # canonical forms emitted in receipts/observations (str(PaperIdentifier)) must round-trip
     if (m := _CANON_OPENREVIEW_RE.match(s)) is not None:
-        fid = s[m.end() :].strip()
-        if not _OPENREVIEW_ID_RE.match(fid):
+        fid, _, rev = s[m.end() :].strip().partition("@")
+        if not _OPENREVIEW_ID_RE.match(fid) or (rev and not _OPENREVIEW_ID_RE.match(rev)):
             raise InvalidIdentifier("invalid openreview: identifier")
-        return _ident(Namespace.OPENREVIEW, fid)
+        return _ident(Namespace.OPENREVIEW, fid, rev or None)
+    if (m := _CANON_LOCAL_RE.match(s)) is not None:
+        return _ident(Namespace.LOCAL, m.group(1).lower())
     if (m := _CANON_OPENALEX_RE.match(s)) is not None:
         wid = s[m.end() :].strip()
         if not _OPENALEX_ID_RE.match(wid):
@@ -393,16 +394,6 @@ def parse_identifier(text: str) -> PaperIdentifier:
 def identity_key(ident: PaperIdentifier) -> str:
     """Stable ``"<namespace>:<value>"`` key naming the paper (version excluded)."""
     return f"{ident.namespace.value}:{ident.value}"
-
-
-def version_key(ident: PaperIdentifier) -> str:
-    """Stable ``"<namespace>:<value>@<version|unspecified>"`` key naming one version."""
-    return f"{identity_key(ident)}@{ident.version or 'unspecified'}"
-
-
-def same_paper(a: PaperIdentifier, b: PaperIdentifier) -> bool:
-    """True iff namespace and value match (version ignored). Never merges across namespaces."""
-    return a.namespace == b.namespace and a.value == b.value
 
 
 # ------------------------------------------------------------------------ filenames

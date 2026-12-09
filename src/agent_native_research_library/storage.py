@@ -32,6 +32,20 @@ def hash_file(path: Path, chunk: int = 1024 * 1024) -> str:
     return h.hexdigest()
 
 
+def _fsync_path(path: Path) -> None:
+    """Flush a file or directory to stable storage (best effort on exotic filesystems)."""
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) * path.is_dir())
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
 class Archive:
     def __init__(self, root: Path) -> None:
         self.root = root
@@ -50,17 +64,22 @@ class Archive:
         """Move a verified temp file into the archive. Returns ``(path, created)``.
 
         The caller supplies the digest it computed while streaming; we re-hash from disk
-        so a wrong digest can never poison the store. An existing artifact is never
-        replaced: identical bytes dedupe, and a (practically impossible) mismatch raises.
+        so a wrong digest can never poison the store. Identical existing bytes dedupe. An
+        existing artifact whose bytes no longer hash to its name (a crash-truncated or bit-rotted
+        file) is moved to ``archive/quarantine/`` and replaced by the verified bytes: the store
+        repairs itself the next time the paper is fetched, and nothing is silently lost.
         """
         actual = hash_file(tmp_file)
         if actual != digest:
             raise ValueError("digest mismatch between stream hash and file hash")
         dest = self.pdf_path(digest)
         if dest.is_file():
-            tmp_file.unlink(missing_ok=True)
-            return dest, False
+            if hash_file(dest) == digest:
+                tmp_file.unlink(missing_ok=True)
+                return dest, False
+            self._quarantine(dest, digest)
         dest.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        _fsync_path(tmp_file)  # bytes durable before the name appears
         os.chmod(tmp_file, 0o400)
         try:
             os.link(tmp_file, dest)  # atomic and fails if dest exists: never overwrites
@@ -69,9 +88,18 @@ class Archive:
             return dest, False
         except OSError:
             os.replace(tmp_file, dest)  # filesystems without hard links
+            _fsync_path(dest.parent)
             return dest, True
         tmp_file.unlink(missing_ok=True)
+        _fsync_path(dest.parent)  # the new directory entry is durable too
         return dest, True
+
+    def _quarantine(self, path: Path, digest: str) -> Path:
+        qdir = self.root / "archive" / "quarantine"
+        qdir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        target = qdir / f"{digest}.{os.urandom(4).hex()}.corrupt"
+        os.replace(path, target)
+        return target
 
     def write_metadata(self, paper_id: str, version_id: str, doc: dict[str, Any]) -> Path:
         d = self.root / "metadata" / paper_id

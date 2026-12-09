@@ -29,8 +29,10 @@ shows a job's state; `retry <job>` requeues a permanently failed job after the c
 | `permanent_failure` + `parse_failed` | MinerU/RAGFlow could not parse; original PDF is preserved; fix, then `retry` |
 | `FingerprintMismatch` | embedding model/instruction/parser changed; create a new dataset, do not mix vectors |
 | worker killed | lease expires (`library.lease_seconds`), another worker resumes; remote docs are reconciled by deterministic name `v-<version_id>.pdf` |
+| index job `retry_wait` with `embedding_unavailable`/`ragflow_error` | a dependency is down or restarting; the job backs off (max 10 min) for ~6 h without spending its retry budget and resumes by itself. After that it is `permanent_failure`; `fetch_paper` on the same paper revives it (cool-down `library.refetch_failed_after_s`), or `research-library retry <job>` |
+| `reindex` | `research-library reindex` verifies the registry against RAGFlow (dataset, documents, doc-store chunks) and rebuilds what is missing from the archive; jobs a worker currently holds are skipped and reported |
 | `embedding` unhealthy | `scripts/stack.sh logs embedding`; GPU memory/driver |
-| `embedding_drift` / doctor `embedding_runtime` fail | the embedding runtime no longer reproduces the recorded golden vectors (cosine < 0.999). Restore the pinned `services/embedding/uv.lock` venv and the frozen source (`scripts/stack.sh freeze-embedding` only after reviewing a deliberate adapter change), or accept a new vector space and rebuild the index (ADR 0005) |
+| `embedding_drift` / doctor `embedding_runtime` fail | the embedding runtime no longer reproduces the recorded golden vectors (cosine < 0.999); the adapter itself answers 503 until fixed, so RAGFlow parses fail (retry them afterwards). Restore the pinned `services/embedding/uv.lock` venv and the frozen source (`scripts/stack.sh freeze-embedding` only after reviewing a deliberate adapter change), or accept a new vector space and rebuild the index (ADR 0005) |
 
 ## Backups
 The archive is content-addressed and immutable: back up `~/.local/share/research-library/{archive,metadata}`

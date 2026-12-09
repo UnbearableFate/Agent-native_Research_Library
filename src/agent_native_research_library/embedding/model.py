@@ -193,7 +193,10 @@ class Specter3Encoder:
 # later runtime (library upgrade, torch/transformers bump, different GPU kernel) must reproduce
 # them, otherwise new vectors would silently live in a different space than the stored ones.
 GOLDEN_INPUTS: tuple[tuple[Role, str], ...] = (
-    (Role.DOCUMENT, "Attention is all you need: the Transformer relies entirely on self-attention."),
+    (
+        Role.DOCUMENT,
+        "Attention is all you need: the Transformer relies entirely on self-attention.",
+    ),
     (Role.QUERY_PASSAGE, "how does self-attention scale with sequence length?"),
     (Role.DOCUMENT, "Variational inference minimises the KL divergence to the true posterior."),
 )
@@ -236,7 +239,9 @@ def golden_record(enc: Specter3Encoder) -> dict[str, Any]:
     items = []
     for role, text in GOLDEN_INPUTS:
         vec = enc.encode([text], role).vectors[0]
-        items.append({"role": role.value, "text": text, "vector": [round(float(x), 6) for x in vec]})
+        items.append(
+            {"role": role.value, "text": text, "vector": [round(float(x), 6) for x in vec]}
+        )
     return {
         "fingerprint_id": enc.fingerprint_id(),
         "model_id": fp["model_id"],
