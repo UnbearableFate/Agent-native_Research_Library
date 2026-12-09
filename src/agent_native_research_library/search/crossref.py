@@ -16,6 +16,22 @@ CROSSREF_LIMITER = MinIntervalLimiter(0.2)
 _TAGS = re.compile(r"<[^>]+>")
 
 
+_OPEN_LICENSE = re.compile(
+    r"^https?://(?:creativecommons\.org/(?:licenses|publicdomain)/|opensource\.org/licenses?/)",
+    re.IGNORECASE,
+)
+
+
+def _open_license(entries: list[dict[str, Any]] | None) -> str | None:
+    """Only a recognised open licence URL counts. Crossref also lists publisher terms and
+    text-mining policies under ``license``; those are not licences to redistribute."""
+    for e in entries or []:
+        url = str(e.get("URL") or "")
+        if _OPEN_LICENSE.match(url):
+            return url
+    return None
+
+
 def item_to_record(it: dict[str, Any]) -> PaperRecord | None:
     try:
         doi = normalize_doi(it["DOI"])
@@ -37,7 +53,7 @@ def item_to_record(it: dict[str, Any]) -> PaperRecord | None:
         if name:
             authors.append(name)
     abstract = _TAGS.sub("", it["abstract"]).strip() if it.get("abstract") else None
-    lic = (it.get("license") or [{}])[0].get("URL")
+    lic = _open_license(it.get("license"))
     return PaperRecord(
         identifiers=idents,
         title=title,

@@ -175,7 +175,10 @@ CR_ITEM = {
     "issued": {"date-parts": [[2023, 6, 12]]},
     "author": [{"given": "A", "family": "B"}, {"name": "Org"}],
     "abstract": "<jats:p>Hello <jats:italic>world</jats:italic></jats:p>",
-    "license": [{"URL": "https://example.org/license"}],
+    "license": [
+        {"URL": "https://doi.org/10.1080/policies-text-data-mining"},
+        {"URL": "https://creativecommons.org/licenses/by/4.0/"},
+    ],
     "type": "proceedings-article",
 }
 
@@ -190,6 +193,7 @@ async def test_crossref_resolve_strips_markup_and_gives_no_pdf() -> None:
     await p.aclose()
     assert r.title == "A Title" and r.year == 2023 and r.authors == ["A B", "Org"]
     assert r.abstract == "Hello world" and r.pdf_url is None
+    assert r.license == "https://creativecommons.org/licenses/by/4.0/"  # TDM policy ignored
     assert "mailto:ops@example.org" in respx.calls[0].request.headers["user-agent"]
 
 
@@ -255,3 +259,15 @@ async def test_unpaywall_returns_legal_oa_only() -> None:
     assert await best_oa_pdf("10.1/closed", "ops@example.org") == (None, None)
     respx.get("https://api.unpaywall.org/v2/10.1/none").mock(return_value=httpx.Response(404))
     assert await best_oa_pdf("10.1/none", "ops@example.org") == (None, None)
+
+
+@respx.mock
+async def test_crossref_publisher_terms_are_not_reported_as_a_license() -> None:
+    item = {**CR_ITEM, "license": [{"URL": "https://doi.org/10.1080/policies-text-data-mining"}]}
+    respx.get("https://api.crossref.org/works/10.1145/3593013.3594088").mock(
+        return_value=httpx.Response(200, json={"message": item})
+    )
+    p = CrossrefProvider(limiter=NOWAIT, sleep=nosleep)
+    r = await p.resolve(ident(Namespace.DOI, "10.1145/3593013.3594088"))
+    await p.aclose()
+    assert r.license is None

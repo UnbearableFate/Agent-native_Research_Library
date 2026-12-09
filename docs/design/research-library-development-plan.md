@@ -7,6 +7,17 @@
 **Fallback embedding:** Qwen3-Embedding (4B preferred, 0.6B resource-constrained)  
 **Architecture:** RAGFlow + MinerU + Ollama + thin Research Library service + optional ARS integration
 
+> **Implementation notes (added during implementation, 2026-12-09)** — this document is a
+> pre-implementation reference. Where reality differed, the code, `docs/adr/` and `reports/` win:
+> package is `agent_native_research_library` (existing scaffold) not `research_library`; **BLAKE2b
+> replaces every "SHA-256" below** (project rule, ADR 0003; archive path `archive/blake2b/…`);
+> RAGFlow is **v1.1.0 (Go rewrite)** whose API differs from earlier releases (component-scoped
+> `parser_config`, `model@instance@provider` references, HTTP-200 business errors); the embedding
+> adapter and MinerU run **inside the compose network** because the host firewall blocks
+> container→host traffic (ADR 0002); the SPECTER3 query role is realised by **dual-leg retrieval**
+> (ADR 0001); the registry uses SQLite's rollback journal on NFS; **Ollama is not used** for the
+> primary model (custom FastAPI adapter, GPU), see `reports/P0.md`.
+
 ## 0. Instructions to the implementing agent
 
 Build a working, maintainable personal research library rather than another general RAG framework. The central requirement is that papers actually accessed by research agents are automatically archived and become searchable for future sessions. Use mature upstream components; do not fork RAGFlow, MinerU, Ollama or Academic Research Skills (ARS). Implement only the missing integration layer. Preserve existing repositories, services, and user data. Work in a new repository `research-library-mcp` unless the owner supplies another path.
