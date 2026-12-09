@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import fcntl
 import hashlib
 import json
-from collections.abc import Coroutine
+import os
+from collections.abc import Coroutine, Iterator
 from pathlib import Path
 from typing import Any, TypeVar
 
@@ -162,19 +165,44 @@ class Library:
             },
         }
 
+    @contextlib.contextmanager
+    def _dataset_creation_lock(self, name: str) -> Iterator[None]:
+        """Cross-process exclusion for creating one dataset.
+
+        RAGFlow's duplicate-name check is not atomic: several workers bootstrapping the same
+        dataset at once each created their own copy (found by the load/kill test). The
+        registry is the source of truth, so creation is serialised here and the registry row is
+        re-read inside the lock.
+        """
+        d = self.cfg.home / "locks"
+        d.mkdir(parents=True, exist_ok=True, mode=0o700)
+        key = hashlib.blake2b(name.encode(), digest_size=8).hexdigest()
+        fd = os.open(d / f"dataset-{key}.lock", os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            yield
+        finally:
+            os.close(fd)  # closing releases the lock, also if the process is killed
+
     def ensure_dataset(self, name: str) -> dict[str, Any]:
         """Registry-backed get-or-create. Verifies the stored fingerprint on every call."""
         fp = self.current_fingerprint()
         fid = fingerprint_digest(fp)
         row = self.registry.get_dataset(name)
-        if row is not None:
-            if row["fingerprint_id"] != fid:
-                raise FingerprintMismatch(
-                    f"dataset {name!r} was built with fingerprint {row['fingerprint_id']} but the "
-                    f"current model/parser stack is {fid}. Create a new dataset (new name) and "
-                    "rebuild from the archive; do not mix vector spaces."
-                )
-            return row
+        if row is None:
+            with self._dataset_creation_lock(name):
+                row = self.registry.get_dataset(name)  # another process may have created it
+                if row is None:
+                    return self._create_dataset(name, fp, fid)
+        if row["fingerprint_id"] != fid:
+            raise FingerprintMismatch(
+                f"dataset {name!r} was built with fingerprint {row['fingerprint_id']} but the "
+                f"current model/parser stack is {fid}. Create a new dataset (new name) and "
+                "rebuild from the archive; do not mix vector spaces."
+            )
+        return row
+
+    def _create_dataset(self, name: str, fp: dict[str, Any], fid: str) -> dict[str, Any]:
         rf = self.ragflow()
         try:
             remote = rf.find_dataset(name)

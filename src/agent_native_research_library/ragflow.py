@@ -134,10 +134,16 @@ class RagflowClient:
     # -- datasets ------------------------------------------------------------------
     def find_dataset(self, name: str) -> dict[str, Any] | None:
         body = self._call("GET", "/datasets", params={"name": name, "page_size": 100})
-        for d in body.get("data") or []:
-            if d.get("name") == name:  # exact match only; the API may suffix duplicates
-                return d
-        return None
+        # exact match only; the API may suffix duplicates
+        found = [d for d in body.get("data") or [] if d.get("name") == name]
+        if len(found) > 1:
+            # Never pick one arbitrarily: vectors and documents may be split between them.
+            raise RagflowError(
+                f"{len(found)} datasets named {name!r} exist in RAGFlow "
+                f"({', '.join(d.get('id', '?') for d in found)}); an operator must delete the "
+                "extra, empty ones (a concurrent first-time creation does this)"
+            )
+        return found[0] if found else None
 
     def create_dataset(
         self, name: str, embedding_model_ref: str, *, parser_config: dict[str, Any] | None = None

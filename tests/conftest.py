@@ -51,7 +51,10 @@ class FakeRagflow:
         return {"db": "ok", "status": "ok"}
 
     def find_dataset(self, name: str) -> dict[str, Any] | None:
-        return next((d for d in self.datasets.values() if d["name"] == name), None)
+        found = [d for d in self.datasets.values() if d["name"] == name]
+        if len(found) > 1:  # like the real client: duplicates are an error, never a guess
+            raise RagflowError(f"{len(found)} datasets named {name!r} exist")
+        return found[0] if found else None
 
     def create_dataset(self, name: str, ref: str, *, parser_config: Any = None) -> dict[str, Any]:
         ds = {"id": f"ds{next(self._ids)}", "name": name, "embedding_model": ref}
