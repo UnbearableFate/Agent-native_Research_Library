@@ -253,8 +253,10 @@ def main() -> int:
     pos_q = [q for q in queries if q["type"] != "negative"]
     neg_q = [q for q in queries if q["type"] == "negative"]
 
+    coverage["duplicate_chunk_rate"] = 1 - len(set(texts)) / max(len(texts), 1)
     bm25 = BM25(texts)
     variants: dict[str, dict[str, Any]] = {}
+    model_meta: dict[str, dict[str, Any]] = {}
 
     def run_variant(name: str, rank_fn: Any, top1_fn: Any = None) -> None:
         per: dict[str, dict[str, Any]] = {}
@@ -295,6 +297,14 @@ def main() -> int:
 
     run_variant("bm25", lambda q: (lambda s: (np.argsort(-s), float(s.max())))(bm25.scores(q["q"])))
     bm_rank = {q["id"]: np.argsort(-bm25.scores(q["q"])) for q in queries}
+    # Does an instruction prefix contaminate lexical matching? (why the lexical leg gets the raw query)
+    from agent_native_research_library.embedding.model import Role, prompt_for
+
+    pfx = prompt_for(Role.QUERY_PASSAGE)
+    run_variant(
+        "bm25-with-instruction-prefix",
+        lambda q: (lambda s: (np.argsort(-s), float(s.max())))(bm25.scores(pfx + q["q"])),
+    )
 
     for spec in args.models:
         model = Specter3() if spec == "specter3" else Qwen3(spec.split("-", 1)[1])
@@ -304,7 +314,16 @@ def main() -> int:
         else:
             t = time.time()
             D = model.docs(texts)
-            print(f"{model.name}: encoded {len(texts)} chunks in {time.time() - t:.0f}s")
+            dt = time.time() - t
+            print(f"{model.name}: encoded {len(texts)} chunks in {dt:.0f}s")
+            import torch
+
+            model_meta[model.name] = {
+                "encode_seconds": round(dt, 1),
+                "chunks_per_second": round(len(texts) / dt, 2),
+                "gpu_peak_gib": round(torch.cuda.max_memory_allocated() / 2**30, 2),
+                "dim": int(D.shape[1]),
+            }
             if f:
                 np.save(f, D)
         for prompt in (True, False):
@@ -333,8 +352,84 @@ def main() -> int:
             run_variant(tag + "-hybrid", hybrid, True)
         del model
 
+    def per_query_metric(variant: str, metric: str) -> np.ndarray:
+        vals = []
+        for q in pos_q:
+            r = variants[variant]["per_query"][q["id"]]
+            if metric == "paper_rr10":
+                vals.append(
+                    1 / r["paper_rank"] if r["paper_rank"] and r["paper_rank"] <= 10 else 0.0
+                )
+            elif metric == "paper_recall10":
+                vals.append(r["paper_recall"][10])
+            elif metric == "paper_ndcg10":
+                vals.append(r["paper_ndcg10"])
+            else:  # passage_rr10 (only queries with a passage judgement)
+                if "passage_rank" not in r:
+                    vals.append(np.nan)
+                else:
+                    pr_ = r["passage_rank"]
+                    vals.append(1 / pr_ if pr_ and pr_ <= 10 else 0.0)
+        return np.array(vals, dtype=np.float64)
+
+    def paired(a: str, b: str, metric: str) -> dict[str, Any]:
+        x, y = per_query_metric(a, metric), per_query_metric(b, metric)
+        keep = ~(np.isnan(x) | np.isnan(y))
+        d = (x - y)[keep]
+        if len(d) == 0:
+            return {"n": 0}
+        idx = rng.integers(0, len(d), size=(5000, len(d)))
+        boots = d[idx].mean(axis=1)
+        return {
+            "n": int(len(d)),
+            "mean_diff_a_minus_b": float(d.mean()),
+            "ci95": [float(np.percentile(boots, 2.5)), float(np.percentile(boots, 97.5))],
+            "a_wins": int((d > 0).sum()),
+            "b_wins": int((d < 0).sum()),
+            "ties": int((d == 0).sum()),
+        }
+
+    names = list(variants)
+    wanted = [
+        ("specter3-hybrid", "bm25"),
+        ("specter3-hybrid", "specter3-dense"),
+        ("specter3-dense", "bm25"),
+        ("specter3-dense", "specter3-noprompt-dense"),
+        ("specter3-hybrid", "specter3-noprompt-hybrid"),
+        ("bm25", "bm25-with-instruction-prefix"),
+    ] + [
+        (f"specter3-{k}", f"{m}-{k}")
+        for m in ("qwen3-4b", "qwen3-0.6b")
+        for k in ("dense", "hybrid")
+    ]
+    paired_out = {
+        f"{a} vs {b}": {
+            m: paired(a, b, m)
+            for m in ("paper_rr10", "paper_recall10", "paper_ndcg10", "passage_rr10")
+        }
+        for a, b in wanted
+        if a in names and b in names
+    }
+    failures: dict[str, Any] = {}
+    focus = [n for n in ("specter3-hybrid", "bm25", "qwen3-4b-hybrid") if n in names]
+    for n in focus:
+        failures[n] = [
+            {
+                "id": q["id"],
+                "type": q["type"],
+                "q": q["q"],
+                "expect": q["expect_papers"],
+                "paper_rank": variants[n]["per_query"][q["id"]]["paper_rank"],
+            }
+            for q in pos_q
+            if not variants[n]["per_query"][q["id"]]["paper_rank"]
+            or variants[n]["per_query"][q["id"]]["paper_rank"] > 10
+        ]
     result = {
         "coverage": coverage,
+        "model_meta": model_meta,
+        "paired_bootstrap": paired_out,
+        "failures_not_in_top10": failures,
         "variants": variants,
         "rrf_k": RRF_K,
         "bootstrap": "2000 resamples, seed 20261209",

@@ -2,7 +2,10 @@
 """Export every indexed chunk (text + page + paper identity) from a library's dataset to JSONL.
 
 The chunks are RAGFlow's own parse output, so every model/lexical variant in the benchmark is
-evaluated on *identical* candidates.   usage: bench_export_chunks.py OUT.jsonl
+evaluated on *identical* candidates.   usage: bench_export_chunks.py OUT.jsonl [CORPUS.json ...]
+
+With one or more CORPUS.json ({"papers": {arxiv_id: title}}) only those papers are exported, and only the newest
+indexed version of each (the dataset may hold other test documents).
 """
 
 from __future__ import annotations
@@ -17,6 +20,11 @@ from agent_native_research_library.library import Library
 
 def main() -> int:
     out = Path(sys.argv[1])
+    only = (
+        {a for f in sys.argv[2:] for a in json.loads(Path(f).read_text())["papers"]}
+        if len(sys.argv) > 2
+        else None
+    )
     lib = Library(load_config())
     ds = lib.registry.get_dataset(lib.cfg.ragflow.primary_dataset)
     assert ds, "dataset not found"
@@ -26,12 +34,20 @@ def main() -> int:
         docs = c.execute(
             "SELECT d.ragflow_doc_id, d.version_id, v.paper_id FROM index_documents d "
             "JOIN versions v ON v.version_id = d.version_id WHERE d.state='indexed' "
-            "AND d.dataset_name=?",
+            "AND d.dataset_name=? ORDER BY v.created_at DESC",
             (ds["name"],),
         ).fetchall()
+    done: set[str] = set()
+    ndocs = 0
     with out.open("w") as f:
         for d in docs:
+            if d["paper_id"] in done:
+                continue  # an older version of a paper already exported
             arx = lib.registry.get_paper(d["paper_id"])["identifiers"].get("arxiv", [None])[0]
+            if only is not None and arx not in only:
+                continue
+            done.add(d["paper_id"])
+            ndocs += 1
             page = 1
             while True:
                 chunks, total = rf.list_chunks(
@@ -56,7 +72,7 @@ def main() -> int:
                 if page * 100 >= total or not chunks:
                     break
                 page += 1
-    print(json.dumps({"docs": len(docs), "chunks": n, "out": str(out)}))
+    print(json.dumps({"docs": ndocs, "chunks": n, "out": str(out)}))
     return 0
 
 
