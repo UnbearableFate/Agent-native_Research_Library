@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Thin wrapper around the official RAGFlow Compose release + our overlay.
-#   scripts/stack.sh init|up|down|ps|logs [service]|config
+#   scripts/stack.sh init|freeze-embedding|up|down|ps|logs [service]|config
 # Env: RAGFLOW_STACK_DIR (default ~/research-library-stack; holds the pinned vendor checkout ragflow/)
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -33,8 +33,30 @@ init() {
   echo "init ok: $stack (secrets: $secrets)"
 }
 
+freeze_embedding() {
+  # Copy the adapter source out of the development tree, so later edits cannot change what the
+  # running embedding container serves. Re-run deliberately after reviewing an adapter change;
+  # then restart the embedding service and check `research-library doctor` (golden vectors).
+  local dst="$stack/embedding-src/agent_native_research_library"
+  mkdir -p "$dst/embedding" "$stack/embedding-golden"
+  : > "$dst/__init__.py"
+  cp "$here"/src/agent_native_research_library/embedding/*.py "$dst/embedding/"
+  chmod -R a+rX "$stack/embedding-src"; chmod a+rwx "$stack/embedding-golden"
+  python3 - "$stack/embedding-src" <<'PY'
+import hashlib, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+lines = []
+for f in sorted(root.rglob("*.py")):
+    lines.append(f"{hashlib.blake2b(f.read_bytes(), digest_size=16).hexdigest()}  {f.relative_to(root)}")
+(root / "MANIFEST.blake2b").write_text("\n".join(lines) + "\n")
+print("\n".join(lines))
+PY
+  echo "frozen adapter source in $stack/embedding-src"
+}
+
 export LIB_REPO_DIR="$here" LIB_STACK_DIR="$stack" LIB_UID="$(id -u)" LIB_GID="$(id -g)"
 if [ "${1:-}" = "init" ]; then init; exit 0; fi
+if [ "${1:-}" = "freeze-embedding" ]; then freeze_embedding; exit 0; fi
 [ -f "$envfile" ] || { echo "missing $envfile (copy compose/ragflow.env.example)" >&2; exit 2; }
 [ -d "$rf" ] || { echo "missing RAGFlow checkout at $rf" >&2; exit 2; }
 dc=(docker compose -p research-library-ragflow --project-directory "$rf"
@@ -47,5 +69,5 @@ case "$cmd" in
   ps)     "${dc[@]}" ps "$@" ;;
   logs)   "${dc[@]}" logs --tail=200 "$@" ;;
   config) "${dc[@]}" config "$@" ;;
-  *) echo "usage: $0 init|up|down|ps|logs|config" >&2; exit 2 ;;
+  *) echo "usage: $0 init|freeze-embedding|up|down|ps|logs|config" >&2; exit 2 ;;
 esac

@@ -77,10 +77,11 @@ class Library:
         return asyncio.run(coro)
 
     # -- fingerprint --------------------------------------------------------------------
-    def embedding_health(self) -> dict[str, Any]:
+    def embedding_health(self, *, deep: bool = False) -> dict[str, Any]:
         try:
             r = httpx.get(
                 self.cfg.embedding.base_url.rstrip("/") + "/healthz",
+                params={"deep": "1"} if deep else None,
                 timeout=self.cfg.embedding.timeout_s,
             )
             r.raise_for_status()
@@ -99,6 +100,13 @@ class Library:
         h = self.embedding_health()
         emb = h.get("fingerprint") or {}
         c = self.cfg.embedding
+        if h.get("status") == "drift":
+            raise LibraryError(
+                "embedding_drift",
+                "the embedding runtime no longer reproduces the recorded golden vectors "
+                f"({(h.get('golden') or {}).get('min_cosine')}); refusing to mix vector spaces. "
+                "Restore the pinned environment (services/embedding) or rebuild the index.",
+            )
         if h.get("status") != "ok":
             raise LibraryError("embedding_unavailable", "embedding service is not ready")
         if (emb.get("model_id"), emb.get("revision"), emb.get("dimension")) != (

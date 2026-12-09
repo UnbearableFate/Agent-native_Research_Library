@@ -30,9 +30,12 @@ services:
 
   # SPECTER3-base embedding adapter. Runs *inside* the compose network because the host's ufw
   # (INPUT policy DROP) blocks container -> host traffic and we do not change firewall rules.
-  # It reuses the host's uv-managed venv (read-only mount) on the stock python:3.13-slim
-  # image instead of building a ~10 GB torch image onto a nearly full root disk.
-  # Portable alternative: build a normal image from the repo (see README).
+  # It runs on the stock python:3.13-slim image with two read-only mounts, both *independent of
+  # the development checkout* so editing code or `uv sync` can never change served vectors:
+  #   * services/embedding/.venv   exact-pinned torch/transformers/... (uv.lock)
+  #   * $LIB_STACK_DIR/embedding-src  frozen copy of the adapter (scripts/stack.sh freeze-embedding)
+  # A golden-vector check at startup (and `doctor`) proves the runtime still reproduces the
+  # vectors the index was built with. Portable alternative: a normal image (see README).
   embedding:
     image: python:3.13-slim
     runtime: nvidia
@@ -45,13 +48,16 @@ services:
       - NVIDIA_DRIVER_CAPABILITIES=compute,utility
       - PYTHONPATH=/opt/src:/opt/site
       - EMBED_MODEL_PATH=/models/specter3-base
+      - EMBED_GOLDEN_PATH=/golden/specter3-golden.json
+      - EMBED_GOLDEN_WRITE=${LIB_EMBED_GOLDEN_WRITE:-0}
       - HF_HUB_OFFLINE=1
       - EMBED_API_KEY=${EMBED_API_KEY:?set EMBED_API_KEY in ~/.config/research-library/secrets.env}
       - PYTHONDONTWRITEBYTECODE=1
     volumes:
-      - ${LIB_REPO_DIR}/.venv/lib/python3.13/site-packages:/opt/site:ro
-      - ${LIB_REPO_DIR}/src:/opt/src:ro
+      - ${LIB_REPO_DIR}/services/embedding/.venv/lib/python3.13/site-packages:/opt/site:ro
+      - ${LIB_STACK_DIR}/embedding-src:/opt/src:ro
       - ${LIB_STACK_DIR}/models:/models:ro
+      - ${LIB_STACK_DIR}/embedding-golden:/golden
     ports:
       - "127.0.0.1:${LIB_EMBED_PORT:-8610}:8610"   # loopback only: host-side tests / doctor
     networks:

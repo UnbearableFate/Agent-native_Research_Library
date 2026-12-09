@@ -406,6 +406,23 @@ def doctor(lib: Library) -> dict[str, Any]:
         )
     except LibraryError as e:
         add("embedding", "fail", f"{e.code}: {e.message}")
+    try:  # same vectors as when the index was built? (golden probes, re-run on demand)
+        h = lib.embedding_health(deep=True)
+        g = h.get("golden") or {}
+        rt = h.get("runtime") or {}
+        detail = (
+            f"golden={g.get('status')} min_cosine={g.get('min_cosine')} "
+            f"torch={rt.get('torch')} transformers={rt.get('transformers')} "
+            f"src={rt.get('source_digest')}"
+        )
+        gs = g.get("status")
+        add(
+            "embedding_runtime",
+            "ok" if gs == "ok" else "fail" if gs in ("drift", "mismatch_config") else "warn",
+            detail,
+        )
+    except LibraryError:
+        pass  # already reported by the "embedding" check above
     # RAGFlow
     try:
         h = lib.ragflow().health()

@@ -16,6 +16,7 @@ from __future__ import annotations
 import enum
 import hashlib
 import json
+import platform
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -185,3 +186,95 @@ class Specter3Encoder:
     def _require_loaded(self) -> None:
         if self._model is None:
             raise RuntimeError("encoder not loaded")
+
+
+# ----------------------------------------------------------------------------- drift checks
+# Fixed probes whose vectors are recorded once, from the build the index was made with. Any
+# later runtime (library upgrade, torch/transformers bump, different GPU kernel) must reproduce
+# them, otherwise new vectors would silently live in a different space than the stored ones.
+GOLDEN_INPUTS: tuple[tuple[Role, str], ...] = (
+    (Role.DOCUMENT, "Attention is all you need: the Transformer relies entirely on self-attention."),
+    (Role.QUERY_PASSAGE, "how does self-attention scale with sequence length?"),
+    (Role.DOCUMENT, "Variational inference minimises the KL divergence to the true posterior."),
+)
+GOLDEN_MIN_COSINE = 0.999  # bf16 kernels are not bit-stable across drivers; drift is far lower
+
+
+def source_digest() -> str:
+    """BLAKE2b over this package's own source files: identifies exactly which code is running."""
+    h = hashlib.blake2b(digest_size=16)
+    for f in sorted(Path(__file__).parent.glob("*.py")):
+        h.update(f.name.encode() + b"\0" + f.read_bytes())
+    return h.hexdigest()
+
+
+def runtime_info(device: str) -> dict[str, Any]:
+    """Versions of everything that can change vectors without changing the fingerprint.
+
+    Informational (not part of the fingerprint, so existing indexes stay valid); ``doctor``
+    reports it and ``golden_check`` proves it still produces the recorded vectors.
+    """
+    import sentence_transformers
+    import torch
+    import transformers
+
+    info: dict[str, Any] = {
+        "python": platform.python_version(),
+        "torch": torch.__version__,
+        "cuda": torch.version.cuda,
+        "transformers": transformers.__version__,
+        "sentence_transformers": sentence_transformers.__version__,
+        "source_digest": source_digest(),
+    }
+    if device.startswith("cuda") and torch.cuda.is_available():
+        info["gpu"] = torch.cuda.get_device_name(0)
+    return info
+
+
+def golden_record(enc: Specter3Encoder) -> dict[str, Any]:
+    fp = enc.fingerprint()
+    items = []
+    for role, text in GOLDEN_INPUTS:
+        vec = enc.encode([text], role).vectors[0]
+        items.append({"role": role.value, "text": text, "vector": [round(float(x), 6) for x in vec]})
+    return {
+        "fingerprint_id": enc.fingerprint_id(),
+        "model_id": fp["model_id"],
+        "revision": fp["revision"],
+        "dtype": fp["dtype"],
+        "inputs": items,
+    }
+
+
+def golden_check(enc: Specter3Encoder, path: Path, *, write_if_missing: bool) -> dict[str, Any]:
+    """Compare fresh vectors with the recorded golden ones.
+
+    ``status``: ``ok`` | ``drift`` | ``unverified`` (no golden file) | ``mismatch_config``
+    (golden belongs to another fingerprint, e.g. a different model: cannot be compared).
+    """
+    import numpy as np
+
+    if not path.is_file():
+        if not write_if_missing:
+            return {"status": "unverified", "reason": "no golden file", "path": str(path)}
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(golden_record(enc), indent=1))
+        return {"status": "ok", "min_cosine": 1.0, "written": True, "path": str(path)}
+    rec = json.loads(path.read_text())
+    if rec.get("fingerprint_id") != enc.fingerprint_id():
+        return {
+            "status": "mismatch_config",
+            "reason": f"golden was recorded for fingerprint {rec.get('fingerprint_id')}",
+            "path": str(path),
+        }
+    worst = 1.0
+    for item in rec["inputs"]:
+        vec = enc.encode([item["text"]], Role(item["role"])).vectors[0]
+        gold = np.asarray(item["vector"], dtype=np.float32)
+        worst = min(worst, float(np.dot(vec, gold) / (np.linalg.norm(gold) or 1.0)))
+    return {
+        "status": "ok" if worst >= GOLDEN_MIN_COSINE else "drift",
+        "min_cosine": round(worst, 6),
+        "threshold": GOLDEN_MIN_COSINE,
+        "path": str(path),
+    }

@@ -175,7 +175,9 @@ def lib(tmp_path: Path, fake_rf: FakeRagflow, monkeypatch: pytest.MonkeyPatch) -
     )
     library = Library(cfg, ragflow=fake_rf)  # type: ignore[arg-type]
     monkeypatch.setattr(
-        Library, "embedding_health", lambda self: {"status": "ok", "fingerprint": dict(PINNED)}
+        Library,
+        "embedding_health",
+        lambda self, **kw: {"status": "ok", "fingerprint": dict(PINNED)},
     )
     # offline DNS: every host resolves to a public address
     pol = UrlPolicy(

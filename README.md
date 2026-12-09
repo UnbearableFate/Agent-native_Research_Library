@@ -22,10 +22,12 @@ Prerequisites: Linux, Docker with the NVIDIA runtime, an NVIDIA GPU (tested: L4 
 [`uv`](https://docs.astral.sh/uv/), Python 3.13, ~25 GB free for images and models.
 
 ```bash
-uv sync --extra embedding                # host venv, mounted read-only into the embedding container
+(cd services/embedding && uv sync --frozen)   # exact-pinned torch/transformers venv for the embedding container
 scripts/stack.sh init                    # pinned RAGFlow v1.1.0 checkout, data dirs, random service secrets
 scripts/download_models.sh               # SPECTER3-base (pinned revision) + MinerU 4.4.1 weights
+scripts/stack.sh freeze-embedding        # frozen copy of the adapter source (decoupled from this checkout)
 sed -i 's/^LIB_ENABLE_REGISTER=.*/LIB_ENABLE_REGISTER=1/' compose/ragflow.env
+LIB_EMBED_GOLDEN_WRITE=1 scripts/stack.sh up   # first start only: records the golden probe vectors
 scripts/stack.sh up                      # RAGFlow, ES, MySQL, MinIO, Kvrocks, NATS, embedding, MinerU
 uv run python scripts/bootstrap_ragflow.py          # service user, API key, model providers
 sed -i 's/^LIB_ENABLE_REGISTER=.*/LIB_ENABLE_REGISTER=0/' compose/ragflow.env && scripts/stack.sh up

@@ -24,6 +24,7 @@ import os
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any
 
 import uvicorn
@@ -39,6 +40,8 @@ from .model import (
     InputTooLongError,
     Role,
     Specter3Encoder,
+    golden_check,
+    runtime_info,
 )
 
 log = logging.getLogger("research_library.embedding")
@@ -76,14 +79,28 @@ def _error(status: int, code: str, message: str) -> JSONResponse:
 
 
 def create_app(
-    encoder: Specter3Encoder, *, api_key: str | None = None, max_concurrency: int = 2
+    encoder: Specter3Encoder,
+    *,
+    api_key: str | None = None,
+    max_concurrency: int = 2,
+    golden_path: Path | None = None,
+    write_golden: bool = False,
 ) -> FastAPI:
     sem = asyncio.Semaphore(max_concurrency)
+    state: dict[str, Any] = {"runtime": None, "golden": {"status": "unverified"}}
+
+    def verify() -> dict[str, Any]:
+        if golden_path is None:
+            return {"status": "unverified", "reason": "no golden path configured"}
+        return golden_check(encoder, golden_path, write_if_missing=write_golden)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         if not encoder.loaded:
             encoder.load()
+        state["runtime"] = runtime_info(encoder.config.device)
+        state["golden"] = verify()
+        log.info("runtime=%s golden=%s", state["runtime"], state["golden"])
         yield
 
     app = FastAPI(title="specter3-embedding-adapter", lifespan=lifespan)
@@ -144,14 +161,28 @@ def create_app(
         return res.vectors, res.token_counts
 
     @app.get("/healthz")
-    async def healthz() -> dict[str, Any]:
+    async def healthz(deep: bool = False) -> dict[str, Any]:
+        """``deep=1`` re-runs the golden-vector comparison (a few GPU forward passes).
+
+        ``status`` is ``drift`` when this runtime no longer reproduces the recorded vectors:
+        the library refuses to index or search against it rather than mix vector spaces.
+        """
+        if deep and encoder.loaded:
+            async with sem:
+                state["golden"] = await asyncio.to_thread(verify)
+        golden = state["golden"]
+        status = "loading"
+        if encoder.loaded:
+            status = "drift" if golden.get("status") == "drift" else "ok"
         return {
-            "status": "ok" if encoder.loaded else "loading",
+            "status": status,
             "model": MODEL_ID,
             "dimension": OUTPUT_DIM,
             "fingerprint_id": encoder.fingerprint_id(),
             "fingerprint": encoder.fingerprint(),
             "device": encoder.config.device,
+            "runtime": state["runtime"],  # informational: not part of the fingerprint
+            "golden": golden,
         }
 
     @app.get("/v1/models", dependencies=guard)
@@ -219,6 +250,14 @@ def main() -> None:
     p.add_argument(
         "--max-concurrency", type=int, default=int(os.environ.get("EMBED_MAX_CONCURRENCY", "2"))
     )
+    p.add_argument("--golden-path", default=os.environ.get("EMBED_GOLDEN_PATH") or None)
+    p.add_argument(
+        "--write-golden",
+        action="store_true",
+        default=os.environ.get("EMBED_GOLDEN_WRITE") == "1",
+        help="record the golden vectors if none exist (trust on first use; do this once, from "
+        "the build an index is made with)",
+    )
     args = p.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     api_key = os.environ.get("EMBED_API_KEY") or None
@@ -233,7 +272,13 @@ def main() -> None:
             model_path=args.model_path,
         )
     )
-    app = create_app(encoder, api_key=api_key, max_concurrency=args.max_concurrency)
+    app = create_app(
+        encoder,
+        api_key=api_key,
+        max_concurrency=args.max_concurrency,
+        golden_path=Path(args.golden_path) if args.golden_path else None,
+        write_golden=args.write_golden,
+    )
     uvicorn.run(app, host=args.host, port=args.port, log_level="info")
 
 

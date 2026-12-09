@@ -1,0 +1,19 @@
+[project]
+name = "research-library-embedding-service"
+version = "0.0.0"
+description = "Pinned runtime for the SPECTER3 embedding container (not a Python package). Kept separate from the development venv so `uv sync` / editing the library can never change the vectors a running index was built with."
+requires-python = ">=3.13,<3.14"
+# Exact pins: any bump is a deliberate change that must re-run the golden-vector check
+# (scripts/embedding_golden.py) and be recorded in docs/adr/0005-embedding-isolation.md.
+dependencies = [
+    "torch==2.15.0",
+    "transformers==5.27.0",
+    "sentence-transformers==6.3.0",
+    "fastapi==0.166.0",
+    "uvicorn==0.56.0",
+    "pydantic==2.14.4",
+    "numpy==2.5.5",
+]
+
+[tool.uv]
+package = false

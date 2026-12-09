@@ -30,6 +30,7 @@ shows a job's state; `retry <job>` requeues a permanently failed job after the c
 | `FingerprintMismatch` | embedding model/instruction/parser changed; create a new dataset, do not mix vectors |
 | worker killed | lease expires (`library.lease_seconds`), another worker resumes; remote docs are reconciled by deterministic name `v-<version_id>.pdf` |
 | `embedding` unhealthy | `scripts/stack.sh logs embedding`; GPU memory/driver |
+| `embedding_drift` / doctor `embedding_runtime` fail | the embedding runtime no longer reproduces the recorded golden vectors (cosine < 0.999). Restore the pinned `services/embedding/uv.lock` venv and the frozen source (`scripts/stack.sh freeze-embedding` only after reviewing a deliberate adapter change), or accept a new vector space and rebuild the index (ADR 0005) |
 
 ## Backups
 The archive is content-addressed and immutable: back up `~/.local/share/research-library/{archive,metadata}`

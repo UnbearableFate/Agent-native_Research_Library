@@ -194,7 +194,7 @@ def test_embedding_fingerprint_mismatch_stops_indexing(
     service.fetch_paper(lib, "arxiv:2402.12345", wait=True, wait_timeout_s=30)
     bad = {**PINNED, "revision": "deadbeef"}
     monkeypatch.setattr(
-        Library, "embedding_health", lambda self: {"status": "ok", "fingerprint": bad}
+        Library, "embedding_health", lambda self, **kw: {"status": "ok", "fingerprint": bad}
     )
     with pytest.raises(FingerprintMismatch):
         lib.ensure_dataset(lib.cfg.ragflow.primary_dataset)
@@ -202,7 +202,7 @@ def test_embedding_fingerprint_mismatch_stops_indexing(
     monkeypatch.setattr(
         Library,
         "embedding_health",
-        lambda self: {"status": "ok", "fingerprint": {**PINNED, "dtype": "float32"}},
+        lambda self, **kw: {"status": "ok", "fingerprint": {**PINNED, "dtype": "float32"}},
     )
     with pytest.raises(FingerprintMismatch):
         lib.ensure_dataset(lib.cfg.ragflow.primary_dataset)
