@@ -155,3 +155,28 @@ def test_reindex_limit_stages_the_work(indexed: tuple[Library, str], fake_rf: Fa
     assert maintenance.reindex(lib, limit=5)["requeued"] == 1
     job = lib.registry.find_job_by_key(key)
     assert job is not None and job["state"] == "queued"
+
+
+def test_backup_keep_prunes_only_this_tools_old_backups(
+    indexed: tuple[Library, str], tmp_path: Path
+) -> None:
+    lib, _ = indexed
+    root = tmp_path / "bk"
+    for stamp in ("20250101T000000Z", "20250102T000000Z", "20250103T000000Z"):
+        d = root / stamp
+        d.mkdir(parents=True)
+        (d / maintenance.MANIFEST).write_text("{}")
+        (d / "registry.sqlite3").write_bytes(b"x")
+    (root / "20240101T000000Z").mkdir()  # timestamp name but not ours (no manifest): untouched
+    (root / "notes").mkdir()
+    out = maintenance.backup(lib, root, keep=2)
+    names = sorted(p.name for p in root.iterdir())
+    assert out["pruned"] == ["20250101T000000Z", "20250102T000000Z"]
+    assert "20250103T000000Z" in names and Path(out["path"]).name in names
+    assert "20240101T000000Z" in names and "notes" in names
+    before = sorted(p.name for p in root.iterdir())
+    with pytest.raises(LibraryError) as e:
+        maintenance.backup(lib, root, keep=0)
+    assert e.value.code == "invalid_argument"
+    assert sorted(p.name for p in root.iterdir()) == before  # rejected before doing anything
+    assert "pruned" not in maintenance.backup(lib, tmp_path / "bk2")  # no --keep: nothing deleted

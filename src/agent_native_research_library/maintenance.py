@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import sqlite3
 from datetime import UTC, datetime
@@ -46,11 +47,41 @@ def verify_archive(lib: Library) -> dict[str, Any]:
     }
 
 
-def backup(lib: Library, dest_root: Path, *, include_archive: bool = False) -> dict[str, Any]:
+_STAMP_RE = re.compile(r"^\d{8}T\d{6}Z$")
+
+
+def prune_backups(dest_root: Path, keep: int, *, protect: Path | None = None) -> list[str]:
+    """Delete the oldest backups in ``dest_root`` beyond ``keep`` (newest kept).
+
+    Only directories this tool created are eligible: a timestamp name *and* a manifest *and* a
+    registry snapshot. Anything else in the folder is left alone, as is ``protect``.
+    """
+    if keep < 1:
+        raise LibraryError("invalid_argument", "--keep must be at least 1")
+    mine = sorted(
+        d
+        for d in dest_root.iterdir()
+        if d.is_dir()
+        and not d.is_symlink()
+        and _STAMP_RE.match(d.name)
+        and (d / MANIFEST).is_file()
+        and (d / "registry.sqlite3").is_file()
+    )
+    doomed = [d for d in mine[:-keep] if d != protect]
+    for d in doomed:
+        shutil.rmtree(d)
+    return [d.name for d in doomed]
+
+
+def backup(
+    lib: Library, dest_root: Path, *, include_archive: bool = False, keep: int | None = None
+) -> dict[str, Any]:
     """Write ``dest_root/<UTC stamp>/`` (registry snapshot, metadata, manifest[, archive]).
 
     Built in a temp dir and renamed into place; an existing backup is never overwritten.
     """
+    if keep is not None and keep < 1:
+        raise LibraryError("invalid_argument", "--keep must be at least 1")
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     final = dest_root / stamp
     if final.exists():
@@ -84,7 +115,10 @@ def backup(lib: Library, dest_root: Path, *, include_archive: bool = False) -> d
     except BaseException:
         shutil.rmtree(tmp, ignore_errors=True)
         raise
-    return {"path": str(final), **manifest}
+    out = {"path": str(final), **manifest}
+    if keep is not None:
+        out["pruned"] = prune_backups(dest_root, keep, protect=final)  # only after success
+    return out
 
 
 def restore(src: Path, home: Path) -> dict[str, Any]:

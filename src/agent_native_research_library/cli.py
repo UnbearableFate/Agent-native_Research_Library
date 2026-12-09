@@ -334,12 +334,16 @@ def verify_archive_cmd(json_out: JsonOpt = False) -> None:
 def backup(
     dest: Annotated[Path, typer.Argument(help="directory that will hold the timestamped backup")],
     include_archive: Annotated[bool, typer.Option(help="also copy archived PDFs")] = False,
+    keep: Annotated[
+        int | None,
+        typer.Option(help="after a successful backup, delete this tool's older backups beyond N"),
+    ] = None,
     json_out: JsonOpt = False,
 ) -> None:
     """Consistent registry snapshot + metadata (+ archive). Never overwrites; no secrets."""
     from . import maintenance
 
-    _emit(maintenance.backup(_lib(), dest, include_archive=include_archive), json_out)
+    _emit(maintenance.backup(_lib(), dest, include_archive=include_archive, keep=keep), json_out)
 
 
 @app.command()
