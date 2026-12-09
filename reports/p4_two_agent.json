@@ -16,55 +16,55 @@
   "read_attributed_to_b_only": true
  },
  "evidence": {
-  "dataset": "papers-two-agent-20261209164440",
+  "dataset": "papers-two-agent-20261209175250",
   "concurrent_fetch": {
    "a": {
-    "job_id": "bc93b8a74e2b446abfe11812796f0923",
+    "job_id": "b89d7cf1f70c4bad8b804977b9f8fa66",
     "state": "succeeded",
     "attempts": 1,
     "error_code": null,
     "error": null,
-    "paper_id": "fdced11fa2b7406fbc34b6faa2391af9",
-    "version_id": "bf71a9576ed642c09ccec403b318b1be",
-    "index_job_id": "cd028eb0712d4272a59e0e0e7a04721b",
+    "paper_id": "65e4215eb57146e08d917d473c54e8f9",
+    "version_id": "04f824fc199544a490876d6740a93c38",
+    "index_job_id": "97a11e0746da42f5a71abfb179976dd2",
     "index_state": "succeeded",
     "index_error_code": null,
     "index_error": null,
     "version_state": "indexed",
     "access_state": "fulltext_available",
-    "local_path": "/tmp/claude-1056/s/719310703428/scratchpad/p4/two-agent/home/archive/blake2b/76/7679cc987f726301921940ebb9d37671dd04d90816b120f751056e210088e0de.pdf",
+    "local_path": "/tmp/claude-1056/s/719310703428/scratchpad/p4/two-agent2/home/archive/blake2b/76/7679cc987f726301921940ebb9d37671dd04d90816b120f751056e210088e0de.pdf",
     "integrity": "ok",
     "index_result": {
      "state": "indexed",
-     "ragflow_doc_id": "e5887536615341a6abac030938203a63",
+     "ragflow_doc_id": "9085b8af47eb43f186d280d093c3cab0",
      "chunk_count": 34,
-     "tokens": 22114
+     "tokens": 22118
     },
     "deduplicated": false,
     "requeued": false,
     "identifier": "arxiv:1412.6980"
    },
    "b": {
-    "job_id": "bc93b8a74e2b446abfe11812796f0923",
+    "job_id": "b89d7cf1f70c4bad8b804977b9f8fa66",
     "state": "succeeded",
     "attempts": 1,
     "error_code": null,
     "error": null,
-    "paper_id": "fdced11fa2b7406fbc34b6faa2391af9",
-    "version_id": "bf71a9576ed642c09ccec403b318b1be",
-    "index_job_id": "cd028eb0712d4272a59e0e0e7a04721b",
+    "paper_id": "65e4215eb57146e08d917d473c54e8f9",
+    "version_id": "04f824fc199544a490876d6740a93c38",
+    "index_job_id": "97a11e0746da42f5a71abfb179976dd2",
     "index_state": "succeeded",
     "index_error_code": null,
     "index_error": null,
     "version_state": "indexed",
     "access_state": "fulltext_available",
-    "local_path": "/tmp/claude-1056/s/719310703428/scratchpad/p4/two-agent/home/archive/blake2b/76/7679cc987f726301921940ebb9d37671dd04d90816b120f751056e210088e0de.pdf",
+    "local_path": "/tmp/claude-1056/s/719310703428/scratchpad/p4/two-agent2/home/archive/blake2b/76/7679cc987f726301921940ebb9d37671dd04d90816b120f751056e210088e0de.pdf",
     "integrity": "ok",
     "index_result": {
      "state": "indexed",
-     "ragflow_doc_id": "e5887536615341a6abac030938203a63",
+     "ragflow_doc_id": "9085b8af47eb43f186d280d093c3cab0",
      "chunk_count": 34,
-     "tokens": 22114
+     "tokens": 22118
     },
     "deduplicated": true,
     "requeued": false,
@@ -72,7 +72,7 @@
    }
   },
   "b_search_top": [
-   "fdced11fa2b7406fbc34b6faa2391af9"
+   "65e4215eb57146e08d917d473c54e8f9"
   ],
   "b_read_scope": {
    "read_scope": "sections",
@@ -106,26 +106,26 @@
    "scope": null
   },
   "second_fetch": {
-   "job_id": "b6d68690bf0d4ceeaafcf8a6abed5fda",
+   "job_id": "f2e374e56750440c86bbbdf062d27da4",
    "state": "succeeded",
    "attempts": 1,
    "error_code": null,
    "error": null,
-   "paper_id": "c266c5419af94d2abbc12cb73e836fe9",
-   "version_id": "bdef90e47f674f598b48e354a8b036bf",
-   "index_job_id": "168cbd8675e24df7829763cafabee423",
+   "paper_id": "f9ee11e76a6e475eb93f905a05c91d79",
+   "version_id": "047b68dd181548d181faae2ff00ee4a0",
+   "index_job_id": "574740c4229f45379959a505b6eada7c",
    "index_state": "succeeded",
    "index_error_code": null,
    "index_error": null,
    "version_state": "indexed",
    "access_state": "fulltext_available",
-   "local_path": "/tmp/claude-1056/s/719310703428/scratchpad/p4/two-agent/home/archive/blake2b/79/79c8604e558f21e047e037f5a390b55ace0a5ac6622d746ad55451f3cfdc44ea.pdf",
+   "local_path": "/tmp/claude-1056/s/719310703428/scratchpad/p4/two-agent2/home/archive/blake2b/79/79c8604e558f21e047e037f5a390b55ace0a5ac6622d746ad55451f3cfdc44ea.pdf",
    "integrity": "ok",
    "index_result": {
     "state": "indexed",
-    "ragflow_doc_id": "fde8d6d5bbe24d0b8396a3407f4dce97",
+    "ragflow_doc_id": "d78a0bdd3957434a97fbc5b5c86baa95",
     "chunk_count": 32,
-    "tokens": 17112
+    "tokens": 17111
    },
    "deduplicated": false,
    "requeued": false,
