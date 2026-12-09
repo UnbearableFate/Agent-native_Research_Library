@@ -23,11 +23,12 @@ from .bibtex import render_bibtex
 from .fileio import write_new_file_atomic
 from .model import ExportError, SelectionParams, assign_citation_keys, select_candidates
 from .passport import ExportValidationError, export_passport
+from .pdfs import export_pdfs
 
 app = typer.Typer(
     add_completion=False,
     no_args_is_help=True,
-    help="Export library papers as an ARS Material Passport snapshot or BibTeX.",
+    help="Export library papers as an ARS Material Passport snapshot, BibTeX, or a read-only PDF folder.",
 )
 
 ConfigOpt = Annotated[Path | None, typer.Option("--config", help="config.yaml")]
@@ -239,6 +240,49 @@ def bibtex(
         typer.echo(f"omitted {o.paper_id or o.requested_id}: {o.reason} {o.detail or ''}", err=True)
     if out is not None:
         typer.echo(f"wrote {out}", err=True)
+
+
+@app.command()
+def pdfs(
+    dest: Annotated[Path, typer.Argument(help="new or previously exported directory")],
+    question: QuestionOpt = None,
+    paper: PaperOpt = None,
+    paper_file: PaperFileOpt = None,
+    project: ProjectOpt = None,
+    year_from: Annotated[int | None, typer.Option(help="publication year >=")] = None,
+    year_to: Annotated[int | None, typer.Option(help="publication year <=")] = None,
+    observed_since: Annotated[str | None, typer.Option(help="YYYY-MM-DD")] = None,
+    observed_until: Annotated[str | None, typer.Option(help="YYYY-MM-DD")] = None,
+    cap: Annotated[int, typer.Option(help="candidate cap for --question (max 50)")] = 20,
+    dataset: Annotated[str | None, typer.Option(help="dataset name (default: primary)")] = None,
+    prune: Annotated[
+        bool, typer.Option(help="remove files this export made earlier that are no longer selected")
+    ] = False,
+    json_out: JsonOpt = False,
+    config: ConfigOpt = None,
+) -> None:
+    """Copy archived PDFs into a read-only directory (names + INDEX) to read on another machine.
+
+    Pull it one-way, e.g. ``rsync -a --delete host:dir/ ~/Papers/``. Never writes into the library.
+    """
+    try:
+        lib = Library(load_config(config))
+        params = _params(
+            question, paper, paper_file, project, year_from, year_to, observed_since,
+            observed_until, cap, dataset,
+        )  # fmt: skip
+        report = export_pdfs(lib, select_candidates(lib, params), dest, prune=prune)
+    except Exception as e:  # noqa: BLE001
+        _fail(e)
+        return
+    if json_out:
+        typer.echo(json.dumps(report, indent=1, default=str))
+    else:
+        typer.echo(
+            f"{report['papers']} papers in {report['destination']}: {report['copied']} copied, "
+            f"{report['unchanged']} unchanged, {len(report['pruned'])} pruned, "
+            f"{len(report['skipped'])} skipped"
+        )
 
 
 def main() -> None:

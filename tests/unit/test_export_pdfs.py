@@ -1,0 +1,130 @@
+from __future__ import annotations
+
+import json
+import os
+import stat
+from pathlib import Path
+
+import pytest
+
+from agent_native_research_library.export.model import (
+    ExportError,
+    SelectionParams,
+    select_candidates,
+)
+from agent_native_research_library.export.pdfs import INDEX_JSON, MARKER, export_pdfs, readable_name
+from agent_native_research_library.library import Library
+from agent_native_research_library.schemas import Namespace
+from agent_native_research_library.storage import hash_file
+from tests.unit.test_export import add_paper
+
+
+@pytest.fixture
+def two(lib: Library) -> dict[str, str]:
+    a = add_paper(
+        lib,
+        (Namespace.ARXIV, "1706.03762"),
+        title="Attention Is All You Need",
+        authors=["Ashish Vaswani", "Noam Shazeer"],
+        year=2017,
+        pdf=True,
+    )
+    b = add_paper(
+        lib,
+        (Namespace.ARXIV, "2402.00001"),
+        title="Réseaux de neurones: étude | partie",
+        authors=["Élodie du Châtelet"],
+        year=2024,
+        pdf=True,
+    )
+    c = add_paper(lib, (Namespace.ARXIV, "2402.00002"), title="No pdf", authors=["X Y"], year=2024)
+    return {"a": a, "b": b, "c": c}
+
+
+def _sel(lib: Library, ids: list[str]):  # type: ignore[no-untyped-def]
+    return select_candidates(lib, SelectionParams(paper_ids=ids))
+
+
+def test_export_copies_verified_read_only_files_with_readable_names(
+    lib: Library, two: dict[str, str], tmp_path: Path
+) -> None:
+    dest = tmp_path / "mac"
+    r = export_pdfs(lib, _sel(lib, list(two.values())), dest)
+    assert (
+        r["papers"] == 2
+        and r["copied"] == 2
+        and [s["paper_id"] for s in r["skipped"]] == [two["c"]]
+    )
+    idx = json.loads((dest / INDEX_JSON).read_text())["papers"]
+    names = sorted(e["file"] for e in idx)
+    assert names[0].startswith("Chatelet-2024-Reseaux-de-neurones-etude-partie--")
+    assert names[1].startswith("Vaswani-2017-Attention-Is-All-You-Need--")
+    for e in idx:
+        f = dest / e["file"]
+        assert hash_file(f) == e["digest"]  # copy verified against the archive digest
+        assert not (f.stat().st_mode & (stat.S_IWUSR | stat.S_IWGRP | stat.S_IWOTH))
+        assert "/" not in e["file"] and all(ord(ch) < 128 for ch in e["file"])
+    md = (dest / "INDEX.md").read_text()
+    assert (dest / MARKER).is_file() and "étude / partie" in md  # a pipe cannot break the table
+    assert sum(1 for ln in md.splitlines() if ln.startswith("| ") and ".pdf" in ln) == 2
+
+
+def test_second_run_is_incremental_and_prune_only_removes_its_own_files(
+    lib: Library, two: dict[str, str], tmp_path: Path
+) -> None:
+    dest = tmp_path / "mac"
+    export_pdfs(lib, _sel(lib, [two["a"], two["b"]]), dest)
+    again = export_pdfs(lib, _sel(lib, [two["a"], two["b"]]), dest)
+    assert again["copied"] == 0 and again["unchanged"] == 2
+    stray = dest / "mine.txt"
+    stray.write_text("not created by the export")
+    r = export_pdfs(lib, _sel(lib, [two["a"]]), dest, prune=True)
+    assert len(r["pruned"]) == 1 and stray.exists()
+    assert len([p for p in dest.glob("*.pdf")]) == 1
+    # without --prune nothing is removed
+    export_pdfs(lib, _sel(lib, [two["a"], two["b"]]), dest)
+    export_pdfs(lib, _sel(lib, [two["a"]]), dest)
+    assert len(list(dest.glob("*.pdf"))) == 2
+
+
+def test_refuses_a_directory_it_did_not_create(
+    lib: Library, two: dict[str, str], tmp_path: Path
+) -> None:
+    d = tmp_path / "docs"
+    d.mkdir()
+    (d / "thesis.pdf").write_bytes(b"precious")
+    with pytest.raises(ExportError) as e:
+        export_pdfs(lib, _sel(lib, [two["a"]]), d)
+    assert (
+        e.value.code == "destination_not_empty" and (d / "thesis.pdf").read_bytes() == b"precious"
+    )
+    f = tmp_path / "afile"
+    f.write_text("x")
+    with pytest.raises(ExportError):
+        export_pdfs(lib, _sel(lib, [two["a"]]), f)
+
+
+def test_a_corrupted_archive_file_is_never_published(
+    lib: Library, two: dict[str, str], tmp_path: Path
+) -> None:
+    sel = _sel(lib, [two["a"]])
+    ver = sel.candidates[0].paper["versions"][0]
+    p = Path(ver["path"])
+    os.chmod(p, 0o644)
+    p.write_bytes(b"%PDF-1.4 tampered")
+    dest = tmp_path / "mac"
+    with pytest.raises(ExportError) as e:
+        export_pdfs(lib, sel, dest)
+    assert e.value.code == "copy_mismatch"
+    assert not list(dest.glob("*.pdf")) and not list(dest.glob(".pdf.*"))
+
+
+def test_readable_names_are_ascii_bounded_and_unique_per_paper() -> None:
+    v = {"version_label": "v2"}
+    long = {"paper_id": "a" * 32, "title": "word " * 80, "authors": ["Zoë Ünal"], "year": None}
+    n = readable_name(long, v)
+    assert n.endswith("--aaaaaaaa-v2.pdf") and len(n) < 150 and n.isascii() and "n.d." in n
+    other = {**long, "paper_id": "b" * 32}
+    assert readable_name(other, v) != n
+    odd = readable_name({"paper_id": "c" * 32, "title": None, "authors": [], "year": 2000}, {})
+    assert odd.startswith("Unknown-2000-untitled--")
