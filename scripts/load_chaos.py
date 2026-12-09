@@ -15,8 +15,9 @@ and a ``ragflow.primary_dataset`` that starts with ``papers-load-chaos`` (a fres
 Pass criteria (``ok``): however many jobs were queued, every one succeeded; the registry holds one
 indexed row per version; remote document names, remote ids and registry rows are 1:1 with no
 duplicates; the dataset exists exactly once in RAGFlow. ``reindex --limit N`` queues the oldest N
-papers *not yet indexed*, so repeating it mid-run advances the window: the number of jobs can
-exceed N, never fall below it.
+papers *not yet indexed*, so a naive repeat mid-run advances the window. The script therefore
+re-stages with N minus the number already indexed (the same set), and expects no new jobs; the
+check ``initial_concurrent_stage_made_n_jobs`` and ``jobs_total == n`` encode that.
 """
 
 from __future__ import annotations
@@ -161,7 +162,10 @@ def main() -> int:
                 procs[victim] = spawn()
                 kills += 1
                 last_kill = time.time()
-                r = maintenance.reindex(Library(load_config()), limit=n)
+                # same stage request again: the oldest (n - already indexed) unindexed papers are
+                # exactly the ones already queued, so a correct system adds nothing
+                still = n - c["index_documents"].get("indexed", 0)
+                r = maintenance.reindex(Library(load_config()), limit=max(still, 0))
                 dup_requests += 1
                 log.append(
                     f"t+{int(time.time() - t0)}s kill worker#{victim}; re-stage -> "
@@ -198,7 +202,7 @@ def main() -> int:
     checks = {
         "no_timeout": not timed_out,
         "dataset_exists_exactly_once": len(same_name) == 1,
-        "at_least_n_jobs_and_all_succeeded": jobs_total >= n
+        "exactly_n_jobs_all_succeeded": jobs_total == n
         and final["index_jobs"] == {"succeeded": jobs_total},
         "initial_concurrent_stage_made_n_jobs": jobs_after_staging == n,
         "one_row_per_version": len({r["version_id"] for r in rows}) == len(rows),
