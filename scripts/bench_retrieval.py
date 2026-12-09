@@ -214,7 +214,7 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("chunks")
     ap.add_argument("queries")
-    ap.add_argument("--models", nargs="+", default=["specter3"])
+    ap.add_argument("--models", nargs="*", default=["specter3"])
     ap.add_argument("--out", default="reports/p3_benchmark.json")
     ap.add_argument("--cache", default=None, help="dir for cached chunk embeddings")
     args = ap.parse_args()
@@ -252,24 +252,34 @@ def main() -> int:
     }
     pos_q = [q for q in queries if q["type"] != "negative"]
     neg_q = [q for q in queries if q["type"] == "negative"]
+    # multilingual queries are also run through their reference English translation (plan §12:
+    # "compare translation variant"); the copies carry a "~en" id suffix and are reported separately
+    ml_en = [{**q, "id": q["id"] + "~en", "q": q["q_en"]} for q in pos_q if q.get("q_en")]
+    for q in ml_en:
+        masks[q["id"]] = masks[q["id"][:-3]]
 
     coverage["duplicate_chunk_rate"] = 1 - len(set(texts)) / max(len(texts), 1)
     bm25 = BM25(texts)
     variants: dict[str, dict[str, Any]] = {}
     model_meta: dict[str, dict[str, Any]] = {}
 
-    def run_variant(name: str, rank_fn: Any, top1_fn: Any = None) -> None:
+    def run_variant(
+        name: str, rank_fn: Any, top1_fn: Any = None, qs: list[dict[str, Any]] | None = None
+    ) -> None:
+        """``qs`` restricts the variant to a query subset (used for the translated-query runs)."""
+        subset = qs is not None
+        qs = pos_q if qs is None else qs
         per: dict[str, dict[str, Any]] = {}
         lat: list[float] = []
         top1: dict[str, float] = {}
-        for q in pos_q:
+        for q in qs:
             t = time.perf_counter()
             order, t1 = rank_fn(q)
             lat.append((time.perf_counter() - t) * 1000)
             per[q["id"]] = evaluate_query(order, q, chunks, chunk_paper, masks[q["id"]])
             top1[q["id"]] = t1
-        neg_top1 = {q["id"]: rank_fn(q)[1] for q in neg_q}
-        rows = [per[q["id"]] for q in pos_q]
+        neg_top1 = {q["id"]: rank_fn(q)[1] for q in neg_q} if not subset else {}
+        rows = [per[q["id"]] for q in qs]
         entry = {
             "overall": summarise(rows, rng),
             "latency_ms": {
@@ -277,16 +287,22 @@ def main() -> int:
                 "p95": float(np.percentile(lat, 95)),
             },
         }
-        for t in sorted({q["type"] for q in pos_q}):
-            entry[f"type:{t}"] = summarise([per[q["id"]] for q in pos_q if q["type"] == t], rng)
+        for t in sorted({q["type"] for q in qs}):
+            entry[f"type:{t}"] = summarise([per[q["id"]] for q in qs if q["type"] == t], rng)
         for sp in ("dev", "test"):
-            sub = [per[q["id"]] for q in pos_q if q.get("split") == sp]
+            sub = [per[q["id"]] for q in qs if q.get("split") == sp]
             if sub:
                 entry[f"split:{sp}"] = summarise(sub, rng)
-        if top1_fn is not None and neg_q:
-            thr = float(np.percentile(list(top1.values()), 10))  # keeps 90% of positives
+        if top1_fn is not None and neg_q and not subset:
+            # the abstention threshold is a tuned quantity: fit it on DEV positives only, then
+            # report how many held-out TEST positives survive it and how many negatives leak through
+            dev_top1 = [top1[q["id"]] for q in pos_q if q.get("split") == "dev"]
+            test_top1 = [top1[q["id"]] for q in pos_q if q.get("split") == "test"]
+            thr = float(np.percentile(dev_top1, 10))  # keeps ~90% of dev positives
             entry["abstention"] = {
-                "threshold_keep90pct_positives": thr,
+                "threshold_from_dev_positives_p10": thr,
+                "dev_positives_kept": float(np.mean([v >= thr for v in dev_top1])),
+                "test_positives_kept": float(np.mean([v >= thr for v in test_top1])),
                 "false_evidence_rate_negatives": float(
                     np.mean([v >= thr for v in neg_top1.values()])
                 ),
@@ -296,7 +312,12 @@ def main() -> int:
         variants[name] = entry
 
     run_variant("bm25", lambda q: (lambda s: (np.argsort(-s), float(s.max())))(bm25.scores(q["q"])))
-    bm_rank = {q["id"]: np.argsort(-bm25.scores(q["q"])) for q in queries}
+    bm_rank = {q["id"]: np.argsort(-bm25.scores(q["q"])) for q in queries + ml_en}
+    run_variant(
+        "bm25-translated",
+        lambda q: (lambda s: (np.argsort(-s), float(s.max())))(bm25.scores(q["q"])),
+        qs=ml_en,
+    )
     # Does an instruction prefix contaminate lexical matching? (why the lexical leg gets the raw query)
     from agent_native_research_library.embedding.model import Role, prompt_for
 
@@ -350,6 +371,28 @@ def main() -> int:
 
             run_variant(tag + "-dense", dense, True)
             run_variant(tag + "-hybrid", hybrid, True)
+            if ml_en:
+                Qe = {
+                    q["id"]: v
+                    for q, v in zip(
+                        ml_en, model.query([q["q"] for q in ml_en], prompt), strict=True
+                    )
+                }
+
+                def dense_en(
+                    q: dict[str, Any], Q: dict[str, np.ndarray] = Qe, D: np.ndarray = D
+                ) -> tuple[np.ndarray, float]:
+                    s = D @ Q[q["id"]]
+                    return np.argsort(-s), float(s.max())
+
+                def hybrid_en(
+                    q: dict[str, Any], Q: dict[str, np.ndarray] = Qe, D: np.ndarray = D
+                ) -> tuple[np.ndarray, float]:
+                    s = D @ Q[q["id"]]
+                    return np.argsort(-rrf([np.argsort(-s), bm_rank[q["id"]]])), float(s.max())
+
+                run_variant(tag + "-dense-translated", dense_en, qs=ml_en)
+                run_variant(tag + "-hybrid-translated", hybrid_en, qs=ml_en)
         del model
 
     def per_query_metric(variant: str, metric: str) -> np.ndarray:

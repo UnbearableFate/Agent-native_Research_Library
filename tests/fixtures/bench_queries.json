@@ -1,0 +1,807 @@
+{
+ "_note": "Written a priori from knowledge of the papers, before any retrieval model was run. qrels are paper-level; evidence_regex marks passage-level relevance for a subset (validated to match >=1 chunk of an expected paper, never tuned on model ranks). Negative queries have no relevant paper by construction. Unjudged chunks/papers count as non-relevant.",
+ "queries": [
+  {
+   "id": "kn-01",
+   "type": "known_item",
+   "split": "dev",
+   "q": "Shampoo: Preconditioned Stochastic Tensor Optimization",
+   "expect_papers": [
+    "1802.09568"
+   ]
+  },
+  {
+   "id": "kn-02",
+   "type": "known_item",
+   "split": "test",
+   "q": "SOAP: Improving and Stabilizing Shampoo using Adam",
+   "expect_papers": [
+    "2409.11321"
+   ]
+  },
+  {
+   "id": "kn-03",
+   "type": "known_item",
+   "split": "dev",
+   "q": "Muon is Scalable for LLM Training",
+   "expect_papers": [
+    "2502.16982"
+   ]
+  },
+  {
+   "id": "kn-04",
+   "type": "known_item",
+   "split": "test",
+   "q": "Kronecker-factored approximate curvature K-FAC",
+   "expect_papers": [
+    "1503.05671"
+   ]
+  },
+  {
+   "id": "kn-05",
+   "type": "known_item",
+   "split": "dev",
+   "q": "FlashAttention: fast and memory-efficient exact attention with IO-awareness",
+   "expect_papers": [
+    "2205.14135"
+   ]
+  },
+  {
+   "id": "kn-06",
+   "type": "known_item",
+   "split": "test",
+   "q": "ZeRO: memory optimizations toward training trillion parameter models",
+   "expect_papers": [
+    "1910.02054"
+   ]
+  },
+  {
+   "id": "kn-07",
+   "type": "known_item",
+   "split": "dev",
+   "q": "Megatron-LM: training multi-billion parameter language models using model parallelism",
+   "expect_papers": [
+    "1909.08053"
+   ]
+  },
+  {
+   "id": "kn-08",
+   "type": "known_item",
+   "split": "test",
+   "q": "Training compute-optimal large language models",
+   "expect_papers": [
+    "2203.15556"
+   ]
+  },
+  {
+   "id": "kn-09",
+   "type": "known_item",
+   "split": "dev",
+   "q": "Direct Preference Optimization: your language model is secretly a reward model",
+   "expect_papers": [
+    "2305.18290"
+   ]
+  },
+  {
+   "id": "kn-10",
+   "type": "known_item",
+   "split": "test",
+   "q": "Strong gravitational lenses from the Vera C. Rubin Observatory",
+   "expect_papers": [
+    "2406.08919"
+   ]
+  },
+  {
+   "id": "kn-11",
+   "type": "known_item",
+   "split": "dev",
+   "q": "AlphaFold predicts the most complex protein knot",
+   "expect_papers": [
+    "2207.07410"
+   ]
+  },
+  {
+   "id": "kn-12",
+   "type": "known_item",
+   "split": "test",
+   "q": "Twelve years of Galaxy Zoo",
+   "expect_papers": [
+    "1910.08177"
+   ]
+  },
+  {
+   "id": "kn-13",
+   "type": "known_item",
+   "split": "dev",
+   "q": "Symbolic discovery of optimization algorithms (Lion)",
+   "expect_papers": [
+    "2302.06675"
+   ]
+  },
+  {
+   "id": "kn-14",
+   "type": "known_item",
+   "split": "test",
+   "q": "Sophia: a scalable stochastic second-order optimizer for language model pre-training",
+   "expect_papers": [
+    "2305.14342"
+   ]
+  },
+  {
+   "id": "co-01",
+   "type": "conceptual",
+   "split": "dev",
+   "q": "methods that reduce the cost of updating the preconditioner in second-order optimizers",
+   "expect_papers": [
+    "1802.09568",
+    "2002.09018",
+    "2409.11321",
+    "2305.14342"
+   ]
+  },
+  {
+   "id": "co-02",
+   "type": "conceptual",
+   "split": "test",
+   "q": "optimizers that save memory by not storing full per-parameter second-moment statistics",
+   "expect_papers": [
+    "1804.04235",
+    "2302.06675",
+    "1910.02054"
+   ]
+  },
+  {
+   "id": "co-03",
+   "type": "conceptual",
+   "split": "dev",
+   "q": "how to train with very large batch sizes without losing accuracy",
+   "expect_papers": [
+    "1706.02677",
+    "1904.00962",
+    "1711.00489"
+   ]
+  },
+  {
+   "id": "co-04",
+   "type": "conceptual",
+   "split": "test",
+   "q": "splitting a language model across many GPUs for training",
+   "expect_papers": [
+    "1909.08053",
+    "2104.04473",
+    "1910.02054"
+   ]
+  },
+  {
+   "id": "co-05",
+   "type": "conceptual",
+   "split": "dev",
+   "q": "why adaptive gradient optimizers can fail to converge or behave unstably",
+   "expect_papers": [
+    "1904.09237",
+    "1908.03265",
+    "2010.07468"
+   ]
+  },
+  {
+   "id": "co-06",
+   "type": "conceptual",
+   "split": "test",
+   "q": "reducing the number of trainable parameters when adapting a pretrained language model",
+   "expect_papers": [
+    "2106.09685"
+   ]
+  },
+  {
+   "id": "co-07",
+   "type": "conceptual",
+   "split": "dev",
+   "q": "sparse conditional computation to grow model capacity without proportional compute",
+   "expect_papers": [
+    "1701.06538",
+    "2101.03961"
+   ]
+  },
+  {
+   "id": "co-08",
+   "type": "conceptual",
+   "split": "test",
+   "q": "aligning language models with human preferences",
+   "expect_papers": [
+    "2203.02155",
+    "2305.18290"
+   ]
+  },
+  {
+   "id": "co-09",
+   "type": "conceptual",
+   "split": "dev",
+   "q": "prompting techniques that elicit step-by-step reasoning from language models",
+   "expect_papers": [
+    "2201.11903",
+    "2203.11171",
+    "2210.03629"
+   ]
+  },
+  {
+   "id": "co-10",
+   "type": "conceptual",
+   "split": "test",
+   "q": "how model quality scales with parameters, data and compute",
+   "expect_papers": [
+    "2001.08361",
+    "2203.15556",
+    "2112.11446"
+   ]
+  },
+  {
+   "id": "co-11",
+   "type": "conceptual",
+   "split": "dev",
+   "q": "normalizing activations to stabilize and accelerate deep network training",
+   "expect_papers": [
+    "1502.03167",
+    "1607.06450"
+   ]
+  },
+  {
+   "id": "co-12",
+   "type": "conceptual",
+   "split": "test",
+   "q": "neural generative models that synthesize images",
+   "expect_papers": [
+    "1406.2661",
+    "2006.11239",
+    "2112.10752",
+    "1511.06434",
+    "1312.6114"
+   ]
+  },
+  {
+   "id": "co-13",
+   "type": "conceptual",
+   "split": "dev",
+   "q": "transformer attention variants for very long documents",
+   "expect_papers": [
+    "2004.05150",
+    "2205.14135"
+   ]
+  },
+  {
+   "id": "co-14",
+   "type": "conceptual",
+   "split": "test",
+   "q": "openly released foundation language models",
+   "expect_papers": [
+    "2302.13971",
+    "2307.09288",
+    "2310.06825",
+    "2205.01068",
+    "2211.05100"
+   ]
+  },
+  {
+   "id": "co-15",
+   "type": "conceptual",
+   "split": "dev",
+   "q": "language models that call external tools",
+   "expect_papers": [
+    "2302.04761",
+    "2210.03629"
+   ]
+  },
+  {
+   "id": "ev-01",
+   "type": "evidence",
+   "split": "dev",
+   "q": "What default learning rate, beta1, beta2 and epsilon does Adam recommend?",
+   "expect_papers": [
+    "1412.6980"
+   ],
+   "evidence_regex": "good default settings"
+  },
+  {
+   "id": "ev-02",
+   "type": "evidence",
+   "split": "test",
+   "q": "How many GPUs and what scaling efficiency did Megatron-LM sustain for the 8.3 billion parameter model?",
+   "expect_papers": [
+    "1909.08053"
+   ],
+   "evidence_regex": "15\\.1 PetaFLOPs|76%"
+  },
+  {
+   "id": "ev-03",
+   "type": "evidence",
+   "split": "dev",
+   "q": "How long did it take to train ResNet-50 on ImageNet with minibatch size 8192?",
+   "expect_papers": [
+    "1706.02677"
+   ],
+   "evidence_regex": "one hour|8192"
+  },
+  {
+   "id": "ev-04",
+   "type": "evidence",
+   "split": "test",
+   "q": "How many minutes did LAMB take to train BERT with a 32k batch size on a TPUv3 pod?",
+   "expect_papers": [
+    "1904.00962"
+   ],
+   "evidence_regex": "76 minutes|76\\s*min"
+  },
+  {
+   "id": "ev-05",
+   "type": "evidence",
+   "split": "dev",
+   "q": "How many parameters and training tokens does Chinchilla use compared with Gopher?",
+   "expect_papers": [
+    "2203.15556"
+   ],
+   "evidence_regex": "70B|1\\.4 trillion|1\\.4T"
+  },
+  {
+   "id": "ev-06",
+   "type": "evidence",
+   "split": "test",
+   "q": "What BLEU score does the Transformer reach on WMT 2014 English-to-German?",
+   "expect_papers": [
+    "1706.03762"
+   ],
+   "evidence_regex": "28\\.4"
+  },
+  {
+   "id": "ev-07",
+   "type": "evidence",
+   "split": "dev",
+   "q": "How many experts handle each token in Switch Transformer routing?",
+   "expect_papers": [
+    "2101.03961"
+   ],
+   "evidence_regex": "single expert|top-1|k\\s*=\\s*1"
+  },
+  {
+   "id": "ev-08",
+   "type": "evidence",
+   "split": "test",
+   "q": "By what factor does LoRA reduce trainable parameters and GPU memory on GPT-3 175B?",
+   "expect_papers": [
+    "2106.09685"
+   ],
+   "evidence_regex": "10,000 times|10000 times|3 times"
+  },
+  {
+   "id": "ev-09",
+   "type": "evidence",
+   "split": "dev",
+   "q": "How many parameters does BLOOM have and how many natural languages does it cover?",
+   "expect_papers": [
+    "2211.05100"
+   ],
+   "evidence_regex": "46 natural languages|176B"
+  },
+  {
+   "id": "ev-10",
+   "type": "evidence",
+   "split": "test",
+   "q": "Which model sizes does Llama 2 release?",
+   "expect_papers": [
+    "2307.09288"
+   ],
+   "evidence_regex": "7B.{0,40}13B.{0,40}70B|7 billion.{0,60}70 billion"
+  },
+  {
+   "id": "ev-11",
+   "type": "evidence",
+   "split": "dev",
+   "q": "What clipping parameter epsilon is used in the PPO experiments?",
+   "expect_papers": [
+    "1707.06347"
+   ],
+   "evidence_regex": "epsilon\\s*=\\s*0\\.2|\\\\epsilon\\s*=\\s*0\\.2|ϵ\\s*=\\s*0\\.2|ε\\s*=\\s*0\\.2"
+  },
+  {
+   "id": "ev-12",
+   "type": "evidence",
+   "split": "test",
+   "q": "What is the context window size of GPT-3?",
+   "expect_papers": [
+    "2005.14165"
+   ],
+   "evidence_regex": "2048"
+  },
+  {
+   "id": "ev-13",
+   "type": "evidence",
+   "split": "dev",
+   "q": "How often is the preconditioner recomputed in SOAP and how does preconditioning frequency affect performance?",
+   "expect_papers": [
+    "2409.11321"
+   ],
+   "evidence_regex": "preconditioning frequency|precondition frequency"
+  },
+  {
+   "id": "ev-14",
+   "type": "evidence",
+   "split": "test",
+   "q": "How does Muon match its update RMS to AdamW so learning rate and weight decay can be reused?",
+   "expect_papers": [
+    "2502.16982"
+   ],
+   "evidence_regex": "RMS"
+  },
+  {
+   "id": "ma-01",
+   "type": "mathematical",
+   "split": "dev",
+   "q": "Newton-Schulz iteration to orthogonalize the momentum matrix",
+   "expect_papers": [
+    "2502.16982",
+    "2409.20325",
+    "2502.07529"
+   ],
+   "evidence_regex": "Newton.?Schulz"
+  },
+  {
+   "id": "ma-02",
+   "type": "mathematical",
+   "split": "test",
+   "q": "inverse fourth root of the left and right Kronecker preconditioners",
+   "expect_papers": [
+    "1802.09568",
+    "2002.09018"
+   ],
+   "evidence_regex": "1/4|fourth root|inverse.{0,20}root"
+  },
+  {
+   "id": "ma-03",
+   "type": "mathematical",
+   "split": "dev",
+   "q": "Fisher information matrix approximated as a Kronecker product of two smaller matrices",
+   "expect_papers": [
+    "1503.05671"
+   ],
+   "evidence_regex": "Kronecker"
+  },
+  {
+   "id": "ma-04",
+   "type": "mathematical",
+   "split": "test",
+   "q": "scaled dot-product attention: softmax of QK transpose divided by square root of d_k",
+   "expect_papers": [
+    "1706.03762"
+   ],
+   "evidence_regex": "\\\\sqrt|sqrt|√"
+  },
+  {
+   "id": "ma-05",
+   "type": "mathematical",
+   "split": "dev",
+   "q": "evidence lower bound with the reparameterization trick for a Gaussian posterior",
+   "expect_papers": [
+    "1312.6114"
+   ],
+   "evidence_regex": "reparameteri"
+  },
+  {
+   "id": "ma-06",
+   "type": "mathematical",
+   "split": "test",
+   "q": "simplified denoising objective predicting the noise epsilon with a variational bound",
+   "expect_papers": [
+    "2006.11239"
+   ],
+   "evidence_regex": "simplified|L_?simple"
+  },
+  {
+   "id": "ma-07",
+   "type": "mathematical",
+   "split": "dev",
+   "q": "bias correction of the first and second moment estimates of the gradient",
+   "expect_papers": [
+    "1412.6980"
+   ],
+   "evidence_regex": "bias.?correct"
+  },
+  {
+   "id": "ma-08",
+   "type": "mathematical",
+   "split": "test",
+   "q": "low-rank update W0 plus BA with rank r much smaller than the model dimension",
+   "expect_papers": [
+    "2106.09685"
+   ],
+   "evidence_regex": "low.?rank"
+  },
+  {
+   "id": "ma-09",
+   "type": "mathematical",
+   "split": "dev",
+   "q": "clipped surrogate objective using the probability ratio of new and old policy",
+   "expect_papers": [
+    "1707.06347"
+   ],
+   "evidence_regex": "clip"
+  },
+  {
+   "id": "ma-10",
+   "type": "mathematical",
+   "split": "test",
+   "q": "layer-wise trust ratio that rescales the update by the weight norm",
+   "expect_papers": [
+    "1904.00962"
+   ],
+   "evidence_regex": "trust ratio"
+  },
+  {
+   "id": "ma-11",
+   "type": "mathematical",
+   "split": "dev",
+   "q": "power-law exponent relating test loss to the number of non-embedding parameters",
+   "expect_papers": [
+    "2001.08361"
+   ],
+   "evidence_regex": "0\\.076|alpha_?N|α_?N"
+  },
+  {
+   "id": "cd-01",
+   "type": "cross_domain",
+   "split": "dev",
+   "q": "biological homeostasis analogous to adaptive optimizer control",
+   "expect_papers": [
+    "2309.06509",
+    "2011.04415",
+    "2007.05348"
+   ]
+  },
+  {
+   "id": "cd-02",
+   "type": "cross_domain",
+   "split": "test",
+   "q": "how regulatory interactions between genes are inferred from expression data",
+   "expect_papers": [
+    "1801.04087",
+    "1805.01098",
+    "2309.06509"
+   ]
+  },
+  {
+   "id": "cd-03",
+   "type": "cross_domain",
+   "split": "dev",
+   "q": "energy landscapes that shape how proteins fold, compared with optimisation landscapes",
+   "expect_papers": [
+    "1002.5013",
+    "1308.5094"
+   ]
+  },
+  {
+   "id": "cd-04",
+   "type": "cross_domain",
+   "split": "test",
+   "q": "citizen scientists volunteering to classify astronomical images",
+   "expect_papers": [
+    "1910.08177"
+   ]
+  },
+  {
+   "id": "cd-05",
+   "type": "cross_domain",
+   "split": "dev",
+   "q": "releasing statistics about people while protecting individual privacy",
+   "expect_papers": [
+    "2411.04710",
+    "0803.3946"
+   ]
+  },
+  {
+   "id": "cd-06",
+   "type": "cross_domain",
+   "split": "test",
+   "q": "protecting quantum information stored in qubits against noise",
+   "expect_papers": [
+    "1311.2485",
+    "1610.04013"
+   ]
+  },
+  {
+   "id": "cd-07",
+   "type": "cross_domain",
+   "split": "dev",
+   "q": "random exploration of a state space and how quickly it forgets its starting point",
+   "expect_papers": [
+    "1606.07639",
+    "2511.08817"
+   ]
+  },
+  {
+   "id": "cd-08",
+   "type": "cross_domain",
+   "split": "test",
+   "q": "planning collision-free robot motions in high-dimensional spaces",
+   "expect_papers": [
+    "2210.08640",
+    "2201.02254"
+   ]
+  },
+  {
+   "id": "cd-09",
+   "type": "cross_domain",
+   "split": "dev",
+   "q": "automatically fixing bugs in software",
+   "expect_papers": [
+    "2211.12787",
+    "2402.07542"
+   ]
+  },
+  {
+   "id": "ml-01",
+   "type": "multilingual",
+   "split": "dev",
+   "q": "自己注意機構だけで構成された機械翻訳モデル",
+   "q_en": "a machine translation model built only from self-attention",
+   "expect_papers": [
+    "1706.03762"
+   ]
+  },
+  {
+   "id": "ml-02",
+   "type": "multilingual",
+   "split": "test",
+   "q": "大規模言語モデルの性能がパラメータ数とデータ量でどのようにスケールするか",
+   "q_en": "how language model performance scales with parameters and data",
+   "expect_papers": [
+    "2001.08361",
+    "2203.15556"
+   ]
+  },
+  {
+   "id": "ml-03",
+   "type": "multilingual",
+   "split": "dev",
+   "q": "事前学習済みモデルの低ランク適応によるファインチューニング",
+   "q_en": "fine-tuning a pretrained model with low-rank adaptation",
+   "expect_papers": [
+    "2106.09685"
+   ]
+  },
+  {
+   "id": "ml-04",
+   "type": "multilingual",
+   "split": "test",
+   "q": "バッチ正規化と層正規化の違い",
+   "q_en": "difference between batch normalization and layer normalization",
+   "expect_papers": [
+    "1502.03167",
+    "1607.06450"
+   ]
+  },
+  {
+   "id": "ml-05",
+   "type": "multilingual",
+   "split": "dev",
+   "q": "二次最適化手法における前処理行列の計算コスト削減",
+   "q_en": "reducing the cost of computing the preconditioner in second-order optimization",
+   "expect_papers": [
+    "1802.09568",
+    "2002.09018",
+    "2409.11321",
+    "2305.14342"
+   ]
+  },
+  {
+   "id": "ml-06",
+   "type": "multilingual",
+   "split": "test",
+   "q": "基于人类反馈的强化学习使语言模型遵循指令",
+   "q_en": "reinforcement learning from human feedback so language models follow instructions",
+   "expect_papers": [
+    "2203.02155"
+   ]
+  },
+  {
+   "id": "ml-07",
+   "type": "multilingual",
+   "split": "dev",
+   "q": "稀疏门控混合专家层扩大模型容量",
+   "q_en": "sparsely-gated mixture-of-experts layers to enlarge model capacity",
+   "expect_papers": [
+    "1701.06538",
+    "2101.03961"
+   ]
+  },
+  {
+   "id": "ml-08",
+   "type": "multilingual",
+   "split": "test",
+   "q": "用于图像生成的去噪扩散概率模型",
+   "q_en": "denoising diffusion probabilistic models for image generation",
+   "expect_papers": [
+    "2006.11239",
+    "2112.10752"
+   ]
+  },
+  {
+   "id": "ml-09",
+   "type": "multilingual",
+   "split": "dev",
+   "q": "思维链提示如何提升大语言模型的推理能力",
+   "q_en": "how chain-of-thought prompting improves reasoning in large language models",
+   "expect_papers": [
+    "2201.11903",
+    "2203.11171"
+   ]
+  },
+  {
+   "id": "ml-10",
+   "type": "multilingual",
+   "split": "test",
+   "q": "蛋白质折叠的统计物理视角",
+   "q_en": "a statistical physics perspective on protein folding",
+   "expect_papers": [
+    "1002.5013"
+   ]
+  },
+  {
+   "id": "ml-11",
+   "type": "multilingual",
+   "split": "dev",
+   "q": "基因调控网络中的稳态",
+   "q_en": "homeostasis in gene regulatory networks",
+   "expect_papers": [
+    "2309.06509",
+    "2011.04415",
+    "2007.05348"
+   ]
+  },
+  {
+   "id": "ng-01",
+   "type": "negative",
+   "split": "dev",
+   "q": "quantum annealing hardware for training Boltzmann machines",
+   "expect_papers": []
+  },
+  {
+   "id": "ng-02",
+   "type": "negative",
+   "split": "test",
+   "q": "federated learning with client drift on non-iid data",
+   "expect_papers": []
+  },
+  {
+   "id": "ng-03",
+   "type": "negative",
+   "split": "dev",
+   "q": "graph neural networks for molecular property prediction",
+   "expect_papers": []
+  },
+  {
+   "id": "ng-04",
+   "type": "negative",
+   "split": "test",
+   "q": "retrieval-augmented generation with dense passage retrieval",
+   "expect_papers": []
+  },
+  {
+   "id": "ng-05",
+   "type": "negative",
+   "split": "dev",
+   "q": "speculative decoding to accelerate large language model inference",
+   "expect_papers": []
+  },
+  {
+   "id": "ng-06",
+   "type": "negative",
+   "split": "test",
+   "q": "the effect of caffeine on sleep deprivation in adults",
+   "expect_papers": []
+  },
+  {
+   "id": "ng-07",
+   "type": "negative",
+   "split": "dev",
+   "q": "selective state space models with hardware-aware scan",
+   "expect_papers": []
+  }
+ ]
+}
