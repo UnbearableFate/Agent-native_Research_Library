@@ -6,6 +6,7 @@ User-Agent, bounded retries. Only the public query (or public arXiv ids) leaves 
 
 from __future__ import annotations
 
+import asyncio
 import re
 from collections.abc import Awaitable, Callable
 from datetime import date
@@ -115,9 +116,13 @@ class ArxivProvider:
 
     # -- internals ---------------------------------------------------------------
     async def _fetch(self, params: dict) -> bytes:
-        kw = {"sleep": self._sleep} if self._sleep else {}
         r = await get_with_retry(
-            self._client, API_URL, provider=self.name, params=params, limiter=self._limiter, **kw
+            self._client,
+            API_URL,
+            provider=self.name,
+            params=params,
+            limiter=self._limiter,
+            sleep=self._sleep or asyncio.sleep,
         )
         return r.content
 
