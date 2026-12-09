@@ -394,6 +394,12 @@ def main() -> int:
                 run_variant(tag + "-dense-translated", dense_en, qs=ml_en)
                 run_variant(tag + "-hybrid-translated", hybrid_en, qs=ml_en)
         del model
+        import gc
+
+        import torch
+
+        gc.collect()
+        torch.cuda.empty_cache()
 
     def per_query_metric(variant: str, metric: str) -> np.ndarray:
         vals = []

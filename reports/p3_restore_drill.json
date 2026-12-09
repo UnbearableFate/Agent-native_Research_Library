@@ -1,0 +1,62 @@
+{
+ "_meta": {
+  "date": "2026-12-09",
+  "what": "backup -> restore into an empty home -> verify archive -> reindex into a fresh dataset -> search; production home with 4 papers",
+  "commit": "1f8501c+"
+ },
+ "backup": {
+  "path": "/tmp/claude-1056/s/719310703428/scratchpad/p3/backups/20261209T130122Z",
+  "created_at": "20261209T130122Z",
+  "format": 1,
+  "includes_archive": true,
+  "archive_artifacts": 4,
+  "archive_ok_at_backup": true,
+  "archive_missing": [],
+  "archive_corrupt": [],
+  "note": "secrets are never included; the RAGFlow index is rebuilt with `reindex`"
+ },
+ "restore": {
+  "restored_to": "/tmp/claude-1056/s/719310703428/scratchpad/p3/restored-home",
+  "includes_archive": true
+ },
+ "verify_archive_in_restored_home": {
+  "artifacts": 4,
+  "versions": 4,
+  "missing": [],
+  "corrupt": [],
+  "ok": true
+ },
+ "reindex": {
+  "dataset": "papers-restore-drill",
+  "remote_verified": false,
+  "candidates": 4,
+  "newly_queued": 4,
+  "requeued": 0,
+  "skipped_missing_or_corrupt": 0,
+  "skipped_active_jobs": 0
+ },
+ "rebuild_worker": {
+  "jobs": 4,
+  "states": [
+   "succeeded"
+  ],
+  "seconds": 134.1
+ },
+ "restored_doctor": {
+  "dataset": "papers-restore-drill",
+  "docs": 4,
+  "chunks": 247,
+  "fingerprint_id": "faee635abf8ec2274b8386ec74525205"
+ },
+ "production_doctor": {
+  "dataset": "papers-passages-specter3-v1",
+  "docs": 4,
+  "chunks": 247,
+  "fingerprint_id": "faee635abf8ec2274b8386ec74525205"
+ },
+ "search_in_restored_home": {
+  "query": "contrastive language image pretraining zero-shot transfer",
+  "top_result": "CLIP chunk (Figure 2, zero-shot transfer efficiency)",
+  "legs": "dense ok / lexical ok"
+ }
+}

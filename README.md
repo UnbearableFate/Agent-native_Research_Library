@@ -54,6 +54,9 @@ It never edits `CLAUDE.md`, `AGENTS.md`, `settings.json` or hook files; merge th
 `fetch_paper`, `get_paper`, `read_paper`, `get_ingestion_status`, `get_related_papers`,
 `record_access`. Capture details and limits: [`docs/capture.md`](docs/capture.md).
 
+ARS (academic-research-suite) hand-off: `research-library export passport` writes a validated, read-only
+Material Passport snapshot + rejection log (+ BibTeX); see [`docs/ars.md`](docs/ars.md).
+
 ## What it guarantees (and what it does not)
 
 - **Fetch is archival.** `fetch_paper` returns a durable receipt; concurrent identical requests
