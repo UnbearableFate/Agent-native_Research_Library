@@ -1,0 +1,205 @@
+literature_corpus:
+- adapter_name: agent-native-research-library
+  adapter_version: 0.1.0
+  arxiv_id: '2002.09018'
+  authors:
+  - family: Anil
+    given: Rohan
+  - family: Gupta
+    given: Vineet
+  - family: Koren
+    given: Tomer
+  - family: Regan
+    given: Kevin
+  - family: Singer
+    given: Yoram
+  citation_key: anil2020scalable
+  description_last_audit: none
+  obtained_at: '2026-12-09T14:10:01Z'
+  obtained_via: other
+  source_acquired: true
+  source_acquisition_date: '2026-12-09T12:20:14Z'
+  source_acquisition_path: /home/yu/.local/share/research-library-gate3/archive/blake2b/02/02610c28b2dbbbd3fcd64a3fe239117251879548bfbeab71e9965ad3a86ffff9.pdf
+  source_pointer: file:///home/yu/.local/share/research-library-gate3/archive/blake2b/02/02610c28b2dbbbd3fcd64a3fe239117251879548bfbeab71e9965ad3a86ffff9.pdf
+  source_verification_method: none
+  source_verified_against_original: false
+  tags:
+  - gate
+  title: Scalable Second Order Optimization for Deep Learning
+  venue_type: unknown
+  venue_type_provenance: unknown
+  year: 2020
+- adapter_name: agent-native-research-library
+  adapter_version: 0.1.0
+  arxiv_id: '1606.04838'
+  authors:
+  - family: Bottou
+    given: Léon
+  - family: Curtis
+    given: Frank E.
+  - family: Nocedal
+    given: Jorge
+  citation_key: bottou2016optimization
+  description_last_audit: none
+  obtained_at: '2026-12-09T14:10:01Z'
+  obtained_via: other
+  source_acquired: true
+  source_acquisition_date: '2026-12-09T12:59:31Z'
+  source_acquisition_path: /home/yu/.local/share/research-library-gate3/archive/blake2b/ed/edea26b51aadd9b2c4ef24f3513e86837fcc0b624bc3d48d16d30b87ec27436a.pdf
+  source_pointer: file:///home/yu/.local/share/research-library-gate3/archive/blake2b/ed/edea26b51aadd9b2c4ef24f3513e86837fcc0b624bc3d48d16d30b87ec27436a.pdf
+  source_verification_method: none
+  source_verified_against_original: false
+  tags:
+  - bench
+  title: Optimization Methods for Large-Scale Machine Learning
+  venue_type: unknown
+  venue_type_provenance: unknown
+  year: 2016
+- adapter_name: agent-native-research-library
+  adapter_version: 0.1.0
+  arxiv_id: '1802.09568'
+  authors:
+  - family: Gupta
+    given: Vineet
+  - family: Koren
+    given: Tomer
+  - family: Singer
+    given: Yoram
+  citation_key: gupta2018shampoo
+  description_last_audit: none
+  obtained_at: '2026-12-09T14:10:01Z'
+  obtained_via: other
+  source_acquired: true
+  source_acquisition_date: '2026-12-09T12:19:29Z'
+  source_acquisition_path: /home/yu/.local/share/research-library-gate3/archive/blake2b/9a/9aeadd32f2bf72ad328f80fdedf406f05d0ed2c63f39ddbfa3761c530e4436ad.pdf
+  source_pointer: file:///home/yu/.local/share/research-library-gate3/archive/blake2b/9a/9aeadd32f2bf72ad328f80fdedf406f05d0ed2c63f39ddbfa3761c530e4436ad.pdf
+  source_verification_method: none
+  source_verified_against_original: false
+  tags:
+  - gate
+  title: 'Shampoo: Preconditioned Stochastic Tensor Optimization'
+  venue_type: unknown
+  venue_type_provenance: unknown
+  year: 2018
+- adapter_name: agent-native-research-library
+  adapter_version: 0.1.0
+  arxiv_id: '2305.14342'
+  authors:
+  - family: Liu
+    given: Hong
+  - family: Li
+    given: Zhiyuan
+  - family: Hall
+    given: David
+  - family: Liang
+    given: Percy
+  - family: Ma
+    given: Tengyu
+  citation_key: liu2023sophia
+  description_last_audit: none
+  obtained_at: '2026-12-09T14:10:01Z'
+  obtained_via: other
+  source_acquired: true
+  source_acquisition_date: '2026-12-09T12:20:13Z'
+  source_acquisition_path: /home/yu/.local/share/research-library-gate3/archive/blake2b/ee/eed712ef153563c87e2843f86825e94d4d89d31fafe6563136c8268e660d4a96.pdf
+  source_pointer: file:///home/yu/.local/share/research-library-gate3/archive/blake2b/ee/eed712ef153563c87e2843f86825e94d4d89d31fafe6563136c8268e660d4a96.pdf
+  source_verification_method: none
+  source_verified_against_original: false
+  tags:
+  - gate
+  title: 'Sophia: A Scalable Stochastic Second-order Optimizer for Language Model Pre-training'
+  venue_type: unknown
+  venue_type_provenance: unknown
+  year: 2023
+- adapter_name: agent-native-research-library
+  adapter_version: 0.1.0
+  arxiv_id: '1503.05671'
+  authors:
+  - family: Martens
+    given: James
+  - family: Grosse
+    given: Roger
+  citation_key: martens2015optimizing
+  description_last_audit: none
+  obtained_at: '2026-12-09T14:10:01Z'
+  obtained_via: other
+  source_acquired: true
+  source_acquisition_date: '2026-12-09T12:20:13Z'
+  source_acquisition_path: /home/yu/.local/share/research-library-gate3/archive/blake2b/1c/1c5ece810644eb1949bff3a5ba2190c7528068b60d5813ff54c40930e1db0ea9.pdf
+  source_pointer: file:///home/yu/.local/share/research-library-gate3/archive/blake2b/1c/1c5ece810644eb1949bff3a5ba2190c7528068b60d5813ff54c40930e1db0ea9.pdf
+  source_verification_method: none
+  source_verified_against_original: false
+  tags:
+  - gate
+  title: Optimizing Neural Networks with Kronecker-factored Approximate Curvature
+  venue_type: unknown
+  venue_type_provenance: unknown
+  year: 2015
+- adapter_name: agent-native-research-library
+  adapter_version: 0.1.0
+  arxiv_id: '2502.07529'
+  authors:
+  - family: Pethick
+    given: Thomas
+  - family: Xie
+    given: Wanyun
+  - family: Antonakopoulos
+    given: Kimon
+  - family: Zhu
+    given: Zhenyu
+  - family: Silveti-Falls
+    given: Antonio
+  - family: Cevher
+    given: Volkan
+  citation_key: pethick2025training
+  description_last_audit: none
+  obtained_at: '2026-12-09T14:10:01Z'
+  obtained_via: other
+  source_acquired: true
+  source_acquisition_date: '2026-12-09T12:20:15Z'
+  source_acquisition_path: /home/yu/.local/share/research-library-gate3/archive/blake2b/70/7016c2f5fac5562dab1d4bf1366457613951c0387beb9a6067844e4f29bbdba5.pdf
+  source_pointer: file:///home/yu/.local/share/research-library-gate3/archive/blake2b/70/7016c2f5fac5562dab1d4bf1366457613951c0387beb9a6067844e4f29bbdba5.pdf
+  source_verification_method: none
+  source_verified_against_original: false
+  tags:
+  - gate
+  title: Training Deep Learning Models with Norm-Constrained LMOs
+  venue_type: unknown
+  venue_type_provenance: unknown
+  year: 2025
+- adapter_name: agent-native-research-library
+  adapter_version: 0.1.0
+  arxiv_id: '2409.11321'
+  authors:
+  - family: Vyas
+    given: Nikhil
+  - family: Morwani
+    given: Depen
+  - family: Zhao
+    given: Rosie
+  - family: Kwun
+    given: Mujin
+  - family: Shapira
+    given: Itai
+  - family: Brandfonbrener
+    given: David
+  - family: Janson
+    given: Lucas
+  - family: Kakade
+    given: Sham
+  citation_key: vyas2024soap
+  description_last_audit: none
+  obtained_at: '2026-12-09T14:10:01Z'
+  obtained_via: other
+  source_acquired: true
+  source_acquisition_date: '2026-12-09T12:20:13Z'
+  source_acquisition_path: /home/yu/.local/share/research-library-gate3/archive/blake2b/02/02035648ad8f7555527991f271a3fbbf34e1482926e9275b53006546b3ad293c.pdf
+  source_pointer: file:///home/yu/.local/share/research-library-gate3/archive/blake2b/02/02035648ad8f7555527991f271a3fbbf34e1482926e9275b53006546b3ad293c.pdf
+  source_verification_method: none
+  source_verified_against_original: false
+  tags:
+  - gate
+  title: 'SOAP: Improving and Stabilizing Shampoo using Adam'
+  venue_type: unknown
+  venue_type_provenance: unknown
+  year: 2024

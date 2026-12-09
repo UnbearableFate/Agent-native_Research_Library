@@ -1,0 +1,1120 @@
+{
+  "adapter": {
+    "name": "agent-native-research-library",
+    "version": "0.1.0"
+  },
+  "candidates": [
+    {
+      "citation_key": "wang2022self",
+      "included": true,
+      "metadata_only": false,
+      "metadata_updated_at": "2026-12-09T12:58:33Z",
+      "observations": {
+        "actions": {
+          "fetched": 1
+        },
+        "projects": [
+          "bench"
+        ],
+        "read_scopes": []
+      },
+      "paper_id": "0288ce95c1f44f5ebf9f8f1947a6bb17",
+      "rank": null,
+      "requested_as": [],
+      "score": null,
+      "source": "project",
+      "source_pointer_kind": "file"
+    },
+    {
+      "citation_key": "karten2022data",
+      "included": true,
+      "metadata_only": false,
+      "metadata_updated_at": "2026-12-09T13:01:48Z",
+      "observations": {
+        "actions": {
+          "fetched": 1
+        },
+        "projects": [
+          "bench"
+        ],
+        "read_scopes": []
+      },
+      "paper_id": "15cb88e31701458dbcd1080389ffa0ef",
+      "rank": null,
+      "requested_as": [],
+      "score": null,
+      "source": "project",
+      "source_pointer_kind": "file"
+    },
+    {
+      "citation_key": "das2026recursive",
+      "included": true,
+      "metadata_only": false,
+      "metadata_updated_at": "2026-12-09T13:01:39Z",
+      "observations": {
+        "actions": {
+          "fetched": 1
+        },
+        "projects": [
+          "bench"
+        ],
+        "read_scopes": []
+      },
+      "paper_id": "197d05bdc3624573ae21eff0034cf783",
+      "rank": null,
+      "requested_as": [],
+      "score": null,
+      "source": "project",
+      "source_pointer_kind": "file"
+    },
+    {
+      "citation_key": "gupta2026testing",
+      "included": true,
+      "metadata_only": false,
+      "metadata_updated_at": "2026-12-09T13:01:27Z",
+      "observations": {
+        "actions": {
+          "fetched": 1
+        },
+        "projects": [
+          "bench"
+        ],
+        "read_scopes": []
+      },
+      "paper_id": "1abee0efd4a64ae08e8b620fc6d2a8a5",
+      "rank": null,
+      "requested_as": [],
+      "score": null,
+      "source": "project",
+      "source_pointer_kind": "file"
+    },
+    {
+      "citation_key": "croci2024mixed",
+      "included": true,
+      "metadata_only": false,
+      "metadata_updated_at": "2026-12-09T13:01:33Z",
+      "observations": {
+        "actions": {
+          "fetched": 1
+        },
+        "projects": [
+          "bench"
+        ],
+        "read_scopes": []
+      },
+      "paper_id": "1dc6d9b60396477ebc54392700db14c4",
+      "rank": null,
+      "requested_as": [],
+      "score": null,
+      "source": "project",
+      "source_pointer_kind": "file"
+    },
+    {
+      "citation_key": "fioretto2024differential",
+      "included": true,
+      "metadata_only": false,
+      "metadata_updated_at": "2026-12-09T13:01:06Z",
+      "observations": {
+        "actions": {
+          "fetched": 1
+        },
+        "projects": [
+          "bench"
+        ],
+        "read_scopes": []
+      },
+      "paper_id": "21b3dc8aba1345d785c70774d7344148",
+      "rank": null,
+      "requested_as": [],
+      "score": null,
+      "source": "project",
+      "source_pointer_kind": "file"
+    },
+    {
+      "citation_key": "boushehrian2026fundamental",
+      "included": true,
+      "metadata_only": false,
+      "metadata_updated_at": "2026-12-09T13:00:43Z",
+      "observations": {
+        "actions": {
+          "fetched": 1
+        },
+        "projects": [
+          "bench"
+        ],
+        "read_scopes": []
+      },
+      "paper_id": "22375514903249faa157a2eb181d56a6",
+      "rank": null,
+      "requested_as": [],
+      "score": null,
+      "source": "project",
+      "source_pointer_kind": "file"
+    },
+    {
+      "citation_key": "ouyang2022training",
+      "included": true,
+      "metadata_only": false,
+      "metadata_updated_at": "2026-12-09T12:58:06Z",
+      "observations": {
+        "actions": {
+          "fetched": 1
+        },
+        "projects": [
+          "bench"
+        ],
+        "read_scopes": []
+      },
+      "paper_id": "44511c4a5e7e4d2ca2bba2f31f63007b",
+      "rank": null,
+      "requested_as": [],
+      "score": null,
+      "source": "project",
+      "source_pointer_kind": "file"
+    },
+    {
+      "citation_key": "touvron2023llamaa",
+      "included": true,
+      "metadata_only": false,
+      "metadata_updated_at": "2026-12-09T12:57:30Z",
+      "observations": {
+        "actions": {
+          "fetched": 1
+        },
+        "projects": [
+          "bench"
+        ],
+        "read_scopes": []
+      },
+      "paper_id": "4e863fbee1f94b469a701c9c18d61fef",
+      "rank": null,
+      "requested_as": [],
+      "score": null,
+      "source": "project",
+      "source_pointer_kind": "file"
+    },
+    {
+      "citation_key": "zhang2022opt",
+      "included": true,
+      "metadata_only": false,
+      "metadata_updated_at": "2026-12-09T12:59:22Z",
+      "observations": {
+        "actions": {
+          "fetched": 1
+        },
+        "projects": [
+          "bench"
+        ],
+        "read_scopes": []
+      },
+      "paper_id": "4f8ec7fe7c4c4fcf96348a59daa07868",
+      "rank": null,
+      "requested_as": [],
+      "score": null,
+      "source": "project",
+      "source_pointer_kind": "file"
+    },
+    {
+      "citation_key": "attali2022evaluating",
+      "included": true,
+      "metadata_only": false,
+      "metadata_updated_at": "2026-12-09T13:01:45Z",
+      "observations": {
+        "actions": {
+          "fetched": 1
+        },
+        "projects": [
+          "bench"
+        ],
+        "read_scopes": []
+      },
+      "paper_id": "51abaf57ea1f4ebb83151d3fbced8d33",
+      "rank": null,
+      "requested_as": [],
+      "score": null,
+      "source": "project",
+      "source_pointer_kind": "file"
+    },
+    {
+      "citation_key": "jiang2023mistral",
+      "included": true,
+      "metadata_only": false,
+      "metadata_updated_at": "2026-12-09T12:57:39Z",
+      "observations": {
+        "actions": {
+          "fetched": 1
+        },
+        "projects": [
+          "bench"
+        ],
+        "read_scopes": []
+      },
+      "paper_id": "558aeeb6b4764afc88ae2b02fd633945",
+      "rank": null,
+      "requested_as": [],
+      "score": null,
+      "source": "project",
+      "source_pointer_kind": "file"
+    },
+    {
+      "citation_key": "yao2022react",
+      "included": true,
+      "metadata_only": false,
+      "metadata_updated_at": "2026-12-09T12:58:42Z",
+      "observations": {
+        "actions": {
+          "fetched": 1
+        },
+        "projects": [
+          "bench"
+        ],
+        "read_scopes": []
+      },
+      "paper_id": "5db6d3f99f7645ad8f75417ff0cfc4bf",
+      "rank": null,
+      "requested_as": [],
+      "score": null,
+      "source": "project",
+      "source_pointer_kind": "file"
+    },
+    {
+      "citation_key": "shajib2024strong",
+      "included": true,
+      "metadata_only": false,
+      "metadata_updated_at": "2026-12-09T12:59:37Z",
+      "observations": {
+        "actions": {
+          "fetched": 1
+        },
+        "projects": [
+          "bench"
+        ],
+        "read_scopes": []
+      },
+      "paper_id": "7c253034aa5b4a0594ddebce6179808f",
+      "rank": null,
+      "requested_as": [],
+      "score": null,
+      "source": "project",
+      "source_pointer_kind": "file"
+    },
+    {
+      "citation_key": "nielebock2024asap",
+      "included": true,
+      "metadata_only": false,
+      "metadata_updated_at": "2026-12-09T13:01:15Z",
+      "observations": {
+        "actions": {
+          "fetched": 1
+        },
+        "projects": [
+          "bench"
+        ],
+        "read_scopes": []
+      },
+      "paper_id": "83c1412db6c84e76ade0d8fd43740796",
+      "rank": null,
+      "requested_as": [],
+      "score": null,
+      "source": "project",
+      "source_pointer_kind": "file"
+    },
+    {
+      "citation_key": "chowdhery2022palm",
+      "included": true,
+      "metadata_only": false,
+      "metadata_updated_at": "2026-12-09T12:58:27Z",
+      "observations": {
+        "actions": {
+          "fetched": 1
+        },
+        "projects": [
+          "bench"
+        ],
+        "read_scopes": []
+      },
+      "paper_id": "89b319783bc14dc58bb1137b0147beb3",
+      "rank": null,
+      "requested_as": [],
+      "score": null,
+      "source": "project",
+      "source_pointer_kind": "file"
+    },
+    {
+      "citation_key": "idzuchi2022spin",
+      "included": true,
+      "metadata_only": false,
+      "metadata_updated_at": "2026-12-09T13:00:29Z",
+      "observations": {
+        "actions": {
+          "fetched": 1
+        },
+        "projects": [
+          "bench"
+        ],
+        "read_scopes": []
+      },
+      "paper_id": "8e7ed64dcf264348915cc650e899c6ff",
+      "rank": null,
+      "requested_as": [],
+      "score": null,
+      "source": "project",
+      "source_pointer_kind": "file"
+    },
+    {
+      "citation_key": "grunbaum2022quantitative",
+      "included": true,
+      "metadata_only": false,
+      "metadata_updated_at": "2026-12-09T13:00:46Z",
+      "observations": {
+        "actions": {
+          "fetched": 1
+        },
+        "projects": [
+          "bench"
+        ],
+        "read_scopes": []
+      },
+      "paper_id": "914bc38c9bd04ea6b3228d13a5cdeb53",
+      "rank": null,
+      "requested_as": [],
+      "score": null,
+      "source": "project",
+      "source_pointer_kind": "file"
+    },
+    {
+      "citation_key": "wei2022chain",
+      "included": true,
+      "metadata_only": false,
+      "metadata_updated_at": "2026-12-09T12:58:30Z",
+      "observations": {
+        "actions": {
+          "fetched": 1
+        },
+        "projects": [
+          "bench"
+        ],
+        "read_scopes": []
+      },
+      "paper_id": "96d23b078cc64857b1da52aa9390e526",
+      "rank": null,
+      "requested_as": [],
+      "score": null,
+      "source": "project",
+      "source_pointer_kind": "file"
+    },
+    {
+      "citation_key": "gao2022program",
+      "included": true,
+      "metadata_only": false,
+      "metadata_updated_at": "2026-12-09T13:01:18Z",
+      "observations": {
+        "actions": {
+          "fetched": 1
+        },
+        "projects": [
+          "bench"
+        ],
+        "read_scopes": []
+      },
+      "paper_id": "99434ea17f354f83bbff8c3eb8843522",
+      "rank": null,
+      "requested_as": [],
+      "score": null,
+      "source": "project",
+      "source_pointer_kind": "file"
+    },
+    {
+      "citation_key": "rafailov2023direct",
+      "included": true,
+      "metadata_only": false,
+      "metadata_updated_at": "2026-12-09T12:59:03Z",
+      "observations": {
+        "actions": {
+          "fetched": 1
+        },
+        "projects": [
+          "bench"
+        ],
+        "read_scopes": []
+      },
+      "paper_id": "9fc93d4fd5014e169240800bd59e43cc",
+      "rank": null,
+      "requested_as": [],
+      "score": null,
+      "source": "project",
+      "source_pointer_kind": "file"
+    },
+    {
+      "citation_key": "brems2022alphafold",
+      "included": true,
+      "metadata_only": false,
+      "metadata_updated_at": "2026-12-09T13:01:24Z",
+      "observations": {
+        "actions": {
+          "fetched": 1
+        },
+        "projects": [
+          "bench"
+        ],
+        "read_scopes": []
+      },
+      "paper_id": "9fd9929bb4144d6483cbb2280753a50b",
+      "rank": null,
+      "requested_as": [],
+      "score": null,
+      "source": "project",
+      "source_pointer_kind": "file"
+    },
+    {
+      "citation_key": "schick2023toolformer",
+      "included": true,
+      "metadata_only": false,
+      "metadata_updated_at": "2026-12-09T12:58:57Z",
+      "observations": {
+        "actions": {
+          "fetched": 1
+        },
+        "projects": [
+          "bench"
+        ],
+        "read_scopes": []
+      },
+      "paper_id": "c47f3935f12b4e3e855a551277cffb31",
+      "rank": null,
+      "requested_as": [],
+      "score": null,
+      "source": "project",
+      "source_pointer_kind": "file"
+    },
+    {
+      "citation_key": "chen2023symbolic",
+      "included": true,
+      "metadata_only": false,
+      "metadata_updated_at": "2026-12-09T12:58:24Z",
+      "observations": {
+        "actions": {
+          "fetched": 1
+        },
+        "projects": [
+          "bench"
+        ],
+        "read_scopes": []
+      },
+      "paper_id": "d71ecaeac0b24352a4568cbfd98e3098",
+      "rank": null,
+      "requested_as": [],
+      "score": null,
+      "source": "project",
+      "source_pointer_kind": "file"
+    },
+    {
+      "citation_key": "sharma2026strong",
+      "included": true,
+      "metadata_only": false,
+      "metadata_updated_at": "2026-12-09T12:59:40Z",
+      "observations": {
+        "actions": {
+          "fetched": 1
+        },
+        "projects": [
+          "bench"
+        ],
+        "read_scopes": []
+      },
+      "paper_id": "dcb38d8d410f41adbfdc4ddc15b74ac0",
+      "rank": null,
+      "requested_as": [],
+      "score": null,
+      "source": "project",
+      "source_pointer_kind": "file"
+    },
+    {
+      "citation_key": "pieters2025inequality",
+      "included": true,
+      "metadata_only": false,
+      "metadata_updated_at": "2026-12-09T13:00:55Z",
+      "observations": {
+        "actions": {
+          "fetched": 1
+        },
+        "projects": [
+          "bench"
+        ],
+        "read_scopes": []
+      },
+      "paper_id": "e09bdeae12d44b76982593c4ec39a7eb",
+      "rank": null,
+      "requested_as": [],
+      "score": null,
+      "source": "project",
+      "source_pointer_kind": "file"
+    },
+    {
+      "citation_key": "dao2022flashattention",
+      "included": true,
+      "metadata_only": false,
+      "metadata_updated_at": "2026-12-09T12:58:09Z",
+      "observations": {
+        "actions": {
+          "fetched": 1
+        },
+        "projects": [
+          "bench"
+        ],
+        "read_scopes": []
+      },
+      "paper_id": "e39ce949b9964e6ab48f9dc7739aa0bb",
+      "rank": null,
+      "requested_as": [],
+      "score": null,
+      "source": "project",
+      "source_pointer_kind": "file"
+    },
+    {
+      "citation_key": "bouchot2025covering",
+      "included": true,
+      "metadata_only": false,
+      "metadata_updated_at": "2026-12-09T13:00:23Z",
+      "observations": {
+        "actions": {
+          "fetched": 1
+        },
+        "projects": [
+          "bench"
+        ],
+        "read_scopes": []
+      },
+      "paper_id": "e770f876ab224b3383d2a3c5cead6eec",
+      "rank": null,
+      "requested_as": [],
+      "score": null,
+      "source": "project",
+      "source_pointer_kind": "file"
+    },
+    {
+      "citation_key": "workshop2022bloom",
+      "included": true,
+      "metadata_only": false,
+      "metadata_updated_at": "2026-12-09T12:59:09Z",
+      "observations": {
+        "actions": {
+          "fetched": 1
+        },
+        "projects": [
+          "bench"
+        ],
+        "read_scopes": []
+      },
+      "paper_id": "f386fc556ee34a8d9430d492ab7a8f48",
+      "rank": null,
+      "requested_as": [],
+      "score": null,
+      "source": "project",
+      "source_pointer_kind": "file"
+    }
+  ],
+  "citation_keys": {
+    "0288ce95c1f44f5ebf9f8f1947a6bb17": "wang2022self",
+    "15cb88e31701458dbcd1080389ffa0ef": "karten2022data",
+    "197d05bdc3624573ae21eff0034cf783": "das2026recursive",
+    "1abee0efd4a64ae08e8b620fc6d2a8a5": "gupta2026testing",
+    "1dc6d9b60396477ebc54392700db14c4": "croci2024mixed",
+    "21b3dc8aba1345d785c70774d7344148": "fioretto2024differential",
+    "22375514903249faa157a2eb181d56a6": "boushehrian2026fundamental",
+    "44511c4a5e7e4d2ca2bba2f31f63007b": "ouyang2022training",
+    "4e863fbee1f94b469a701c9c18d61fef": "touvron2023llamaa",
+    "4f8ec7fe7c4c4fcf96348a59daa07868": "zhang2022opt",
+    "51abaf57ea1f4ebb83151d3fbced8d33": "attali2022evaluating",
+    "558aeeb6b4764afc88ae2b02fd633945": "jiang2023mistral",
+    "5db6d3f99f7645ad8f75417ff0cfc4bf": "yao2022react",
+    "7c253034aa5b4a0594ddebce6179808f": "shajib2024strong",
+    "83c1412db6c84e76ade0d8fd43740796": "nielebock2024asap",
+    "89b319783bc14dc58bb1137b0147beb3": "chowdhery2022palm",
+    "8e7ed64dcf264348915cc650e899c6ff": "idzuchi2022spin",
+    "914bc38c9bd04ea6b3228d13a5cdeb53": "grunbaum2022quantitative",
+    "96d23b078cc64857b1da52aa9390e526": "wei2022chain",
+    "99434ea17f354f83bbff8c3eb8843522": "gao2022program",
+    "9fc93d4fd5014e169240800bd59e43cc": "rafailov2023direct",
+    "9fd9929bb4144d6483cbb2280753a50b": "brems2022alphafold",
+    "c47f3935f12b4e3e855a551277cffb31": "schick2023toolformer",
+    "d71ecaeac0b24352a4568cbfd98e3098": "chen2023symbolic",
+    "dcb38d8d410f41adbfdc4ddc15b74ac0": "sharma2026strong",
+    "e09bdeae12d44b76982593c4ec39a7eb": "pieters2025inequality",
+    "e39ce949b9964e6ab48f9dc7739aa0bb": "dao2022flashattention",
+    "e770f876ab224b3383d2a3c5cead6eec": "bouchot2025covering",
+    "f386fc556ee34a8d9430d492ab7a8f48": "workshop2022bloom"
+  },
+  "dataset": {
+    "fingerprint_id": "faee635abf8ec2274b8386ec74525205",
+    "model": null,
+    "name": "papers-gate-p1c"
+  },
+  "export_id": "20261209T141004Z-project",
+  "exported_at": "2026-12-09T14:10:04Z",
+  "files": {
+    "bibtex": {
+      "blake2b": "2d77749a16a8edb0ee21ff3b437c2b331dc1196f891bb9aa55efe59d9e9c37af",
+      "name": "references.bib"
+    },
+    "passport": {
+      "blake2b": "7240a0cad463d1db94449243c28c9602b3e9d0cd3591f710ea76d56d95f54b9a",
+      "name": "passport.yaml"
+    },
+    "rejection_log": {
+      "blake2b": "98c62268eb16f05f7fe70edb477da25ed0ea7f6362efa2c07400120fc7023b11",
+      "name": "rejection_log.yaml"
+    }
+  },
+  "included_paper_ids": [
+    "0288ce95c1f44f5ebf9f8f1947a6bb17",
+    "15cb88e31701458dbcd1080389ffa0ef",
+    "197d05bdc3624573ae21eff0034cf783",
+    "1abee0efd4a64ae08e8b620fc6d2a8a5",
+    "1dc6d9b60396477ebc54392700db14c4",
+    "21b3dc8aba1345d785c70774d7344148",
+    "22375514903249faa157a2eb181d56a6",
+    "44511c4a5e7e4d2ca2bba2f31f63007b",
+    "4e863fbee1f94b469a701c9c18d61fef",
+    "4f8ec7fe7c4c4fcf96348a59daa07868",
+    "51abaf57ea1f4ebb83151d3fbced8d33",
+    "558aeeb6b4764afc88ae2b02fd633945",
+    "5db6d3f99f7645ad8f75417ff0cfc4bf",
+    "7c253034aa5b4a0594ddebce6179808f",
+    "83c1412db6c84e76ade0d8fd43740796",
+    "89b319783bc14dc58bb1137b0147beb3",
+    "8e7ed64dcf264348915cc650e899c6ff",
+    "914bc38c9bd04ea6b3228d13a5cdeb53",
+    "96d23b078cc64857b1da52aa9390e526",
+    "99434ea17f354f83bbff8c3eb8843522",
+    "9fc93d4fd5014e169240800bd59e43cc",
+    "9fd9929bb4144d6483cbb2280753a50b",
+    "c47f3935f12b4e3e855a551277cffb31",
+    "d71ecaeac0b24352a4568cbfd98e3098",
+    "dcb38d8d410f41adbfdc4ddc15b74ac0",
+    "e09bdeae12d44b76982593c4ec39a7eb",
+    "e39ce949b9964e6ab48f9dc7739aa0bb",
+    "e770f876ab224b3383d2a3c5cead6eec",
+    "f386fc556ee34a8d9430d492ab7a8f48"
+  ],
+  "manifest_version": 1,
+  "notes": [
+    "Snapshot only: ARS consumers treat the passport as read-only.",
+    "Metadata-only entries carry source_acquired=false; no verification is claimed.",
+    "Metadata match is not claim verification."
+  ],
+  "omitted": [
+    {
+      "detail": "year 2021 < year_from 2022",
+      "paper_id": "025860a57f9b4bc8acec20bf1764cdb7",
+      "reason": "filtered",
+      "stage": "filter"
+    },
+    {
+      "detail": "year 2016 < year_from 2022",
+      "paper_id": "03971476d52a436bacb80c33d26aaa3f",
+      "reason": "filtered",
+      "stage": "filter"
+    },
+    {
+      "detail": "year 2018 < year_from 2022",
+      "paper_id": "08c057b1e542438b8403b00601465ada",
+      "reason": "filtered",
+      "stage": "filter"
+    },
+    {
+      "detail": "year 2015 < year_from 2022",
+      "paper_id": "12515066095b41d59c7214c5c9c06cd3",
+      "reason": "filtered",
+      "stage": "filter"
+    },
+    {
+      "detail": "year 2018 < year_from 2022",
+      "paper_id": "12f088162bf6429492fdb021a72576cc",
+      "reason": "filtered",
+      "stage": "filter"
+    },
+    {
+      "detail": "year 2019 < year_from 2022",
+      "paper_id": "134e2b78e50e4061b1fedc3c4e7d1789",
+      "reason": "filtered",
+      "stage": "filter"
+    },
+    {
+      "detail": "year 2013 < year_from 2022",
+      "paper_id": "21a7d1790359457397eb19b28bc561d1",
+      "reason": "filtered",
+      "stage": "filter"
+    },
+    {
+      "detail": "year 2020 < year_from 2022",
+      "paper_id": "21f441f1c51d4e3e96e74cb2a465bb26",
+      "reason": "filtered",
+      "stage": "filter"
+    },
+    {
+      "detail": "year 2013 < year_from 2022",
+      "paper_id": "28103658a09b45898b480f68c7eb1385",
+      "reason": "filtered",
+      "stage": "filter"
+    },
+    {
+      "detail": "year 2020 < year_from 2022",
+      "paper_id": "2fe4f26f619b49279f7b7277f2d36cba",
+      "reason": "filtered",
+      "stage": "filter"
+    },
+    {
+      "detail": "year 2017 < year_from 2022",
+      "paper_id": "3135004397474f48ba1cdb1ddf4aba70",
+      "reason": "filtered",
+      "stage": "filter"
+    },
+    {
+      "detail": "year 2013 < year_from 2022",
+      "paper_id": "352fca454c2442c0b6bd5c931a61992b",
+      "reason": "filtered",
+      "stage": "filter"
+    },
+    {
+      "detail": "year 2019 < year_from 2022",
+      "paper_id": "35c9ddf750fa4a7eaac6108a65adba5e",
+      "reason": "filtered",
+      "stage": "filter"
+    },
+    {
+      "detail": "year 2018 < year_from 2022",
+      "paper_id": "3d25265a53104e9cbf463f291d123b9c",
+      "reason": "filtered",
+      "stage": "filter"
+    },
+    {
+      "detail": "year 2010 < year_from 2022",
+      "paper_id": "47f4ca2fb7614d88b41e1c0cac5ae045",
+      "reason": "filtered",
+      "stage": "filter"
+    },
+    {
+      "detail": "year 2016 < year_from 2022",
+      "paper_id": "4f6f67b39ff544b9b042ce8671d99fab",
+      "reason": "filtered",
+      "stage": "filter"
+    },
+    {
+      "detail": "year 2019 < year_from 2022",
+      "paper_id": "54462c1e1dda4381a53af07635b2bb9d",
+      "reason": "filtered",
+      "stage": "filter"
+    },
+    {
+      "detail": "year 2021 < year_from 2022",
+      "paper_id": "599d4622fdc84adbb73ce1fb6b2a3e84",
+      "reason": "filtered",
+      "stage": "filter"
+    },
+    {
+      "detail": "year 2013 < year_from 2022",
+      "paper_id": "600e0553779843ae935cea3f1362387a",
+      "reason": "filtered",
+      "stage": "filter"
+    },
+    {
+      "detail": "year 2021 < year_from 2022",
+      "paper_id": "62e3d9f0591041bca813293c4826fb27",
+      "reason": "filtered",
+      "stage": "filter"
+    },
+    {
+      "detail": "year 2021 < year_from 2022",
+      "paper_id": "669d9cfc34de4b92a0ac12ce8b67a366",
+      "reason": "filtered",
+      "stage": "filter"
+    },
+    {
+      "detail": "year 2008 < year_from 2022",
+      "paper_id": "6d98f0cd6e884071a35e7f86e2de08a5",
+      "reason": "filtered",
+      "stage": "filter"
+    },
+    {
+      "detail": "year 2018 < year_from 2022",
+      "paper_id": "78cf7edb06374bbca4faba045da2f6a6",
+      "reason": "filtered",
+      "stage": "filter"
+    },
+    {
+      "detail": "year 2019 < year_from 2022",
+      "paper_id": "7afeae14497649a0b1c078981b133829",
+      "reason": "filtered",
+      "stage": "filter"
+    },
+    {
+      "detail": "year 2008 < year_from 2022",
+      "paper_id": "920547efc85447fa860d1ec5f95311e5",
+      "reason": "filtered",
+      "stage": "filter"
+    },
+    {
+      "detail": "year 2021 < year_from 2022",
+      "paper_id": "96b7a55e0b504247b8a707df05a68261",
+      "reason": "filtered",
+      "stage": "filter"
+    },
+    {
+      "detail": "year 2015 < year_from 2022",
+      "paper_id": "9710f61378c644049ccc72e83c04684b",
+      "reason": "filtered",
+      "stage": "filter"
+    },
+    {
+      "detail": "year 2015 < year_from 2022",
+      "paper_id": "97b235773252415f8237014002321f6d",
+      "reason": "filtered",
+      "stage": "filter"
+    },
+    {
+      "detail": "year 2016 < year_from 2022",
+      "paper_id": "9b7d76b2f29b4bb1aeb57f5384124807",
+      "reason": "filtered",
+      "stage": "filter"
+    },
+    {
+      "detail": "year 2018 < year_from 2022",
+      "paper_id": "9f709b783c1742a1abc46b59116a941b",
+      "reason": "filtered",
+      "stage": "filter"
+    },
+    {
+      "detail": "year 2016 < year_from 2022",
+      "paper_id": "a144113594b04912bbfc78a5fc6d9bdf",
+      "reason": "filtered",
+      "stage": "filter"
+    },
+    {
+      "detail": "year 2020 < year_from 2022",
+      "paper_id": "a3fa5eb5b83043b0ae876cddf24825fa",
+      "reason": "filtered",
+      "stage": "filter"
+    },
+    {
+      "detail": "year 2020 < year_from 2022",
+      "paper_id": "a59a76b2355645e08ff227b5775befab",
+      "reason": "filtered",
+      "stage": "filter"
+    },
+    {
+      "detail": "year 2014 < year_from 2022",
+      "paper_id": "a733c329e1e14eca98e3e09a9b1a47c7",
+      "reason": "filtered",
+      "stage": "filter"
+    },
+    {
+      "detail": "year 2018 < year_from 2022",
+      "paper_id": "af3be50e31e941e0bdc562126fc094f8",
+      "reason": "filtered",
+      "stage": "filter"
+    },
+    {
+      "detail": "year 2021 < year_from 2022",
+      "paper_id": "b1fc86c3412746d7a91193b99f7a3f58",
+      "reason": "filtered",
+      "stage": "filter"
+    },
+    {
+      "detail": "year 2014 < year_from 2022",
+      "paper_id": "b33e527c414c480a8eff54d8a060ea6c",
+      "reason": "filtered",
+      "stage": "filter"
+    },
+    {
+      "detail": "year 2019 < year_from 2022",
+      "paper_id": "b6e175b0d5ba4b4dbb78b810dae9f3e0",
+      "reason": "filtered",
+      "stage": "filter"
+    },
+    {
+      "detail": "year 2010 < year_from 2022",
+      "paper_id": "bf0f7b1709e5419e9dcf4837c8e230de",
+      "reason": "filtered",
+      "stage": "filter"
+    },
+    {
+      "detail": "year 2017 < year_from 2022",
+      "paper_id": "c54cf1d07473478fa39b4708fcce0634",
+      "reason": "filtered",
+      "stage": "filter"
+    },
+    {
+      "detail": "year 2020 < year_from 2022",
+      "paper_id": "ca4c54ea8ef14b409208ab5805b7967b",
+      "reason": "filtered",
+      "stage": "filter"
+    },
+    {
+      "detail": "year 2019 < year_from 2022",
+      "paper_id": "d1778928dd51404699f456373b0e2604",
+      "reason": "filtered",
+      "stage": "filter"
+    },
+    {
+      "detail": "year 2020 < year_from 2022",
+      "paper_id": "d44088678df04a37a09f26110fc04bce",
+      "reason": "filtered",
+      "stage": "filter"
+    },
+    {
+      "detail": "year 2020 < year_from 2022",
+      "paper_id": "de8e380cf354453194b3f35406fa096d",
+      "reason": "filtered",
+      "stage": "filter"
+    },
+    {
+      "detail": "year 2016 < year_from 2022",
+      "paper_id": "e660c3d171564dd6a94d0ac8a4e74f90",
+      "reason": "filtered",
+      "stage": "filter"
+    },
+    {
+      "detail": "year 2016 < year_from 2022",
+      "paper_id": "e7b65bf7b6674c899163812f02d5a991",
+      "reason": "filtered",
+      "stage": "filter"
+    },
+    {
+      "detail": "year 2017 < year_from 2022",
+      "paper_id": "e80e4ba1945c4c9b88ba8d8ed7033cd6",
+      "reason": "filtered",
+      "stage": "filter"
+    },
+    {
+      "detail": "year 2021 < year_from 2022",
+      "paper_id": "ed7f131d022645048bffbdf879a7fab9",
+      "reason": "filtered",
+      "stage": "filter"
+    },
+    {
+      "detail": "year 2019 < year_from 2022",
+      "paper_id": "eddac1ed37bf4962ac946301319b3a7a",
+      "reason": "filtered",
+      "stage": "filter"
+    },
+    {
+      "detail": "year 2019 < year_from 2022",
+      "paper_id": "ee4a2fccb57e40b0b291a01e5a857283",
+      "reason": "filtered",
+      "stage": "filter"
+    },
+    {
+      "detail": "year 2016 < year_from 2022",
+      "paper_id": "f2f0721fa43846c2a8fb38cda43990aa",
+      "reason": "filtered",
+      "stage": "filter"
+    },
+    {
+      "detail": "year 2014 < year_from 2022",
+      "paper_id": "f50bbdf66c73449a9a9d3f3a3aa18d33",
+      "reason": "filtered",
+      "stage": "filter"
+    },
+    {
+      "detail": "year 2013 < year_from 2022",
+      "paper_id": "f5d15d45f83a4a2c8d0527fba8d9e058",
+      "reason": "filtered",
+      "stage": "filter"
+    },
+    {
+      "detail": "year 2014 < year_from 2022",
+      "paper_id": "f9a9ba0997c44218a960ad1b81fce1ab",
+      "reason": "filtered",
+      "stage": "filter"
+    }
+  ],
+  "query": {
+    "candidate_cap": 20,
+    "effective_cap": null,
+    "explicit_ids": [],
+    "include_abstract": false,
+    "observed_since": null,
+    "observed_until": null,
+    "project": "bench",
+    "question": null,
+    "year_from": 2022,
+    "year_to": null
+  },
+  "registry": {
+    "home": "/home/yu/.local/share/research-library-gate3"
+  },
+  "selection": {
+    "complete_enumeration": true,
+    "mode": "project",
+    "note": "complete over the given ids/project observations; not a recall claim",
+    "retrieval": null
+  },
+  "validation": {
+    "results": [
+      {
+        "argv": [
+          "/home/yu/workspace/Agent-native_Research_Library/.venv/bin/python",
+          "/tmp/claude-1056/s/719310703428/scratchpad/ars/ars/repo/scripts/check_literature_corpus_schema.py",
+          "--passport",
+          "/home/yu/workspace/Agent-native_Research_Library/reports/p3_exports/.staging-7q97bx9i/passport.yaml",
+          "--rejection-log",
+          "/home/yu/workspace/Agent-native_Research_Library/reports/p3_exports/.staging-7q97bx9i/rejection_log.yaml"
+        ],
+        "environment": {
+          "date_time_format_checked": true,
+          "jsonschema": "4.26.0",
+          "python": "/home/yu/workspace/Agent-native_Research_Library/.venv/bin/python",
+          "pyyaml": true,
+          "ruamel_yaml": true
+        },
+        "ok": true,
+        "returncode": 0,
+        "stderr": "",
+        "stdout": "",
+        "upstream": {
+          "commit": "d03c5ed3b0d2f23e94bd695190963145feb7d95a",
+          "root": "/tmp/claude-1056/s/719310703428/scratchpad/ars/ars/repo",
+          "schemas_blake2b": {
+            "literature_corpus_entry": "70d39ef72e62264abfb07eae14490f2a49c5f8c9d9fe0fd699c2333f360776e6",
+            "rejection_log": "67dcbf8fec714360a03d61b87b0a7689a7cf1389eda7660b0ed18ebc219c607d"
+          },
+          "validator": "scripts/check_literature_corpus_schema.py"
+        }
+      },
+      {
+        "argv": [
+          "/home/yu/workspace/Agent-native_Research_Library/.venv/bin/python",
+          "/tmp/claude-1056/s/719310703428/scratchpad/ars/codex/repo/skills/academic-research-suite/ars/scripts/check_literature_corpus_schema.py",
+          "--passport",
+          "/home/yu/workspace/Agent-native_Research_Library/reports/p3_exports/.staging-7q97bx9i/passport.yaml",
+          "--rejection-log",
+          "/home/yu/workspace/Agent-native_Research_Library/reports/p3_exports/.staging-7q97bx9i/rejection_log.yaml"
+        ],
+        "environment": {
+          "date_time_format_checked": true,
+          "jsonschema": "4.26.0",
+          "python": "/home/yu/workspace/Agent-native_Research_Library/.venv/bin/python",
+          "pyyaml": true,
+          "ruamel_yaml": true
+        },
+        "ok": true,
+        "returncode": 0,
+        "stderr": "",
+        "stdout": "",
+        "upstream": {
+          "commit": "d300ddcccb3d0de6ea76c27b41b1c3da775e3d4b",
+          "root": "/tmp/claude-1056/s/719310703428/scratchpad/ars/codex/repo/skills/academic-research-suite/ars",
+          "schemas_blake2b": {
+            "literature_corpus_entry": "70d39ef72e62264abfb07eae14490f2a49c5f8c9d9fe0fd699c2333f360776e6",
+            "rejection_log": "67dcbf8fec714360a03d61b87b0a7689a7cf1389eda7660b0ed18ebc219c607d"
+          },
+          "validator": "scripts/check_literature_corpus_schema.py",
+          "version": "3.24.5+codex.1"
+        }
+      }
+    ],
+    "status": "passed"
+  },
+  "warnings": []
+}

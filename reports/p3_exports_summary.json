@@ -1,0 +1,118 @@
+{
+ "20261209T141001Z-question": {
+  "mode": "question",
+  "included": 7,
+  "omitted_total": 0,
+  "omitted_sample": [],
+  "rejection_log": {
+   "total_accepted": 7,
+   "total_input": 7,
+   "total_rejected": 0
+  },
+  "validators": [
+   [
+    "claude-ars",
+    "d03c5ed3",
+    true
+   ],
+   [
+    "3.24.5+codex.1",
+    "d300ddcc",
+    true
+   ]
+  ],
+  "status": "passed",
+  "field_audit_problems": [],
+  "complete_enumeration": false,
+  "retrieval_mode": {
+   "legs": {
+    "dense": {
+     "count": 48,
+     "status": "ok",
+     "weight_lexical": 0.0
+    },
+    "lexical": {
+     "count": 48,
+     "status": "ok",
+     "weight_lexical": 1.0
+    }
+   },
+   "level": "paper",
+   "method": "dense(prompted query, lexical_weight=0) + lexical(raw query, weight=1) via RRF(k=60)",
+   "note": null,
+   "result_count": 7
+  }
+ },
+ "20261209T141003Z-explicit_list": {
+  "mode": "explicit_list",
+  "included": 5,
+  "omitted_total": 1,
+  "omitted_sample": [
+   [
+    "arxiv:2612.99999",
+    "other"
+   ]
+  ],
+  "rejection_log": {
+   "total_accepted": 5,
+   "total_input": 6,
+   "total_rejected": 1
+  },
+  "validators": [
+   [
+    "claude-ars",
+    "d03c5ed3",
+    true
+   ],
+   [
+    "3.24.5+codex.1",
+    "d300ddcc",
+    true
+   ]
+  ],
+  "status": "passed",
+  "field_audit_problems": [],
+  "complete_enumeration": true,
+  "retrieval_mode": {}
+ },
+ "20261209T141004Z-project": {
+  "mode": "project",
+  "included": 29,
+  "omitted_total": 54,
+  "omitted_sample": [
+   [
+    "025860a57f9b4bc8acec20bf1764cdb7",
+    "filtered"
+   ],
+   [
+    "03971476d52a436bacb80c33d26aaa3f",
+    "filtered"
+   ],
+   [
+    "08c057b1e542438b8403b00601465ada",
+    "filtered"
+   ]
+  ],
+  "rejection_log": {
+   "total_accepted": 29,
+   "total_input": 29,
+   "total_rejected": 0
+  },
+  "validators": [
+   [
+    "claude-ars",
+    "d03c5ed3",
+    true
+   ],
+   [
+    "3.24.5+codex.1",
+    "d300ddcc",
+    true
+   ]
+  ],
+  "status": "passed",
+  "field_audit_problems": [],
+  "complete_enumeration": true,
+  "retrieval_mode": {}
+ }
+}

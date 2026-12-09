@@ -1,0 +1,2030 @@
+literature_corpus:
+- adapter_name: agent-native-research-library
+  adapter_version: 0.1.0
+  arxiv_id: '2210.08640'
+  authors:
+  - family: Attali
+    given: Amnon
+  - family: Ashur
+    given: Stav
+  - family: Love
+    given: Isaac Burton
+  - family: McBeth
+    given: Courtney
+  - family: Motes
+    given: James
+  - family: Uwacu
+    given: Diane
+  - family: Morales
+    given: Marco
+  - family: Amato
+    given: Nancy M.
+  citation_key: attali2022evaluating
+  description_last_audit: none
+  obtained_at: '2026-12-09T14:10:04Z'
+  obtained_via: other
+  source_acquired: true
+  source_acquisition_date: '2026-12-09T13:01:45Z'
+  source_acquisition_path: /home/yu/.local/share/research-library-gate3/archive/blake2b/b3/b31da3826c5cf9a5d321ed52f184cc1e8529135bffc40e7bcfa3c4337a277680.pdf
+  source_pointer: file:///home/yu/.local/share/research-library-gate3/archive/blake2b/b3/b31da3826c5cf9a5d321ed52f184cc1e8529135bffc40e7bcfa3c4337a277680.pdf
+  source_verification_method: none
+  source_verified_against_original: false
+  tags:
+  - bench
+  title: Evaluating Guiding Spaces for Motion Planning
+  venue_type: unknown
+  venue_type_provenance: unknown
+  year: 2022
+- adapter_name: agent-native-research-library
+  adapter_version: 0.1.0
+  arxiv_id: '2511.08817'
+  authors:
+  - family: Bouchot
+    given: Nicolas
+  citation_key: bouchot2025covering
+  description_last_audit: none
+  obtained_at: '2026-12-09T14:10:04Z'
+  obtained_via: other
+  source_acquired: true
+  source_acquisition_date: '2026-12-09T13:00:23Z'
+  source_acquisition_path: /home/yu/.local/share/research-library-gate3/archive/blake2b/b7/b7d9cca875feb4caf3e9647a8d39ff659e4fce1f679eb908e3eafaffe2c19d97.pdf
+  source_pointer: file:///home/yu/.local/share/research-library-gate3/archive/blake2b/b7/b7d9cca875feb4caf3e9647a8d39ff659e4fce1f679eb908e3eafaffe2c19d97.pdf
+  source_verification_method: none
+  source_verified_against_original: false
+  tags:
+  - bench
+  title: Covering of an inner subset by the confined random walk
+  venue_type: unknown
+  venue_type_provenance: unknown
+  year: 2025
+- adapter_name: agent-native-research-library
+  adapter_version: 0.1.0
+  arxiv_id: '2604.12802'
+  authors:
+  - family: Boushehrian
+    given: Arefe
+  - family: Badri
+    given: Mohammad Reza
+  - family: Akbari
+    given: Sina
+  - family: Kiyavash
+    given: Negar
+  citation_key: boushehrian2026fundamental
+  description_last_audit: none
+  obtained_at: '2026-12-09T14:10:04Z'
+  obtained_via: other
+  source_acquired: true
+  source_acquisition_date: '2026-12-09T13:00:43Z'
+  source_acquisition_path: /home/yu/.local/share/research-library-gate3/archive/blake2b/7c/7c08cb6629490c18ac7dc3f31773dfc1070856491a642ee6c066483dfcf6157a.pdf
+  source_pointer: file:///home/yu/.local/share/research-library-gate3/archive/blake2b/7c/7c08cb6629490c18ac7dc3f31773dfc1070856491a642ee6c066483dfcf6157a.pdf
+  source_verification_method: none
+  source_verified_against_original: false
+  tags:
+  - bench
+  title: Fundamental Limits and Optimal Methods for Sharp Analytical Causal Bounds in Instrumental Variable Models
+  venue_type: unknown
+  venue_type_provenance: unknown
+  year: 2026
+- adapter_name: agent-native-research-library
+  adapter_version: 0.1.0
+  arxiv_id: '2207.07410'
+  authors:
+  - family: Brems
+    given: Maarten A.
+  - family: Runkel
+    given: Robert
+  - family: Yeates
+    given: Todd O.
+  - family: Virnau
+    given: Peter
+  citation_key: brems2022alphafold
+  description_last_audit: none
+  doi: 10.1002/pro.4380
+  obtained_at: '2026-12-09T14:10:04Z'
+  obtained_via: other
+  source_acquired: true
+  source_acquisition_date: '2026-12-09T13:01:24Z'
+  source_acquisition_path: /home/yu/.local/share/research-library-gate3/archive/blake2b/81/816f9c9db33584bf63b97f98423bfd887f032998c50efae726b2515fcd1bb21c.pdf
+  source_pointer: file:///home/yu/.local/share/research-library-gate3/archive/blake2b/81/816f9c9db33584bf63b97f98423bfd887f032998c50efae726b2515fcd1bb21c.pdf
+  source_verification_method: none
+  source_verified_against_original: false
+  tags:
+  - bench
+  title: AlphaFold predicts the most complex protein knot and composite protein knots
+  venue: Protein Science. 2022; 31( 8):e4380
+  venue_type: unknown
+  venue_type_provenance: unknown
+  year: 2022
+- adapter_name: agent-native-research-library
+  adapter_version: 0.1.0
+  arxiv_id: '2302.06675'
+  authors:
+  - family: Chen
+    given: Xiangning
+  - family: Liang
+    given: Chen
+  - family: Huang
+    given: Da
+  - family: Real
+    given: Esteban
+  - family: Wang
+    given: Kaiyuan
+  - family: Liu
+    given: Yao
+  - family: Pham
+    given: Hieu
+  - family: Dong
+    given: Xuanyi
+  - family: Luong
+    given: Thang
+  - family: Hsieh
+    given: Cho-Jui
+  - family: Lu
+    given: Yifeng
+  - family: Le
+    given: Quoc V.
+  citation_key: chen2023symbolic
+  description_last_audit: none
+  obtained_at: '2026-12-09T14:10:04Z'
+  obtained_via: other
+  source_acquired: true
+  source_acquisition_date: '2026-12-09T12:58:24Z'
+  source_acquisition_path: /home/yu/.local/share/research-library-gate3/archive/blake2b/d4/d4cde7704fc90a7aed68cf4ffe4db8b78db5eaf83de40ddc05dba9f0018b3fc5.pdf
+  source_pointer: file:///home/yu/.local/share/research-library-gate3/archive/blake2b/d4/d4cde7704fc90a7aed68cf4ffe4db8b78db5eaf83de40ddc05dba9f0018b3fc5.pdf
+  source_verification_method: none
+  source_verified_against_original: false
+  tags:
+  - bench
+  title: Symbolic Discovery of Optimization Algorithms
+  venue_type: unknown
+  venue_type_provenance: unknown
+  year: 2023
+- adapter_name: agent-native-research-library
+  adapter_version: 0.1.0
+  arxiv_id: '2204.02311'
+  authors:
+  - family: Chowdhery
+    given: Aakanksha
+  - family: Narang
+    given: Sharan
+  - family: Devlin
+    given: Jacob
+  - family: Bosma
+    given: Maarten
+  - family: Mishra
+    given: Gaurav
+  - family: Roberts
+    given: Adam
+  - family: Barham
+    given: Paul
+  - family: Chung
+    given: Hyung Won
+  - family: Sutton
+    given: Charles
+  - family: Gehrmann
+    given: Sebastian
+  - family: Schuh
+    given: Parker
+  - family: Shi
+    given: Kensen
+  - family: Tsvyashchenko
+    given: Sasha
+  - family: Maynez
+    given: Joshua
+  - family: Rao
+    given: Abhishek
+  - family: Barnes
+    given: Parker
+  - family: Tay
+    given: Yi
+  - family: Shazeer
+    given: Noam
+  - family: Prabhakaran
+    given: Vinodkumar
+  - family: Reif
+    given: Emily
+  - family: Du
+    given: Nan
+  - family: Hutchinson
+    given: Ben
+  - family: Pope
+    given: Reiner
+  - family: Bradbury
+    given: James
+  - family: Austin
+    given: Jacob
+  - family: Isard
+    given: Michael
+  - family: Gur-Ari
+    given: Guy
+  - family: Yin
+    given: Pengcheng
+  - family: Duke
+    given: Toju
+  - family: Levskaya
+    given: Anselm
+  - family: Ghemawat
+    given: Sanjay
+  - family: Dev
+    given: Sunipa
+  - family: Michalewski
+    given: Henryk
+  - family: Garcia
+    given: Xavier
+  - family: Misra
+    given: Vedant
+  - family: Robinson
+    given: Kevin
+  - family: Fedus
+    given: Liam
+  - family: Zhou
+    given: Denny
+  - family: Ippolito
+    given: Daphne
+  - family: Luan
+    given: David
+  - family: Lim
+    given: Hyeontaek
+  - family: Zoph
+    given: Barret
+  - family: Spiridonov
+    given: Alexander
+  - family: Sepassi
+    given: Ryan
+  - family: Dohan
+    given: David
+  - family: Agrawal
+    given: Shivani
+  - family: Omernick
+    given: Mark
+  - family: Dai
+    given: Andrew M.
+  - family: Pillai
+    given: Thanumalayan Sankaranarayana
+  - family: Pellat
+    given: Marie
+  - family: Lewkowycz
+    given: Aitor
+  - family: Moreira
+    given: Erica
+  - family: Child
+    given: Rewon
+  - family: Polozov
+    given: Oleksandr
+  - family: Lee
+    given: Katherine
+  - family: Zhou
+    given: Zongwei
+  - family: Wang
+    given: Xuezhi
+  - family: Saeta
+    given: Brennan
+  - family: Diaz
+    given: Mark
+  - family: Firat
+    given: Orhan
+  - family: Catasta
+    given: Michele
+  - family: Wei
+    given: Jason
+  - family: Meier-Hellstern
+    given: Kathy
+  - family: Eck
+    given: Douglas
+  - family: Dean
+    given: Jeff
+  - family: Petrov
+    given: Slav
+  - family: Fiedel
+    given: Noah
+  citation_key: chowdhery2022palm
+  description_last_audit: none
+  obtained_at: '2026-12-09T14:10:04Z'
+  obtained_via: other
+  source_acquired: true
+  source_acquisition_date: '2026-12-09T12:58:27Z'
+  source_acquisition_path: /home/yu/.local/share/research-library-gate3/archive/blake2b/ae/aec7e0a3e9082f389971e9851d576a93658ecac0817b6aeb93029c76b3a90054.pdf
+  source_pointer: file:///home/yu/.local/share/research-library-gate3/archive/blake2b/ae/aec7e0a3e9082f389971e9851d576a93658ecac0817b6aeb93029c76b3a90054.pdf
+  source_verification_method: none
+  source_verified_against_original: false
+  tags:
+  - bench
+  title: 'PaLM: Scaling Language Modeling with Pathways'
+  venue_type: unknown
+  venue_type_provenance: unknown
+  year: 2022
+- adapter_name: agent-native-research-library
+  adapter_version: 0.1.0
+  arxiv_id: '2410.12614'
+  authors:
+  - family: Croci
+    given: M.
+  - family: Wells
+    given: G. N.
+  citation_key: croci2024mixed
+  description_last_audit: none
+  obtained_at: '2026-12-09T14:10:04Z'
+  obtained_via: other
+  source_acquired: true
+  source_acquisition_date: '2026-12-09T13:01:33Z'
+  source_acquisition_path: /home/yu/.local/share/research-library-gate3/archive/blake2b/87/8762beb6586b7ba5c1c10d8535beead08f3000f80d79dda3eac7706c54d0de8d.pdf
+  source_pointer: file:///home/yu/.local/share/research-library-gate3/archive/blake2b/87/8762beb6586b7ba5c1c10d8535beead08f3000f80d79dda3eac7706c54d0de8d.pdf
+  source_verification_method: none
+  source_verified_against_original: false
+  tags:
+  - bench
+  title: 'Mixed-precision finite element kernels and assembly: Rounding error analysis and hardware acceleration'
+  venue_type: unknown
+  venue_type_provenance: unknown
+  year: 2024
+- adapter_name: agent-native-research-library
+  adapter_version: 0.1.0
+  arxiv_id: '2205.14135'
+  authors:
+  - family: Dao
+    given: Tri
+  - family: Fu
+    given: Daniel Y.
+  - family: Ermon
+    given: Stefano
+  - family: Rudra
+    given: Atri
+  - family: Ré
+    given: Christopher
+  citation_key: dao2022flashattention
+  description_last_audit: none
+  obtained_at: '2026-12-09T14:10:04Z'
+  obtained_via: other
+  source_acquired: true
+  source_acquisition_date: '2026-12-09T12:58:09Z'
+  source_acquisition_path: /home/yu/.local/share/research-library-gate3/archive/blake2b/36/366ae705192e41ac27a1ccaacc1f37d2c64d380d6e65627ce6a09eb0367323ff.pdf
+  source_pointer: file:///home/yu/.local/share/research-library-gate3/archive/blake2b/36/366ae705192e41ac27a1ccaacc1f37d2c64d380d6e65627ce6a09eb0367323ff.pdf
+  source_verification_method: none
+  source_verified_against_original: false
+  tags:
+  - bench
+  title: 'FlashAttention: Fast and Memory-Efficient Exact Attention with IO-Awareness'
+  venue_type: unknown
+  venue_type_provenance: unknown
+  year: 2022
+- adapter_name: agent-native-research-library
+  adapter_version: 0.1.0
+  arxiv_id: '2608.00503'
+  authors:
+  - family: Das
+    given: Moumita
+  - family: Ray
+    given: Dipanjan
+  - family: Bhattacharya
+    given: Sourabh
+  citation_key: das2026recursive
+  description_last_audit: none
+  obtained_at: '2026-12-09T14:10:04Z'
+  obtained_via: other
+  source_acquired: true
+  source_acquisition_date: '2026-12-09T13:01:39Z'
+  source_acquisition_path: /home/yu/.local/share/research-library-gate3/archive/blake2b/e5/e51717324823fed448654058cc3fb4daf5053548f1f8f22729a281d686f4c335.pdf
+  source_pointer: file:///home/yu/.local/share/research-library-gate3/archive/blake2b/e5/e51717324823fed448654058cc3fb4daf5053548f1f8f22729a281d686f4c335.pdf
+  source_verification_method: none
+  source_verified_against_original: false
+  tags:
+  - bench
+  title: Recursive Gaussian Processes and the Bayesian Brain
+  venue_type: unknown
+  venue_type_provenance: unknown
+  year: 2026
+- adapter_name: agent-native-research-library
+  adapter_version: 0.1.0
+  arxiv_id: '2411.04710'
+  authors:
+  - family: Fioretto
+    given: Ferdinando
+  - family: Van Hentenryck
+    given: Pascal
+  - family: Ziani
+    given: Juba
+  citation_key: fioretto2024differential
+  description_last_audit: none
+  obtained_at: '2026-12-09T14:10:04Z'
+  obtained_via: other
+  source_acquired: true
+  source_acquisition_date: '2026-12-09T13:01:09Z'
+  source_acquisition_path: /home/yu/.local/share/research-library-gate3/archive/blake2b/e7/e76fb6b1f58c3278c1b27d578b323311b144852ae4dd0daefb674c220ae98e5f.pdf
+  source_pointer: file:///home/yu/.local/share/research-library-gate3/archive/blake2b/e7/e76fb6b1f58c3278c1b27d578b323311b144852ae4dd0daefb674c220ae98e5f.pdf
+  source_verification_method: none
+  source_verified_against_original: false
+  tags:
+  - bench
+  title: Differential Privacy Overview and Fundamental Techniques
+  venue_type: unknown
+  venue_type_provenance: unknown
+  year: 2024
+- adapter_name: agent-native-research-library
+  adapter_version: 0.1.0
+  arxiv_id: '2211.12787'
+  authors:
+  - family: Gao
+    given: Xiang
+  - family: Noller
+    given: Yannic
+  - family: Roychoudhury
+    given: Abhik
+  citation_key: gao2022program
+  description_last_audit: none
+  obtained_at: '2026-12-09T14:10:04Z'
+  obtained_via: other
+  source_acquired: true
+  source_acquisition_date: '2026-12-09T13:01:20Z'
+  source_acquisition_path: /home/yu/.local/share/research-library-gate3/archive/blake2b/9f/9f5a07cbb210aa17169db4b8a9da2ddbf241916c0ec74a96a63d7e535e95c714.pdf
+  source_pointer: file:///home/yu/.local/share/research-library-gate3/archive/blake2b/9f/9f5a07cbb210aa17169db4b8a9da2ddbf241916c0ec74a96a63d7e535e95c714.pdf
+  source_verification_method: none
+  source_verified_against_original: false
+  tags:
+  - bench
+  title: Program Repair
+  venue_type: unknown
+  venue_type_provenance: unknown
+  year: 2022
+- adapter_name: agent-native-research-library
+  adapter_version: 0.1.0
+  arxiv_id: '2209.03013'
+  authors:
+  - family: Grünbaum
+    given: Daniel
+  - family: Stern
+    given: Maike L.
+  - family: Lang
+    given: Elmar W.
+  citation_key: grunbaum2022quantitative
+  description_last_audit: none
+  doi: 10.1515/jci-2022-0060
+  obtained_at: '2026-12-09T14:10:04Z'
+  obtained_via: other
+  source_acquired: true
+  source_acquisition_date: '2026-12-09T13:00:46Z'
+  source_acquisition_path: /home/yu/.local/share/research-library-gate3/archive/blake2b/68/68aaff2725b7922300bca22e91e0414bd5b78232e474d53ff778cccc5ce612c4.pdf
+  source_pointer: file:///home/yu/.local/share/research-library-gate3/archive/blake2b/68/68aaff2725b7922300bca22e91e0414bd5b78232e474d53ff778cccc5ce612c4.pdf
+  source_verification_method: none
+  source_verified_against_original: false
+  tags:
+  - bench
+  title: 'Quantitative probing: Validating causal models using quantitative domain knowledge'
+  venue: Journal of Causal Inference, vol. 11, no. 1, 2023
+  venue_type: unknown
+  venue_type_provenance: unknown
+  year: 2022
+- adapter_name: agent-native-research-library
+  adapter_version: 0.1.0
+  arxiv_id: '2608.11575'
+  authors:
+  - family: Gupta
+    given: Rajendra P.
+  - family: Samaras
+    given: Nikolaos
+  citation_key: gupta2026testing
+  description_last_audit: none
+  doi: 10.1093/mnras/stag1777
+  obtained_at: '2026-12-09T14:10:04Z'
+  obtained_via: other
+  source_acquired: true
+  source_acquisition_date: '2026-12-09T13:01:28Z'
+  source_acquisition_path: /home/yu/.local/share/research-library-gate3/archive/blake2b/c3/c37a31049e0d7a6e59bae7d2d66611b79d79339091eb183efdc8ee3d7d19bef0.pdf
+  source_pointer: file:///home/yu/.local/share/research-library-gate3/archive/blake2b/c3/c37a31049e0d7a6e59bae7d2d66611b79d79339091eb183efdc8ee3d7d19bef0.pdf
+  source_verification_method: none
+  source_verified_against_original: false
+  tags:
+  - bench
+  title: 'Testing Covarying Coupling Constants (CCC) against the full SPARC rotation-curve sample: a like-for-like comparison with MOND and NFW'
+  venue: Mon Not R Astron Soc (2026)
+  venue_type: unknown
+  venue_type_provenance: unknown
+  year: 2026
+- adapter_name: agent-native-research-library
+  adapter_version: 0.1.0
+  arxiv_id: '2204.03158'
+  authors:
+  - family: Idzuchi
+    given: H.
+  - family: Kimata
+    given: M.
+  - family: Okamoto
+    given: S.
+  - family: Laurell
+    given: P.
+  - family: Mohanta
+    given: N.
+  - family: Cothrine
+    given: M.
+  - family: Nagler
+    given: S. E.
+  - family: Mandrus
+    given: D.
+  - family: Banerjee
+    given: A.
+  - family: Chen
+    given: Y. P.
+  citation_key: idzuchi2022spin
+  description_last_audit: none
+  doi: 10.1016/j.newton.2026.100505
+  obtained_at: '2026-12-09T14:10:04Z'
+  obtained_via: other
+  source_acquired: true
+  source_acquisition_date: '2026-12-09T13:00:30Z'
+  source_acquisition_path: /home/yu/.local/share/research-library-gate3/archive/blake2b/b1/b184f7d0e2948bb64925651c821107b1207c9bff42b8773d972083ce33e264a8.pdf
+  source_pointer: file:///home/yu/.local/share/research-library-gate3/archive/blake2b/b1/b184f7d0e2948bb64925651c821107b1207c9bff42b8773d972083ce33e264a8.pdf
+  source_verification_method: none
+  source_verified_against_original: false
+  tags:
+  - bench
+  title: 'Spin sensitive transport in RuCl_3/Pt heterostructures: revealing a field-transverse spin anisotropy in a spin liquid candidate'
+  venue: Newton 2, 100505 (2026)
+  venue_type: unknown
+  venue_type_provenance: unknown
+  year: 2022
+- adapter_name: agent-native-research-library
+  adapter_version: 0.1.0
+  arxiv_id: '2310.06825'
+  authors:
+  - family: Jiang
+    given: Albert Q.
+  - family: Sablayrolles
+    given: Alexandre
+  - family: Mensch
+    given: Arthur
+  - family: Bamford
+    given: Chris
+  - family: Chaplot
+    given: Devendra Singh
+  - family: Casas
+    given: Diego de las
+  - family: Bressand
+    given: Florian
+  - family: Lengyel
+    given: Gianna
+  - family: Lample
+    given: Guillaume
+  - family: Saulnier
+    given: Lucile
+  - family: Lavaud
+    given: Lélio Renard
+  - family: Lachaux
+    given: Marie-Anne
+  - family: Stock
+    given: Pierre
+  - family: Le Scao
+    given: Teven
+  - family: Lavril
+    given: Thibaut
+  - family: Wang
+    given: Thomas
+  - family: Lacroix
+    given: Timothée
+  - family: El Sayed
+    given: William
+  citation_key: jiang2023mistral
+  description_last_audit: none
+  obtained_at: '2026-12-09T14:10:04Z'
+  obtained_via: other
+  source_acquired: true
+  source_acquisition_date: '2026-12-09T12:57:39Z'
+  source_acquisition_path: /home/yu/.local/share/research-library-gate3/archive/blake2b/a4/a467ddb6905b863a9797f80da145d53f782ccd25bc1002f9c9bcff6df5cc9667.pdf
+  source_pointer: file:///home/yu/.local/share/research-library-gate3/archive/blake2b/a4/a467ddb6905b863a9797f80da145d53f782ccd25bc1002f9c9bcff6df5cc9667.pdf
+  source_verification_method: none
+  source_verified_against_original: false
+  tags:
+  - bench
+  title: Mistral 7B
+  venue_type: unknown
+  venue_type_provenance: unknown
+  year: 2023
+- adapter_name: agent-native-research-library
+  adapter_version: 0.1.0
+  arxiv_id: '2201.02254'
+  authors:
+  - family: Karten
+    given: Seth
+  - family: Sivaramakrishnan
+    given: Aravind
+  - family: Granados
+    given: Edgar
+  - family: McMahon
+    given: Troy
+  - family: Bekris
+    given: Kostas E.
+  citation_key: karten2022data
+  description_last_audit: none
+  obtained_at: '2026-12-09T14:10:04Z'
+  obtained_via: other
+  source_acquired: true
+  source_acquisition_date: '2026-12-09T13:01:50Z'
+  source_acquisition_path: /home/yu/.local/share/research-library-gate3/archive/blake2b/0f/0fff9b6e425a6919a620daef22aaaa64accab8c08dead6299265748215ae0315.pdf
+  source_pointer: file:///home/yu/.local/share/research-library-gate3/archive/blake2b/0f/0fff9b6e425a6919a620daef22aaaa64accab8c08dead6299265748215ae0315.pdf
+  source_verification_method: none
+  source_verified_against_original: false
+  tags:
+  - bench
+  title: Data-Efficient Learning of High-Quality Controls for Kinodynamic Planning used in Vehicular Navigation
+  venue: Machine Learning for Motion Planning (MLMP) Workshop at ICRA 2021, Xi'an, China
+  venue_type: unknown
+  venue_type_provenance: unknown
+  year: 2022
+- adapter_name: agent-native-research-library
+  adapter_version: 0.1.0
+  arxiv_id: '2402.07542'
+  authors:
+  - family: Nielebock
+    given: Sebastian
+  - family: Blockhaus
+    given: Paul
+  - family: Krüger
+    given: Jacob
+  - family: Ortmeier
+    given: Frank
+  citation_key: nielebock2024asap
+  description_last_audit: none
+  doi: 10.1145/3643788.3648011
+  obtained_at: '2026-12-09T14:10:04Z'
+  obtained_via: other
+  source_acquired: true
+  source_acquisition_date: '2026-12-09T13:01:15Z'
+  source_acquisition_path: /home/yu/.local/share/research-library-gate3/archive/blake2b/22/22941f885fdbb8da229e7000e591a32d41ffd239acf3ff43e070bda9819c66e9.pdf
+  source_pointer: file:///home/yu/.local/share/research-library-gate3/archive/blake2b/22/22941f885fdbb8da229e7000e591a32d41ffd239acf3ff43e070bda9819c66e9.pdf
+  source_verification_method: none
+  source_verified_against_original: false
+  tags:
+  - bench
+  title: 'ASAP-Repair: API-Specific Automated Program Repair Based on API Usage Graphs'
+  venue_type: unknown
+  venue_type_provenance: unknown
+  year: 2024
+- adapter_name: agent-native-research-library
+  adapter_version: 0.1.0
+  arxiv_id: '2203.02155'
+  authors:
+  - family: Ouyang
+    given: Long
+  - family: Wu
+    given: Jeff
+  - family: Jiang
+    given: Xu
+  - family: Almeida
+    given: Diogo
+  - family: Wainwright
+    given: Carroll L.
+  - family: Mishkin
+    given: Pamela
+  - family: Zhang
+    given: Chong
+  - family: Agarwal
+    given: Sandhini
+  - family: Slama
+    given: Katarina
+  - family: Ray
+    given: Alex
+  - family: Schulman
+    given: John
+  - family: Hilton
+    given: Jacob
+  - family: Kelton
+    given: Fraser
+  - family: Miller
+    given: Luke
+  - family: Simens
+    given: Maddie
+  - family: Askell
+    given: Amanda
+  - family: Welinder
+    given: Peter
+  - family: Christiano
+    given: Paul
+  - family: Leike
+    given: Jan
+  - family: Lowe
+    given: Ryan
+  citation_key: ouyang2022training
+  description_last_audit: none
+  obtained_at: '2026-12-09T14:10:04Z'
+  obtained_via: other
+  source_acquired: true
+  source_acquisition_date: '2026-12-09T12:58:06Z'
+  source_acquisition_path: /home/yu/.local/share/research-library-gate3/archive/blake2b/4a/4a64deb476b6d47731414f26abc9c127eb1b32e893cd35fe13d929c03d5f9793.pdf
+  source_pointer: file:///home/yu/.local/share/research-library-gate3/archive/blake2b/4a/4a64deb476b6d47731414f26abc9c127eb1b32e893cd35fe13d929c03d5f9793.pdf
+  source_verification_method: none
+  source_verified_against_original: false
+  tags:
+  - bench
+  title: Training language models to follow instructions with human feedback
+  venue_type: unknown
+  venue_type_provenance: unknown
+  year: 2022
+- adapter_name: agent-native-research-library
+  adapter_version: 0.1.0
+  arxiv_id: '2504.07689'
+  authors:
+  - family: Pieters
+    given: Janneke
+  - family: Kujundzic
+    given: Ana
+  - family: Burger
+    given: Rulof
+  - family: Gondwe
+    given: Joel
+  citation_key: pieters2025inequality
+  description_last_audit: none
+  obtained_at: '2026-12-09T14:10:04Z'
+  obtained_via: other
+  source_acquired: true
+  source_acquisition_date: '2026-12-09T13:00:55Z'
+  source_acquisition_path: /home/yu/.local/share/research-library-gate3/archive/blake2b/37/376fa37789a90f8fea607783ddc0273657ab03f9e950ed8de1482ab3aca78df3.pdf
+  source_pointer: file:///home/yu/.local/share/research-library-gate3/archive/blake2b/37/376fa37789a90f8fea607783ddc0273657ab03f9e950ed8de1482ab3aca78df3.pdf
+  source_verification_method: none
+  source_verified_against_original: false
+  tags:
+  - bench
+  title: Inequality at risk of automation? Gender differences in routine tasks intensity in developing country labor markets
+  venue: 'Ch. 2 in R. Albrieu (ed.), Cracking the Future of Work: Automation and Labor Platforms in the Global South (2021), pp. 82-147'
+  venue_type: unknown
+  venue_type_provenance: unknown
+  year: 2025
+- adapter_name: agent-native-research-library
+  adapter_version: 0.1.0
+  arxiv_id: '2305.18290'
+  authors:
+  - family: Rafailov
+    given: Rafael
+  - family: Sharma
+    given: Archit
+  - family: Mitchell
+    given: Eric
+  - family: Ermon
+    given: Stefano
+  - family: Manning
+    given: Christopher D.
+  - family: Finn
+    given: Chelsea
+  citation_key: rafailov2023direct
+  description_last_audit: none
+  obtained_at: '2026-12-09T14:10:04Z'
+  obtained_via: other
+  source_acquired: true
+  source_acquisition_date: '2026-12-09T12:59:03Z'
+  source_acquisition_path: /home/yu/.local/share/research-library-gate3/archive/blake2b/6a/6a5343977a161246045a201fcbaf199bda57dff8e06a2e1563d0a3d51592001e.pdf
+  source_pointer: file:///home/yu/.local/share/research-library-gate3/archive/blake2b/6a/6a5343977a161246045a201fcbaf199bda57dff8e06a2e1563d0a3d51592001e.pdf
+  source_verification_method: none
+  source_verified_against_original: false
+  tags:
+  - bench
+  title: 'Direct Preference Optimization: Your Language Model is Secretly a Reward Model'
+  venue_type: unknown
+  venue_type_provenance: unknown
+  year: 2023
+- adapter_name: agent-native-research-library
+  adapter_version: 0.1.0
+  arxiv_id: '2302.04761'
+  authors:
+  - family: Schick
+    given: Timo
+  - family: Dwivedi-Yu
+    given: Jane
+  - family: Dessì
+    given: Roberto
+  - family: Raileanu
+    given: Roberta
+  - family: Lomeli
+    given: Maria
+  - family: Zettlemoyer
+    given: Luke
+  - family: Cancedda
+    given: Nicola
+  - family: Scialom
+    given: Thomas
+  citation_key: schick2023toolformer
+  description_last_audit: none
+  obtained_at: '2026-12-09T14:10:04Z'
+  obtained_via: other
+  source_acquired: true
+  source_acquisition_date: '2026-12-09T12:58:57Z'
+  source_acquisition_path: /home/yu/.local/share/research-library-gate3/archive/blake2b/f4/f49741f512baf98ccc530a854afad9ae4931ddd4f9486e263a20929c330c71c3.pdf
+  source_pointer: file:///home/yu/.local/share/research-library-gate3/archive/blake2b/f4/f49741f512baf98ccc530a854afad9ae4931ddd4f9486e263a20929c330c71c3.pdf
+  source_verification_method: none
+  source_verified_against_original: false
+  tags:
+  - bench
+  title: 'Toolformer: Language Models Can Teach Themselves to Use Tools'
+  venue_type: unknown
+  venue_type_provenance: unknown
+  year: 2023
+- adapter_name: agent-native-research-library
+  adapter_version: 0.1.0
+  arxiv_id: '2406.08919'
+  authors:
+  - family: Shajib
+    given: Anowar J.
+  - family: Smith
+    given: Graham P.
+  - family: Birrer
+    given: Simon
+  - family: Verma
+    given: Aprajita
+  - family: Arendse
+    given: Nikki
+  - family: Collett
+    given: Thomas E.
+  - family: Daylan
+    given: Tansu
+  - family: Serjeant
+    given: Stephen
+  - literal: the LSST Strong Lensing Science Collaboration
+  citation_key: shajib2024strong
+  description_last_audit: none
+  obtained_at: '2026-12-09T14:10:04Z'
+  obtained_via: other
+  source_acquired: true
+  source_acquisition_date: '2026-12-09T12:59:37Z'
+  source_acquisition_path: /home/yu/.local/share/research-library-gate3/archive/blake2b/46/464324368858649fe23df337199661fbb0b0f975286996df4d1581a9226d3717.pdf
+  source_pointer: file:///home/yu/.local/share/research-library-gate3/archive/blake2b/46/464324368858649fe23df337199661fbb0b0f975286996df4d1581a9226d3717.pdf
+  source_verification_method: none
+  source_verified_against_original: false
+  tags:
+  - bench
+  title: Strong gravitational lenses from the Vera C. Rubin Observatory
+  venue_type: unknown
+  venue_type_provenance: unknown
+  year: 2024
+- adapter_name: agent-native-research-library
+  adapter_version: 0.1.0
+  arxiv_id: '2607.01005'
+  authors:
+  - family: Sharma
+    given: Paras
+  - family: Birrer
+    given: Simon
+  - family: Khadka
+    given: Narayan
+  - family: Anguita
+    given: Timo
+  - family: Bolton
+    given: Adam
+  - family: Erickson
+    given: Sydney
+  - family: Holloway
+    given: Phil
+  - family: Li
+    given: Tian
+  - family: Marshall
+    given: Phil
+  - family: Nguyen
+    given: Dieu D.
+  - family: Smith
+    given: Graham P.
+  - family: Tortora
+    given: Crescenzo
+  - family: Wedig
+    given: Bryce
+  - literal: the Strong Lensing Science Collaboration
+  - literal: the LSST Dark Energy Science Collaboration
+  citation_key: sharma2026strong
+  description_last_audit: none
+  obtained_at: '2026-12-09T14:10:04Z'
+  obtained_via: other
+  source_acquired: true
+  source_acquisition_date: '2026-12-09T12:59:43Z'
+  source_acquisition_path: /home/yu/.local/share/research-library-gate3/archive/blake2b/d0/d0102a1bf3c26d250551446a0694c433bf5fbb449618655dcef0f215a2d8ee57.pdf
+  source_pointer: file:///home/yu/.local/share/research-library-gate3/archive/blake2b/d0/d0102a1bf3c26d250551446a0694c433bf5fbb449618655dcef0f215a2d8ee57.pdf
+  source_verification_method: none
+  source_verified_against_original: false
+  tags:
+  - bench
+  title: 'Strong Lensing Tomography: Double and pseudo multi-source plane strong gravitational lensing to constrain dark energy'
+  venue_type: unknown
+  venue_type_provenance: unknown
+  year: 2026
+- adapter_name: agent-native-research-library
+  adapter_version: 0.1.0
+  arxiv_id: '2307.09288'
+  authors:
+  - family: Touvron
+    given: Hugo
+  - family: Martin
+    given: Louis
+  - family: Stone
+    given: Kevin
+  - family: Albert
+    given: Peter
+  - family: Almahairi
+    given: Amjad
+  - family: Babaei
+    given: Yasmine
+  - family: Bashlykov
+    given: Nikolay
+  - family: Batra
+    given: Soumya
+  - family: Bhargava
+    given: Prajjwal
+  - family: Bhosale
+    given: Shruti
+  - family: Bikel
+    given: Dan
+  - family: Blecher
+    given: Lukas
+  - family: Ferrer
+    given: Cristian Canton
+  - family: Chen
+    given: Moya
+  - family: Cucurull
+    given: Guillem
+  - family: Esiobu
+    given: David
+  - family: Fernandes
+    given: Jude
+  - family: Fu
+    given: Jeremy
+  - family: Fu
+    given: Wenyin
+  - family: Fuller
+    given: Brian
+  - family: Gao
+    given: Cynthia
+  - family: Goswami
+    given: Vedanuj
+  - family: Goyal
+    given: Naman
+  - family: Hartshorn
+    given: Anthony
+  - family: Hosseini
+    given: Saghar
+  - family: Hou
+    given: Rui
+  - family: Inan
+    given: Hakan
+  - family: Kardas
+    given: Marcin
+  - family: Kerkez
+    given: Viktor
+  - family: Khabsa
+    given: Madian
+  - family: Kloumann
+    given: Isabel
+  - family: Korenev
+    given: Artem
+  - family: Koura
+    given: Punit Singh
+  - family: Lachaux
+    given: Marie-Anne
+  - family: Lavril
+    given: Thibaut
+  - family: Lee
+    given: Jenya
+  - family: Liskovich
+    given: Diana
+  - family: Lu
+    given: Yinghai
+  - family: Mao
+    given: Yuning
+  - family: Martinet
+    given: Xavier
+  - family: Mihaylov
+    given: Todor
+  - family: Mishra
+    given: Pushkar
+  - family: Molybog
+    given: Igor
+  - family: Nie
+    given: Yixin
+  - family: Poulton
+    given: Andrew
+  - family: Reizenstein
+    given: Jeremy
+  - family: Rungta
+    given: Rashi
+  - family: Saladi
+    given: Kalyan
+  - family: Schelten
+    given: Alan
+  - family: Silva
+    given: Ruan
+  - family: Smith
+    given: Eric Michael
+  - family: Subramanian
+    given: Ranjan
+  - family: Tan
+    given: Xiaoqing Ellen
+  - family: Tang
+    given: Binh
+  - family: Taylor
+    given: Ross
+  - family: Williams
+    given: Adina
+  - family: Kuan
+    given: Jian Xiang
+  - family: Xu
+    given: Puxin
+  - family: Yan
+    given: Zheng
+  - family: Zarov
+    given: Iliyan
+  - family: Zhang
+    given: Yuchen
+  - family: Fan
+    given: Angela
+  - family: Kambadur
+    given: Melanie
+  - family: Narang
+    given: Sharan
+  - family: Rodriguez
+    given: Aurelien
+  - family: Stojnic
+    given: Robert
+  - family: Edunov
+    given: Sergey
+  - family: Scialom
+    given: Thomas
+  citation_key: touvron2023llamaa
+  description_last_audit: none
+  obtained_at: '2026-12-09T14:10:04Z'
+  obtained_via: other
+  source_acquired: true
+  source_acquisition_date: '2026-12-09T12:57:30Z'
+  source_acquisition_path: /home/yu/.local/share/research-library-gate3/archive/blake2b/31/315abb906500b4394385a3cb00d316b16231d6262874e7e59aef2778f603b1b4.pdf
+  source_pointer: file:///home/yu/.local/share/research-library-gate3/archive/blake2b/31/315abb906500b4394385a3cb00d316b16231d6262874e7e59aef2778f603b1b4.pdf
+  source_verification_method: none
+  source_verified_against_original: false
+  tags:
+  - bench
+  title: 'Llama 2: Open Foundation and Fine-Tuned Chat Models'
+  venue_type: unknown
+  venue_type_provenance: unknown
+  year: 2023
+- adapter_name: agent-native-research-library
+  adapter_version: 0.1.0
+  arxiv_id: '2203.11171'
+  authors:
+  - family: Wang
+    given: Xuezhi
+  - family: Wei
+    given: Jason
+  - family: Schuurmans
+    given: Dale
+  - family: Le
+    given: Quoc
+  - family: Chi
+    given: Ed
+  - family: Narang
+    given: Sharan
+  - family: Chowdhery
+    given: Aakanksha
+  - family: Zhou
+    given: Denny
+  citation_key: wang2022self
+  description_last_audit: none
+  obtained_at: '2026-12-09T14:10:04Z'
+  obtained_via: other
+  source_acquired: true
+  source_acquisition_date: '2026-12-09T12:58:33Z'
+  source_acquisition_path: /home/yu/.local/share/research-library-gate3/archive/blake2b/75/75ceeba6414fede62ed7cf8dd6a1baae17734bc272b22a40033a3594cbcf891c.pdf
+  source_pointer: file:///home/yu/.local/share/research-library-gate3/archive/blake2b/75/75ceeba6414fede62ed7cf8dd6a1baae17734bc272b22a40033a3594cbcf891c.pdf
+  source_verification_method: none
+  source_verified_against_original: false
+  tags:
+  - bench
+  title: Self-Consistency Improves Chain of Thought Reasoning in Language Models
+  venue_type: unknown
+  venue_type_provenance: unknown
+  year: 2022
+- adapter_name: agent-native-research-library
+  adapter_version: 0.1.0
+  arxiv_id: '2201.11903'
+  authors:
+  - family: Wei
+    given: Jason
+  - family: Wang
+    given: Xuezhi
+  - family: Schuurmans
+    given: Dale
+  - family: Bosma
+    given: Maarten
+  - family: Ichter
+    given: Brian
+  - family: Xia
+    given: Fei
+  - family: Chi
+    given: Ed
+  - family: Le
+    given: Quoc
+  - family: Zhou
+    given: Denny
+  citation_key: wei2022chain
+  description_last_audit: none
+  obtained_at: '2026-12-09T14:10:04Z'
+  obtained_via: other
+  source_acquired: true
+  source_acquisition_date: '2026-12-09T12:58:30Z'
+  source_acquisition_path: /home/yu/.local/share/research-library-gate3/archive/blake2b/84/84fa7a54e0438fc8386f1259cfe52ff86ab78cf944eb951d3e8c6b58fa190ebd.pdf
+  source_pointer: file:///home/yu/.local/share/research-library-gate3/archive/blake2b/84/84fa7a54e0438fc8386f1259cfe52ff86ab78cf944eb951d3e8c6b58fa190ebd.pdf
+  source_verification_method: none
+  source_verified_against_original: false
+  tags:
+  - bench
+  title: Chain-of-Thought Prompting Elicits Reasoning in Large Language Models
+  venue_type: unknown
+  venue_type_provenance: unknown
+  year: 2022
+- adapter_name: agent-native-research-library
+  adapter_version: 0.1.0
+  arxiv_id: '2211.05100'
+  authors:
+  - family: Workshop
+    given: BigScience
+  - literal: ':'
+  - family: Le Scao
+    given: Teven
+  - family: Fan
+    given: Angela
+  - family: Akiki
+    given: Christopher
+  - family: Pavlick
+    given: Ellie
+  - family: Ilić
+    given: Suzana
+  - family: Hesslow
+    given: Daniel
+  - family: Castagné
+    given: Roman
+  - family: Luccioni
+    given: Alexandra Sasha
+  - family: Yvon
+    given: François
+  - family: Gallé
+    given: Matthias
+  - family: Tow
+    given: Jonathan
+  - family: Rush
+    given: Alexander M.
+  - family: Biderman
+    given: Stella
+  - family: Webson
+    given: Albert
+  - family: Ammanamanchi
+    given: Pawan Sasanka
+  - family: Wang
+    given: Thomas
+  - family: Sagot
+    given: Benoît
+  - family: Muennighoff
+    given: Niklas
+  - family: del Moral
+    given: Albert Villanova
+  - family: Ruwase
+    given: Olatunji
+  - family: Bawden
+    given: Rachel
+  - family: Bekman
+    given: Stas
+  - family: McMillan-Major
+    given: Angelina
+  - family: Beltagy
+    given: Iz
+  - family: Nguyen
+    given: Huu
+  - family: Saulnier
+    given: Lucile
+  - family: Tan
+    given: Samson
+  - family: Suarez
+    given: Pedro Ortiz
+  - family: Sanh
+    given: Victor
+  - family: Laurençon
+    given: Hugo
+  - family: Jernite
+    given: Yacine
+  - family: Launay
+    given: Julien
+  - family: Mitchell
+    given: Margaret
+  - family: Raffel
+    given: Colin
+  - family: Gokaslan
+    given: Aaron
+  - family: Simhi
+    given: Adi
+  - family: Soroa
+    given: Aitor
+  - family: Aji
+    given: Alham Fikri
+  - family: Alfassy
+    given: Amit
+  - family: Rogers
+    given: Anna
+  - family: Nitzav
+    given: Ariel Kreisberg
+  - family: Xu
+    given: Canwen
+  - family: Mou
+    given: Chenghao
+  - family: Emezue
+    given: Chris
+  - family: Klamm
+    given: Christopher
+  - family: Leong
+    given: Colin
+  - family: van Strien
+    given: Daniel
+  - family: Adelani
+    given: David Ifeoluwa
+  - family: Radev
+    given: Dragomir
+  - family: Ponferrada
+    given: Eduardo González
+  - family: Levkovizh
+    given: Efrat
+  - family: Kim
+    given: Ethan
+  - family: Natan
+    given: Eyal Bar
+  - family: De Toni
+    given: Francesco
+  - family: Dupont
+    given: Gérard
+  - family: Kruszewski
+    given: Germán
+  - family: Pistilli
+    given: Giada
+  - family: Elsahar
+    given: Hady
+  - family: Benyamina
+    given: Hamza
+  - family: Tran
+    given: Hieu
+  - family: Yu
+    given: Ian
+  - family: Abdulmumin
+    given: Idris
+  - family: Johnson
+    given: Isaac
+  - family: Gonzalez-Dios
+    given: Itziar
+  - family: de la Rosa
+    given: Javier
+  - family: Chim
+    given: Jenny
+  - family: Dodge
+    given: Jesse
+  - family: Zhu
+    given: Jian
+  - family: Chang
+    given: Jonathan
+  - family: Frohberg
+    given: Jörg
+  - family: Tobing
+    given: Joseph
+  - family: Bhattacharjee
+    given: Joydeep
+  - family: Almubarak
+    given: Khalid
+  - family: Chen
+    given: Kimbo
+  - family: Lo
+    given: Kyle
+  - family: Von Werra
+    given: Leandro
+  - family: Weber
+    given: Leon
+  - family: Phan
+    given: Long
+  - family: allal
+    given: Loubna Ben
+  - family: Tanguy
+    given: Ludovic
+  - family: Dey
+    given: Manan
+  - family: Muñoz
+    given: Manuel Romero
+  - family: Masoud
+    given: Maraim
+  - family: Grandury
+    given: María
+  - family: Šaško
+    given: Mario
+  - family: Huang
+    given: Max
+  - family: Coavoux
+    given: Maximin
+  - family: Singh
+    given: Mayank
+  - family: Jiang
+    given: Mike Tian-Jian
+  - family: Vu
+    given: Minh Chien
+  - family: Jauhar
+    given: Mohammad A.
+  - family: Ghaleb
+    given: Mustafa
+  - family: Subramani
+    given: Nishant
+  - family: Kassner
+    given: Nora
+  - family: Khamis
+    given: Nurulaqilla
+  - family: Nguyen
+    given: Olivier
+  - family: Espejel
+    given: Omar
+  - family: de Gibert
+    given: Ona
+  - family: Villegas
+    given: Paulo
+  - family: Henderson
+    given: Peter
+  - family: Colombo
+    given: Pierre
+  - family: Amuok
+    given: Priscilla
+  - family: Lhoest
+    given: Quentin
+  - family: Harliman
+    given: Rheza
+  - family: Bommasani
+    given: Rishi
+  - family: López
+    given: Roberto Luis
+  - family: Ribeiro
+    given: Rui
+  - family: Osei
+    given: Salomey
+  - family: Pyysalo
+    given: Sampo
+  - family: Nagel
+    given: Sebastian
+  - family: Bose
+    given: Shamik
+  - family: Muhammad
+    given: Shamsuddeen Hassan
+  - family: Sharma
+    given: Shanya
+  - family: Longpre
+    given: Shayne
+  - family: Nikpoor
+    given: Somaieh
+  - family: Silberberg
+    given: Stanislav
+  - family: Pai
+    given: Suhas
+  - family: Zink
+    given: Sydney
+  - family: Torrent
+    given: Tiago Timponi
+  - family: Schick
+    given: Timo
+  - family: Thrush
+    given: Tristan
+  - family: Danchev
+    given: Valentin
+  - family: Nikoulina
+    given: Vassilina
+  - family: Laippala
+    given: Veronika
+  - family: Lepercq
+    given: Violette
+  - family: Prabhu
+    given: Vrinda
+  - family: Alyafeai
+    given: Zaid
+  - family: Talat
+    given: Zeerak
+  - family: Raja
+    given: Arun
+  - family: Heinzerling
+    given: Benjamin
+  - family: Si
+    given: Chenglei
+  - family: Taşar
+    given: Davut Emre
+  - family: Salesky
+    given: Elizabeth
+  - family: Mielke
+    given: Sabrina J.
+  - family: Lee
+    given: Wilson Y.
+  - family: Sharma
+    given: Abheesht
+  - family: Santilli
+    given: Andrea
+  - family: Chaffin
+    given: Antoine
+  - family: Stiegler
+    given: Arnaud
+  - family: Datta
+    given: Debajyoti
+  - family: Szczechla
+    given: Eliza
+  - family: Chhablani
+    given: Gunjan
+  - family: Wang
+    given: Han
+  - family: Pandey
+    given: Harshit
+  - family: Strobelt
+    given: Hendrik
+  - family: Fries
+    given: Jason Alan
+  - family: Rozen
+    given: Jos
+  - family: Gao
+    given: Leo
+  - family: Sutawika
+    given: Lintang
+  - family: Bari
+    given: M Saiful
+  - family: Al-shaibani
+    given: Maged S.
+  - family: Manica
+    given: Matteo
+  - family: Nayak
+    given: Nihal
+  - family: Teehan
+    given: Ryan
+  - family: Albanie
+    given: Samuel
+  - family: Shen
+    given: Sheng
+  - family: Ben-David
+    given: Srulik
+  - family: Bach
+    given: Stephen H.
+  - family: Kim
+    given: Taewoon
+  - family: Bers
+    given: Tali
+  - family: Fevry
+    given: Thibault
+  - family: Neeraj
+    given: Trishala
+  - family: Thakker
+    given: Urmish
+  - family: Raunak
+    given: Vikas
+  - family: Tang
+    given: Xiangru
+  - family: Yong
+    given: Zheng-Xin
+  - family: Sun
+    given: Zhiqing
+  - family: Brody
+    given: Shaked
+  - family: Uri
+    given: Yallow
+  - family: Tojarieh
+    given: Hadar
+  - family: Roberts
+    given: Adam
+  - family: Chung
+    given: Hyung Won
+  - family: Tae
+    given: Jaesung
+  - family: Phang
+    given: Jason
+  - family: Press
+    given: Ofir
+  - family: Li
+    given: Conglong
+  - family: Narayanan
+    given: Deepak
+  - family: Bourfoune
+    given: Hatim
+  - family: Casper
+    given: Jared
+  - family: Rasley
+    given: Jeff
+  - family: Ryabinin
+    given: Max
+  - family: Mishra
+    given: Mayank
+  - family: Zhang
+    given: Minjia
+  - family: Shoeybi
+    given: Mohammad
+  - family: Peyrounette
+    given: Myriam
+  - family: Patry
+    given: Nicolas
+  - family: Tazi
+    given: Nouamane
+  - family: Sanseviero
+    given: Omar
+  - family: von Platen
+    given: Patrick
+  - family: Cornette
+    given: Pierre
+  - family: Lavallée
+    given: Pierre François
+  - family: Lacroix
+    given: Rémi
+  - family: Rajbhandari
+    given: Samyam
+  - family: Gandhi
+    given: Sanchit
+  - family: Smith
+    given: Shaden
+  - family: Requena
+    given: Stéphane
+  - family: Patil
+    given: Suraj
+  - family: Dettmers
+    given: Tim
+  - family: Baruwa
+    given: Ahmed
+  - family: Singh
+    given: Amanpreet
+  - family: Cheveleva
+    given: Anastasia
+  - family: Ligozat
+    given: Anne-Laure
+  - family: Subramonian
+    given: Arjun
+  - family: Névéol
+    given: Aurélie
+  - family: Lovering
+    given: Charles
+  - family: Garrette
+    given: Dan
+  - family: Tunuguntla
+    given: Deepak
+  - family: Reiter
+    given: Ehud
+  - family: Taktasheva
+    given: Ekaterina
+  - family: Voloshina
+    given: Ekaterina
+  - family: Bogdanov
+    given: Eli
+  - family: Winata
+    given: Genta Indra
+  - family: Schoelkopf
+    given: Hailey
+  - family: Kalo
+    given: Jan-Christoph
+  - family: Novikova
+    given: Jekaterina
+  - family: Forde
+    given: Jessica Zosa
+  - family: Clive
+    given: Jordan
+  - family: Kasai
+    given: Jungo
+  - family: Kawamura
+    given: Ken
+  - family: Hazan
+    given: Liam
+  - family: Carpuat
+    given: Marine
+  - family: Clinciu
+    given: Miruna
+  - family: Kim
+    given: Najoung
+  - family: Cheng
+    given: Newton
+  - family: Serikov
+    given: Oleg
+  - family: Antverg
+    given: Omer
+  - family: van der Wal
+    given: Oskar
+  - family: Zhang
+    given: Rui
+  - family: Zhang
+    given: Ruochen
+  - family: Gehrmann
+    given: Sebastian
+  - family: Mirkin
+    given: Shachar
+  - family: Pais
+    given: Shani
+  - family: Shavrina
+    given: Tatiana
+  - family: Scialom
+    given: Thomas
+  - family: Yun
+    given: Tian
+  - family: Limisiewicz
+    given: Tomasz
+  - family: Rieser
+    given: Verena
+  - family: Protasov
+    given: Vitaly
+  - family: Mikhailov
+    given: Vladislav
+  - family: Pruksachatkun
+    given: Yada
+  - family: Belinkov
+    given: Yonatan
+  - family: Bamberger
+    given: Zachary
+  - family: Kasner
+    given: Zdeněk
+  - family: Rueda
+    given: Alice
+  - family: Pestana
+    given: Amanda
+  - family: Feizpour
+    given: Amir
+  - family: Khan
+    given: Ammar
+  - family: Faranak
+    given: Amy
+  - family: Santos
+    given: Ana
+  - family: Hevia
+    given: Anthony
+  - family: Unldreaj
+    given: Antigona
+  - family: Aghagol
+    given: Arash
+  - family: Abdollahi
+    given: Arezoo
+  - family: Tammour
+    given: Aycha
+  - family: HajiHosseini
+    given: Azadeh
+  - family: Behroozi
+    given: Bahareh
+  - family: Ajibade
+    given: Benjamin
+  - family: Saxena
+    given: Bharat
+  - family: Ferrandis
+    given: Carlos Muñoz
+  - family: McDuff
+    given: Daniel
+  - family: Contractor
+    given: Danish
+  - family: Lansky
+    given: David
+  - family: David
+    given: Davis
+  - family: Kiela
+    given: Douwe
+  - family: Nguyen
+    given: Duong A.
+  - family: Tan
+    given: Edward
+  - family: Baylor
+    given: Emi
+  - family: Ozoani
+    given: Ezinwanne
+  - family: Mirza
+    given: Fatima
+  - family: Ononiwu
+    given: Frankline
+  - family: Rezanejad
+    given: Habib
+  - family: Jones
+    given: Hessie
+  - family: Bhattacharya
+    given: Indrani
+  - family: Solaiman
+    given: Irene
+  - family: Sedenko
+    given: Irina
+  - family: Nejadgholi
+    given: Isar
+  - family: Passmore
+    given: Jesse
+  - family: Seltzer
+    given: Josh
+  - family: Sanz
+    given: Julio Bonis
+  - family: Dutra
+    given: Livia
+  - family: Samagaio
+    given: Mairon
+  - family: Elbadri
+    given: Maraim
+  - family: Mieskes
+    given: Margot
+  - family: Gerchick
+    given: Marissa
+  - family: Akinlolu
+    given: Martha
+  - family: McKenna
+    given: Michael
+  - family: Qiu
+    given: Mike
+  - family: Ghauri
+    given: Muhammed
+  - family: Burynok
+    given: Mykola
+  - family: Abrar
+    given: Nafis
+  - family: Rajani
+    given: Nazneen
+  - family: Elkott
+    given: Nour
+  - family: Fahmy
+    given: Nour
+  - family: Samuel
+    given: Olanrewaju
+  - family: An
+    given: Ran
+  - family: Kromann
+    given: Rasmus
+  - family: Hao
+    given: Ryan
+  - family: Alizadeh
+    given: Samira
+  - family: Shubber
+    given: Sarmad
+  - family: Wang
+    given: Silas
+  - family: Roy
+    given: Sourav
+  - family: Viguier
+    given: Sylvain
+  - family: Le
+    given: Thanh
+  - family: Oyebade
+    given: Tobi
+  - family: Le
+    given: Trieu
+  - family: Yang
+    given: Yoyo
+  - family: Nguyen
+    given: Zach
+  - family: Kashyap
+    given: Abhinav Ramesh
+  - family: Palasciano
+    given: Alfredo
+  - family: Callahan
+    given: Alison
+  - family: Shukla
+    given: Anima
+  - family: Miranda-Escalada
+    given: Antonio
+  - family: Singh
+    given: Ayush
+  - family: Beilharz
+    given: Benjamin
+  - family: Wang
+    given: Bo
+  - family: Brito
+    given: Caio
+  - family: Zhou
+    given: Chenxi
+  - family: Jain
+    given: Chirag
+  - family: Xu
+    given: Chuxin
+  - family: Fourrier
+    given: Clémentine
+  - family: Periñán
+    given: Daniel León
+  - family: Molano
+    given: Daniel
+  - family: Yu
+    given: Dian
+  - family: Manjavacas
+    given: Enrique
+  - family: Barth
+    given: Fabio
+  - family: Fuhrimann
+    given: Florian
+  - family: Altay
+    given: Gabriel
+  - family: Bayrak
+    given: Giyaseddin
+  - family: Burns
+    given: Gully
+  - family: Vrabec
+    given: Helena U.
+  - family: Bello
+    given: Imane
+  - family: Dash
+    given: Ishani
+  - family: Kang
+    given: Jihyun
+  - family: Giorgi
+    given: John
+  - family: Golde
+    given: Jonas
+  - family: Posada
+    given: Jose David
+  - family: Sivaraman
+    given: Karthik Rangasai
+  - family: Bulchandani
+    given: Lokesh
+  - family: Liu
+    given: Lu
+  - family: Shinzato
+    given: Luisa
+  - family: de Bykhovetz
+    given: Madeleine Hahn
+  - family: Takeuchi
+    given: Maiko
+  - family: Pàmies
+    given: Marc
+  - family: Castillo
+    given: Maria A
+  - family: Nezhurina
+    given: Marianna
+  - family: Sänger
+    given: Mario
+  - family: Samwald
+    given: Matthias
+  - family: Cullan
+    given: Michael
+  - family: Weinberg
+    given: Michael
+  - family: De Wolf
+    given: Michiel
+  - family: Mihaljcic
+    given: Mina
+  - family: Liu
+    given: Minna
+  - family: Freidank
+    given: Moritz
+  - family: Kang
+    given: Myungsun
+  - family: Seelam
+    given: Natasha
+  - family: Dahlberg
+    given: Nathan
+  - family: Broad
+    given: Nicholas Michio
+  - family: Muellner
+    given: Nikolaus
+  - family: Fung
+    given: Pascale
+  - family: Haller
+    given: Patrick
+  - family: Chandrasekhar
+    given: Ramya
+  - family: Eisenberg
+    given: Renata
+  - family: Martin
+    given: Robert
+  - family: Canalli
+    given: Rodrigo
+  - family: Su
+    given: Rosaline
+  - family: Su
+    given: Ruisi
+  - family: Cahyawijaya
+    given: Samuel
+  - family: Garda
+    given: Samuele
+  - family: Deshmukh
+    given: Shlok S
+  - family: Mishra
+    given: Shubhanshu
+  - family: Kiblawi
+    given: Sid
+  - family: Ott
+    given: Simon
+  - family: Sang-aroonsiri
+    given: Sinee
+  - family: Kumar
+    given: Srishti
+  - family: Schweter
+    given: Stefan
+  - family: Bharati
+    given: Sushil
+  - family: Laud
+    given: Tanmay
+  - family: Gigant
+    given: Théo
+  - family: Kainuma
+    given: Tomoya
+  - family: Kusa
+    given: Wojciech
+  - family: Labrak
+    given: Yanis
+  - family: Bajaj
+    given: Yash Shailesh
+  - family: Venkatraman
+    given: Yash
+  - family: Xu
+    given: Yifan
+  - family: Xu
+    given: Yingxin
+  - family: Xu
+    given: Yu
+  - family: Tan
+    given: Zhe
+  - family: Xie
+    given: Zhongli
+  - family: Ye
+    given: Zifan
+  - family: Bras
+    given: Mathilde
+  - family: Belkada
+    given: Younes
+  - family: Wolf
+    given: Thomas
+  citation_key: workshop2022bloom
+  description_last_audit: none
+  obtained_at: '2026-12-09T14:10:04Z'
+  obtained_via: other
+  source_acquired: true
+  source_acquisition_date: '2026-12-09T12:59:09Z'
+  source_acquisition_path: /home/yu/.local/share/research-library-gate3/archive/blake2b/38/387dd5b9d52fd2f347b968b543e00cf5aa7ecfc65e3cc4e676e5a0d868454313.pdf
+  source_pointer: file:///home/yu/.local/share/research-library-gate3/archive/blake2b/38/387dd5b9d52fd2f347b968b543e00cf5aa7ecfc65e3cc4e676e5a0d868454313.pdf
+  source_verification_method: none
+  source_verified_against_original: false
+  tags:
+  - bench
+  title: 'BLOOM: A 176B-Parameter Open-Access Multilingual Language Model'
+  venue_type: unknown
+  venue_type_provenance: unknown
+  year: 2022
+- adapter_name: agent-native-research-library
+  adapter_version: 0.1.0
+  arxiv_id: '2210.03629'
+  authors:
+  - family: Yao
+    given: Shunyu
+  - family: Zhao
+    given: Jeffrey
+  - family: Yu
+    given: Dian
+  - family: Du
+    given: Nan
+  - family: Shafran
+    given: Izhak
+  - family: Narasimhan
+    given: Karthik
+  - family: Cao
+    given: Yuan
+  citation_key: yao2022react
+  description_last_audit: none
+  obtained_at: '2026-12-09T14:10:04Z'
+  obtained_via: other
+  source_acquired: true
+  source_acquisition_date: '2026-12-09T12:58:42Z'
+  source_acquisition_path: /home/yu/.local/share/research-library-gate3/archive/blake2b/56/56479e20edd6a6e9650fadd45b9a900bf3529df97d1c9bcd3e7529301b12561f.pdf
+  source_pointer: file:///home/yu/.local/share/research-library-gate3/archive/blake2b/56/56479e20edd6a6e9650fadd45b9a900bf3529df97d1c9bcd3e7529301b12561f.pdf
+  source_verification_method: none
+  source_verified_against_original: false
+  tags:
+  - bench
+  title: 'ReAct: Synergizing Reasoning and Acting in Language Models'
+  venue_type: unknown
+  venue_type_provenance: unknown
+  year: 2022
+- adapter_name: agent-native-research-library
+  adapter_version: 0.1.0
+  arxiv_id: '2205.01068'
+  authors:
+  - family: Zhang
+    given: Susan
+  - family: Roller
+    given: Stephen
+  - family: Goyal
+    given: Naman
+  - family: Artetxe
+    given: Mikel
+  - family: Chen
+    given: Moya
+  - family: Chen
+    given: Shuohui
+  - family: Dewan
+    given: Christopher
+  - family: Diab
+    given: Mona
+  - family: Li
+    given: Xian
+  - family: Lin
+    given: Xi Victoria
+  - family: Mihaylov
+    given: Todor
+  - family: Ott
+    given: Myle
+  - family: Shleifer
+    given: Sam
+  - family: Shuster
+    given: Kurt
+  - family: Simig
+    given: Daniel
+  - family: Koura
+    given: Punit Singh
+  - family: Sridhar
+    given: Anjali
+  - family: Wang
+    given: Tianlu
+  - family: Zettlemoyer
+    given: Luke
+  citation_key: zhang2022opt
+  description_last_audit: none
+  obtained_at: '2026-12-09T14:10:04Z'
+  obtained_via: other
+  source_acquired: true
+  source_acquisition_date: '2026-12-09T12:59:22Z'
+  source_acquisition_path: /home/yu/.local/share/research-library-gate3/archive/blake2b/79/79174ff0338ad2266697e1f9d6570b8b8edf96fc85efcf60075648bce5a6ea18.pdf
+  source_pointer: file:///home/yu/.local/share/research-library-gate3/archive/blake2b/79/79174ff0338ad2266697e1f9d6570b8b8edf96fc85efcf60075648bce5a6ea18.pdf
+  source_verification_method: none
+  source_verified_against_original: false
+  tags:
+  - bench
+  title: 'OPT: Open Pre-trained Transformer Language Models'
+  venue_type: unknown
+  venue_type_provenance: unknown
+  year: 2022

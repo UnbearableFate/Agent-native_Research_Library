@@ -1,0 +1,267 @@
+{
+  "adapter": {
+    "name": "agent-native-research-library",
+    "version": "0.1.0"
+  },
+  "candidates": [
+    {
+      "citation_key": "oreshkov2013continuous",
+      "included": true,
+      "metadata_only": false,
+      "metadata_updated_at": "2026-12-09T13:00:49Z",
+      "observations": {
+        "actions": {
+          "fetched": 1
+        },
+        "projects": [
+          "bench"
+        ],
+        "read_scopes": []
+      },
+      "paper_id": "28103658a09b45898b480f68c7eb1385",
+      "rank": null,
+      "requested_as": [
+        "arxiv:1311.2485"
+      ],
+      "score": null,
+      "source": "explicit",
+      "source_pointer_kind": "file"
+    },
+    {
+      "citation_key": "antoneli2023homeostasis",
+      "included": true,
+      "metadata_only": false,
+      "metadata_updated_at": "2026-12-09T12:20:16Z",
+      "observations": {
+        "actions": {
+          "fetched": 1
+        },
+        "projects": [
+          "gate"
+        ],
+        "read_scopes": []
+      },
+      "paper_id": "3fcecbcb92944b79a39914fc1318a5fd",
+      "rank": null,
+      "requested_as": [
+        "arxiv:2309.06509"
+      ],
+      "score": null,
+      "source": "explicit",
+      "source_pointer_kind": "file"
+    },
+    {
+      "citation_key": "lei2010protein",
+      "included": true,
+      "metadata_only": false,
+      "metadata_updated_at": "2026-12-09T13:01:21Z",
+      "observations": {
+        "actions": {
+          "fetched": 1
+        },
+        "projects": [
+          "bench"
+        ],
+        "read_scopes": []
+      },
+      "paper_id": "47f4ca2fb7614d88b41e1c0cac5ae045",
+      "rank": null,
+      "requested_as": [
+        "arxiv:1002.5013"
+      ],
+      "score": null,
+      "source": "explicit",
+      "source_pointer_kind": "file"
+    },
+    {
+      "citation_key": "masters2019twelve",
+      "included": true,
+      "metadata_only": false,
+      "metadata_updated_at": "2026-12-09T13:01:30Z",
+      "observations": {
+        "actions": {
+          "fetched": 1
+        },
+        "projects": [
+          "bench"
+        ],
+        "read_scopes": []
+      },
+      "paper_id": "54462c1e1dda4381a53af07635b2bb9d",
+      "rank": null,
+      "requested_as": [
+        "arxiv:1910.08177"
+      ],
+      "score": null,
+      "source": "explicit",
+      "source_pointer_kind": "file"
+    },
+    {
+      "citation_key": "vaswani2017attention",
+      "included": true,
+      "metadata_only": false,
+      "metadata_updated_at": "2026-12-09T12:20:15Z",
+      "observations": {
+        "actions": {
+          "fetched": 2
+        },
+        "projects": [
+          "gate"
+        ],
+        "read_scopes": []
+      },
+      "paper_id": "e3118c03486a4366a93afb647d6b345e",
+      "rank": null,
+      "requested_as": [
+        "arxiv:1706.03762"
+      ],
+      "score": null,
+      "source": "explicit",
+      "source_pointer_kind": "file"
+    }
+  ],
+  "citation_keys": {
+    "28103658a09b45898b480f68c7eb1385": "oreshkov2013continuous",
+    "3fcecbcb92944b79a39914fc1318a5fd": "antoneli2023homeostasis",
+    "47f4ca2fb7614d88b41e1c0cac5ae045": "lei2010protein",
+    "54462c1e1dda4381a53af07635b2bb9d": "masters2019twelve",
+    "e3118c03486a4366a93afb647d6b345e": "vaswani2017attention"
+  },
+  "dataset": {
+    "fingerprint_id": "faee635abf8ec2274b8386ec74525205",
+    "model": null,
+    "name": "papers-gate-p1c"
+  },
+  "export_id": "20261209T141003Z-explicit_list",
+  "exported_at": "2026-12-09T14:10:03Z",
+  "files": {
+    "bibtex": {
+      "blake2b": "9f53021ce9028bf8fe0edfa38fb71c2ef400b327cb87d1ef6818b7ad5a00cad1",
+      "name": "references.bib"
+    },
+    "passport": {
+      "blake2b": "767207d64fa5ab352a369b4f595427a2c3f912254d07e1d35890c24f3eaf1481",
+      "name": "passport.yaml"
+    },
+    "rejection_log": {
+      "blake2b": "8e77fb4c838605662c9833f946ec8547c84f6c30b998c02c43b53c5a58ce79ac",
+      "name": "rejection_log.yaml"
+    }
+  },
+  "included_paper_ids": [
+    "28103658a09b45898b480f68c7eb1385",
+    "3fcecbcb92944b79a39914fc1318a5fd",
+    "47f4ca2fb7614d88b41e1c0cac5ae045",
+    "54462c1e1dda4381a53af07635b2bb9d",
+    "e3118c03486a4366a93afb647d6b345e"
+  ],
+  "manifest_version": 1,
+  "notes": [
+    "Snapshot only: ARS consumers treat the passport as read-only.",
+    "Metadata-only entries carry source_acquired=false; no verification is claimed.",
+    "Metadata match is not claim verification."
+  ],
+  "omitted": [
+    {
+      "detail": "identifier is not in the library registry",
+      "reason": "other",
+      "requested_id": "arxiv:2612.99999",
+      "stage": "not_found"
+    }
+  ],
+  "query": {
+    "candidate_cap": 20,
+    "effective_cap": null,
+    "explicit_ids": [
+      "arxiv:1706.03762",
+      "arxiv:2309.06509",
+      "arxiv:1002.5013",
+      "arxiv:1910.08177",
+      "arxiv:2612.99999",
+      "arxiv:1311.2485"
+    ],
+    "include_abstract": false,
+    "observed_since": null,
+    "observed_until": null,
+    "project": null,
+    "question": null,
+    "year_from": null,
+    "year_to": null
+  },
+  "registry": {
+    "home": "/home/yu/.local/share/research-library-gate3"
+  },
+  "selection": {
+    "complete_enumeration": true,
+    "mode": "explicit_list",
+    "note": "complete over the given ids/project observations; not a recall claim",
+    "retrieval": null
+  },
+  "validation": {
+    "results": [
+      {
+        "argv": [
+          "/home/yu/workspace/Agent-native_Research_Library/.venv/bin/python",
+          "/tmp/claude-1056/s/719310703428/scratchpad/ars/ars/repo/scripts/check_literature_corpus_schema.py",
+          "--passport",
+          "/home/yu/workspace/Agent-native_Research_Library/reports/p3_exports/.staging-cifflt8h/passport.yaml",
+          "--rejection-log",
+          "/home/yu/workspace/Agent-native_Research_Library/reports/p3_exports/.staging-cifflt8h/rejection_log.yaml"
+        ],
+        "environment": {
+          "date_time_format_checked": true,
+          "jsonschema": "4.26.0",
+          "python": "/home/yu/workspace/Agent-native_Research_Library/.venv/bin/python",
+          "pyyaml": true,
+          "ruamel_yaml": true
+        },
+        "ok": true,
+        "returncode": 0,
+        "stderr": "",
+        "stdout": "",
+        "upstream": {
+          "commit": "d03c5ed3b0d2f23e94bd695190963145feb7d95a",
+          "root": "/tmp/claude-1056/s/719310703428/scratchpad/ars/ars/repo",
+          "schemas_blake2b": {
+            "literature_corpus_entry": "70d39ef72e62264abfb07eae14490f2a49c5f8c9d9fe0fd699c2333f360776e6",
+            "rejection_log": "67dcbf8fec714360a03d61b87b0a7689a7cf1389eda7660b0ed18ebc219c607d"
+          },
+          "validator": "scripts/check_literature_corpus_schema.py"
+        }
+      },
+      {
+        "argv": [
+          "/home/yu/workspace/Agent-native_Research_Library/.venv/bin/python",
+          "/tmp/claude-1056/s/719310703428/scratchpad/ars/codex/repo/skills/academic-research-suite/ars/scripts/check_literature_corpus_schema.py",
+          "--passport",
+          "/home/yu/workspace/Agent-native_Research_Library/reports/p3_exports/.staging-cifflt8h/passport.yaml",
+          "--rejection-log",
+          "/home/yu/workspace/Agent-native_Research_Library/reports/p3_exports/.staging-cifflt8h/rejection_log.yaml"
+        ],
+        "environment": {
+          "date_time_format_checked": true,
+          "jsonschema": "4.26.0",
+          "python": "/home/yu/workspace/Agent-native_Research_Library/.venv/bin/python",
+          "pyyaml": true,
+          "ruamel_yaml": true
+        },
+        "ok": true,
+        "returncode": 0,
+        "stderr": "",
+        "stdout": "",
+        "upstream": {
+          "commit": "d300ddcccb3d0de6ea76c27b41b1c3da775e3d4b",
+          "root": "/tmp/claude-1056/s/719310703428/scratchpad/ars/codex/repo/skills/academic-research-suite/ars",
+          "schemas_blake2b": {
+            "literature_corpus_entry": "70d39ef72e62264abfb07eae14490f2a49c5f8c9d9fe0fd699c2333f360776e6",
+            "rejection_log": "67dcbf8fec714360a03d61b87b0a7689a7cf1389eda7660b0ed18ebc219c607d"
+          },
+          "validator": "scripts/check_literature_corpus_schema.py",
+          "version": "3.24.5+codex.1"
+        }
+      }
+    ],
+    "status": "passed"
+  },
+  "warnings": []
+}

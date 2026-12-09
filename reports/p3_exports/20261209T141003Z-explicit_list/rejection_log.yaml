@@ -1,0 +1,13 @@
+adapter_name: agent-native-research-library
+adapter_version: 0.1.0
+generated_at: '2026-12-09T14:10:03Z'
+input_source: agent-native-research-library registry snapshot (explicit_list)
+rejected:
+- detail: identifier is not in the library registry
+  raw: arxiv:2612.99999
+  reason: other
+  source: arxiv:2612.99999
+summary:
+  total_accepted: 5
+  total_input: 6
+  total_rejected: 1

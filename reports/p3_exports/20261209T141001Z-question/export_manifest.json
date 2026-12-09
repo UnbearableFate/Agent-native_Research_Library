@@ -1,0 +1,309 @@
+{
+  "adapter": {
+    "name": "agent-native-research-library",
+    "version": "0.1.0"
+  },
+  "candidates": [
+    {
+      "citation_key": "pethick2025training",
+      "included": true,
+      "metadata_only": false,
+      "metadata_updated_at": "2026-12-09T12:20:14Z",
+      "observations": {
+        "actions": {
+          "fetched": 1
+        },
+        "projects": [
+          "gate"
+        ],
+        "read_scopes": []
+      },
+      "paper_id": "092c89cb057747f9a3bf1536fa55ab67",
+      "rank": 7,
+      "requested_as": [],
+      "score": 0.01124,
+      "source": "search",
+      "source_pointer_kind": "file"
+    },
+    {
+      "citation_key": "anil2020scalable",
+      "included": true,
+      "metadata_only": false,
+      "metadata_updated_at": "2026-12-09T12:20:14Z",
+      "observations": {
+        "actions": {
+          "fetched": 1
+        },
+        "projects": [
+          "gate"
+        ],
+        "read_scopes": []
+      },
+      "paper_id": "0d11a6803bfc4fe49698da951d82b3a2",
+      "rank": 2,
+      "requested_as": [],
+      "score": 0.03126,
+      "source": "search",
+      "source_pointer_kind": "file"
+    },
+    {
+      "citation_key": "martens2015optimizing",
+      "included": true,
+      "metadata_only": false,
+      "metadata_updated_at": "2026-12-09T12:20:13Z",
+      "observations": {
+        "actions": {
+          "fetched": 1
+        },
+        "projects": [
+          "gate"
+        ],
+        "read_scopes": []
+      },
+      "paper_id": "56ccae60e9fc484cb5eec930af6c9a4d",
+      "rank": 6,
+      "requested_as": [],
+      "score": 0.02475,
+      "source": "search",
+      "source_pointer_kind": "file"
+    },
+    {
+      "citation_key": "bottou2016optimization",
+      "included": true,
+      "metadata_only": false,
+      "metadata_updated_at": "2026-12-09T12:59:31Z",
+      "observations": {
+        "actions": {
+          "fetched": 1
+        },
+        "projects": [
+          "bench"
+        ],
+        "read_scopes": []
+      },
+      "paper_id": "9b7d76b2f29b4bb1aeb57f5384124807",
+      "rank": 5,
+      "requested_as": [],
+      "score": 0.02552,
+      "source": "search",
+      "source_pointer_kind": "file"
+    },
+    {
+      "citation_key": "liu2023sophia",
+      "included": true,
+      "metadata_only": false,
+      "metadata_updated_at": "2026-12-09T12:20:13Z",
+      "observations": {
+        "actions": {
+          "fetched": 1
+        },
+        "projects": [
+          "gate"
+        ],
+        "read_scopes": []
+      },
+      "paper_id": "af39e9a42d6241e9bb1bc0e5c1abb1f0",
+      "rank": 3,
+      "requested_as": [],
+      "score": 0.03101,
+      "source": "search",
+      "source_pointer_kind": "file"
+    },
+    {
+      "citation_key": "vyas2024soap",
+      "included": true,
+      "metadata_only": false,
+      "metadata_updated_at": "2026-12-09T12:20:13Z",
+      "observations": {
+        "actions": {
+          "fetched": 1
+        },
+        "projects": [
+          "gate"
+        ],
+        "read_scopes": []
+      },
+      "paper_id": "de6772ff1dd7405dac61ef446200e8dc",
+      "rank": 1,
+      "requested_as": [],
+      "score": 0.03154,
+      "source": "search",
+      "source_pointer_kind": "file"
+    },
+    {
+      "citation_key": "gupta2018shampoo",
+      "included": true,
+      "metadata_only": false,
+      "metadata_updated_at": "2026-12-09T12:19:29Z",
+      "observations": {
+        "actions": {
+          "fetched": 1,
+          "read": 2
+        },
+        "projects": [
+          "gate"
+        ],
+        "read_scopes": [
+          "sections"
+        ]
+      },
+      "paper_id": "e8128231d4bc42eb87d4a17bd80cd35b",
+      "rank": 4,
+      "requested_as": [],
+      "score": 0.02845,
+      "source": "search",
+      "source_pointer_kind": "file"
+    }
+  ],
+  "citation_keys": {
+    "092c89cb057747f9a3bf1536fa55ab67": "pethick2025training",
+    "0d11a6803bfc4fe49698da951d82b3a2": "anil2020scalable",
+    "56ccae60e9fc484cb5eec930af6c9a4d": "martens2015optimizing",
+    "9b7d76b2f29b4bb1aeb57f5384124807": "bottou2016optimization",
+    "af39e9a42d6241e9bb1bc0e5c1abb1f0": "liu2023sophia",
+    "de6772ff1dd7405dac61ef446200e8dc": "vyas2024soap",
+    "e8128231d4bc42eb87d4a17bd80cd35b": "gupta2018shampoo"
+  },
+  "dataset": {
+    "fingerprint_id": "faee635abf8ec2274b8386ec74525205",
+    "model": "allenai/specter3-base",
+    "name": "papers-gate-p1c"
+  },
+  "export_id": "20261209T141001Z-question",
+  "exported_at": "2026-12-09T14:10:01Z",
+  "files": {
+    "bibtex": {
+      "blake2b": "1205f0baec87dcc4a925cc71c0935dc7df26355fb18997f95e274ee558aca639",
+      "name": "references.bib"
+    },
+    "passport": {
+      "blake2b": "f37ba76d2f612aefe81f2a7cc9439ab6e49bf142a7ec3fdcec0c108e211a84f6",
+      "name": "passport.yaml"
+    },
+    "rejection_log": {
+      "blake2b": "cebaa22119c28e163ad09de9b2dfb022ee590f58a18270ae52f2583a71b22cf0",
+      "name": "rejection_log.yaml"
+    }
+  },
+  "included_paper_ids": [
+    "092c89cb057747f9a3bf1536fa55ab67",
+    "0d11a6803bfc4fe49698da951d82b3a2",
+    "56ccae60e9fc484cb5eec930af6c9a4d",
+    "9b7d76b2f29b4bb1aeb57f5384124807",
+    "af39e9a42d6241e9bb1bc0e5c1abb1f0",
+    "de6772ff1dd7405dac61ef446200e8dc",
+    "e8128231d4bc42eb87d4a17bd80cd35b"
+  ],
+  "manifest_version": 1,
+  "notes": [
+    "Snapshot only: ARS consumers treat the passport as read-only.",
+    "Metadata-only entries carry source_acquired=false; no verification is claimed.",
+    "Metadata match is not claim verification."
+  ],
+  "omitted": [],
+  "query": {
+    "candidate_cap": 12,
+    "effective_cap": 12,
+    "explicit_ids": [],
+    "include_abstract": false,
+    "observed_since": null,
+    "observed_until": null,
+    "project": null,
+    "question": "methods reducing preconditioner update cost in second-order optimizers",
+    "year_from": null,
+    "year_to": null
+  },
+  "registry": {
+    "home": "/home/yu/.local/share/research-library-gate3"
+  },
+  "selection": {
+    "complete_enumeration": false,
+    "mode": "question",
+    "note": "top-N semantic retrieval: candidate selection only, recall unknown",
+    "retrieval": {
+      "legs": {
+        "dense": {
+          "count": 48,
+          "status": "ok",
+          "weight_lexical": 0.0
+        },
+        "lexical": {
+          "count": 48,
+          "status": "ok",
+          "weight_lexical": 1.0
+        }
+      },
+      "level": "paper",
+      "method": "dense(prompted query, lexical_weight=0) + lexical(raw query, weight=1) via RRF(k=60)",
+      "note": null,
+      "result_count": 7
+    }
+  },
+  "validation": {
+    "results": [
+      {
+        "argv": [
+          "/home/yu/workspace/Agent-native_Research_Library/.venv/bin/python",
+          "/tmp/claude-1056/s/719310703428/scratchpad/ars/ars/repo/scripts/check_literature_corpus_schema.py",
+          "--passport",
+          "/home/yu/workspace/Agent-native_Research_Library/reports/p3_exports/.staging-_u14mlwj/passport.yaml",
+          "--rejection-log",
+          "/home/yu/workspace/Agent-native_Research_Library/reports/p3_exports/.staging-_u14mlwj/rejection_log.yaml"
+        ],
+        "environment": {
+          "date_time_format_checked": true,
+          "jsonschema": "4.26.0",
+          "python": "/home/yu/workspace/Agent-native_Research_Library/.venv/bin/python",
+          "pyyaml": true,
+          "ruamel_yaml": true
+        },
+        "ok": true,
+        "returncode": 0,
+        "stderr": "",
+        "stdout": "",
+        "upstream": {
+          "commit": "d03c5ed3b0d2f23e94bd695190963145feb7d95a",
+          "root": "/tmp/claude-1056/s/719310703428/scratchpad/ars/ars/repo",
+          "schemas_blake2b": {
+            "literature_corpus_entry": "70d39ef72e62264abfb07eae14490f2a49c5f8c9d9fe0fd699c2333f360776e6",
+            "rejection_log": "67dcbf8fec714360a03d61b87b0a7689a7cf1389eda7660b0ed18ebc219c607d"
+          },
+          "validator": "scripts/check_literature_corpus_schema.py"
+        }
+      },
+      {
+        "argv": [
+          "/home/yu/workspace/Agent-native_Research_Library/.venv/bin/python",
+          "/tmp/claude-1056/s/719310703428/scratchpad/ars/codex/repo/skills/academic-research-suite/ars/scripts/check_literature_corpus_schema.py",
+          "--passport",
+          "/home/yu/workspace/Agent-native_Research_Library/reports/p3_exports/.staging-_u14mlwj/passport.yaml",
+          "--rejection-log",
+          "/home/yu/workspace/Agent-native_Research_Library/reports/p3_exports/.staging-_u14mlwj/rejection_log.yaml"
+        ],
+        "environment": {
+          "date_time_format_checked": true,
+          "jsonschema": "4.26.0",
+          "python": "/home/yu/workspace/Agent-native_Research_Library/.venv/bin/python",
+          "pyyaml": true,
+          "ruamel_yaml": true
+        },
+        "ok": true,
+        "returncode": 0,
+        "stderr": "",
+        "stdout": "",
+        "upstream": {
+          "commit": "d300ddcccb3d0de6ea76c27b41b1c3da775e3d4b",
+          "root": "/tmp/claude-1056/s/719310703428/scratchpad/ars/codex/repo/skills/academic-research-suite/ars",
+          "schemas_blake2b": {
+            "literature_corpus_entry": "70d39ef72e62264abfb07eae14490f2a49c5f8c9d9fe0fd699c2333f360776e6",
+            "rejection_log": "67dcbf8fec714360a03d61b87b0a7689a7cf1389eda7660b0ed18ebc219c607d"
+          },
+          "validator": "scripts/check_literature_corpus_schema.py",
+          "version": "3.24.5+codex.1"
+        }
+      }
+    ],
+    "status": "passed"
+  },
+  "warnings": []
+}

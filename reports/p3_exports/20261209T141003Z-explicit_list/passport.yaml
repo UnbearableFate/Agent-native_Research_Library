@@ -1,0 +1,140 @@
+literature_corpus:
+- adapter_name: agent-native-research-library
+  adapter_version: 0.1.0
+  arxiv_id: '2309.06509'
+  authors:
+  - family: Antoneli
+    given: Fernando
+  - family: Golubitsky
+    given: Martin
+  - family: Jin
+    given: Jiaxin
+  - family: Stewart
+    given: Ian
+  citation_key: antoneli2023homeostasis
+  description_last_audit: none
+  doi: 10.1142/s1793524525500706
+  obtained_at: '2026-12-09T14:10:03Z'
+  obtained_via: other
+  source_acquired: true
+  source_acquisition_date: '2026-12-09T12:20:16Z'
+  source_acquisition_path: /home/yu/.local/share/research-library-gate3/archive/blake2b/be/be1e759db59c7f509247313877155618c0e22f274abf2ac058726aed83329d87.pdf
+  source_pointer: file:///home/yu/.local/share/research-library-gate3/archive/blake2b/be/be1e759db59c7f509247313877155618c0e22f274abf2ac058726aed83329d87.pdf
+  source_verification_method: none
+  source_verified_against_original: false
+  tags:
+  - gate
+  title: Homeostasis in Gene Regulatory Networks
+  venue: International Journal of Biomathematics, Volume 18, August 2025, Article 2550070
+  venue_type: unknown
+  venue_type_provenance: unknown
+  year: 2023
+- adapter_name: agent-native-research-library
+  adapter_version: 0.1.0
+  arxiv_id: '1002.5013'
+  authors:
+  - family: Lei
+    given: Jinzhi
+  - family: Huang
+    given: Kerson
+  citation_key: lei2010protein
+  description_last_audit: none
+  obtained_at: '2026-12-09T14:10:03Z'
+  obtained_via: other
+  source_acquired: true
+  source_acquisition_date: '2026-12-09T13:01:22Z'
+  source_acquisition_path: /home/yu/.local/share/research-library-gate3/archive/blake2b/90/9043fd22d99c150a809d440be5d4e6451c82c4ccd3325eaab949e5db4b0c727a.pdf
+  source_pointer: file:///home/yu/.local/share/research-library-gate3/archive/blake2b/90/9043fd22d99c150a809d440be5d4e6451c82c4ccd3325eaab949e5db4b0c727a.pdf
+  source_verification_method: none
+  source_verified_against_original: false
+  tags:
+  - bench
+  title: 'Protein Folding: A Perspective From Statistical Physics'
+  venue: Protein Folding, Eric C. Walters ed. NOVA Publishers, 2010, pp. 579-604
+  venue_type: unknown
+  venue_type_provenance: unknown
+  year: 2010
+- adapter_name: agent-native-research-library
+  adapter_version: 0.1.0
+  arxiv_id: '1910.08177'
+  authors:
+  - family: Masters
+    given: Karen L.
+  - literal: the Galaxy Zoo Team
+  citation_key: masters2019twelve
+  description_last_audit: none
+  doi: 10.1017/s1743921319008615
+  obtained_at: '2026-12-09T14:10:03Z'
+  obtained_via: other
+  source_acquired: true
+  source_acquisition_date: '2026-12-09T13:01:31Z'
+  source_acquisition_path: /home/yu/.local/share/research-library-gate3/archive/blake2b/50/50c1fcb9fc064c95befce25793665147b420d98df86f116473fc2110817ed27f.pdf
+  source_pointer: file:///home/yu/.local/share/research-library-gate3/archive/blake2b/50/50c1fcb9fc064c95befce25793665147b420d98df86f116473fc2110817ed27f.pdf
+  source_verification_method: none
+  source_verified_against_original: false
+  tags:
+  - bench
+  title: Twelve Years of Galaxy Zoo
+  venue: Proc. IAU 14 (2019) 205-212
+  venue_type: unknown
+  venue_type_provenance: unknown
+  year: 2019
+- adapter_name: agent-native-research-library
+  adapter_version: 0.1.0
+  arxiv_id: '1311.2485'
+  authors:
+  - family: Oreshkov
+    given: Ognyan
+  citation_key: oreshkov2013continuous
+  description_last_audit: none
+  obtained_at: '2026-12-09T14:10:03Z'
+  obtained_via: other
+  source_acquired: true
+  source_acquisition_date: '2026-12-09T13:00:49Z'
+  source_acquisition_path: /home/yu/.local/share/research-library-gate3/archive/blake2b/24/24a6c3a3f6d3a82f4f197facf9977bf170f2d8003b1d819bf0075ca8b9eb1618.pdf
+  source_pointer: file:///home/yu/.local/share/research-library-gate3/archive/blake2b/24/24a6c3a3f6d3a82f4f197facf9977bf170f2d8003b1d819bf0075ca8b9eb1618.pdf
+  source_verification_method: none
+  source_verified_against_original: false
+  tags:
+  - bench
+  title: Continuous-time quantum error correction
+  venue: In "Quantum Error Correction", edited by Daniel A. Lidar and Todd A. Brun, (Cambridge University Press, 2013)
+  venue_type: unknown
+  venue_type_provenance: unknown
+  year: 2013
+- adapter_name: agent-native-research-library
+  adapter_version: 0.1.0
+  arxiv_id: '1706.03762'
+  authors:
+  - family: Vaswani
+    given: Ashish
+  - family: Shazeer
+    given: Noam
+  - family: Parmar
+    given: Niki
+  - family: Uszkoreit
+    given: Jakob
+  - family: Jones
+    given: Llion
+  - family: Gomez
+    given: Aidan N.
+  - family: Kaiser
+    given: Lukasz
+  - family: Polosukhin
+    given: Illia
+  citation_key: vaswani2017attention
+  description_last_audit: none
+  obtained_at: '2026-12-09T14:10:03Z'
+  obtained_via: other
+  source_acquired: true
+  source_acquisition_date: '2026-12-09T12:39:33Z'
+  source_acquisition_path: /home/yu/.local/share/research-library-gate3/archive/blake2b/3c/3c6b05d5a1d01e2bb5d87fd565aacec0559493c40f76fd4ebf81beba8e2d00fe.pdf
+  source_pointer: file:///home/yu/.local/share/research-library-gate3/archive/blake2b/3c/3c6b05d5a1d01e2bb5d87fd565aacec0559493c40f76fd4ebf81beba8e2d00fe.pdf
+  source_verification_method: none
+  source_verified_against_original: false
+  tags:
+  - gate
+  title: Attention Is All You Need
+  venue_type: unknown
+  venue_type_provenance: unknown
+  year: 2017

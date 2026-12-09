@@ -1,0 +1,9 @@
+adapter_name: agent-native-research-library
+adapter_version: 0.1.0
+generated_at: '2026-12-09T14:10:04Z'
+input_source: agent-native-research-library registry snapshot (project)
+rejected: []
+summary:
+  total_accepted: 29
+  total_input: 29
+  total_rejected: 0
