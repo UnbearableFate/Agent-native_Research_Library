@@ -1,0 +1,119 @@
+{
+ "healthz": {
+  "status": "ok",
+  "model": "allenai/specter3-base",
+  "dimension": 1024,
+  "fingerprint_id": "8c0eb0b4d1ae08ab9c1f47844fbad52a",
+  "fingerprint": {
+   "model_id": "allenai/specter3-base",
+   "revision": "6bacee4d34e870d3ea41680d2e176f46d844e5d4",
+   "dimension": 1024,
+   "pooling": "lasttoken",
+   "normalization": "l2",
+   "dtype": "bfloat16",
+   "max_input_tokens": 4096,
+   "instruction_version": "specter3-instr-v1",
+   "document_format_version": "specter3-doc-v1"
+  },
+  "device": "cuda"
+ },
+ "checks": {
+  "document_vs_reference": {
+   "n": 25,
+   "dim": 1024,
+   "cos_min": 0.9998406767845154,
+   "cos_mean": 0.9999193549156189,
+   "finite": true,
+   "norm_min": 0.9999998807907104,
+   "norm_max": 1.0000001192092896,
+   "norm_ok_1e-3": true,
+   "pass_cos_0.999": true
+  },
+  "query_passage_vs_reference": {
+   "n": 20,
+   "dim": 1024,
+   "cos_min": 0.9998573660850525,
+   "cos_mean": 0.9999057650566101,
+   "finite": true,
+   "norm_min": 0.9999998807907104,
+   "norm_max": 1.0,
+   "norm_ok_1e-3": true,
+   "pass_cos_0.999": true
+  },
+  "query_paper_vs_reference": {
+   "n": 20,
+   "dim": 1024,
+   "cos_min": 0.9998472332954407,
+   "cos_mean": 0.9999065399169922,
+   "finite": true,
+   "norm_min": 0.9999999403953552,
+   "norm_max": 1.0,
+   "norm_ok_1e-3": true,
+   "pass_cos_0.999": true
+  },
+  "roles_differ": {
+   "cos_doc_vs_passage_max": 0.9438748359680176,
+   "distinct": true
+  },
+  "default_role_is_document_no_prefix": {
+   "n": 6,
+   "dim": 1024,
+   "cos_min": 0.9998939037322998,
+   "cos_mean": 0.9999149441719055,
+   "finite": true,
+   "norm_min": 0.9999999403953552,
+   "norm_max": 1.0,
+   "norm_ok_1e-3": true,
+   "pass_cos_0.999": true
+  },
+  "prefix_exactly_once": {
+   "doc_role_with_manual_prefix_equals_query_role_min_cos": 1.0,
+   "double_prefix_differs_max_cos": 0.9978118538856506
+  },
+  "repeatability_min_cos": 1.0,
+  "singleton_vs_batch": {
+   "n": 25,
+   "dim": 1024,
+   "cos_min": 0.9997766613960266,
+   "cos_mean": 0.9998908042907715,
+   "finite": true,
+   "norm_min": 0.9999999403953552,
+   "norm_max": 1.0,
+   "norm_ok_1e-3": true,
+   "pass_cos_0.999": true
+  },
+  "order_preserved_min_cos": 1.0,
+  "overlong_rejected": {
+   "status": 413,
+   "body": "input_too_long"
+  },
+  "empty_rejected": {
+   "status": 422
+  },
+  "batch_bound": {
+   "status": 413
+  }
+ },
+ "reference_seconds": 141.3,
+ "perf": {
+  "~256tok": {
+   "batch": 16,
+   "median_s": 0.277,
+   "texts_per_s": 57.8
+  },
+  "~512tok": {
+   "batch": 16,
+   "median_s": 0.622,
+   "texts_per_s": 25.7
+  },
+  "~1024tok": {
+   "batch": 8,
+   "median_s": 0.568,
+   "texts_per_s": 14.1
+  },
+  "query_latency_ms": {
+   "p50": 29.9,
+   "p95": 30.4
+  }
+ }
+}

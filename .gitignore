@@ -8,3 +8,9 @@ wheels/
 
 # Virtual environments
 .venv
+
+# local secrets / runtime
+compose/ragflow.env
+.env
+*.sqlite3*
+reports/*.log

@@ -1,17 +1,72 @@
 [project]
 name = "agent-native-research-library"
 version = "0.1.0"
-description = "Add your description here"
+description = "Agent-native research library: shared paper archive, registry and retrieval facade over RAGFlow + MinerU + SPECTER3"
 readme = "README.md"
 authors = [
     { name = "unbearablefate", email = "tylov.ohno@gmail.com" }
 ]
 requires-python = ">=3.13"
-dependencies = []
+dependencies = [
+    "httpx>=0.28",
+    "pydantic>=2.11",
+    "pyyaml>=6",
+    "typer>=0.15",
+    "defusedxml>=0.7.1",
+    "fastmcp>=2",
+]
+
+[project.optional-dependencies]
+# Local SPECTER3 embedding adapter (GPU). Not needed by the library itself.
+embedding = [
+    "torch>=2.6",
+    "sentence-transformers>=5.6",
+    "transformers>=5.14",
+    "fastapi>=0.115",
+    "uvicorn>=0.34",
+    "numpy>=2",
+]
 
 [project.scripts]
-agent-native-research-library = "agent_native_research_library:main"
+research-library = "agent_native_research_library.cli:main"
+research-library-mcp = "agent_native_research_library.mcp_server:main"
+research-library-embed = "agent_native_research_library.embedding.server:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "pytest-asyncio>=1",
+    "respx>=0.22",
+    "ruff>=0.9",
+    "mypy>=1.14",
+    "types-pyyaml",
+]
 
 [build-system]
 requires = ["uv_build>=0.13.13,<0.14.0"]
 build-backend = "uv_build"
+
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "S", "ASYNC", "SIM"]
+ignore = ["S101"]  # asserts are fine in tests
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S", "B"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+markers = [
+    "live: needs the real pinned stack (RAGFlow, embedding server, network); opt in with -m live",
+    "gpu: needs a CUDA GPU and the downloaded SPECTER3 weights",
+]
+addopts = "-m 'not live and not gpu'"
+
+[tool.mypy]
+python_version = "3.13"
+strict = true
+plugins = ["pydantic.mypy"]

@@ -1,0 +1,93 @@
+# Integration overlay for the official RAGFlow v1.1.0 Compose release.
+# Applied with:  docker compose -p research-library-ragflow \
+#                  -f $RAGFLOW_DIR/docker/docker-compose.yml -f compose/docker-compose.override.yml ...
+# (see scripts/stack.sh). The vendor checkout is never edited.
+#
+# Policy: nothing is published on a public interface. Only the RAGFlow API/admin/web ports
+# are published, and only on 127.0.0.1 (reach them from a Mac with `ssh -N -L`). Dependency
+# services (ES, MySQL, MinIO, Kvrocks, NATS) are reachable only inside the compose network.
+services:
+  es01:
+    ports: !override []
+  mysql:
+    ports: !override []
+  minio:
+    ports: !override []
+  kvrocks:
+    ports: !override []
+  nats:
+    ports: !override []
+  ragflow-cpu:
+    ports: !override
+      - "127.0.0.1:${LIB_RAGFLOW_API_PORT:-19380}:9380"
+      - "127.0.0.1:${LIB_RAGFLOW_ADMIN_PORT:-19381}:9381"
+      - "127.0.0.1:${LIB_RAGFLOW_WEB_PORT:-18080}:80"
+    environment:
+      - TZ=UTC
+      - ADMIN_DEFAULT_PASSWORD=${LIB_ADMIN_PASSWORD:?set LIB_ADMIN_PASSWORD in compose/ragflow.env}
+      - ENABLE_REGISTER=${LIB_ENABLE_REGISTER:-0}
+      - REGISTER_ENABLED=${LIB_ENABLE_REGISTER:-0}
+
+  # SPECTER3-base embedding adapter. Runs *inside* the compose network because the host's ufw
+  # (INPUT policy DROP) blocks container -> host traffic and we do not change firewall rules.
+  # It reuses the host's uv-managed venv (read-only mount) on the stock python:3.13-slim
+  # image instead of building a ~10 GB torch image onto a nearly full root disk.
+  # Portable alternative: build a normal image from the repo (see README).
+  embedding:
+    image: python:3.13-slim
+    runtime: nvidia
+    profiles: [cpu]
+    working_dir: /opt/src
+    command: ["python", "-m", "agent_native_research_library.embedding.server",
+              "--host", "0.0.0.0", "--port", "8610", "--dtype", "${LIB_EMBED_DTYPE:-bfloat16}"]
+    environment:
+      - NVIDIA_VISIBLE_DEVICES=${LIB_GPU_ID:-0}
+      - NVIDIA_DRIVER_CAPABILITIES=compute,utility
+      - PYTHONPATH=/opt/src:/opt/site
+      - EMBED_MODEL_PATH=/models/specter3-base
+      - HF_HUB_OFFLINE=1
+      - EMBED_API_KEY=${EMBED_API_KEY:?set EMBED_API_KEY in ~/.config/research-library/secrets.env}
+      - PYTHONDONTWRITEBYTECODE=1
+    volumes:
+      - ${LIB_REPO_DIR}/.venv/lib/python3.13/site-packages:/opt/site:ro
+      - ${LIB_REPO_DIR}/src:/opt/src:ro
+      - ${LIB_STACK_DIR}/models:/models:ro
+    ports:
+      - "127.0.0.1:${LIB_EMBED_PORT:-8610}:8610"   # loopback only: host-side tests / doctor
+    networks:
+      - ragflow
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8610/healthz', timeout=3).status == 200 else 1)"]
+      interval: 15s
+      timeout: 5s
+      retries: 20
+      start_period: 60s
+
+  # MinerU 4.4.1 parsing API (basic tier: torch small models on GPU, no VLM). Same mounted-venv
+  # pattern as `embedding`. RAGFlow talks to it at http://mineru:8000 inside the compose network.
+  mineru:
+    image: python:3.13-slim
+    runtime: nvidia
+    profiles: [cpu]
+    user: "${LIB_UID:?}:${LIB_GID:?}"
+    working_dir: /work
+    command: ["python", "-c", "from mineru.kit.commands.api_server import main; main()",
+              "--host", "0.0.0.0", "--port", "8000", "--tier", "${LIB_MINERU_TIER:-basic}",
+              "--upload-dir", "/work/uploads", "--api-key", "${MINERU_API_KEY:?set MINERU_API_KEY}"]
+    environment:
+      - NVIDIA_VISIBLE_DEVICES=${LIB_GPU_ID:-0}
+      - NVIDIA_DRIVER_CAPABILITIES=compute,utility
+      - PYTHONPATH=/opt/site
+      - PYTHONDONTWRITEBYTECODE=1
+      - HOME=/work/home
+      - MINERU_HOME=/mineru-home
+      - MINERU_MODEL_SOURCE=local
+      - MINERU_MODEL_SMALL_BACKEND=torch
+    volumes:
+      - ${LIB_REPO_DIR}/services/mineru/.venv/lib/python3.13/site-packages:/opt/site:ro
+      - ${LIB_STACK_DIR}/mineru-home:/mineru-home
+      - ${LIB_STACK_DIR}/mineru-work:/work
+    networks:
+      - ragflow
+    restart: unless-stopped

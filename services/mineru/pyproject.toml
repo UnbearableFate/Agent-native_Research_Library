@@ -1,0 +1,9 @@
+[project]
+name = "research-library-mineru-service"
+version = "0.0.0"
+description = "Pinned MinerU environment mounted into the compose mineru container (not a Python package)"
+requires-python = ">=3.13,<3.14"
+dependencies = ["mineru[torch]==4.4.1"]
+
+[tool.uv]
+package = false
