@@ -141,3 +141,17 @@ def test_reindex_skips_corrupt_artifacts(
     f.chmod(0o644)
     f.write_bytes(b"%PDF-1.4 bad")
     assert maintenance.reindex(lib)["skipped_missing_or_corrupt"] == 1
+
+
+def test_reindex_limit_stages_the_work(indexed: tuple[Library, str], fake_rf: FakeRagflow) -> None:
+    lib, pid = indexed
+    fake_rf.datasets.clear()
+    fake_rf.docs.clear()
+    assert maintenance.reindex(lib, limit=0)["requeued"] == 0  # nothing queued yet
+    vid = service.get_paper(lib, pid)["versions"][0]["version_id"]
+    key = f"index:{vid}:{lib.cfg.ragflow.primary_dataset}"
+    job = lib.registry.find_job_by_key(key)
+    assert job is not None and job["state"] == "succeeded"  # untouched by the empty stage
+    assert maintenance.reindex(lib, limit=5)["requeued"] == 1
+    job = lib.registry.find_job_by_key(key)
+    assert job is not None and job["state"] == "queued"

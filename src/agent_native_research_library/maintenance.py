@@ -122,8 +122,12 @@ def reindex(
     *,
     verify_remote: bool = True,
     project: str | None = None,
+    limit: int | None = None,
 ) -> dict[str, Any]:
     """Rebuild the derived index from the archive. Idempotent and safe to repeat.
+
+    ``limit`` queues at most that many missing versions (oldest first) per call, so a large
+    archive can be indexed in stages that fit the parser's throughput and the owner's budget.
 
     1. With ``verify_remote`` (default) the registry's belief is checked against RAGFlow: a
        dataset or document that no longer exists is forgotten (``indexed`` rows are only a cache
@@ -180,9 +184,12 @@ def reindex(
         rows = c.execute(
             "SELECT v.version_id, v.digest FROM versions v WHERE v.digest IS NOT NULL "
             "AND v.integrity = 'ok' AND NOT EXISTS (SELECT 1 FROM index_documents d "
-            "WHERE d.version_id = v.version_id AND d.dataset_name = ? AND d.state = 'indexed')",
+            "WHERE d.version_id = v.version_id AND d.dataset_name = ? AND d.state = 'indexed') "
+            "ORDER BY v.created_at, v.version_id",
             (dataset,),
         ).fetchall()
+    if limit is not None:
+        rows = rows[: max(limit, 0)]
     queued = requeued = skipped = active = 0
     for r in rows:
         if r["digest"] in bad:

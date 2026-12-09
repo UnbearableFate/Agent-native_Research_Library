@@ -359,12 +359,15 @@ def restore(
 @_guard
 def reindex(
     dataset: Annotated[str | None, typer.Option(help="default: configured primary dataset")] = None,
+    limit: Annotated[
+        int | None, typer.Option(help="queue at most N missing papers (staged ingestion)")
+    ] = None,
     json_out: JsonOpt = False,
 ) -> None:
     """Queue indexing of every archived paper missing from a dataset (rebuild from archive)."""
     from . import maintenance
 
-    _emit(maintenance.reindex(_lib(), dataset), json_out)
+    _emit(maintenance.reindex(_lib(), dataset, limit=limit), json_out)
 
 
 @app.command()
