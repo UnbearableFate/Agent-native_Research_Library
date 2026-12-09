@@ -33,7 +33,7 @@ CORPUS = json.loads((ROOT / "tests/fixtures/p1_corpus.json").read_text())
 GATE_HOME = Path(
     os.environ.get("RESEARCH_LIBRARY_GATE_HOME", "~/.local/share/research-library-gate")
 ).expanduser()
-DATASET = "papers-gate-p1"
+DATASET = os.environ.get("P1_GATE_DATASET", "papers-gate-p1")
 RESULTS = ROOT / "reports" / "p1_live_results.json"
 results: dict[str, Any] = {}
 
