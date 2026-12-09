@@ -1,0 +1,81 @@
+{
+ "sample": 80,
+ "chunk_start_found_on_claimed_page (>=80% of first 30 words)": 0.8,
+ "chunk_start_fits_another_page_better": 0.0625,
+ "claimed_page_has_>=80%_of_chunk_words": 0.625,
+ "claimed_page_is_best_page": 0.825,
+ "claimed_within_1_page_of_best": 1.0,
+ "best_minus_claimed_page_histogram": {
+  "0": 66,
+  "1": 14
+ },
+ "method": "pdftotext per page; words >= 4 letters; chunks with >= 40 distinct words, no tables; seed 20261209",
+ "worst": [
+  {
+   "arxiv": "2409.11321",
+   "claimed_page": 5,
+   "best_page": 6,
+   "coverage_claimed": 0.22033898305084745,
+   "start_on_claimed_page": 0.8,
+   "start_on_other_page": 0.4,
+   "coverage_best": 0.5932203389830508,
+   "pages_in_pdf": 21,
+   "tokens": 59
+  },
+  {
+   "arxiv": "2511.08817",
+   "claimed_page": 7,
+   "best_page": 8,
+   "coverage_claimed": 0.25,
+   "start_on_claimed_page": 0.0,
+   "start_on_other_page": 0.25,
+   "coverage_best": 0.7222222222222222,
+   "pages_in_pdf": 29,
+   "tokens": 72
+  },
+  {
+   "arxiv": "1606.04838",
+   "claimed_page": 2,
+   "best_page": 3,
+   "coverage_claimed": 0.3427230046948357,
+   "start_on_claimed_page": 1.0,
+   "start_on_other_page": 0.6666666666666666,
+   "coverage_best": 0.7323943661971831,
+   "pages_in_pdf": 96,
+   "tokens": 213
+  },
+  {
+   "arxiv": "2203.15556",
+   "claimed_page": 28,
+   "best_page": 29,
+   "coverage_claimed": 0.3448275862068966,
+   "start_on_claimed_page": 0.875,
+   "start_on_other_page": 0.375,
+   "coverage_best": 0.8620689655172413,
+   "pages_in_pdf": 37,
+   "tokens": 58
+  },
+  {
+   "arxiv": "1912.05789",
+   "claimed_page": 8,
+   "best_page": 9,
+   "coverage_claimed": 0.36904761904761907,
+   "start_on_claimed_page": 1.0,
+   "start_on_other_page": 1.0,
+   "coverage_best": 0.7380952380952381,
+   "pages_in_pdf": 34,
+   "tokens": 84
+  },
+  {
+   "arxiv": "2410.12614",
+   "claimed_page": 18,
+   "best_page": 19,
+   "coverage_claimed": 0.43548387096774194,
+   "start_on_claimed_page": 0.0,
+   "start_on_other_page": 0.0,
+   "coverage_best": 0.7096774193548387,
+   "pages_in_pdf": 38,
+   "tokens": 62
+  }
+ ]
+}
