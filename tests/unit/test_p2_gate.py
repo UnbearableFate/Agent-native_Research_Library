@@ -152,3 +152,29 @@ def test_a_hook_captured_event_is_attached_to_the_paper_when_it_is_archived(lib:
             "SELECT COUNT(*) FROM observations WHERE paper_id IS NULL AND identifier IS NOT NULL"
         ).fetchone()[0]
     assert orphans == 0
+
+
+@respx.mock
+def test_a_captured_fetch_is_still_observed_when_the_fetch_quota_is_reached(lib: Library) -> None:
+    from agent_native_research_library import capture
+
+    mock_arxiv(respx.mock, {"2": make_pdf("v2")})
+    lib.cfg.library.max_new_fetches_per_hour = 1
+
+    def ev(n: int, url: str) -> dict[str, object]:
+        return {"session_id": "s", "tool_use_id": f"t{n}", "tool_name": "WebFetch",
+                "tool_input": {"url": url}, "tool_response": None}  # fmt: skip
+
+    a = capture.capture_event(
+        lib, ev(1, "https://arxiv.org/abs/2402.12345"), agent="cc", project="P"
+    )
+    b = capture.capture_event(
+        lib, ev(2, "https://arxiv.org/abs/2402.54321"), agent="cc", project="P"
+    )
+    assert a["enqueued"] == 1 and "not_queued_quota_exceeded" not in a
+    assert b["status"] == "captured" and b["enqueued"] == 0 and b["not_queued_quota_exceeded"] == 1
+    with lib.registry.read() as c:
+        idents = {
+            r[0] for r in c.execute("SELECT ident_key FROM observations WHERE action='fetched'")
+        }
+    assert idents == {"arxiv:2402.12345", "arxiv:2402.54321"}  # the provenance event is not lost

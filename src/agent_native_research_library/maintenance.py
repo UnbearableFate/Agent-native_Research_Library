@@ -18,20 +18,22 @@ from typing import Any
 from .library import Library, LibraryError
 from .ragflow import RagflowError
 from .schemas import VersionState
+from .service import TRANSIENT_INDEX_ERRORS
 from .storage import hash_file
 
 MANIFEST = "manifest.json"
 
 
-def verify_archive(lib: Library) -> dict[str, Any]:
-    """Re-hash every archived PDF and compare with the registry. Read-only."""
+def verify_archive(lib: Library, only: set[str] | None = None) -> dict[str, Any]:
+    """Re-hash archived PDFs (all, or just the digests in ``only``) and compare with the registry.
+    Read-only."""
     with lib.registry.read() as c:
         rows = c.execute(
             "SELECT version_id, digest FROM versions WHERE digest IS NOT NULL"
         ).fetchall()
     missing: list[str] = []
     corrupt: list[str] = []
-    digests = {r["digest"] for r in rows}
+    digests = {r["digest"] for r in rows if only is None or r["digest"] in only}
     for d in sorted(digests):
         p = lib.archive.pdf_path(d)
         if not p.is_file():
@@ -50,11 +52,20 @@ def verify_archive(lib: Library) -> dict[str, Any]:
 _STAMP_RE = re.compile(r"^\d{8}T\d{6}Z$")
 
 
-def prune_backups(dest_root: Path, keep: int, *, protect: Path | None = None) -> list[str]:
-    """Delete the oldest backups in ``dest_root`` beyond ``keep`` (newest kept).
+def _is_full(d: Path) -> bool:
+    try:
+        return bool(json.loads((d / MANIFEST).read_text()).get("includes_archive"))
+    except (OSError, ValueError):
+        return False
 
-    Only directories this tool created are eligible: a timestamp name *and* a manifest *and* a
-    registry snapshot. Anything else in the folder is left alone, as is ``protect``.
+
+def prune_backups(dest_root: Path, keep: int, *, protect: Path | None = None) -> list[str]:
+    """Delete the oldest backups in ``dest_root`` beyond ``keep`` (newest kept), per kind.
+
+    Full backups (with the archive) and registry-only backups rotate separately, so a run of small
+    nightly backups can never push out the only copy of the PDFs. Only directories this tool
+    created are eligible: a timestamp name *and* a manifest *and* a registry snapshot. Anything
+    else in the folder is left alone, as is ``protect``.
     """
     if keep < 1:
         raise LibraryError("invalid_argument", "--keep must be at least 1")
@@ -67,10 +78,13 @@ def prune_backups(dest_root: Path, keep: int, *, protect: Path | None = None) ->
         and (d / MANIFEST).is_file()
         and (d / "registry.sqlite3").is_file()
     )
-    doomed = [d for d in mine[:-keep] if d != protect]
+    doomed: list[Path] = []
+    for full in (True, False):
+        kind = [d for d in mine if _is_full(d) is full]
+        doomed += [d for d in kind[:-keep] if d != protect]
     for d in doomed:
         shutil.rmtree(d)
-    return [d.name for d in doomed]
+    return sorted(d.name for d in doomed)
 
 
 def backup(
@@ -157,11 +171,15 @@ def reindex(
     verify_remote: bool = True,
     project: str | None = None,
     limit: int | None = None,
+    retry_failed: bool = False,
 ) -> dict[str, Any]:
     """Rebuild the derived index from the archive. Idempotent and safe to repeat.
 
-    ``limit`` queues at most that many missing versions (oldest first) per call, so a large
-    archive can be indexed in stages that fit the parser's throughput and the owner's budget.
+    ``limit`` bounds the *window*: the oldest N versions still missing from the index, counting
+    those already queued or running (so repeating the call while a stage is in flight adds only as
+    many as have finished). Versions whose artifact is missing/corrupt, and versions whose last
+    index job failed deterministically (a PDF MinerU cannot read), are left out of the window
+    instead of being re-parsed on every call; ``retry_failed`` puts the latter back.
 
     1. With ``verify_remote`` (default) the registry's belief is checked against RAGFlow: a
        dataset or document that no longer exists is forgotten (``indexed`` rows are only a cache
@@ -212,39 +230,49 @@ def reindex(
                 report["remote_verified"] = True
             except RagflowError as e:
                 raise LibraryError("ragflow_unavailable", str(e)) from e
-    ver = verify_archive(lib)
-    bad = set(ver["missing"]) | set(ver["corrupt"])
     with reg.read() as c:
-        rows = c.execute(
+        cands = c.execute(
             "SELECT v.version_id, v.digest FROM versions v WHERE v.digest IS NOT NULL "
             "AND v.integrity = 'ok' AND NOT EXISTS (SELECT 1 FROM index_documents d "
             "WHERE d.version_id = v.version_id AND d.dataset_name = ? AND d.state = 'indexed') "
             "ORDER BY v.created_at, v.version_id",
             (dataset,),
         ).fetchall()
-    if limit is not None:
-        rows = rows[: max(limit, 0)]
-    queued = requeued = skipped = active = 0
-    for r in rows:
+    ver = verify_archive(lib, {r["digest"] for r in cands})  # only what could be indexed
+    bad = set(ver["missing"]) | set(ver["corrupt"])
+    window: list[tuple[Any, dict[str, Any] | None]] = []
+    skipped = known_failures = 0
+    for r in cands:
         if r["digest"] in bad:
             skipped += 1
             continue
-        key = f"index:{r['version_id']}:{dataset}"
-        existing = reg.find_job_by_key(key)
-        if existing is not None and existing["state"] == "leased":
+        existing = reg.find_job_by_key(f"index:{r['version_id']}:{dataset}")
+        if (
+            existing is not None
+            and existing["state"] == "permanent_failure"
+            and existing.get("error_code") not in TRANSIENT_INDEX_ERRORS
+            and not retry_failed
+        ):
+            known_failures += 1
+            continue
+        window.append((r, existing))
+    candidates = len(window)
+    if limit is not None:
+        window = window[: max(limit, 0)]
+    queued = requeued = active = in_flight = 0
+    for r, existing in window:
+        vid = r["version_id"]
+        state = existing["state"] if existing else None
+        if state == "leased":
             active += 1  # a worker is on it right now; do not pull its rows from under it
             continue
-        if existing is None:
-            reg.enqueue_job(
-                "index", key, {"version_id": r["version_id"], "dataset": dataset}, project=project
-            )
-            queued += 1
-        elif reg.requeue_job(existing["job_id"], states=("succeeded", "permanent_failure")):
-            requeued += 1
+        if state in ("queued", "retry_wait"):
+            in_flight += 1  # already on its way: nothing to do, and no state to rewrite
+            continue
         # a document that failed to parse is retried from "uploaded" (parse restarts), exactly
-        # like `retry`; versions with no index row yet simply wait for their first upload
+        # like `retry`. Reset the row BEFORE the job can be leased again.
         reset = False
-        for d in reg.index_documents_for_version(r["version_id"]):
+        for d in reg.index_documents_for_version(vid):
             if d["dataset_name"] == dataset and d["state"] == "parse_failed":
                 reg.update_index_document(
                     d["id"],
@@ -252,16 +280,28 @@ def reindex(
                     error=None,
                     parse_started_at=None,
                     running_since=None,
+                    parse_finished_at=None,
                 )
                 reset = True
-        reg.set_version_state(
-            r["version_id"], VersionState.UPLOADED if reset else VersionState.ARCHIVED
-        )
+        if existing is None:
+            _, created = reg.enqueue_job(
+                "index",
+                f"index:{vid}:{dataset}",
+                {"version_id": vid, "dataset": dataset},
+                project=project,
+            )
+            queued += int(created)
+        elif reg.requeue_job(existing["job_id"], states=("succeeded", "permanent_failure")):
+            requeued += 1
+        reg.set_version_state(vid, VersionState.UPLOADED if reset else VersionState.ARCHIVED)
     report.update(
-        candidates=len(rows),
+        candidates=candidates,
+        window=len(window),
         newly_queued=queued,
         requeued=requeued,
+        already_in_flight=in_flight,
         skipped_missing_or_corrupt=skipped,
+        skipped_known_failures=known_failures,
         skipped_active_jobs=active,
     )
     return report

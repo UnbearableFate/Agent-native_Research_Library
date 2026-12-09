@@ -73,3 +73,24 @@ def test_duplicate_named_datasets_are_an_error_not_a_guess(
     with pytest.raises(LibraryError) as e:
         lib.ensure_dataset("papers-dup")
     assert e.value.code == "ragflow_unavailable" and "2 datasets" in e.value.message
+
+
+def test_the_real_ragflow_client_refuses_duplicate_named_datasets() -> None:
+    """The fake re-implements this check; pin the *client's* own behaviour with a mocked API."""
+    import httpx
+    import respx
+
+    from agent_native_research_library.ragflow import RagflowClient
+
+    two = {"code": 0, "data": [{"id": "a", "name": "papers-x"}, {"id": "b", "name": "papers-x"}]}
+    one = {"code": 0, "data": [{"id": "a", "name": "papers-x"}, {"id": "c", "name": "papers-x-2"}]}
+    with respx.mock(base_url="http://rf.test") as m:
+        route = m.get("/api/v1/datasets")
+        rf = RagflowClient("http://rf.test", "k", client=httpx.Client(base_url="http://rf.test"))
+        route.mock(return_value=httpx.Response(200, json=two))
+        with pytest.raises(RagflowError) as e:
+            rf.find_dataset("papers-x")
+        assert "2 datasets named" in str(e.value) and "a, b" in str(e.value)
+        route.mock(return_value=httpx.Response(200, json=one))
+        found = rf.find_dataset("papers-x")  # a different name with a shared prefix is not a clash
+        assert found is not None and found["id"] == "a"

@@ -118,7 +118,11 @@ def test_reindex_requeues_a_permanently_failed_index_job(
         r = service.fetch_paper(lib, "arxiv:2402.12345", wait=True, wait_timeout_s=30)
     assert r["index_state"] == "permanent_failure"
     fake_rf.parse_outcome = "COMPLETED"
-    out = maintenance.reindex(lib)
+    # a deterministic failure is not re-parsed on every call (it would eat the staging window)
+    quiet = maintenance.reindex(lib)
+    assert quiet["requeued"] == 0 and quiet["skipped_known_failures"] == 1
+    assert quiet["candidates"] == 0
+    out = maintenance.reindex(lib, retry_failed=True)
     assert out["requeued"] == 1
     Worker(lib).run_until([r["index_job_id"]], 60, poll_s=0.01)
     assert service.get_paper(lib, r["paper_id"])["versions"][0]["state"] == "indexed"
@@ -180,3 +184,39 @@ def test_backup_keep_prunes_only_this_tools_old_backups(
     assert e.value.code == "invalid_argument"
     assert sorted(p.name for p in root.iterdir()) == before  # rejected before doing anything
     assert "pruned" not in maintenance.backup(lib, tmp_path / "bk2")  # no --keep: nothing deleted
+
+
+def test_backup_keep_rotates_full_and_registry_only_backups_separately(
+    indexed: tuple[Library, str], tmp_path: Path
+) -> None:
+    lib, _ = indexed
+    root = tmp_path / "bk"
+
+    def fake(stamp: str, full: bool) -> None:
+        d = root / stamp
+        d.mkdir(parents=True)
+        (d / maintenance.MANIFEST).write_text(json.dumps({"includes_archive": full}))
+        (d / "registry.sqlite3").write_bytes(b"x")
+
+    fake("20250101T000000Z", True)  # the only full backup, oldest of all
+    for n in range(2, 6):
+        fake(f"2025010{n}T000000Z", False)  # four small nightly backups after it
+    out = maintenance.backup(lib, root, keep=2)  # a fifth registry-only one
+    assert "20250101T000000Z" not in out["pruned"]  # the full backup survives the nightlies
+    left = sorted(p.name for p in root.iterdir())
+    assert "20250101T000000Z" in left
+    assert sum(1 for n in left if n != "20250101T000000Z") == 2  # two registry-only kept
+
+
+def test_backup_keep_never_deletes_the_backup_it_just_made(
+    indexed: tuple[Library, str], tmp_path: Path
+) -> None:
+    lib, _ = indexed
+    root = tmp_path / "bk"
+    for stamp in ("20990101T000000Z", "20990102T000000Z", "20990103T000000Z"):  # clock skew
+        d = root / stamp
+        d.mkdir(parents=True)
+        (d / maintenance.MANIFEST).write_text(json.dumps({"includes_archive": False}))
+        (d / "registry.sqlite3").write_bytes(b"x")
+    out = maintenance.backup(lib, root, keep=2)
+    assert Path(out["path"]).is_dir() and Path(out["path"]).name not in out["pruned"]

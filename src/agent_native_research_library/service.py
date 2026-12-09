@@ -97,16 +97,12 @@ def fetch_many(
 ) -> dict[str, Any]:
     """Queue many papers without waiting; one bad identifier never aborts the batch.
 
-    Each entry gets its own durable receipt (or its own error). A ``quota_exceeded`` error stops
-    the batch — everything after it would fail the same way — and the rest are reported as
-    ``not_attempted`` so the caller can resubmit them later; repeats are idempotent.
+    Each entry gets its own durable receipt or its own error. Over-quota entries fail fast and
+    individually: a paper that already has a job costs no quota and still records this request's
+    attribution, so nothing after a ``quota_exceeded`` is skipped. Repeating the call is safe.
     """
     receipts: list[dict[str, Any]] = []
-    stopped = False
     for ident in identifiers:
-        if stopped:
-            receipts.append({"identifier": ident, "status": "not_attempted"})
-            continue
         try:
             r = fetch_paper(lib, ident, project=project, task_id=task_id, agent=agent)
             receipts.append(
@@ -121,7 +117,6 @@ def fetch_many(
             receipts.append(
                 {"identifier": ident, "status": "error", "code": e.code, "message": e.message}
             )
-            stopped = e.code == "quota_exceeded"
     tally: dict[str, int] = {}
     for r in receipts:
         tally[r["status"]] = tally.get(r["status"], 0) + 1
@@ -388,15 +383,22 @@ def status(lib: Library, job_or_version_id: str) -> dict[str, Any]:
     }
 
 
-def retry_job(lib: Library, job_id: str) -> dict[str, Any]:
-    """Manual retry of a permanently failed job (also resets a failed index document)."""
+def retry_job(lib: Library, job_id: str, *, force: bool = False) -> dict[str, Any]:
+    """Manual retry of a permanently failed job (also resets a failed index document).
+
+    ``force`` also takes an index job that is still *waiting* (``retry_wait``) and restarts its
+    parse from the upload step, for a document RAGFlow lost track of (stuck SCHEDULED/STOPPING).
+    A job a worker holds right now is never touched."""
     job = lib.registry.get_job(job_id)
     if job is None:
         raise LibraryError("not_found", f"unknown job {job_id}")
+    states = ("permanent_failure", "retry_wait") if force and job["type"] == "index" else None
+    if job["state"] == JobState.LEASED.value:
+        raise LibraryError("not_retryable", "a worker holds this job right now")
     if job["type"] == "index":
         vid = job["payload"]["version_id"]
         for d in lib.registry.index_documents_for_version(vid):
-            if d["state"] == "parse_failed":
+            if d["state"] == "parse_failed" or (force and d["state"] == "parsing"):
                 lib.registry.update_index_document(
                     d["id"],
                     state="uploaded",
@@ -405,9 +407,21 @@ def retry_job(lib: Library, job_id: str) -> dict[str, Any]:
                     running_since=None,
                 )
                 lib.registry.set_version_state(vid, VersionState.UPLOADED)
-    ok = lib.registry.requeue_job(job_id)
+    ok = (
+        lib.registry.requeue_job(job_id, states=states)
+        if states
+        else lib.registry.requeue_job(job_id)
+    )
     if not ok:
-        raise LibraryError("not_retryable", f"job is {job['state']}, only permanent failures retry")
+        raise LibraryError(
+            "not_retryable",
+            f"job is {job['state']}; only permanent failures retry"
+            + (
+                " (use --force for an index job that is stuck waiting)"
+                if job["type"] == "index"
+                else ""
+            ),
+        )
     return {"job_id": job_id, "state": JobState.QUEUED.value}
 
 

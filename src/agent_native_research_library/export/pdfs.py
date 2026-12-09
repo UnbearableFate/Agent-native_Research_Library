@@ -63,6 +63,23 @@ def _pick_version(paper: dict[str, Any]) -> dict[str, Any] | None:
     return max(ok, key=rank)
 
 
+def _copy_verified(src: Path, dest: Path, target: Path, digest: str) -> None:
+    fd, tmp_name = tempfile.mkstemp(dir=dest, prefix=".pdf.", suffix=".part")
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as out, src.open("rb") as inp:
+            shutil.copyfileobj(inp, out, 1 << 20)
+            out.flush()
+            os.fsync(out.fileno())
+        if hash_file(tmp) != digest:  # never publish a corrupted copy
+            raise ExportError("copy_mismatch", f"copy of {src.name} did not verify")
+        os.chmod(tmp, 0o444)
+        os.replace(tmp, target)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
 def export_pdfs(lib: Library, sel: Selection, dest: Path, *, prune: bool = False) -> dict[str, Any]:
     dest = dest.expanduser()
     if dest.exists() and not dest.is_dir():
@@ -89,27 +106,21 @@ def export_pdfs(lib: Library, sel: Selection, dest: Path, *, prune: bool = False
         if ver is None:
             skipped.append({"paper_id": cand.paper_id, "reason": "no verified archived PDF"})
             continue
-        src = Path(ver["path"])
+        src = lib.archive.pdf_path(
+            ver["digest"]
+        )  # by content address; versions.path is only informative
         name = readable_name(paper, ver)
         target = dest / name
         old = previous.get(name)
         if target.is_file() and old and old.get("digest") == ver["digest"]:
             unchanged += 1
         else:
-            fd, tmp_name = tempfile.mkstemp(dir=dest, prefix=".pdf.", suffix=".part")
-            tmp = Path(tmp_name)
             try:
-                with os.fdopen(fd, "wb") as out, src.open("rb") as inp:
-                    shutil.copyfileobj(inp, out, 1 << 20)
-                    out.flush()
-                    os.fsync(out.fileno())
-                if hash_file(tmp) != ver["digest"]:  # never publish a corrupted copy
-                    raise ExportError("copy_mismatch", f"copy of {src.name} did not verify")
-                os.chmod(tmp, 0o444)
-                os.replace(tmp, target)
-            except BaseException:
-                tmp.unlink(missing_ok=True)
-                raise
+                _copy_verified(src, dest, target, ver["digest"])
+            except (OSError, ExportError) as e:
+                # one missing or damaged archive file must not abort (or half-finish) the export
+                skipped.append({"paper_id": cand.paper_id, "reason": f"archive file unusable: {e}"})
+                continue
             copied += 1
         entries.append(
             {
@@ -127,14 +138,20 @@ def export_pdfs(lib: Library, sel: Selection, dest: Path, *, prune: bool = False
             }
         )
 
+    # Files an earlier run left in the folder that this selection no longer contains stay listed
+    # (``retained``): the index is the record of what this export owns, so a later ``--prune`` can
+    # always remove them (and ``rsync --delete`` never mirrors an unlisted orphan).
     pruned: list[str] = []
-    if prune:
-        keep = {e["file"] for e in entries}
-        for name in previous:
-            f = dest / name
-            if name not in keep and f.is_file() and f.parent == dest:
-                f.unlink()
-                pruned.append(name)
+    selected = {e["file"] for e in entries}
+    for name, old in previous.items():
+        f = dest / name
+        if name in selected or not f.is_file() or f.parent != dest:
+            continue
+        if prune:
+            f.unlink()
+            pruned.append(name)
+        else:
+            entries.append({**old, "retained": True})
 
     entries.sort(key=lambda e: e["file"])
     write_text_atomic(
@@ -149,7 +166,8 @@ def export_pdfs(lib: Library, sel: Selection, dest: Path, *, prune: bool = False
         "| --- | --- | --- |",
     ]
     lines += [
-        f"| {(e['title'] or '').replace('|', '/')} | {e['year'] or ''} | `{e['file']}` |"
+        f"| {(e['title'] or '').replace('|', '/')} | {e['year'] or ''} | `{e['file']}`"
+        f"{' (earlier export, no longer selected)' if e.get('retained') else ''} |"
         for e in entries
     ]
     write_text_atomic(dest / INDEX_MD, "\n".join(lines) + "\n")

@@ -89,9 +89,14 @@ class RagflowConfig(_Model):
     # the parser reports it RUNNING) before we give up.
     max_parse_seconds: int = 3600
     # A document that has not started parsing waits its turn (the parser handles one at a time).
-    # It is only failed when the whole dataset's parse queue has shown no progress at all - no
-    # document started or finished - for this long (a dead task executor, not a long batch).
+    # After this long it is failed only if the parser is demonstrably idle: no document of this
+    # library started or finished parsing in that time (parser events, not our own verdicts) and
+    # RAGFlow reports no document RUNNING in any dataset. A dead task executor, not a long batch.
     max_queue_stall_seconds: int = 5400
+    # Hard per-document bound on waiting for the parser to take a document at all (a lost task never
+    # starts, however busy the queue). Stage big archives (`reindex --limit`) so the tail of a
+    # batch does not wait this long: 24 h is about 1,700 papers at the measured 45-50 s each.
+    max_queue_wait_seconds: int = 86400
     poll_interval_s: int = 10
 
 

@@ -14,7 +14,7 @@ import respx
 
 from agent_native_research_library import service
 from agent_native_research_library.ingest import Reschedule, handle_index
-from agent_native_research_library.library import Library
+from agent_native_research_library.library import Library, LibraryError
 from agent_native_research_library.worker import Worker
 from tests.conftest import FakeRagflow, make_pdf
 from tests.unit.test_ingest import mock_arxiv
@@ -67,7 +67,7 @@ def test_a_queue_that_makes_no_progress_does_fail(lib: Library, fake_rf: FakeRag
     assert (
         j is not None and j["state"] == "permanent_failure" and j["error_code"] == "parse_timeout"
     )
-    assert "no document" in j["error"]
+    assert "started and finished nothing" in j["error"]
     assert row_of(lib, job)["state"] == "parse_failed"
 
 
@@ -77,23 +77,99 @@ def test_other_documents_finishing_keeps_a_long_wait_alive(
 ) -> None:
     job, row = park(lib, fake_rf, "SCHEDULED")
     lib.registry.update_index_document(row["id"], parse_started_at=ago(6000))
-    with lib.registry.write() as c:  # another document of the same dataset just finished parsing
+    # the parser reported another document finished a moment ago (a parser event)
+    lib.registry.put_dataset("other-dataset", "rid-other", "fp", {})
+    with lib.registry.write() as c:
         c.execute(
             "INSERT INTO index_documents (version_id,dataset_name,fingerprint_id,doc_filename,"
-            "state,attempt,updated_at) VALUES (?,?,?,?,?,?,?)",
-            (
-                row["version_id"],
-                row["dataset_name"],
-                "other-fp",
-                "other.pdf",
-                "indexed",
-                0,
-                ago(30),
-            ),
+            "state,attempt,updated_at,parse_finished_at) VALUES (?,?,?,?,?,?,?,?)",
+            (row["version_id"], "other-dataset", "fp", "o.pdf", "indexed", 0, ago(30), ago(30)),
         )
-    assert lib.registry.parse_activity_since(row["dataset_name"]) is not None
+    assert lib.registry.parse_activity_since() is not None  # any dataset counts: one shared parser
     with pytest.raises(Reschedule):
         handle_index(lib, job)
+
+
+@respx.mock
+def test_our_own_timeout_verdicts_do_not_count_as_parser_progress(
+    lib: Library, fake_rf: FakeRagflow
+) -> None:
+    """A dead parser used to keep itself alive: each stall verdict wrote ``updated_at``, which
+    restarted the clock for every other waiting document (one failure per 5,400 s)."""
+    job, row = park(lib, fake_rf, "SCHEDULED")
+    lib.registry.update_index_document(row["id"], parse_started_at=ago(6000))
+    Worker(lib).run_once()
+    assert row_of(lib, job)["state"] == "parse_failed"
+    assert lib.registry.parse_activity_since() is None  # the verdict is not a parser event
+
+
+@respx.mock
+def test_a_lost_task_fails_at_the_absolute_bound_even_in_a_busy_queue(
+    lib: Library, fake_rf: FakeRagflow
+) -> None:
+    job, row = park(lib, fake_rf, "SCHEDULED")
+    lib.registry.update_index_document(
+        row["id"], parse_started_at=ago(lib.cfg.ragflow.max_queue_wait_seconds + 60)
+    )
+    lib.registry.put_dataset("other-dataset", "rid-other", "fp", {})
+    with lib.registry.write() as c:  # other documents keep finishing: the queue is busy
+        c.execute(
+            "INSERT INTO index_documents (version_id,dataset_name,fingerprint_id,doc_filename,"
+            "state,attempt,updated_at,parse_finished_at) VALUES (?,?,?,?,?,?,?,?)",
+            (row["version_id"], "other-dataset", "fp", "o.pdf", "indexed", 0, ago(5), ago(5)),
+        )
+    Worker(lib).run_once()
+    j = lib.registry.get_job(job["job_id"])
+    assert (
+        j is not None and j["state"] == "permanent_failure" and j["error_code"] == "parse_timeout"
+    )
+    assert "retry --force" in j["error"]
+
+
+@respx.mock
+def test_a_busy_parser_elsewhere_keeps_a_waiting_document_alive(
+    lib: Library, fake_rf: FakeRagflow
+) -> None:
+    """Another dataset (or another library home) is using the shared parser right now."""
+    job, row = park(lib, fake_rf, "SCHEDULED")
+    lib.registry.update_index_document(row["id"], parse_started_at=ago(6000))
+    fake_rf.docs["someone-elses"] = {"name": "x.pdf", "dataset": "other", "status": "RUNNING",
+                                     "polls": 0, "chunks": []}  # fmt: skip
+    with pytest.raises(Reschedule):
+        handle_index(lib, job)
+    assert row_of(lib, job)["state"] == "parsing"
+    del fake_rf.docs["someone-elses"]
+    Worker(lib).run_once()  # nothing is running anywhere any more: now it is a dead queue
+    assert row_of(lib, job)["state"] == "parse_failed"
+
+
+@respx.mock
+def test_running_since_restarts_when_the_document_goes_back_in_line(
+    lib: Library, fake_rf: FakeRagflow
+) -> None:
+    job, row = park(lib, fake_rf, "SCHEDULED")
+    lib.registry.update_index_document(row["id"], running_since=ago(3000))  # was RUNNING once
+    with pytest.raises(Reschedule):
+        handle_index(lib, job)  # remote is SCHEDULED again (task re-queued)
+    assert row_of(lib, job)["running_since"] is None
+
+
+@respx.mock
+def test_retry_force_unsticks_a_waiting_index_job(lib: Library, fake_rf: FakeRagflow) -> None:
+    job, row = park(lib, fake_rf, "SCHEDULED")
+    with pytest.raises(Reschedule):
+        handle_index(lib, job)
+    Worker(lib).run_once()  # leaves the job in retry_wait
+    j = lib.registry.get_job(job["job_id"])
+    assert j is not None and j["state"] == "retry_wait"
+    with pytest.raises(LibraryError) as e:
+        service.retry_job(lib, job["job_id"])
+    assert "--force" in e.value.message
+    service.retry_job(lib, job["job_id"], force=True)
+    j = lib.registry.get_job(job["job_id"])
+    assert j is not None and j["state"] == "queued"
+    after = row_of(lib, job)
+    assert after["state"] == "uploaded" and after["parse_started_at"] is None
 
 
 @respx.mock
@@ -127,4 +203,4 @@ def test_a_document_that_runs_too_long_fails_and_retry_resets_the_clock(
 
 @respx.mock
 def test_no_parse_activity_before_anything_was_parsed(lib: Library, fake_rf: FakeRagflow) -> None:
-    assert lib.registry.parse_activity_since("papers-none") is None
+    assert lib.registry.parse_activity_since() is None

@@ -85,6 +85,7 @@ def test_second_run_is_incremental_and_prune_only_removes_its_own_files(
     export_pdfs(lib, _sel(lib, [two["a"], two["b"]]), dest)
     export_pdfs(lib, _sel(lib, [two["a"]]), dest)
     assert len(list(dest.glob("*.pdf"))) == 2
+    assert stray.exists()
 
 
 def test_refuses_a_directory_it_did_not_create(
@@ -104,19 +105,43 @@ def test_refuses_a_directory_it_did_not_create(
         export_pdfs(lib, _sel(lib, [two["a"]]), f)
 
 
-def test_a_corrupted_archive_file_is_never_published(
+def test_a_corrupted_archive_file_is_never_published_and_does_not_abort_the_rest(
     lib: Library, two: dict[str, str], tmp_path: Path
 ) -> None:
-    sel = _sel(lib, [two["a"]])
-    ver = sel.candidates[0].paper["versions"][0]
-    p = Path(ver["path"])
+    sel = _sel(lib, [two["a"], two["b"]])
+    bad = next(c for c in sel.candidates if c.paper_id == two["a"])
+    p = lib.archive.pdf_path(bad.paper["versions"][0]["digest"])
     os.chmod(p, 0o644)
     p.write_bytes(b"%PDF-1.4 tampered")
     dest = tmp_path / "mac"
-    with pytest.raises(ExportError) as e:
-        export_pdfs(lib, sel, dest)
-    assert e.value.code == "copy_mismatch"
-    assert not list(dest.glob("*.pdf")) and not list(dest.glob(".pdf.*"))
+    r = export_pdfs(lib, sel, dest)
+    assert r["papers"] == 1 and r["copied"] == 1
+    assert [s["paper_id"] for s in r["skipped"]] == [two["a"]]
+    assert "did not verify" in r["skipped"][0]["reason"]
+    assert len(list(dest.glob("*.pdf"))) == 1 and not list(dest.glob(".pdf.*"))
+    # and a vanished file is skipped the same way
+    p2 = lib.archive.pdf_path(
+        next(c for c in sel.candidates if c.paper_id == two["b"]).paper["versions"][0]["digest"]
+    )
+    os.chmod(p2, 0o644)
+    p2.unlink()
+    r2 = export_pdfs(lib, sel, tmp_path / "mac2")
+    assert r2["papers"] == 0 and len(r2["skipped"]) == 2
+
+
+def test_prune_removes_files_an_earlier_non_prune_run_left_behind(
+    lib: Library, two: dict[str, str], tmp_path: Path
+) -> None:
+    dest = tmp_path / "mac"
+    export_pdfs(lib, _sel(lib, [two["a"], two["b"]]), dest)
+    export_pdfs(lib, _sel(lib, [two["a"]]), dest)  # b stays on disk, and stays *listed*
+    idx = json.loads((dest / INDEX_JSON).read_text())["papers"]
+    assert sorted(bool(e.get("retained")) for e in idx) == [False, True]
+    r = export_pdfs(lib, _sel(lib, [two["a"]]), dest, prune=True)
+    assert len(r["pruned"]) == 1 and len(list(dest.glob("*.pdf"))) == 1
+    assert [e["paper_id"] for e in json.loads((dest / INDEX_JSON).read_text())["papers"]] == [
+        two["a"]
+    ]
 
 
 def test_readable_names_are_ascii_bounded_and_unique_per_paper() -> None:
@@ -153,3 +178,22 @@ def test_newest_published_version_is_exported_even_if_an_older_one_was_archived_
     idx = json.loads((tmp_path / "mac" / INDEX_JSON).read_text())["papers"]
     assert r["papers"] == 1 and idx[0]["version"] == "v1"  # v1 beats v0 regardless of archive time
     assert not ((tmp_path / "mac" / INDEX_JSON).stat().st_mode & stat.S_IWUSR)
+
+
+def test_prune_never_deletes_outside_the_export_even_with_a_tampered_index(
+    lib: Library, two: dict[str, str], tmp_path: Path
+) -> None:
+    dest = tmp_path / "mac"
+    victim = tmp_path / "victim.pdf"
+    victim.write_bytes(b"not ours")
+    sub = dest / "sub"
+    export_pdfs(lib, _sel(lib, [two["a"]]), dest)
+    sub.mkdir()
+    (sub / "inner.pdf").write_bytes(b"in a subdirectory")
+    idx = json.loads((dest / INDEX_JSON).read_text())
+    for name in ("../victim.pdf", "sub/inner.pdf"):
+        idx["papers"].append({"file": name, "paper_id": "x", "digest": "d"})
+    os.chmod(dest / INDEX_JSON, 0o644)
+    (dest / INDEX_JSON).write_text(json.dumps(idx))
+    r = export_pdfs(lib, _sel(lib, [two["a"]]), dest, prune=True)
+    assert r["pruned"] == [] and victim.exists() and (sub / "inner.pdf").exists()

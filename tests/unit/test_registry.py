@@ -34,7 +34,7 @@ def test_migrations_idempotent(tmp_path: Path) -> None:
     Registry(p)
     r = Registry(p)
     with r.read() as c:
-        assert c.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 3  # 0001..0003
+        assert c.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 4  # 0001..0004
 
 
 def test_upsert_dedupes_on_strong_id(reg: Registry) -> None:
@@ -167,3 +167,29 @@ def test_backup_is_consistent(reg: Registry, tmp_path: Path) -> None:
     reg.backup_to(tmp_path / "b" / "copy.sqlite3")
     r2 = Registry(tmp_path / "b" / "copy.sqlite3")
     assert r2.counts()["papers"] == 1
+
+
+def test_opening_a_new_registry_waits_for_a_concurrent_first_open(tmp_path: Path) -> None:
+    """Two agents starting together on a fresh home: the loser used to fail at once with
+    'database is locked' while the winner was switching the file to WAL."""
+    import sqlite3
+    import threading
+    import time
+
+    p = tmp_path / "r.sqlite3"
+    holder = sqlite3.connect(p, isolation_level=None, check_same_thread=False)
+    holder.execute("PRAGMA journal_mode=DELETE")
+    holder.execute("BEGIN IMMEDIATE")  # the winner's migration transaction (a reserved lock)
+
+    def release() -> None:
+        time.sleep(0.6)
+        holder.execute("COMMIT")
+
+    t = threading.Thread(target=release)
+    t.start()
+    t0 = time.monotonic()
+    Registry(p, journal_mode="WAL")  # must wait, not raise
+    t.join()
+    assert time.monotonic() - t0 >= 0.4
+    with Registry(p, journal_mode="WAL").read() as c:
+        assert c.execute("PRAGMA journal_mode").fetchone()[0] == "wal"

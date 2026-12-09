@@ -11,6 +11,7 @@ import json
 import os
 import re
 import sqlite3
+import time
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -88,11 +89,32 @@ class Registry:
         conn.row_factory = sqlite3.Row
         conn.execute(f"PRAGMA busy_timeout={BUSY_TIMEOUT_MS}")
         conn.execute("PRAGMA foreign_keys=ON")
-        conn.execute(f"PRAGMA journal_mode={self.journal_mode}")
+        self._set_journal_mode(conn)
         conn.execute(
             "PRAGMA synchronous=FULL" if self.journal_mode != "WAL" else "PRAGMA synchronous=NORMAL"
         )
         return conn
+
+    def _set_journal_mode(self, conn: sqlite3.Connection) -> None:
+        """Switch the journal mode only when it differs, and wait out a concurrent switch.
+
+        Changing to WAL needs a lock that ``busy_timeout`` does not cover: two processes opening a
+        brand-new registry at once (two agents starting together) made the second fail at once with
+        "database is locked". Reading the current mode needs no lock, and the switch is retried
+        for as long as the normal busy timeout.
+        """
+        want = self.journal_mode
+        deadline = time.monotonic() + BUSY_TIMEOUT_MS / 1000
+        while True:
+            try:
+                if conn.execute("PRAGMA journal_mode").fetchone()[0].upper() == want:
+                    return
+                conn.execute(f"PRAGMA journal_mode={want}")
+                return
+            except sqlite3.OperationalError as e:
+                if "locked" not in str(e) or time.monotonic() > deadline:
+                    raise
+                time.sleep(0.05)
 
     @contextmanager
     def read(self) -> Iterator[sqlite3.Connection]:
@@ -136,6 +158,8 @@ class Registry:
                     continue
                 for stmt in _split_sql(entry.read_text()):
                     conn.execute(stmt)
+                if version == 4:  # data step the SQL cannot do: normalise identifiers in Python
+                    _backfill_ident_keys(conn)
                 conn.execute("INSERT INTO schema_migrations VALUES (?, ?)", (version, utcnow()))
             conn.execute("COMMIT")
         except BaseException:
@@ -230,31 +254,15 @@ class Registry:
     @staticmethod
     def _link_orphan_observations(c: sqlite3.Connection, paper_id: str) -> None:
         """Observations recorded before their paper existed (hook capture, ``record_access`` of a
-        not-yet-fetched id, a second agent's deduplicated fetch) carry only an identifier string.
-        Once the paper has that identifier, attach them, so per-project provenance and exports
-        see them. Version suffixes are ignored: identity is the paper, not the version."""
-        from .identifiers import InvalidIdentifier, parse_identifier
-
-        mine = {
-            (r["namespace"], r["value"])
-            for r in c.execute(
-                "SELECT namespace, value FROM identifiers WHERE paper_id=?", (paper_id,)
-            )
-        }
-        rows = c.execute(
-            "SELECT event_id, identifier FROM observations "
-            "WHERE paper_id IS NULL AND identifier IS NOT NULL LIMIT 2000"
-        ).fetchall()
-        for r in rows:
-            try:
-                ident = parse_identifier(r["identifier"])
-            except InvalidIdentifier:
-                continue
-            if (ident.namespace.value, ident.value) in mine:
-                c.execute(
-                    "UPDATE observations SET paper_id=? WHERE event_id=? AND paper_id IS NULL",
-                    (paper_id, r["event_id"]),
-                )
+        not-yet-fetched id, a second agent's deduplicated fetch) carry only an identifier. Once the
+        paper has that identifier, attach them, so per-project provenance and exports see them.
+        A keyed update on the normalised ``ident_key`` (version suffixes already stripped), so the
+        cost does not depend on how many unlinkable orphans have piled up."""
+        c.execute(
+            "UPDATE observations SET paper_id=? WHERE paper_id IS NULL AND ident_key IN "
+            "(SELECT namespace || ':' || value FROM identifiers WHERE paper_id=?)",
+            (paper_id, paper_id),
+        )
 
     @staticmethod
     def _fill_paper(c: sqlite3.Connection, paper_id: str, record: PaperRecord, now: str) -> None:
@@ -514,6 +522,7 @@ class Registry:
             "error",
             "parse_started_at",
             "running_since",
+            "parse_finished_at",
         }
         bad = set(fields) - allowed
         if bad:
@@ -527,18 +536,18 @@ class Registry:
         if cur.rowcount != 1:
             raise LookupError(f"index_documents row {row_id} no longer exists")
 
-    def parse_activity_since(self, dataset: str) -> str | None:
-        """Latest moment a document of this dataset started parsing or reached a final state: the
-        evidence that the parse queue is moving (used to tell a long queue from a dead one)."""
+    def parse_activity_since(self) -> str | None:
+        """Latest moment the *parser* did something for any document of this library: started one
+        (first seen RUNNING) or reported one COMPLETED/FAILED. The parser is shared by every
+        dataset, and the library's own timeout verdicts are not parser events, so a dead parser
+        cannot keep itself alive by being declared dead."""
         with self.read() as c:
             row = c.execute(
                 "SELECT MAX(ts) FROM ("
-                " SELECT running_since AS ts FROM index_documents"
-                "  WHERE dataset_name=? AND running_since IS NOT NULL"
+                " SELECT running_since AS ts FROM index_documents WHERE running_since IS NOT NULL"
                 " UNION ALL"
-                " SELECT updated_at AS ts FROM index_documents"
-                "  WHERE dataset_name=? AND state IN ('indexed','parse_failed'))",
-                (dataset, dataset),
+                " SELECT parse_finished_at AS ts FROM index_documents"
+                "  WHERE parse_finished_at IS NOT NULL)"
             ).fetchone()
         return row[0] if row and row[0] else None
 
@@ -762,11 +771,20 @@ class Registry:
     ) -> bool:
         """Idempotent. Returns True if the event was new, False if it was a duplicate."""
         now = utcnow()
+        key = ident_key(identifier)
         with self.write() as c:
+            if paper_id is None and key is not None:
+                # resolved inside the writing transaction: a paper committed a moment ago cannot
+                # be missed (a later upsert would otherwise be the only chance to link it)
+                ns, _, value = key.partition(":")
+                hit = c.execute(
+                    "SELECT paper_id FROM identifiers WHERE namespace=? AND value=?", (ns, value)
+                ).fetchone()
+                paper_id = hit[0] if hit else None
             cur = c.execute(
                 "INSERT OR IGNORE INTO observations (event_id,paper_id,version_id,identifier,project,"
-                "agent,task_id,source_url,action,read_scope,locator,observed_at,created_at) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "agent,task_id,source_url,action,read_scope,locator,observed_at,created_at,ident_key) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     event_id,
                     paper_id,
@@ -781,6 +799,7 @@ class Registry:
                     locator,
                     observed_at or now,
                     now,
+                    key,
                 ),
             )
         return cur.rowcount == 1
@@ -841,6 +860,36 @@ class Registry:
         finally:
             src.close()
         os.chmod(dest, 0o600)
+
+
+def ident_key(identifier: str | None) -> str | None:
+    """``namespace:value`` of a paper identifier as an agent may have written it (URL, version
+    suffix, any case), or None when it is not a recognisable identifier."""
+    if not identifier:
+        return None
+    from .identifiers import InvalidIdentifier, parse_identifier
+
+    try:
+        ident = parse_identifier(identifier)
+    except InvalidIdentifier:
+        return None
+    return f"{ident.namespace.value}:{ident.value}"
+
+
+def _backfill_ident_keys(conn: sqlite3.Connection) -> None:
+    """Migration 0004: key and link every existing observation (the old scan skipped most)."""
+    rows = conn.execute(
+        "SELECT event_id, identifier FROM observations WHERE identifier IS NOT NULL"
+    ).fetchall()
+    for r in rows:
+        key = ident_key(r[1])
+        if key is not None:
+            conn.execute("UPDATE observations SET ident_key=? WHERE event_id=?", (key, r[0]))
+    conn.execute(
+        "UPDATE observations SET paper_id = (SELECT i.paper_id FROM identifiers i "
+        "WHERE i.namespace || ':' || i.value = observations.ident_key) "
+        "WHERE paper_id IS NULL AND ident_key IN (SELECT namespace || ':' || value FROM identifiers)"
+    )
 
 
 def _split_sql(script: str) -> list[str]:

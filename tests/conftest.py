@@ -105,6 +105,9 @@ class FakeRagflow:
             progress_msg="boom" if d["status"] == "FAILED" else "",
         )
 
+    def any_document_running(self) -> bool:
+        return any(d["status"] == "RUNNING" for d in self.docs.values())
+
     def get_document(self, dataset_id: str, doc_id: str) -> RemoteDoc | None:
         self._maybe_fail()
         d = self.docs.get(doc_id)
