@@ -1,6 +1,9 @@
 # ADR 0009: paper annotations (agent-authored notes next to the evidence)
 
-Status: **proposed, for owner review** (nothing below is implemented yet).
+Status: **proposed, for owner review** (nothing below is implemented yet). Revised 2026-12-10 after
+the owner decided that `/novelty-check` becomes a library-owned skill: the idea-side records moved
+to [ADR 0010](0010-library-owned-novelty-check.md); this ADR keeps the generated notes, the paper
+dates and the model setting (milestone M1).
 
 ## Context
 
@@ -40,21 +43,40 @@ Facts that shape the design:
    Repeated fetches of a paper that already has a note get `needed: false`, so the cheap model is
    not run twice. `research-library capture-report` gains a line "fetched papers without a note",
    which makes missed notes visible instead of silent.
-5. **The author is a pinned cheap subagent shipped as a snippet** (`integrations/claude/agents/
-   paper-note.md`: `model: haiku`, `effort: medium` where the model supports it, `tools` limited to
-   `mcp__research-library__get_paper`, `mcp__research-library__read_paper`,
-   `mcp__research-library__save_annotation` and `Read`). The main agent delegates with only the
-   paper id; the subagent reads the archived PDF directly from `pdf_path` (title block, abstract,
-   introduction, method overview, results summary), writes the note and calls `save_annotation`.
-   It has no Bash, web or write tools, so a prompt injected through a PDF can at worst produce a
-   bad, labelled note. `Read` cannot be limited to one directory by the `tools` list alone; the
-   residual risk is a note that quotes some other local file, which stays in the local registry and
-   is labelled generated. An owner who wants it closed adds a `Read(<archive dir>/**)` permission rule.
+5. **The author is a cheap subagent whose model is configured, not fixed.** `config.yaml` gets
+   `agents.search_model` (default `haiku`; an alias or any model id the host accepts) and
+   `agents.search_effort` (default `medium`). The same setting drives the search subagents of the
+   novelty-check skill (ADR 0010), so notes and searches use one model. The setting reaches the
+   host in two ways: `note_request` carries `subagent: {model, effort}` for the main agent to pass
+   per invocation, and `research-library install-agents` renders
+   `~/.claude/agents/paper-note.md` (and `literature-search.md`, ADR 0010) with the same `model:`
+   and `effort:` as the fallback when the caller forgets to pass them. Per invocation, the Claude
+   Code `Agent` tool accepts only the aliases; a full model id works only through the rendered
+   definition. The subagent's `tools` are limited to `mcp__research-library__get_paper`,
+   `mcp__research-library__read_paper`, `mcp__research-library__save_annotation` and `Read`. The
+   main agent delegates with only the paper id; the subagent reads the archived PDF directly from
+   `pdf_path` (title block, abstract, introduction, method overview, results summary), writes the
+   note and calls `save_annotation`. It has no Bash, web or write tools, so a prompt injected
+   through a PDF can at worst produce a bad, labelled note. `Read` cannot be limited to one
+   directory by the `tools` list alone; the residual risk is a note that quotes some other local
+   file, which stays in the local registry and is labelled generated. An owner who wants it closed
+   adds a `Read(<archive dir>/**)` permission rule.
 6. **Notes are searchable by structure and keywords first** (SQLite FTS5 with the `trigram`
    tokenizer, so Japanese/Chinese text works; checked on this host's SQLite 3.53). Semantic search
    over notes is a later, separate dataset and is not part of v1.
-7. **The owner's `/novelty-check` skill is not edited.** The repository ships a hook example and a
-   skill/CLAUDE.md snippet; the owner wires them in.
+7. **The owner's current `/novelty-check` skill is not edited.** ADR 0010 replaces it with a skill
+   shipped by this repository; until the owner switches, the hook example and the snippets are the
+   way to wire notes into the old one.
+8. **Papers get a first public date and version dates** (needed by novelty-check, which judges
+   priority by the first public version). Migration 0006 adds `papers.first_public_date` (ISO date,
+   the earliest date any provider reports) with `papers.first_public_source`, and
+   `versions.version_date`. arXiv gives `published` (version 1) and `updated` (latest version) in
+   the API the library already calls; dates of intermediate versions need the arXiv OAI-PMH
+   `arXivRaw` record, which is to be checked before it is relied on. OpenReview, Semantic Scholar
+   and Crossref supply their own dates; the earliest wins and the source is stored. `get_paper`
+   returns them. Papers already in the library have no date: a `research-library refresh-dates`
+   command fills them from the providers (network, writes the registry), and running it on the
+   production library needs the owner's go-ahead, like the migration itself.
 
 ## Schema draft (migration 0006, forward-only)
 
@@ -76,6 +98,9 @@ CREATE TABLE annotations (
     created_at      TEXT NOT NULL
 );
 CREATE INDEX annotations_paper ON annotations(paper_id, kind, created_at);
+ALTER TABLE papers ADD COLUMN first_public_date TEXT;
+ALTER TABLE papers ADD COLUMN first_public_source TEXT;
+ALTER TABLE versions ADD COLUMN version_date TEXT;
 CREATE INDEX annotations_project ON annotations(project);
 -- Keyword search (kind + flattened text); rebuilt from annotations, so it is derived data.
 CREATE VIRTUAL TABLE annotations_fts USING fts5(
@@ -115,7 +140,7 @@ parsed text once the index exists; until then they are labelled as unverified.
 | `search_annotations(query, kind?, basis?, project?, limit)` | FTS5 keyword search; every hit shows `generated: true`, `basis`, `model`, `paper_id`, `created_at` |
 | `get_paper` (extended) | adds `annotations`: newest revision per author, each marked generated, with `basis` |
 | `fetch_paper` (extended) | adds `note_request` to the receipt (see Decision 4) |
-| `save_idea_assessment`, idea-side search (**milestone 2**) | the user's decomposed claims and a verdict per (claim, paper): `anticipated | partial | distinct | unclear`, with rationale and locator |
+| claims, evidence, assessments, reviews | moved to ADR 0010 (milestone M2) |
 
 Retrieved notes are returned inside a structure that carries `generated: true` and the note that
 they are data; the skill text says the same.
@@ -137,13 +162,16 @@ they are data; the skill text says the same.
 
 ## Milestones
 
-1. **M1 (this request)**: migration 0006, `save_annotation`, `get_paper` annotations,
-   `fetch_paper.note_request`, `search_annotations`, `research-library note-hint`, the `paper-note`
-   subagent snippet, hook and skill/CLAUDE.md snippets, `capture-report` line, docs, tests (validation limits, idempotency,
-   revisions, basis rules, FTS incl. Japanese, receipt hint on/off, migration on a populated copy),
-   mutation checks of the new guards, one live run (fetch a paper → subagent → note visible to a
-   second MCP process), review round(s) per `AGENTS.md`.
-2. **M2**: idea assessments and their search; optional quote verification against parsed text.
+1. **M1 (this request)**: migration 0006 (`annotations`, FTS, first public date, version dates);
+   provider dates persisted on fetch and search; `get_paper` returns dates and annotations;
+   `save_annotation`, `search_annotations`; `fetch_paper.note_request`; the `agents.*` setting;
+   `research-library install-agents`, `note-hint`, `refresh-dates`; the `paper-note` subagent, hook
+   and CLAUDE.md snippets; a `capture-report` line; docs; tests (validation limits, idempotency,
+   revisions, basis rules, FTS incl. Japanese, receipt hint on/off, date precedence per provider,
+   migration on a populated registry copy); mutation checks of the new guards; one live run (fetch a
+   paper, a subagent with the configured model writes the note, a second MCP process sees it);
+   review round(s) per `AGENTS.md`.
+2. **M2**: the novelty workspace and the library-owned skill ([ADR 0010](0010-library-owned-novelty-check.md)).
 
 ## Consequences and limits (to be stated in the report)
 
@@ -164,5 +192,6 @@ they are data; the skill text says the same.
 1. Fetch-time source: **archived PDF read directly (recommended)**, abstract only, or wait for the
    parsed text. Reading the PDF gives a real `fulltext` note within about a minute of the fetch.
 2. Note fields above: add or drop anything? (Section summaries and figures are left out on purpose.)
+   Which default for `agents.search_model` / `search_effort`? (proposed: `haiku` / `medium`)
 3. Hook: add a `PostToolUse` reminder on `fetch_paper` (recommended), or rely on the skill text?
 4. Private PDFs: skip notes for `import`ed papers (recommended), or allow them?
