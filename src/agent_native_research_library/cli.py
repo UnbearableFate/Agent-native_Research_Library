@@ -36,6 +36,11 @@ novelty_app = typer.Typer(
     no_args_is_help=True, help="Records of a novelty check: state, exports, verification, import."
 )
 app.add_typer(novelty_app, name="novelty")
+dossier_app = typer.Typer(
+    no_args_is_help=True,
+    help="Domain dossiers: agent-written problem inventories and surveys, with checked citations.",
+)
+app.add_typer(dossier_app, name="dossier")
 JsonOpt = Annotated[bool, typer.Option("--json", help="Machine-readable JSON output.")]
 
 
@@ -502,7 +507,8 @@ def install_agents(
     dry_run: Annotated[bool, typer.Option(help="show what would be written")] = False,
     json_out: JsonOpt = False,
 ) -> None:
-    """Write the subagent definitions (paper-note) with the model from config `agents.*`."""
+    """Write the subagent definitions (paper-note, literature-search, literature-scout) with the
+    model from config `agents.*`."""
     from . import agents_install
 
     cfg = load_config(_state["config"])
@@ -603,6 +609,64 @@ def _novelty_project(project: str | None) -> str:
 ProposalOpt = Annotated[
     str | None, typer.Option("--proposal-id", help='one proposal of the project (default: "")')
 ]
+
+
+@app.command()
+@_guard
+def audit(
+    files: Annotated[list[Path], typer.Argument(help="Markdown files to audit")],
+    project: Annotated[
+        str | None, typer.Option(help="report the read scope recorded for this project")
+    ] = None,
+    online: Annotated[
+        bool, typer.Option(help="resolve unknown identifiers through the providers")
+    ] = False,
+    strict: Annotated[
+        bool,
+        typer.Option(
+            help="exit 1 on an unresolved identifier, a reference without identifier, a "
+            "different title or a quote not found"
+        ),
+    ] = False,
+    all_: Annotated[bool, typer.Option("--all", help="list every reference and quote")] = False,
+    json_out: JsonOpt = False,
+) -> None:
+    """Check the citations and quotes of agent-written documents against the library: facts,
+    no grades. Writes nothing except the discovery cache (--online)."""
+    from . import audit as audit_mod
+
+    out = audit_mod.audit_files(_lib(), files, project=project, online=online)
+    lines: list[str] = []
+    for f in out["files"]:
+        s = f["summary"]
+        lines.append(
+            f"{f['file']}: {s['identifiers']} identifiers ({s['unresolved']} unresolved, "
+            f"{s['papers_archived']} archived, {s['papers_indexed']} indexed); "
+            f"{s['reference_lines']} reference lines {s['references']}; titles {s['titles']}; "
+            f"first authors {s['first_authors']}; quotes {s['quotes']}; "
+            f"{s['web_links']} web links (not verifiable)"
+        )
+        if "read_scopes" in s:
+            lines.append(f"  read scope ({project}): {s['read_scopes']}")
+        for pr in f["problems"]:
+            extra = {k: v for k, v in pr.items() if k not in ("kind", "line", "strict")}
+            mark = "!" if pr["strict"] else "-"
+            lines.append(
+                f"  {mark} line {pr['line']}: {pr['kind']} {json.dumps(extra, ensure_ascii=False)}"
+            )
+        if all_:
+            for r in f["references"]:
+                lines.append(
+                    f"  ref line {r['line']} {r.get('identifier') or r['kind']}: title="
+                    f"{r.get('title')} author={r.get('first_author')} year_diff={r.get('year_diff')}"
+                )
+            for q in f["quotes"]:
+                lines.append(f"  quote line {q['line']} {q['ref']} p.{q['page']}: {q['state']}")
+            for u in f["web_links"]:
+                lines.append(f"  web (not verifiable): {u}")
+    _emit(out, json_out, "\n".join(lines))
+    if strict and out["strict_problems"]:
+        raise typer.Exit(1)
 
 
 @app.command()
@@ -788,3 +852,134 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
+
+# -- dossiers (ADR 0011 D8) -----------------------------------------------------------------------
+KindOpt = Annotated[str, typer.Option("--kind", help="problem_inventory | survey")]
+RevOpt = Annotated[str, typer.Option("--revision", help="latest | confirmed | a number")]
+
+
+@dossier_app.command("save")
+@_guard
+def dossier_save(
+    label: Annotated[str, typer.Argument(help="domain label, e.g. domain-b.video-world-models")],
+    kind: KindOpt,
+    file: Annotated[Path, typer.Option("--file", help="the Markdown text")],
+    cutoff: Annotated[str, typer.Option("--cutoff", help="search cut-off date YYYY-MM-DD")],
+    confirmed: Annotated[
+        bool, typer.Option(help="declare that the owner confirmed this revision")
+    ] = False,
+    note: Annotated[str | None, typer.Option()] = None,
+    agent: Annotated[str | None, typer.Option()] = None,
+    model: Annotated[str | None, typer.Option()] = None,
+    project: Annotated[str | None, typer.Option(help="project of the run that wrote it")] = None,
+    task_id: Annotated[str | None, typer.Option("--task-id")] = None,
+    strict: Annotated[
+        bool, typer.Option(help="refuse to save when the strict audit fails")
+    ] = False,
+    json_out: JsonOpt = False,
+) -> None:
+    """Store a new revision (the audit runs first and is kept with it)."""
+    from . import dossiers
+
+    out = dossiers.save_dossier(
+        _lib(),
+        label,
+        kind,
+        file.read_text(encoding="utf-8"),
+        cutoff_date=cutoff,
+        confirmed=confirmed,
+        note=note,
+        agent=agent,
+        model=model,
+        project=project,
+        task_id=task_id,
+        strict=strict,
+    )
+    human = (
+        f"{out['label']} {out['kind']} revision {out['revision']}"
+        + (" (unchanged: the stored revision)" if out["duplicate"] else "")
+        + (f"; audit {out['audit']}" if "audit" in out else "")
+    )
+    _emit(out, json_out, human)
+
+
+@dossier_app.command("show")
+@_guard
+def dossier_show(
+    label: str,
+    kind: KindOpt,
+    revision: RevOpt = "latest",
+    json_out: JsonOpt = False,
+) -> None:
+    """Metadata, audit (at save time and now), ledger summary and staleness of a revision."""
+    from . import dossiers
+
+    out = dossiers.get_dossier(_lib(), label, kind, revision, with_text=False)
+    st = out["staleness"]
+    lines = [
+        f"{out['label']} {out['kind']} revision {out['revision']}"
+        f"{' (confirmed)' if out['confirmed'] else ''}, cut-off {out['cutoff_date']} "
+        f"({st['days_since_cutoff']} days ago), saved {out['created_at']}",
+        f"audit now: {out['audit_now']}",
+        f"papers published after the cut-off seen under the label: "
+        f"{st['papers_published_after_cutoff']}; cited papers with a newer version: "
+        f"{len(st['cited_papers_with_newer_version'])}",
+    ]
+    lines += [f"  ! line {p['line']}: {p['kind']}" for p in out["problems_now"] if p["strict"]]
+    _emit(out, json_out, "\n".join(lines))
+
+
+@dossier_app.command("export")
+@_guard
+def dossier_export(
+    label: str,
+    kind: KindOpt,
+    revision: RevOpt = "latest",
+    out: Annotated[Path | None, typer.Option("--out", help="write here instead of stdout")] = None,
+) -> None:
+    """The Markdown text of a revision."""
+    from . import dossiers
+
+    d = dossiers.get_dossier(_lib(), label, kind, revision)
+    if out is None:
+        typer.echo(d["text"], nl=False)
+    else:
+        out.write_text(d["text"], encoding="utf-8")
+
+
+@dossier_app.command("diff")
+@_guard
+def dossier_diff(
+    label: str,
+    kind: KindOpt,
+    a: Annotated[str, typer.Argument(help="older revision")],
+    b: Annotated[str, typer.Argument(help="newer revision")] = "latest",
+) -> None:
+    """Unified diff between two revisions."""
+    from . import dossiers
+
+    typer.echo(dossiers.diff_dossier(_lib(), label, kind, a, b), nl=False)
+
+
+@dossier_app.command("list")
+@_guard
+def dossier_list(
+    prefix: Annotated[str | None, typer.Option(help="label prefix, e.g. domain-b.")] = None,
+    json_out: JsonOpt = False,
+) -> None:
+    """Labels and kinds with their latest and latest confirmed revisions."""
+    from . import dossiers
+
+    out = dossiers.list_dossiers(_lib(), prefix)
+    lines = [
+        f"{d['label']} {d['kind']}: latest {d['latest']['revision']} (cut-off "
+        f"{d['latest']['cutoff_date']}), confirmed "
+        + (
+            f"{d['confirmed']['revision']} (cut-off {d['confirmed']['cutoff_date']})"
+            if d["confirmed"]
+            else "none"
+        )
+        for d in out["dossiers"]
+    ]
+    _emit(out, json_out, "\n".join(lines) or "(no dossiers)")

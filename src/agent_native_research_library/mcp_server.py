@@ -13,7 +13,7 @@ from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
 
 from . import annotations as notes
-from . import novelty, service
+from . import dossiers, novelty, service
 from .config import load_config
 from .library import Library, LibraryError
 from .ragflow import RagflowError
@@ -149,6 +149,29 @@ def get_search_ledger(
     return service.get_search_ledger(
         lib(), project, task_prefix=task_prefix, claim_id=claim_id, summary=summary
     )
+
+
+@mcp.tool
+@_wrap
+def get_dossier(
+    label: str, kind: str, revision: str = "latest", include_text: bool = True
+) -> dict[str, Any]:
+    """A domain dossier (kind = problem_inventory | survey) under a domain label such as
+    "domain-b.video-world-models": revision = latest | confirmed | <number>. Returns the text, its
+    cut-off and whether it was declared confirmed, the citation/quote audit at save time and now,
+    the label's search ledger summary and staleness facts (days since the cut-off, newer papers
+    seen under the label, cited papers with a newer archived version). Agent-written: the library
+    checked citations and quotes, not conclusions. Saving is CLI only (research-library dossier
+    save)."""
+    return dossiers.get_dossier(lib(), label, kind, revision, with_text=include_text)
+
+
+@mcp.tool
+@_wrap
+def list_dossiers(prefix: str | None = None) -> dict[str, Any]:
+    """Domain dossiers by label and kind, with the latest and latest confirmed revision and their
+    cut-off dates. prefix filters labels (e.g. "domain-b.")."""
+    return dossiers.list_dossiers(lib(), prefix)
 
 
 @mcp.tool

@@ -7,9 +7,12 @@ all proposals unless one is named. Omitting ``proposal_id`` is the default propo
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from agent_native_research_library import novelty
+from agent_native_research_library.config import Config
 from agent_native_research_library.library import Library, LibraryError
 from tests.conftest import FakeRagflow
 from tests.unit.test_novelty import claim, ev, index_version, make_paper
@@ -160,3 +163,60 @@ def test_proposal_id_is_a_short_label(lib: Library, bad: str) -> None:
     with pytest.raises(LibraryError) as e:
         novelty.save_claims(lib, "repo", [claim("C1")], proposal_id=bad)
     assert e.value.code == "invalid_argument"
+
+
+def test_migration_0008_keeps_existing_novelty_records_in_the_default_proposal(
+    tmp_path: Path,
+) -> None:
+    """A registry at version 7 with a proposal, claims, a review and searches upgrades in place."""
+    from agent_native_research_library.registry import Registry
+
+    db = tmp_path / "r.sqlite3"
+    reg = Registry(db)
+    with reg.write() as c:  # back to version 7: drop what 0008 added, restore the old table
+        for tbl in ("dossier_citations", "dossiers", "library_meta"):
+            c.execute(f"DROP TABLE {tbl}")
+        c.execute("DROP INDEX search_runs_task")
+        c.execute("ALTER TABLE search_runs DROP COLUMN task_id")
+        for tbl in ("novelty_claims", "novelty_reviews"):
+            c.execute(f"DROP INDEX {tbl}_proposal")
+            c.execute(f"ALTER TABLE {tbl} DROP COLUMN proposal_id")
+        c.execute("DROP TABLE novelty_proposals")
+        c.execute(
+            "CREATE TABLE novelty_proposals (project TEXT NOT NULL, revision INTEGER NOT NULL, "
+            "text TEXT NOT NULL, agent TEXT, model TEXT, created_at TEXT NOT NULL, "
+            "PRIMARY KEY (project, revision))"
+        )
+        c.execute("DELETE FROM schema_migrations WHERE version=8")
+        for rev, text in ((1, "first"), (2, "second")):
+            c.execute(
+                "INSERT INTO novelty_proposals VALUES ('demo', ?, ?, 'a', 'm', '2026-12-01T00:00:00Z')",
+                (rev, text),
+            )
+        c.execute(
+            "INSERT INTO novelty_claims (project,claim_id,revision,kind,hypothesis,text,"
+            "conditions_json,agent,model,created_at) VALUES ('demo','C1',1,'mechanism',0,'t',"
+            "'[\"c\"]','a','m','2026-12-01T00:00:00Z')"
+        )
+        c.execute(
+            "INSERT INTO novelty_reviews (review_id,project,session_family,reviewer_family,"
+            "reviewer_model,reviewer_effort,status,reason,unresolved_json,created_at) VALUES "
+            "('r1','demo','claude','gpt','g','high','completed',NULL,'[]','2026-12-01T00:00:00Z')"
+        )
+        c.execute(
+            "INSERT INTO search_runs (run_id,query,mode,sources_json,created_at,project,claim_id,"
+            "purpose) VALUES ('s1','q','online','[]','2026-12-01T00:00:00Z','demo','C1','window')"
+        )
+    again = Registry(db)
+    lid = again.library_id()
+    assert len(lid) == 32 and Registry(db).library_id() == lid  # created once, then kept
+    lib = Library(
+        Config.model_validate({"library": {"home": str(tmp_path / "h"), "registry_path": str(db)}})
+    )
+    st = novelty.get_novelty_state(lib, "demo")
+    assert st["proposal"]["revision"] == 2 and st["proposal"]["text"] == "second"
+    assert [c["claim_id"] for c in st["claims"]] == ["C1"] and len(st["queries"]) == 1
+    assert st["reviews"][0]["status"] == "completed"
+    assert [(p["proposal_id"], p["revision"], p["claims"]) for p in st["proposals"]] == [("", 2, 1)]
+    novelty.save_claims(lib, "demo", [claim("C1"), claim("C2")], proposal="third")
+    assert novelty.get_novelty_state(lib, "demo")["proposal"]["revision"] == 3

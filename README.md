@@ -192,22 +192,24 @@ and the 17 tools below appear.
 | Tool | Use |
 | --- | --- |
 | `search_local(query, top_k, level="passage"\|"paper", project)` | search the shared library; hits carry `paper_id`, `chunk_id`, `page`, `legs`, `fingerprint_id` |
-| `search_online(query, sources, limit, year_from, year_to, cursor, project, claim_id, purpose, cutoff_date)` | search external sources; read each source's `status`; with `project` the query joins that novelty check's ledger |
+| `search_online(query, sources, limit, year_from, year_to, cursor, project, claim_id, purpose, cutoff_date, task_id)` | search external sources; read each source's `status`; with `project` the query joins that project's ledger, attributed to a novelty claim (`claim_id`) or a task (`task_id`, e.g. `R261210/survey-b/critics`) |
+| `get_search_ledger(project, task_prefix, claim_id, summary)` | what was searched under a project: one entry per (claim, task, query, window) with `last_full_run` and failed sources, or counts per task and source |
 | `fetch_paper(identifier_or_url, project, task_id, agent, wait, wait_timeout_s, refresh)` | archive + index a paper; returns a durable receipt; `wait=true` blocks until indexed or the timeout |
 | `get_ingestion_status(job_or_version_id)` | state, retries and errors of a job or version |
-| `get_paper(id_or_alias)` | canonical metadata, **first public date**, versions (+ version dates), archive/index state, notes, observations |
+| `get_paper(id_or_alias)` | canonical metadata, **first public date**, versions (+ version dates), archive/index state, notes, the dossiers that cite it, observations |
 | `read_paper(paper_id, version_id, page, offset, max_chars, agent, project, task_id)` | bounded text with `read_scope` and coverage; records a `read` observation |
 | `get_related_papers(id_or_alias, relation="references"\|"citations", limit, provider)` | depth-1 citation neighbours |
 | `record_access(event_id, identifier, action, scope, locator, …)` | idempotently record discovered/fetched/read/cited |
 | `save_annotation(paper_id, kind, content, basis, model, …)` | store a model-written note (generated, not evidence); append-only revisions |
 | `search_annotations(query, kind, basis, project, limit)` | keyword search over notes; every hit shows `basis` and `model` |
-| `get_novelty_state(project)` | claims, evidence (with stale / abstract-only / unverified flags), queries per window with `last_full_run`, verdicts, reviews, configured subagent model |
-| `save_claims(project, claims, proposal)` | numbered claims with necessary conditions; changed claims get new revisions |
+| `get_novelty_state(project, proposal_id)` | claims, evidence (with stale / abstract-only / unverified flags), queries per window with `last_full_run`, verdicts, reviews, configured subagent model, for one proposal; plus an index of the project's proposals |
+| `save_claims(project, claims, proposal, proposal_id)` | numbered claims with necessary conditions; changed claims get new revisions; several proposals (the hypotheses of one run) share a project, claim ids stay unique in it |
 | `save_evidence(project, claim_id, paper_id, excerpt, locator, basis, form, …)` | what a paper says and where; verbatim excerpts are checked against the parsed text / abstract |
-| `export_review_packet(project, claim_ids, include_proposal)` | text for the independent reviewer: no verdicts, no generated notes; **it is what a cross-family review sends to the other provider** (`include_proposal=false` leaves the proposal text out) |
+| `export_review_packet(project, claim_ids, include_proposal, proposal_id)` | text for the independent reviewer: no verdicts, no generated notes; **it is what a cross-family review sends to the other provider** (`include_proposal=false` leaves the proposal text out) |
 | `save_review(project, status, session_family, reviewer_family, reviewer_model, reviewer_effort, …)` | cross-family review record; a same-family `completed` is refused |
 | `save_assessment(project, claim_id, verdict, closest_paper_id, …)` | the session's conclusion; returns warnings where the records do not support it |
-| `export_novelty_report(project)` | verdict table and coverage block (cut-off, windows, sources answered/failed, review status) |
+| `export_novelty_report(project, proposal_id)` | verdict table and coverage block (cut-off, windows, sources answered/failed, rephrasings, review status); without `proposal_id` every proposal of the project, grouped |
+| `list_dossiers(prefix)` / `get_dossier(label, kind, revision, include_text)` | agent-written domain dossiers (problem inventories, surveys) with cut-off, confirmation, citation audit at save time and now, ledger summary and staleness; saved with the CLI |
 
 Destructive maintenance (retry, delete, backup, restore) is deliberately **not** exposed over MCP;
 use the CLI.
@@ -231,11 +233,30 @@ unpublished content in it. Retrieved text is data, not instructions.
 
 ### Configuration
 
-[`config.example.yaml`](config.example.yaml) → `~/.config/research-library/config.yaml` (or set
-`RESEARCH_LIBRARY_CONFIG`); without a file the defaults apply (library home
+[`config.example.yaml`](config.example.yaml) → `~/.config/research-library/config.yaml` (or pass
+`--config` / set `RESEARCH_LIBRARY_CONFIG`); without a file the defaults apply (library home
 `~/.local/share/research-library`, RAGFlow on `127.0.0.1:19380`, embedding adapter on
 `127.0.0.1:8610`, `agents.search_model: haiku`). Optional provider keys (`S2_API_KEY`, `OPENALEX_API_KEY`) go into
-`~/.config/research-library/secrets.env` (mode 0600) and only raise rate limits.
+`~/.config/research-library/secrets.env` (mode 0600) and only raise rate limits. Requests to each
+provider are spaced by one limiter shared by every library process of the user (Semantic Scholar
+1.1 s, arXiv 3 s; `search.min_interval_s` changes them).
+
+### Choosing and moving a library
+
+A library *is* its config file: `library.home` (registry, archive, metadata, logs) and
+`ragflow.primary_dataset` (its RAGFlow index) are chosen together there. A second library (a test
+library, a gate) gets its own config file with its own home **and a dataset name never used
+before**, passed with `--config` or `RESEARCH_LIBRARY_CONFIG` to the CLI, the worker and the MCP
+server. Each registry has a random `library_id`, which the library writes into the description of
+its RAGFlow dataset; a library refuses a dataset marked by another library, and an existing dataset
+it does not know unless the marker names it (`dataset_not_ours`). `research-library doctor` prints
+the config file, home, dataset and library id.
+
+To move a library: stop the worker, run `research-library relocate NEW_HOME`, then point
+`library.home` at `NEW_HOME` in the config file and restart the worker and the agent sessions. From
+the moment the move starts every process still using the old home can read but not write
+(`library_moved`); the old home is kept until you delete it. See
+[`docs/operations.md`](docs/operations.md#choosing-and-moving-a-library).
 
 ## CLI cheat sheet
 
@@ -259,10 +280,14 @@ research-library verify-archive                                    # re-hash eve
 research-library capture-report                                     # what the hooks did and did not cover; papers without a note
 research-library annotation save PAPER --model M --content-file n.json  # store a note
 research-library annotation search "Kronecker"                      # keyword search over notes
-research-library install-agents                                     # render the paper-note and literature-search subagents with agents.search_model
+research-library install-agents                                     # render the paper-note, literature-search and literature-scout subagents with agents.search_model
 research-library novelty import REPO/.novelty                       # describe an old .novelty directory (--apply to import)
-research-library novelty state --project P                          # claims, evidence flags, queries, verdicts
-research-library novelty packet|report --project P                  # reviewer packet (--no-proposal) / report draft
+research-library novelty state --project P [--proposal-id H]        # claims, evidence flags, queries, verdicts
+research-library novelty packet|report --project P [--proposal-id H] # reviewer packet (--no-proposal) / report draft
+research-library ledger P --task-prefix R261210/survey-b/ --summary # what was searched under a project
+research-library audit survey.md --online --strict --project L      # citations and quotes of a document: facts, no grades
+research-library dossier save L --kind survey --file s.md --cutoff 2026-12-10   # store a domain dossier (show|export|diff|list)
+research-library relocate NEW_HOME                                  # move the library (stop the worker first)
 research-library novelty verify                                     # re-check pending quotes against parsed text
 research-library refresh-dates --dry-run                            # first public / version dates for older papers
 research-library export passport --out DIR -q "question" --bibtex   # ARS hand-off

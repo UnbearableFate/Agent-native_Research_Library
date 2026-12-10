@@ -21,7 +21,7 @@ from . import retrieval
 from .dates import PUBLIC_KINDS, latest_possible
 from .ledger import qkey, query_ledger, source_names, task_label
 from .library import Library, LibraryError
-from .quotes import IndexCache, find_in_chunks, find_in_text
+from .quotes import IndexCache, check_in_version, find_in_text
 from .registry import new_id
 from .schemas import utcnow
 
@@ -580,18 +580,7 @@ def _check(lib: Library, row: dict[str, Any], cache: IndexCache) -> tuple[str, d
         return find_in_text(row["excerpt"], abstract)
     if not row["version_id"]:
         return "unverifiable", {"reason": "no_version"}
-    kind, payload = cache.lookup(row["version_id"])
-    if kind == "down":
-        return "pending", {"reason": "ragflow_unavailable", "error": payload}
-    if kind == "error":
-        return "pending", {"reason": "index_unavailable", "error": payload}
-    if kind == "parse_failed":
-        return "pending", {"reason": "parse_failed"}
-    if kind == "not_indexed":
-        return "pending", {"reason": "not_indexed_yet"}
-    chunks, complete = payload
-    memo = cache.memo.setdefault(row["version_id"], {})
-    return find_in_chunks(row["excerpt"], chunks, complete, row["locator"].get("page"), memo)
+    return check_in_version(cache, row["version_id"], row["excerpt"], row["locator"].get("page"))
 
 
 def verify_evidence_row(lib: Library, evidence_id: str, *, cache: IndexCache | None = None) -> str:

@@ -292,3 +292,23 @@ class IndexCache:
             out = "not_indexed", None
         self._seen[version_id] = out
         return out
+
+
+def check_in_version(
+    cache: IndexCache, version_id: str, excerpt: str, want_page: int | None
+) -> tuple[str, dict[str, Any]]:
+    """The state of ``excerpt`` in the parsed text of one version. A cause that can pass (no parsed
+    text yet, a failed parse, a RAGFlow outage, an incomplete chunk list) is ``pending`` with the
+    reason, never a failure."""
+    kind, payload = cache.lookup(version_id)
+    if kind == "down":
+        return "pending", {"reason": "ragflow_unavailable", "error": payload}
+    if kind == "error":
+        return "pending", {"reason": "index_unavailable", "error": payload}
+    if kind == "parse_failed":
+        return "pending", {"reason": "parse_failed"}
+    if kind == "not_indexed":
+        return "pending", {"reason": "not_indexed_yet"}
+    chunks, complete = payload
+    memo = cache.memo.setdefault(version_id, {})
+    return find_in_chunks(excerpt, chunks, complete, want_page, memo)

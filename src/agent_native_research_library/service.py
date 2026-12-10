@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from . import annotations as notes
-from . import novelty, retrieval
+from . import dossiers, novelty, retrieval
 from .identifiers import InvalidIdentifier, parse_identifier
 from .library import Library, LibraryError, dataset_owner
 from .registry import dates_of_record, filesystem_type
@@ -345,6 +345,7 @@ def get_paper(lib: Library, id_or_alias: str) -> dict[str, Any]:
         ]
         v.pop("metadata", None)
     paper["annotations"] = notes.notes_for_paper(lib, paper_id)
+    paper["dossiers"] = dossiers.dossiers_citing(lib, paper_id)  # references, never evidence
     obs = lib.registry.observations_for(paper_id)
     paper["observations"] = [
         {k: o[k] for k in ("action", "read_scope", "project", "agent", "locator", "observed_at")}
@@ -805,7 +806,9 @@ async def search_online(
             top_hits=[_hit_brief(r) for r in results[:10]] if ledger else None,
             **ledger,
         )
-        return rid, _annotate_and_cache(lib, results, rid)
+        return rid, _annotate_and_cache(
+            lib, results, rid, project=ledger.get("project"), task_id=ledger.get("task_id")
+        )
 
     run_id, local_known = await asyncio.to_thread(persist)
     return {
@@ -899,8 +902,16 @@ def _record_key(rec: PaperRecord) -> str:
     return f"{i.namespace.value}:{i.value}"
 
 
-def _annotate_and_cache(lib: Library, results: list[dict[str, Any]], run_id: str) -> int:
-    """Mark results already in the library; optionally cache discovery metadata (capped)."""
+def _annotate_and_cache(
+    lib: Library,
+    results: list[dict[str, Any]],
+    run_id: str,
+    *,
+    project: str | None = None,
+    task_id: str | None = None,
+) -> int:
+    """Mark results already in the library; optionally cache discovery metadata (capped). A new
+    discovery made by an attributed search is observed under its project and task."""
     known = 0
     for r in results:
         rec = PaperRecord.model_validate(
@@ -918,6 +929,8 @@ def _annotate_and_cache(lib: Library, results: list[dict[str, Any]], run_id: str
                 action=Action.DISCOVERED.value,
                 paper_id=pid,
                 source_url=rec.source_url,
+                project=project,
+                task_id=task_id,
             )
         else:
             known += 1 if pid else 0

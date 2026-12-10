@@ -167,12 +167,12 @@ Semantic Scholar answers through each of them at least once"). Check it in a tes
    - `capture.py`: `reconcile`, `_TEXT_ID`;
    - `service.py`: `search_online`, `fetch_paper`;
    - `retrieval.py`: `read_paper`;
-   - `search/base.py`: `MinIntervalLimiter`, `get_with_retry`;
+   - `search/base.py`: `MinIntervalLimiter` (now `SharedIntervalLimiter`), `get_with_retry`;
    - `search/semantic_scholar.py`;
    - `library.py`: `_create_dataset`;
    - `maintenance.py`: `backup`, `restore`;
    - `registry.py`: `backup_to`;
-   - `config.py`: `RESEARCH_LIBRARY_HOME`;
+   - `config.py`: `RESEARCH_LIBRARY_HOME` (removed in M3);
    - `agents_install.py`, `mcp_server.py`, `migrations/`.
 4. **Gotchas from earlier milestones:**
    - `cp -p` fails on the NFS home.

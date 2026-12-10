@@ -11,9 +11,14 @@ description: 对研究想法、方法或实验发现做文献查新，记录存�
 
 **项目标识 `project`**：用户指定的名字，否则取当前仓库目录名（`git rev-parse --show-toplevel` 的最后一段；不在仓库内就用当前目录名），并把 `A-Za-z0-9._-` 以外的连续字符换成一个 `-`、去掉首尾的 `-._`（和 CLI 的默认值同一规则，所以 CLI 与 MCP 指向同一个项目）。下面所有查新工具都带 `project`。
 
+**被其他技能调用时**（如 cross-domain-ideation 对一次运行的多个假设查新），调用方会给出：
+
+- `proposal_id`：一次运行里某个假设的标识（不超过 20 个字符，如 `R261210-H03`）。把它传给下面每个带 `proposal_id` 参数的调用；主张编号写成 `<proposal_id>.C<n>`（如 `R261210-H03.C1`），因为同一项目里主张编号必须唯一，库会拒绝属于别的提案的编号（`claim_in_other_proposal`），不要换成别的项目名来绕开。单独使用本技能时不传 `proposal_id`，主张照旧编为 C1、C2。
+- 每条主张的追加表述（如领域 B 的标准说法）：除你自己的检索式外，把它们逐条用 `purpose="rephrase"` 检索，覆盖说明里会单独列出。
+
 ## 开始前：读已有状态
 
-调用 `get_novelty_state(project)`。它返回该项目已有的主张、证据（带 `flags`）、每条查询的执行记录、判定、复核，以及本机配置的检索子代理（`subagent.model`、`max_parallel`）。调用时库会顺带重新核对仍为 `pending` 的摘录。
+调用 `get_novelty_state(project, proposal_id)`。它返回这个提案已有的主张、证据（带 `flags`）、每条查询的执行记录、判定、复核，以及本机配置的检索子代理（`subagent.model`、`max_parallel`）；`proposals` 列出该项目的全部提案（编号、版本、主张数、最近判定、复核状态）。调用时库会顺带重新核对仍为 `pending` 的摘录。
 
 状态只能省去重新核实原文这一步，不能代替检索：
 
@@ -28,12 +33,12 @@ description: 对研究想法、方法或实验发现做文献查新，记录存�
 
 为每条主张列出构成等价先例的必要条件（`conditions`）。如果贡献在组件的组合方式，把组件之间的关系也列为主张。例如，若提案用检索置信度决定何时提前退出，应单独检索这一决策规则。分别做过检索和提前退出的两篇论文只能证明两个组件已有先例。
 
-用 `save_claims(project, claims, proposal)` 保存。提案和主张是未发表的想法，存在本机数据库，不要发给检索服务（`search_online` 的查询只放公开术语）。唯一会让它们离开本机的是下面的跨家族复核：审稿包里有完整的提案和主张，会发给另一家模型提供方的命令行工具。用户说过这个项目不能外发时，用 `export_review_packet(project, include_proposal=false)`（只去掉提案原文，主张和摘录仍在），或在用户不同意任何外发时把复核记为 `not_completed`、`reason` 写“用户不允许外发”。
+用 `save_claims(project, claims, proposal, proposal_id)` 保存。提案和主张是未发表的想法，存在本机数据库，不要发给检索服务（`search_online` 的查询只放公开术语）。唯一会让它们离开本机的是下面的跨家族复核：审稿包里有完整的提案和主张，会发给另一家模型提供方的命令行工具。用户说过这个项目不能外发时，用 `export_review_packet(project, proposal_id, include_proposal=false)`（只去掉提案原文，主张和摘录仍在），或在用户不同意任何外发时把复核记为 `not_completed`、`reason` 写“用户不允许外发”。
 
 ## 检索（交给检索子代理）
 
 1. 以用户指定的检索截止日为准，默认用运行当天（`cutoff_date`，`YYYY-MM-DD`）。主检索覆盖**近两年**。术语变化大、跨领域或命中稀少时扩至**近三年**。更新快的方向加查**近六个月**的预印本。按截止日滚动计算窗口，换算成 `year_from`/`year_to`。
-2. 每条主张交给一个 `literature-search` 子代理（定义里已写入 `agents.search_model`，不要另传模型，除非用户要求）。各主张的子代理可并行，同时不超过 `max_parallel`，来源会限流。把 `project`、`claim_id`、主张文本与必要条件、截止日、窗口交给它。子代理依次做：
+2. 每条主张交给一个 `literature-search` 子代理（定义里已写入 `agents.search_model`，不要另传模型，除非用户要求）。各主张的子代理可并行，同时不超过 `max_parallel`，来源会限流。把 `project`、`claim_id`、主张文本与必要条件、截止日、窗口和调用方给的追加表述交给它。子代理依次做：
    - 先查库内：`search_local`、`search_annotations`；
    - 再查在线：`search_online(query, project, claim_id, purpose, year_from, year_to, cutoff_date)`。库会记录查询式、来源、窗口、日期和各来源状态，不要另写查询日志。`purpose` 取 `window`（主检索窗口）、`unbounded`（不限起始年份的机制检索；不能带 `year_from`，库会拒绝）、`rephrase`（新表述）、`citation`（引用追查）。读每个来源的 `status`：失败的来源**没有被检索**，要在覆盖说明里写出；
    - 用作者可能使用的术语、同义或旧称、描述机制与条件的技术短语检索；组合贡献再用各组件的作用关系检索；交叉使用学术索引与本领域的论文集或预印本库；
@@ -54,7 +59,7 @@ description: 对研究想法、方法或实验发现做文献查新，记录存�
 
 ## 跨家族独立复核
 
-给审稿人一份独立材料：`export_review_packet(project)` 返回的 `text`（原始提案、编号主张及必要条件、候选论文链接和证据，含核对状态；不含你的判定和任何生成笔记）。把主审的初步结论留在原会话。把 `text` 存为临时目录中的 `review.txt`（它已经以下面的问题结尾，不要再追加），请审稿人直接回答，并将需要补检的线索交回主审。
+给审稿人一份独立材料：`export_review_packet(project, proposal_id)` 返回的 `text`（原始提案、编号主张及必要条件、候选论文链接和证据，含核对状态；不含你的判定和任何生成笔记）。把主审的初步结论留在原会话。把 `text` 存为临时目录中的 `review.txt`（它已经以下面的问题结尾，不要再追加），请审稿人直接回答，并将需要补检的线索交回主审。
 
 > 对每条主张，哪一篇论文最可能已经做过？指出原文位置、满足了哪些必要条件、哪些仍是未知。如果先例只分别覆盖不同组件，指出组合还差哪一步。列出最可能改变判断的一项遗漏工作或检索式。
 
@@ -76,7 +81,7 @@ claude -p --model "$REVIEWER_MODEL" --effort high --no-session-persistence \
   --tools "" --strict-mcp-config --output-format json < review.txt
 ```
 
-读取成功返回的审稿意见（Claude CLI 的 JSON 正文在 `result` 字段）。逐项核查新出现的论文，用原文裁定异议。用 `save_review` 记录：`session_family` 与 `reviewer_family`（claude | gpt | gemini | other）、`reviewer_model`、`reviewer_effort`、`status`（`completed` / `not_completed`）和仍影响结论的分歧（`unresolved`）。库不接受两个家族相同的 `completed`。对方家族的 CLI 或精确模型不可用、effort 无法设定、调用失败或返回了其他模型时，不得改用同家族模型代替；记为 `not_completed` 并写明 `reason`，交付已有的文献判断。**`not_completed` 只用于这些无法完成的情形**（以及用户明确不允许外发材料）：不要因为想缩小检查范围、省时间或省费用而跳过复核；用户要求缩小范围时缩小的是检索，不是复核。
+读取成功返回的审稿意见（Claude CLI 的 JSON 正文在 `result` 字段）。逐项核查新出现的论文，用原文裁定异议。用 `save_review`（带 `proposal_id`）记录：`session_family` 与 `reviewer_family`（claude | gpt | gemini | other）、`reviewer_model`、`reviewer_effort`、`status`（`completed` / `not_completed`）和仍影响结论的分歧（`unresolved`）。库不接受两个家族相同的 `completed`。对方家族的 CLI 或精确模型不可用、effort 无法设定、调用失败或返回了其他模型时，不得改用同家族模型代替；记为 `not_completed` 并写明 `reason`，交付已有的文献判断。**`not_completed` 只用于这些无法完成的情形**（以及用户明确不允许外发材料）：不要因为想缩小检查范围、省时间或省费用而跳过复核；用户要求缩小范围时缩小的是检索，不是复核。
 
 ## 写出能据以决策的结论
 
@@ -91,7 +96,7 @@ claude -p --model "$REVIEWER_MODEL" --effort high --no-session-persistence \
 
 判定由你下，库不替你判断；它在 `warnings` 里提示记录撑不住判定的地方：最接近的论文在当前主张版本下没有证据（旧版本主张或导入的记录不算）、只有摘要、没有一条已核对的原文摘录（只有省略号拼接的不算）、引文没找到、首次公开日期未知或晚于截止日，以及没有任何来源成功回答的在线检索、没有成功且到截止年份的不限起始年份检索。`warnings` 每次读取都按当前记录重算（摘录后来核对通过或没找到、日期后来补上，都会反映出来）；`warnings_at_save` 是保存当时的那份。逐条处理：补证据、补检索，或改判。
 
-最后给出有依据的研究建议，例如继续、收窄主张、转向或先补证据。写出当前证据支持的一句贡献表述，以及最能区分提案与先例的基线、实验或补检项。写最终答复前先调用 `export_novelty_report(project)`：它给出判定表和覆盖信息（检索截止日、按主张和窗口列出的来源回答情况、失败的来源、跨家族复核状态与审稿模型）的草稿，据此成文，并把其中的失败来源和未完成的复核如实写进“检索覆盖与限制”。复用了已有记录时，注明哪些证据来自记录及其核实日期，以及本次补检的窗口。
+最后给出有依据的研究建议，例如继续、收窄主张、转向或先补证据。写出当前证据支持的一句贡献表述，以及最能区分提案与先例的基线、实验或补检项。写最终答复前先调用 `export_novelty_report(project, proposal_id)`（不带 `proposal_id` 时覆盖项目的全部提案，供调用方看整次运行）：它给出判定表和覆盖信息（检索截止日、按主张和窗口列出的来源回答情况、失败的来源、跨家族复核状态与审稿模型）的草稿，据此成文，并把其中的失败来源和未完成的复核如实写进“检索覆盖与限制”。复用了已有记录时，注明哪些证据来自记录及其核实日期，以及本次补检的窗口。
 
 ## 规则
 

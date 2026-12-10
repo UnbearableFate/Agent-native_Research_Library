@@ -1,0 +1,116 @@
+{
+ "gate": "m3-phase-b-live",
+ "ok": true,
+ "meta": {
+  "base": "/home/yu/.local/share/rl-m3-tests/gateb-261210-1796906133",
+  "datasets": {
+   "a": "papers-m3-gateb-261210-6133-a",
+   "raw": "papers-m3-gateb-261210-6133-raw",
+   "old": "papers-m3-gateb-261210-6133-old"
+  },
+  "started": 1796906133.6701405,
+  "relocate_s": 0.06,
+  "finished": 1796906134.8592036
+ },
+ "checks": [
+  {
+   "check": "dataset names unused (production registry, RAGFlow)",
+   "ok": true,
+   "detail": null
+  },
+  {
+   "check": "new dataset carries this library's marker (read back from RAGFlow)",
+   "ok": true,
+   "detail": "research-library library_id=40c104d55f3f4bcc995003392629f437"
+  },
+  {
+   "check": "the same library in another process uses it",
+   "ok": true,
+   "detail": null
+  },
+  {
+   "check": "another home on the same dataset name is refused",
+   "ok": true,
+   "detail": "RAGFlow dataset 'papers-m3-gateb-261210-6133-a' (id 8a62ceb2f1c14b77815196aceef1748c) is marked as the index of library 40c104d55f3f4bcc995003392629f437 (this library is 802037040ae24d4fb911156ae93f586d). This library will not use it: give this library its own ragflow.primary_dataset in its config file (a dataset name never used before). If it is an empty leftover of an interrupted creation by this library, delete it in RAGFlow first."
+  },
+  {
+   "check": "an unknown unmarked dataset is refused (production's case)",
+   "ok": true,
+   "detail": "RAGFlow dataset 'papers-m3-gateb-261210-6133-raw' (id 523fde3cfd744bd8b0a71791a1364c2d) is not known to this library and carries no library marker, so it may be another library's index. This library will not use it: give this library its own ragflow.primary_dataset in its config file (a dataset name never used before). If it is an empty leftover of an interrupted creation by this library, delete it in RAGFlow first."
+  },
+  {
+   "check": "a known unmarked dataset is marked on first use, keeping its description",
+   "ok": true,
+   "detail": "owner text\nresearch-library library_id=27ff6ede64664b6c88028679a0541895"
+  },
+  {
+   "check": "marking changes nothing but the description (parser config, model, ... kept)",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "check": "a process of the old home wrote before the move",
+   "ok": true,
+   "detail": null
+  },
+  {
+   "check": "that process can no longer write after the move",
+   "ok": true,
+   "detail": "library_moved"
+  },
+  {
+   "check": "the new home is complete (archive verified, paths repointed, same library id)",
+   "ok": true,
+   "detail": {
+    "verify": {
+     "artifacts": 1,
+     "versions": 1,
+     "missing": [],
+     "corrupt": [],
+     "ok": true
+    },
+    "moved": "/home/yu/.local/share/rl-m3-tests/gateb-261210-1796906133/a-moved"
+   }
+  },
+  {
+   "check": "the new home uses the dataset (the marker moved with the id)",
+   "ok": true,
+   "detail": null
+  },
+  {
+   "check": "doctor: the old home reports the move, the new one names the library",
+   "ok": true,
+   "detail": {
+    "old": {
+     "check": "relocation",
+     "level": "fail",
+     "detail": "this library was moved to /home/yu/.local/share/rl-m3-tests/gateb-261210-1796906133/a-moved: use a config whose library.home is that directory"
+    },
+    "new": {
+     "check": "library",
+     "level": "ok",
+     "detail": "config=/home/yu/.local/share/rl-m3-tests/gateb-261210-1796906133/a-moved.yaml home=/home/yu/.local/share/rl-m3-tests/gateb-261210-1796906133/a-moved dataset=papers-m3-gateb-261210-6133-a library_id=40c104d55f3f4bcc995003392629f437",
+     "config_file": "/home/yu/.local/share/rl-m3-tests/gateb-261210-1796906133/a-moved.yaml",
+     "home": "/home/yu/.local/share/rl-m3-tests/gateb-261210-1796906133/a-moved",
+     "dataset": "papers-m3-gateb-261210-6133-a",
+     "library_id": "40c104d55f3f4bcc995003392629f437"
+    }
+   }
+  },
+  {
+   "check": "a worker started on the old home stops at once with library_moved",
+   "ok": true,
+   "detail": "2026-12-10 12:35:34,811 ERROR research_library.worker worker fern01:1533618:8841d6e8 stopping: library moved to /home/yu/.local/share/rl-m3-tests/gateb-261210-1796906133/a-moved\nerror [library_moved]: library moved to /home/yu/.local/share/rl-m3-tests/gateb-261210-1796906133/a-moved\n"
+  },
+  {
+   "check": "the production dataset's description is unchanged",
+   "ok": true,
+   "detail": null
+  },
+  {
+   "check": "test datasets deleted from RAGFlow",
+   "ok": true,
+   "detail": []
+  }
+ ]
+}

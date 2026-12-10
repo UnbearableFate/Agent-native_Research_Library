@@ -14,6 +14,10 @@ embedding:
   base_url: http://127.0.0.1:8610
 search:
   default_sources: [arxiv, openalex, semantic_scholar]
+  # Seconds between request starts per provider, shared by every library process of this user
+  # (state under ~/.cache/research-library/rate-limits). Defaults: semantic_scholar 1.1 (1 request/s
+  # per key), arxiv 3.0, openalex 0.25, crossref 0.2, openreview 0.3, unpaywall 0.2.
+  # min_interval_s: {semantic_scholar: 1.1}
 agents:                                    # subagents the host runs FOR the library (it calls no LLM itself)
   search_model: haiku                      # search subagents and paper-note: alias or full model id
   search_effort: medium                    # low | medium | high | xhigh | max, where the model supports it

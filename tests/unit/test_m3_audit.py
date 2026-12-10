@@ -1,0 +1,167 @@
+"""ADR 0011 D3: `research-library audit` reports facts about the citations and quotes of a document."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import pytest
+from typer.testing import CliRunner
+
+from agent_native_research_library import audit, cli
+from agent_native_research_library.library import Library
+from agent_native_research_library.schemas import Namespace, PaperIdentifier, PaperRecord
+from agent_native_research_library.search.arxiv import ArxivProvider
+from tests.conftest import FakeRagflow
+from tests.unit.test_novelty import index_version, make_paper
+
+runner = CliRunner()
+
+DOC = """# Survey
+
+The gate is learned: "The decoder halts retrieval when the score exceeds a learned threshold"
+[arxiv:2401.00001, p. 1]. A misquote: "The decoder never halts retrieval under any circumstance"
+[arXiv:2401.00001, p. 2]. A numbered citation "is not a quote citation here" [3].
+
+## References
+
+[1] A. Author, B. Author, "Confidence-gated retrieval," arXiv preprint, 2024. arXiv:2401.00001
+[2] Z. Nobody, "A completely different paper about cooking pasta," 2023. arXiv:2401.00001
+[3] Some Blog, "A post," https://example.org/blog/post
+[4] C. Someone, "Lost in the references," NeurIPS, 2022.
+[5] D. Person, "Not in the library," arXiv:2412.99999
+"""
+
+
+@pytest.fixture
+def paper(lib: Library, fake_rf: FakeRagflow) -> str:
+    pid, vid = make_paper(lib, "2401.00001", first_public="2024-01-02")
+    index_version(lib, fake_rf, vid)
+    return pid
+
+
+def by_kind(out: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
+    kinds: dict[str, list[dict[str, Any]]] = {}
+    for p in out["problems"]:
+        kinds.setdefault(p["kind"], []).append(p)
+    return kinds
+
+
+def test_references_and_quotes_are_reported_as_facts(lib: Library, paper: str) -> None:
+    out = audit.audit_text(lib, DOC)
+    refs = {r["marker"]: r for r in out["references"]}
+    assert (refs["[1]"]["title"], refs["[1]"]["first_author"], refs["[1]"]["year_diff"]) == (
+        "exact",
+        "match",
+        0,
+    )
+    assert (refs["[2]"]["title"], refs["[2]"]["first_author"]) == ("different", "mismatch")
+    assert refs["[3]"]["kind"] == "web" and refs["[4]"]["kind"] == "no_identifier"
+    quotes = {q["line"]: q for q in out["quotes"]}
+    assert [q["state"] for q in quotes.values()] == ["verified", "not_found"]
+    first = next(iter(quotes.values()))
+    assert first["detail"]["locator_page_matches"] is True  # found across pages 1-2, cited p. 1
+    k = by_kind(out)
+    assert {p["ref"] for p in k["unresolved_identifier"]} == {"arxiv:2412.99999"}
+    assert [p["line"] for p in k["reference_without_identifier"]] == [12]  # [4]
+    assert len(k["title_different"]) == 1 and len(k["quote_not_found"]) == 1
+    assert "author_mismatch" in k and all(not p["strict"] for p in k["author_mismatch"])
+    assert out["summary"]["strict_problems"] == 4
+    assert out["web_links"] == ["https://example.org/blog/post"]
+
+
+def test_a_quote_of_a_paper_without_full_text_is_checked_against_its_abstract(
+    lib: Library,
+) -> None:
+    make_paper(lib, "2401.00002", archived=False)
+    text = (
+        '"The gate reads the retriever score and stops retrieval once it is high" '
+        "[arxiv:2401.00002]\n"
+        '"Our method wins every benchmark by a wide margin" [arxiv:2401.00002]\n'
+    )
+    out = audit.audit_text(lib, text)
+    assert [q["state"] for q in out["quotes"]] == ["verified", "not_in_abstract"]
+    assert out["summary"]["strict_problems"] == 0  # "fetch it", not "the quote is wrong"
+
+
+def test_an_archived_paper_waiting_for_its_index_is_pending_not_wrong(lib: Library) -> None:
+    make_paper(lib, "2401.00003")  # archived, not indexed
+    out = audit.audit_text(
+        lib, '"Our method wins every benchmark by a wide margin" [arxiv:2401.00003]'
+    )
+    [q] = out["quotes"]
+    assert q["state"] == "pending" and q["detail"]["reason"] == "not_indexed_yet"
+    assert out["summary"]["strict_problems"] == 0
+
+
+def test_the_read_scope_counts_only_reads_through_read_paper(lib: Library, paper: str) -> None:
+    reg = lib.registry
+    reg.record_observation(
+        "read:1", action="read", read_scope="sections", paper_id=paper, project="p"
+    )
+    reg.record_observation(  # a self-reported read (record_access) is not a read_paper read
+        "claude:x", action="read", read_scope="full_text", paper_id=paper, project="p"
+    )
+    reg.record_observation(
+        "read:2", action="read", read_scope="full_text", paper_id=paper, project="q"
+    )
+    out = audit.audit_text(
+        lib, '[1] A. Author, "Confidence-gated retrieval," arXiv:2401.00001', project="p"
+    )
+    assert out["papers"][paper]["read_scope"] == "sections"
+    assert out["summary"]["read_scopes"]["sections"] == 1
+
+
+def test_online_resolution_uses_metadata_and_caches_it(
+    lib: Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[str] = []
+
+    async def resolve(self: Any, ident: PaperIdentifier) -> PaperRecord:
+        calls.append(ident.value)
+        return PaperRecord(
+            identifiers=[PaperIdentifier(namespace=Namespace.ARXIV, value=ident.value)],
+            source="arxiv",
+            title="Not in the library",
+            authors=["Dana Person"],
+            year=2024,
+        )
+
+    monkeypatch.setattr(ArxivProvider, "resolve", resolve)
+    line = '[1] D. Person, "Not in the library," 2024. arXiv:2412.99999'
+    assert audit.audit_text(lib, line)["summary"]["unresolved"] == 1  # offline: unresolved
+    out = audit.audit_text(lib, line, online=True)
+    [ref] = out["references"]
+    assert (ref["title"], ref["first_author"]) == ("exact", "match")
+    assert out["summary"]["strict_problems"] == 0 and calls == ["2412.99999"]
+    assert lib.registry.resolve_paper("arxiv", "2412.99999") is not None  # discovery cache
+    audit.audit_text(lib, line, online=True)
+    assert calls == ["2412.99999"]  # known now: no second request
+
+
+def test_reference_parsing() -> None:
+    p = audit.parse_reference(
+        'Vaswani, A., Shazeer, N., "Attention is all you need," NeurIPS 2017. '
+        "https://doi.org/10.5555/3295222.3295349"
+    )
+    assert p["title"] == "Attention is all you need" and p["year"] == 2017
+    assert "vaswani" in p["author_tokens"] and p["identifiers"] == ["doi:10.5555/3295222.3295349"]
+    assert audit.parse_reference("Liu, “双语标题,” 2025")["title"] == "双语标题"
+    assert audit.title_match("Attention Is All You Need", "Attention is all you need.") == "exact"
+    assert audit.title_match("Attention is all you need", "Attention is all we need") == "close"
+    # list items count as references only under a references heading
+    text = "- not a reference\n\n## 参考文献\n- Liu, “x,” 2025\n\n## Next\n- not either\n"
+    assert [r["line"] for r in audit.reference_lines(text)] == [4]
+
+
+def test_cli_strict_exit_code(
+    lib: Library, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(cli, "_lib", lambda: lib)
+    bad, good = tmp_path / "bad.md", tmp_path / "good.md"
+    bad.write_text('## References\n[1] C. Someone, "Lost," NeurIPS, 2022.\n')
+    good.write_text("No citations at all.\n")
+    assert runner.invoke(cli.app, ["audit", str(bad)]).exit_code == 0
+    res = runner.invoke(cli.app, ["audit", "--strict", str(bad)])
+    assert res.exit_code == 1 and "reference_without_identifier" in res.output
+    assert runner.invoke(cli.app, ["audit", "--strict", str(good)]).exit_code == 0

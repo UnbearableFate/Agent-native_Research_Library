@@ -409,3 +409,28 @@ def safe_filename_component(s: str, max_len: int = 80) -> str:
     out = out.lstrip(".")
     out = out[: max(1, max_len)].lstrip(".")
     return out or "_"
+
+
+# -- identifiers written in text (reconcile, capture, audit) ------------------------------------
+TEXT_ID_RE = re.compile(
+    r"https?://(?:www\.)?arxiv\.org/(?:abs|pdf)/[A-Za-z0-9./_-]+"
+    r"|https?://(?:dx\.)?doi\.org/10\.\d{4,9}/[^\s)\]\"'<>,;]+"
+    r"|https?://(?:www\.)?openreview\.net/(?:forum|pdf)\?id=[A-Za-z0-9_.-]+"
+    r"|(?<![\w/.])arXiv:\s?\d{4}\.\d{4,5}(?:v\d+)?"
+    r"|(?<![\w/.])openreview:[A-Za-z0-9_.-]+"
+    r"|(?<![\w/.])10\.\d{4,9}/[^\s)\]\"'<>,;]{3,}",
+    re.IGNORECASE,
+)
+"""Strict patterns for paper identifiers in free text: arXiv, DOI and OpenReview URLs, ``arXiv:``
+and ``openreview:`` ids, bare DOIs."""
+
+TEXT_ID_NAMESPACES = (Namespace.ARXIV, Namespace.DOI, Namespace.OPENREVIEW)
+
+
+def paper_identifier(text: str) -> PaperIdentifier | None:
+    """The paper identifier a ``TEXT_ID_RE`` match names, or None."""
+    try:
+        ident = parse_identifier(text.strip().rstrip(".,;)"))
+    except (InvalidIdentifier, ValueError):
+        return None
+    return ident if ident.namespace in TEXT_ID_NAMESPACES else None

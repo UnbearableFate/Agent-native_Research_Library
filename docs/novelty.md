@@ -16,8 +16,8 @@ call an LLM: the claims, the evidence choice, the verdicts and the review are th
 
 | Step of the skill | Who | Library call |
 | --- | --- | --- |
-| Start: what exists for this project? | main session | `get_novelty_state(project)` |
-| Decompose the idea into numbered claims with necessary conditions | main session | `save_claims(project, claims, proposal)` |
+| Start: what exists for this project? | main session | `get_novelty_state(project[, proposal_id])` |
+| Decompose the idea into numbered claims with necessary conditions | main session | `save_claims(project, claims, proposal[, proposal_id])` |
 | One search per claim, in parallel (≤ `agents.max_parallel_search`) | `literature-search` subagents on `agents.search_model` | `search_local`, `search_annotations`, `search_online(…, project, claim_id, purpose, cutoff_date)`, `get_related_papers`, `fetch_paper` |
 | Summary notes for fetched papers | the same subagent | `save_annotation` (generated, never evidence) |
 | Read the original of a key candidate | main session | `read_paper` / the archived PDF; `get_paper` for first public date and version dates |
@@ -31,13 +31,27 @@ is the same rule (`research-library novelty state` in a repository uses it), so 
 same project. Annotations and observations allow a wider label (spaces, `:`, `/`); novelty projects
 do not.
 
+**Several proposals in one project** (ADR 0011 D1). A calling skill that checks several hypotheses of
+one run (cross-domain-ideation) passes a `proposal_id` of at most 20 characters (`R261210-H03`) to
+every novelty call and numbers the claims `<proposal_id>.C<n>`. Proposals are keyed by (project,
+proposal_id, revision); claim ids stay unique in the project, and a claim id that belongs to
+another proposal is refused (`claim_in_other_proposal`) instead of being silently revised.
+`get_novelty_state` returns the records of one proposal (default `""`, which is the standalone
+behaviour) and a `proposals` index of all of them (revision, claims, latest verdicts, review
+status); `export_review_packet` and `save_review` take the proposal the same way;
+`export_novelty_report(project)` without a proposal is the run-level overview (one table with a
+Proposal column, then the coverage of each proposal). Evidence, assessments and the ledger stay
+keyed by (project, claim_id). CLI: `--proposal-id`.
+
 ## What the library records
 
 - **Claims** (`novelty_claims`): kind (`mechanism` | `setup` | `finding`), hypothesis flag, text,
   necessary conditions. A changed claim becomes a new revision; evidence and assessments of an older
   revision are flagged stale. Nothing is deleted. The proposal text is stored the same way.
-- **Queries** (`search_runs` with `project`, `claim_id`, `purpose`, window, cut-off date, per-source
-  status, top hits). Written by `search_online` (also by `research-library search --online
+- **Queries** (`search_runs` with `project`, `claim_id` or `task_id`, `purpose`, window, cut-off date,
+  per-source status, top hits). Searches attributed to a task (a survey perspective, a screen; ADR
+  0011 D2) rather than a claim are not part of a proposal's state; read them with
+  `get_search_ledger(project, task_prefix, claim_id, summary)` or `research-library ledger`. Written by `search_online` (also by `research-library search --online
   --project P`); the agent keeps no query log. The state has one entry per **(claim, query text,
   window)**: the same text searched with another window is another entry, so a success in one window
   never hides a failure in another. Per source an entry keeps the latest attempt and the latest

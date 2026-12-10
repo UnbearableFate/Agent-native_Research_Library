@@ -212,7 +212,8 @@ Principles for every layer:
 - Evidence, assessments and the query ledger keep referring to (project, claim_id) and do not
   change.
 - Migration 0008 rebuilds `novelty_proposals` with the new key and adds `proposal_id` to
-  `novelty_claims` and `novelty_reviews`; existing rows get `""`. CLI: `--proposal`.
+  `novelty_claims` and `novelty_reviews`; existing rows get `""`. CLI: `--proposal-id`
+  (`--proposal/--no-proposal` already chooses whether `novelty packet` includes the proposal text).
 
 Rejected: one project per hypothesis. It works today without code, but project labels are at most
 64 characters and the immunology repository's name alone has 47; a run gets no overview; and an
@@ -450,6 +451,46 @@ supported way to change it and a guard against a home and an index that do not b
 - Limits: a machine with its own home directory that uses the same key is not coordinated, and no
   client-side spacing prevents throttling by Semantic Scholar itself (fact 16). In both cases the
   source is reported as failed, as now.
+
+### Implementation notes (Phase B, 2026-12-10)
+
+Where the code settled details the decisions above leave open, or differs from them:
+
+- **D1.** The refusal code is `claim_in_other_proposal`. `save_review` with a proposal id that has
+  neither claims nor a proposal text is `not_found`. The default proposal's state also lists the
+  project's searches that name neither a claim nor a task, and the imported legacy records; a named
+  proposal's state lists only its claims' entries. `export_novelty_report` lists each claim's
+  `rephrase` queries in the coverage block (D6).
+- **D2.** Task ids allow letters, digits and `. _ : - /`, at most 128 characters; the prefix filter
+  is literal (no wildcards). Each ledger entry's per-source record also counts answered and failed
+  runs, and the summary gives these per task and per source, which is the answer rate the pilot
+  records. A paper first discovered by an attributed search is observed under its project and task,
+  so the dossier staleness facts (D8) see it.
+- **D3.** A reference line without a paper identifier but with a web link is listed as `web` (not
+  verifiable) and is not a strict failure; one with neither is `reference_without_identifier`.
+  A quote found in the stored abstract is verified even when the full text is pending or does not
+  contain it. A quote whose bracket has no identifier (`"…" [3]`) is not checked. Pending and
+  unverifiable quotes, author mismatches, year differences and page differences are reported but
+  never fail `--strict`. The quote matcher lives in `quotes.py`; the identifier patterns move to
+  `identifiers.py` and `reconcile` gains the `openreview:` prefix with them.
+- **D8.** The audit at save and read time takes the read scope from `read_paper` reads under the
+  dossier's label. Saving the same text with the same cut-off returns the stored revision, unless
+  it is now declared confirmed and the stored one was not; a new cut-off is a new revision.
+  Staleness: days since the cut-off; papers observed under the label whose first observation is
+  after the cut-off; papers observed under the label first public after the cut-off and not cited
+  (up to 50 listed); cited papers whose latest archived version is newer than the one recorded at
+  save time. `dossier save --strict` refuses with `audit_failed`.
+- **D9.** A foreign or unknown unmarked dataset is refused with `dataset_not_ours`; an index job
+  that meets it fails for good instead of retrying as an outage. A new dataset whose marker cannot be
+  written (or does not read back) is deleted again. `relocate` checks the lease and sets the moving
+  mark in one transaction (`worker_busy`), refuses a target inside the home or not empty, carries
+  over damage already in the source archive (reported), and has `--cancel` for an interrupted move;
+  re-running it with the same target resumes. `doctor` adds the checks `library`, `relocation` and
+  `dataset_owner`. Note for the production migration: whichever library first uses an unmarked
+  dataset after 0008 marks it, so no other home may know the production dataset at that moment
+  (checked 2026-12-10: only the production registry does).
+- **D10.** A stored next slot more than 600 s ahead is treated as clock skew and reset;
+  `search.min_interval_s` applies also to limiters created after the config is read.
 
 ## Phases and gates
 

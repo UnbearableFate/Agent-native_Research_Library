@@ -120,3 +120,59 @@ def test_a_prefix_is_literal_not_a_pattern(lib: Library) -> None:
     run(lib, "q", OK, "2026-12-01", task_id="R261210xb/critics")  # "_" is no wildcard here
     out = service.get_search_ledger(lib, "lib.R261210", task_prefix="R261210_b/")
     assert [e["task_id"] for e in out["entries"]] == ["R261210_b/critics"]
+
+
+# -- D4: the literature-scout subagent ------------------------------------------------------------
+async def test_the_scout_is_least_privilege_and_uses_only_registered_tools() -> None:
+    import re
+
+    from fastmcp import Client
+
+    from agent_native_research_library import agents_install, mcp_server
+    from agent_native_research_library.config import AgentsConfig
+
+    text = agents_install.render_literature_scout(
+        AgentsConfig(search_model="sonnet", search_effort="high")
+    )
+    front = text.split("---")[1]
+    assert "model: sonnet\neffort: high\n" in front
+    tools = next(line for line in front.splitlines() if line.startswith("tools:"))
+    for forbidden in (
+        "Bash",
+        "Write",
+        "Edit",
+        "WebFetch",
+        "WebSearch",
+        "Agent",
+        "save_evidence",
+        "save_claims",
+        "save_assessment",
+        "save_review",
+        "record_access",
+    ):
+        assert forbidden not in tools, forbidden
+    async with Client(mcp_server.mcp) as c:
+        registered = {t.name for t in await c.list_tools()}
+    used = set(re.findall(r"mcp__research-library__([a-z_]+)", tools))
+    assert {"search_online", "get_search_ledger", "fetch_paper"} <= used <= registered
+
+
+def test_the_shipped_scout_matches_the_renderer() -> None:
+    from pathlib import Path
+
+    from agent_native_research_library import agents_install
+    from agent_native_research_library.config import Config
+
+    shipped = Path(__file__).resolve().parents[2] / "integrations/claude/agents/literature-scout.md"
+    assert shipped.read_text() == agents_install.render_literature_scout(Config().agents)
+
+
+def test_caller_rephrasings_are_listed_in_the_coverage_block(lib: Library) -> None:
+    """ADR 0011 D6: the B-canonical phrasings a caller adds run as purpose=rephrase."""
+    novelty.save_claims(lib, "repo", [claim("R261210-H01.C1")], proposal_id="R261210-H01")
+    kw = {"project": "repo", "claim_id": "R261210-H01.C1"}
+    run(lib, "confidence gated retrieval", OK, "2026-12-01", **kw)
+    run(lib, "adaptive retrieval depth", OK, "2026-12-01", purpose="rephrase", **kw)
+    text = novelty.export_novelty_report(lib, "repo", "R261210-H01")["text"]
+    assert 'rephrasings (1): "adaptive retrieval depth"' in text
+    assert "R261210-H01.C1: 2 distinct queries" in text

@@ -122,7 +122,7 @@ research-library-mcp/
   reports/
 ```
 
-Runtime data (outside Git, e.g. `$RESEARCH_LIBRARY_HOME`, default `~/.local/share/research-library`):
+Runtime data (outside Git, under `library.home` from the config file, default `~/.local/share/research-library`):
 
 ```text
 registry.sqlite3

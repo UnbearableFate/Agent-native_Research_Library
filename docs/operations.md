@@ -23,6 +23,58 @@ the pre-upgrade backup into an empty home** (`research-library restore BACKUP --
 checking out the previous commit, and pointing `library.home` at it. Never run two versions
 against one registry.
 
+## Choosing and moving a library
+
+A library *is* its config file (ADR 0011 D9): `library.home` holds the registry, the archive, the
+metadata and the logs, and `ragflow.primary_dataset` names its RAGFlow index. Production uses
+`~/.config/research-library/config.yaml`. There is no other way to move the home (the old
+`RESEARCH_LIBRARY_HOME` variable is gone).
+
+**A second library** (a test library, a live gate, a pilot) gets its own config file with its own
+home **and a dataset name never used before**, e.g. `papers-m3-pilot-261210`. Pass the file to every
+process of that library: `research-library --config FILE …` (or `RESEARCH_LIBRARY_CONFIG=FILE`) for
+the CLI and the worker, and the same variable in the `env` of the MCP server entry for agent
+sessions (`claude --mcp-config … --strict-mcp-config`). `research-library doctor` prints the config
+file, the home, the dataset and the library id (check `library`); start there when in doubt.
+
+**A home and its dataset belong together.** Every registry has a random `library_id` (created with
+it; migration 0008 gives existing registries one). The library writes it into the RAGFlow dataset's
+description (`research-library library_id=…`): a new dataset right after creation, a dataset the
+registry already knows on its first use by a process. A dataset marked by another library is
+refused, and so is a dataset of the configured name that the registry does not know unless its
+marker names this library (`dataset_not_ours`; index jobs fail for good with that code). The fix is
+always a new dataset name in that library's config, never editing the marker. A restored copy of a
+home keeps its library id (restore serves rollbacks and moves): run a copy next to its original
+only with its own dataset name.
+
+**Moving a library** to a new home:
+
+1. Stop the worker (`relocate` refuses while a worker holds a job lease: `worker_busy`).
+2. `research-library relocate NEW_HOME` (NEW_HOME absent or empty, outside the current home). From
+   the first step on, every process that still uses the old home, the MCP servers of running agent
+   sessions included, can read but every write fails with `library_moved`. The command copies the
+   registry (SQLite backup API), the archive (each PDF checked against its digest) and the metadata
+   into a temporary sibling, rewrites the stored PDF paths, renames it into place and marks the old
+   registry as moved. `backups/`, `exports/`, `logs/` and `tmp/` stay in the old home.
+3. Set `library.home: NEW_HOME` in the config file (and remove `library.registry_path` if set), then
+   start the worker and new agent sessions. The RAGFlow dataset stays as it is: its marker names the
+   library id, which moved with the registry.
+4. `research-library doctor` on the new home; delete the old home yourself once it works.
+
+A move that was interrupted (the process was killed) leaves the old registry marked as moving;
+`doctor` says so. Run `relocate NEW_HOME` again with the same target, or `relocate --cancel`.
+
+## Provider rate limits
+
+Requests to each literature provider are spaced by one limiter shared by every library process of
+the user (ADR 0011 D10): the MCP servers of all sessions, the worker, CLI commands and gates. The
+state is one small file per provider under `~/.cache/research-library/rate-limits/` (on the NFS
+home, so processes on other machines that mount it take part). Defaults: Semantic Scholar one
+request start per 1.1 s (its limit is 1 request/s per key, every endpoint and retry included),
+arXiv 3 s, OpenAlex 0.25 s, Crossref and Unpaywall 0.2 s, OpenReview 0.3 s; `search.min_interval_s`
+in the config changes them per provider. A 429 moves the shared next slot by the wait the process
+is about to make, so the other processes wait too. Deleting the files only resets the schedule.
+
 ## Upgrading RAGFlow, MinerU or the embedding stack
 These change what a vector or a chunk *is*, so an upgrade is a rebuild, not an in-place edit
 (ADR 0005):

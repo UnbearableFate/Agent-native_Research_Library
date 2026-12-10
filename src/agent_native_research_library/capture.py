@@ -21,31 +21,21 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
-import re
 from collections import Counter
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from typing import Any
 
 from . import service
-from .identifiers import InvalidIdentifier, parse_identifier
+from .identifiers import TEXT_ID_RE as _TEXT_ID
+from .identifiers import paper_identifier as _as_paper
 from .library import Library, LibraryError
-from .schemas import Namespace, PaperIdentifier
+from .schemas import PaperIdentifier
 
 OWN_TOOL_PREFIXES = ("mcp__research-library__", "mcp__research_library__")
 URL_KEYS = frozenset({"url", "link", "href", "uri", "pdf_url"})
 MAX_WALK_CHARS = 400_000
 MAX_CANDIDATES = 25
-ACCEPT = (Namespace.ARXIV, Namespace.DOI, Namespace.OPENREVIEW)
-
-_TEXT_ID = re.compile(
-    r"https?://(?:www\.)?arxiv\.org/(?:abs|pdf)/[A-Za-z0-9./_-]+"
-    r"|https?://(?:dx\.)?doi\.org/10\.\d{4,9}/[^\s)\]\"'<>,;]+"
-    r"|https?://(?:www\.)?openreview\.net/(?:forum|pdf)\?id=[A-Za-z0-9_.-]+"
-    r"|(?<![\w/.])arXiv:\s?\d{4}\.\d{4,5}(?:v\d+)?"
-    r"|(?<![\w/.])10\.\d{4,9}/[^\s)\]\"'<>,;]{3,}",
-    re.IGNORECASE,
-)
 
 
 def event_id_for(agent: str, event: dict[str, Any]) -> str:
@@ -72,14 +62,6 @@ def _walk_strings(
     elif isinstance(obj, list):
         for v in obj:
             yield from _walk_strings(v, budget, key)
-
-
-def _as_paper(text: str) -> PaperIdentifier | None:
-    try:
-        ident = parse_identifier(text.strip().rstrip(".,;)"))
-    except (InvalidIdentifier, ValueError):
-        return None
-    return ident if ident.namespace in ACCEPT else None
 
 
 def paper_ids_in(obj: Any) -> list[PaperIdentifier]:

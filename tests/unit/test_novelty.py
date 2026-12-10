@@ -1134,7 +1134,11 @@ def test_literature_search_subagent_is_least_privilege_and_follows_the_config(
         agents_install.render_literature_search(Config().agents)
     )
     out = agents_install.install(AgentsConfig(), tmp_path / "agents")
-    assert [Path(o["file"]).name for o in out] == ["paper-note.md", "literature-search.md"]
+    assert [Path(o["file"]).name for o in out] == [
+        "paper-note.md",
+        "literature-search.md",
+        "literature-scout.md",
+    ]
     assert {o["action"] for o in out} == {"written"}
 
 
