@@ -13,7 +13,14 @@ from typing import Any
 import httpx
 
 from ..identifiers import InvalidIdentifier, normalize_arxiv, normalize_doi
-from ..schemas import Namespace, PaperIdentifier, PaperRecord, SearchFilters, SearchPage
+from ..schemas import (
+    Namespace,
+    PaperDate,
+    PaperIdentifier,
+    PaperRecord,
+    SearchFilters,
+    SearchPage,
+)
 from .base import (
     USER_AGENT_BASE,
     MinIntervalLimiter,
@@ -51,6 +58,11 @@ def paper_to_record(p: dict[str, Any]) -> PaperRecord | None:
         year=p.get("year"),
         venue=p.get("venue") or None,
         published=p.get("publicationDate"),
+        dates=(
+            [PaperDate(kind="publication", value=p["publicationDate"])]
+            if p.get("publicationDate")
+            else []
+        ),
         source_url=f"https://www.semanticscholar.org/paper/{pid}",
         pdf_url=oa,
         license=(p.get("openAccessPdf") or {}).get("license"),

@@ -6,6 +6,7 @@ rebuilt from it at any time (``reindex``). Backups never include secrets.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -17,7 +18,13 @@ from typing import Any
 
 from .library import Library, LibraryError
 from .ragflow import RagflowError
-from .schemas import VersionState
+from .registry import dates_of_record
+from .schemas import Namespace, PaperDate, PaperIdentifier, VersionState
+from .search.arxiv import ArxivProvider
+from .search.base import ProviderError
+from .search.crossref import CrossrefProvider
+from .search.openalex import OpenAlexProvider
+from .search.semantic_scholar import SemanticScholarProvider
 from .service import PARSE_VERDICT_ERRORS, TRANSIENT_INDEX_ERRORS
 from .storage import hash_file
 
@@ -327,3 +334,86 @@ def reindex(
 
 
 __all__ = ["backup", "restore", "reindex", "verify_archive"]
+
+
+def refresh_dates(
+    lib: Library, *, limit: int | None = None, all_papers: bool = False, dry_run: bool = False
+) -> dict[str, Any]:
+    """Fill first-public / version dates for papers that predate them (network, writes the registry).
+
+    Per paper: arXiv ids use the arXiv API (+ OAI-PMH version dates); otherwise the DOI via OpenAlex
+    then Crossref, or the Semantic Scholar id. Papers with none of these (OpenReview, URLs, local
+    imports) are reported as skipped, never guessed. ``dry_run`` still asks the providers but
+    writes nothing.
+    """
+    papers = lib.registry.papers_for_date_refresh(limit, all_papers=all_papers)
+    contact = lib.cfg.library.contact
+    items: list[dict[str, Any]] = []
+    for p in papers:
+        pid = p["paper_id"]
+        idents = p["identifiers"]
+        item: dict[str, Any] = {"paper_id": pid, "title": p.get("title")}
+        try:
+            stored = lib.run(_collect_dates(idents, contact, lib, pid, dry_run))
+        except ProviderError as e:
+            item.update(status="failed", code=e.code)
+        else:
+            if stored is None:
+                item.update(status="skipped", reason="no arXiv/DOI/S2 identifier to ask a provider")
+            else:
+                item.update(status="updated" if stored else "no_dates", dates=stored)
+                fresh = lib.registry.get_paper(pid) or {}
+                item["first_public_date"] = fresh.get("first_public_date")
+        items.append(item)
+    counts: dict[str, int] = {}
+    for i in items:
+        counts[i["status"]] = counts.get(i["status"], 0) + 1
+    return {"dry_run": dry_run, "papers": len(items), "counts": counts, "items": items}
+
+
+async def _collect_dates(
+    idents: dict[str, list[str]], contact: str | None, lib: Library, paper_id: str, dry_run: bool
+) -> int | None:
+    """Number of usable dates stored, or ``None`` when no provider can be asked."""
+    gathered: list[tuple[str, list[PaperDate]]] = []
+    if idents.get("arxiv"):
+        ident = PaperIdentifier(namespace=Namespace.ARXIV, value=idents["arxiv"][0])
+        arxiv = ArxivProvider(contact=contact)
+        try:
+            rec = await arxiv.resolve(ident)
+            gathered.append(("arxiv", dates_of_record(rec)))
+            if lib.cfg.library.arxiv_version_dates:
+                with contextlib.suppress(ProviderError):  # a bonus; the entry dates still count
+                    gathered.append(("arxiv", await arxiv.version_dates(ident)))
+        finally:
+            await arxiv.aclose()
+    elif idents.get("doi") or idents.get("s2"):
+        if idents.get("s2") and not idents.get("doi"):
+            ident = PaperIdentifier(namespace=Namespace.S2, value=idents["s2"][0])
+            providers: list[Any] = [SemanticScholarProvider()]
+        else:
+            ident = PaperIdentifier(namespace=Namespace.DOI, value=idents["doi"][0])
+            providers = [OpenAlexProvider(contact=contact), CrossrefProvider(contact=contact)]
+        last: ProviderError | None = None
+        for prov in providers:
+            try:
+                rec = await prov.resolve(ident)
+            except ProviderError as e:
+                last = e
+                continue
+            finally:
+                await prov.aclose()
+            gathered.append((rec.source, dates_of_record(rec)))
+            last = None
+            break
+        if last is not None:
+            raise last
+    else:
+        return None
+    total = 0
+    for source, dates in gathered:
+        if dry_run:
+            total += len(dates)
+        else:
+            total += lib.registry.record_dates(paper_id, source, dates)
+    return total

@@ -8,7 +8,14 @@ from typing import Any
 import httpx
 
 from ..identifiers import InvalidIdentifier, normalize_doi, parse_identifier
-from ..schemas import Namespace, PaperIdentifier, PaperRecord, SearchFilters, SearchPage
+from ..schemas import (
+    Namespace,
+    PaperDate,
+    PaperIdentifier,
+    PaperRecord,
+    SearchFilters,
+    SearchPage,
+)
 from .base import (
     USER_AGENT_BASE,
     MinIntervalLimiter,
@@ -38,6 +45,15 @@ def _open_license(entries: list[dict[str, Any]] | None) -> str | None:
     return None
 
 
+def _date_parts_text(obj: dict[str, Any] | None) -> str | None:
+    """Crossref ``date-parts`` ([[2020, 5, 17]], possibly partial) as ``YYYY[-MM[-DD]]``."""
+    parts = ((obj or {}).get("date-parts") or [[]])[0]
+    if not parts or not isinstance(parts[0], int):
+        return None
+    nums = [p for p in parts[:3] if isinstance(p, int)]
+    return "-".join(f"{n:04d}" if i == 0 else f"{n:02d}" for i, n in enumerate(nums))
+
+
 def item_to_record(it: dict[str, Any]) -> PaperRecord | None:
     try:
         doi = normalize_doi(it["DOI"])
@@ -59,6 +75,11 @@ def item_to_record(it: dict[str, Any]) -> PaperRecord | None:
         if name:
             authors.append(name)
     abstract = _TAGS.sub("", it["abstract"]).strip() if it.get("abstract") else None
+    dates = [
+        PaperDate(kind="publication", detail=field, value=txt)
+        for field in ("issued", "posted")
+        if (txt := _date_parts_text(it.get(field)))
+    ]
     lic = _open_license(it.get("license"))
     return PaperRecord(
         identifiers=idents,
@@ -70,6 +91,7 @@ def item_to_record(it: dict[str, Any]) -> PaperRecord | None:
         source_url=f"https://doi.org/{doi}",
         pdf_url=None,  # Crossref gives no legal OA PDF guarantee; resolved separately
         license=lic,
+        dates=dates,
         source="crossref",
         extra={"type": it.get("type")},
     )

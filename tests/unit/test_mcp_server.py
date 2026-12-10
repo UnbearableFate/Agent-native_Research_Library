@@ -15,6 +15,8 @@ EXPECTED = {
     "get_paper",
     "get_ingestion_status",
     "record_access",
+    "save_annotation",
+    "search_annotations",
 }
 
 

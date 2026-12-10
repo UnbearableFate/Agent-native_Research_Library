@@ -69,6 +69,9 @@ class LibraryConfig(_Model):
     outage_max_attempts: int = 40
     # Upper bound for --wait / MCP wait_timeout_s.
     max_wait_seconds: float = 300.0
+    # Ask arXiv (OAI-PMH, one extra request) for the date of every version of a fetched paper.
+    # Failure is never fatal: the version dates stay unknown.
+    arxiv_version_dates: bool = True
     # Registry journal mode. "auto": WAL on local filesystems, DELETE on network ones (NFS).
     journal_mode: str = "auto"
     # Where registry.sqlite3 lives; default <home>/registry.sqlite3.
@@ -116,6 +119,28 @@ class ParserConfig(_Model):
     mineru_tier: str = "basic"  # declared; MinerU is not reachable from the host to verify
 
 
+class AgentsConfig(_Model):
+    """Models of the *subagents the host runs for the library* (the library itself calls no LLM).
+
+    ``search_model`` drives the novelty-check search subagents and the paper-note subagent alike.
+    An alias (``haiku``, ``sonnet``, ``opus``, ``fable``) works per invocation in Claude Code; a
+    full model id works only through the rendered subagent definition (``install-agents``).
+    """
+
+    search_model: str = "haiku"
+    search_effort: str = "medium"  # low | medium | high | xhigh | max, where the model supports it
+    notes_enabled: bool = True  # False: fetch receipts carry no note_request
+
+    @model_validator(mode="after")
+    def _plain_values(self) -> AgentsConfig:
+        import re
+
+        for name in ("search_model", "search_effort"):
+            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:\-]{0,63}", getattr(self, name)):
+                raise ValueError(f"agents.{name} must be a plain model alias/id or effort word")
+        return self
+
+
 class SearchConfig(_Model):
     default_sources: list[str] = Field(
         default_factory=lambda: ["arxiv", "openalex", "semantic_scholar"]
@@ -141,6 +166,7 @@ class Config(_Model):
     embedding: EmbeddingServiceConfig = Field(default_factory=EmbeddingServiceConfig)
     parser: ParserConfig = Field(default_factory=ParserConfig)
     search: SearchConfig = Field(default_factory=SearchConfig)
+    agents: AgentsConfig = Field(default_factory=AgentsConfig)
 
     @model_validator(mode="after")
     def _services_must_be_loopback(self) -> Config:

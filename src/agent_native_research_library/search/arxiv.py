@@ -15,10 +15,21 @@ import httpx
 from defusedxml import ElementTree as ET
 
 from ..identifiers import InvalidIdentifier, normalize_arxiv
-from ..schemas import Namespace, PaperIdentifier, PaperRecord, SearchFilters, SearchPage
+from ..schemas import (
+    Namespace,
+    PaperDate,
+    PaperIdentifier,
+    PaperRecord,
+    SearchFilters,
+    SearchPage,
+)
 from .base import USER_AGENT_BASE, MinIntervalLimiter, ProviderError, get_with_retry
 
 API_URL = "https://export.arxiv.org/api/query"
+# OAI-PMH ``arXivRaw`` lists every version with its date (the Atom API only knows the latest).
+# export.arxiv.org/oai2 redirects here; the final host is called directly.
+OAI_URL = "https://oaipmh.arxiv.org/oai"
+_OAI = {"o": "http://www.openarchives.org/OAI/2.0/", "r": "http://arxiv.org/OAI/arXivRaw/"}
 # arXiv asks for >= 3 s between requests; shared by every provider instance in the process.
 ARXIV_LIMITER = MinIntervalLimiter(3.0)
 DEFAULT_SLEEP: Callable[[float], Awaitable[None]] = asyncio.sleep  # tests replace this
@@ -29,6 +40,18 @@ NS = {
 }
 _WS = re.compile(r"\s+")
 _ABS = re.compile(r"/abs/(?P<id>.+?)(?P<v>v\d+)?$")
+
+
+def _entry_dates(
+    published: str | None, updated: str | None, version: str | None
+) -> list[PaperDate]:
+    """``published`` is the date of version 1; ``updated`` the date of the version the entry is."""
+    out: list[PaperDate] = []
+    if published:
+        out.append(PaperDate(kind="preprint_v1", value=published))
+    if updated and version:
+        out.append(PaperDate(kind="arxiv_version", value=updated, detail=version))
+    return out
 
 
 def _clean(s: str | None) -> str | None:
@@ -115,6 +138,41 @@ class ArxivProvider:
             raise ProviderError(self.name, "not_found", f"no arXiv record for {arxiv_id}")
         return records[0]
 
+    async def version_dates(self, identifier: PaperIdentifier) -> list[PaperDate]:
+        """Date of every version of an arXiv paper (OAI-PMH ``arXivRaw``).
+
+        Raises ``ProviderError``; callers treat a failure as "dates unknown", never as fatal.
+        """
+        if identifier.namespace is not Namespace.ARXIV:
+            raise ProviderError(self.name, "unsupported_identifier", "not an arXiv identifier")
+        r = await get_with_retry(
+            self._client,
+            OAI_URL,
+            provider=self.name,
+            params={
+                "verb": "GetRecord",
+                "identifier": f"oai:arXiv.org:{identifier.value}",
+                "metadataPrefix": "arXivRaw",
+            },
+            limiter=self._limiter,
+            sleep=self._sleep or DEFAULT_SLEEP,
+        )
+        try:
+            root = ET.fromstring(r.content)
+        except ET.ParseError as e:
+            raise ProviderError(self.name, "bad_response", "unparseable OAI-PMH response") from e
+        err = root.find("o:error", _OAI)
+        if err is not None:
+            code = "not_found" if err.get("code") == "idDoesNotExist" else "bad_response"
+            raise ProviderError(self.name, code, f"OAI-PMH: {err.get('code')}")
+        out: list[PaperDate] = []
+        for v in root.iter(f"{{{_OAI['r']}}}version"):
+            label = v.get("version")
+            when = _clean(v.findtext("r:date", namespaces=_OAI))
+            if label and when:
+                out.append(PaperDate(kind="arxiv_version", value=when, detail=label))
+        return out
+
     # -- internals ---------------------------------------------------------------
     async def _fetch(self, params: dict) -> bytes:
         r = await get_with_retry(
@@ -180,6 +238,7 @@ class ArxivProvider:
             year=year,
             venue=_clean(e.findtext("x:journal_ref", namespaces=NS)),
             published=published,
+            dates=_entry_dates(published, _clean(e.findtext("a:updated", namespaces=NS)), version),
             source_url=f"https://arxiv.org/abs/{base}{label}",
             pdf_url=pdf,
             license=None,

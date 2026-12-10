@@ -12,7 +12,14 @@ from typing import Any
 import httpx
 
 from ..identifiers import InvalidIdentifier, normalize_doi, parse_identifier
-from ..schemas import Namespace, PaperIdentifier, PaperRecord, SearchFilters, SearchPage
+from ..schemas import (
+    Namespace,
+    PaperDate,
+    PaperIdentifier,
+    PaperRecord,
+    SearchFilters,
+    SearchPage,
+)
 from .base import (
     USER_AGENT_BASE,
     MinIntervalLimiter,
@@ -69,6 +76,11 @@ def work_to_record(w: dict[str, Any]) -> PaperRecord | None:
         year=w.get("publication_year"),
         venue=src,
         published=w.get("publication_date"),
+        dates=(
+            [PaperDate(kind="publication", value=w["publication_date"])]
+            if w.get("publication_date")
+            else []
+        ),
         source_url=prim.get("landing_page_url") or w.get("doi"),
         pdf_url=loc.get("pdf_url") if (w.get("open_access") or {}).get("is_oa") else None,
         license=loc.get("license"),

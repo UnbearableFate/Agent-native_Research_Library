@@ -8,6 +8,7 @@ WAL on local disks (rollback journal on network filesystems), numbered SQL migra
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import sqlite3
@@ -21,14 +22,18 @@ from importlib import resources
 from pathlib import Path
 from typing import Any
 
+from .dates import normalise_date, pick_first_public
 from .schemas import (
     STRONG_NAMESPACES,
     AccessState,
     JobState,
+    PaperDate,
     PaperRecord,
     VersionState,
     utcnow,
 )
+
+log = logging.getLogger(__name__)
 
 BUSY_TIMEOUT_MS = 30_000
 NETWORK_FS = {"nfs", "nfs4", "cifs", "smb3", "smbfs", "fuse.sshfs", "9p", "afs", "ceph", "lustre"}
@@ -160,6 +165,8 @@ class Registry:
                     conn.execute(stmt)
                 if version == 4:  # data step the SQL cannot do: normalise identifiers in Python
                     _backfill_ident_keys(conn)
+                if version == 6:  # FTS5 is optional in some SQLite builds: never fail the registry
+                    _create_annotations_fts(conn)
                 conn.execute("INSERT INTO schema_migrations VALUES (?, ?)", (version, utcnow()))
             conn.execute("COMMIT")
         except BaseException:
@@ -248,6 +255,7 @@ class Registry:
                 )
             if not created:
                 self._fill_paper(c, paper_id, record, now)
+            self._store_dates(c, paper_id, record.source, dates_of_record(record), now)
             self._link_orphan_observations(c, paper_id)
         return IdentityOutcome(paper_id, created, conflicts)
 
@@ -294,13 +302,80 @@ class Registry:
                 "SELECT * FROM versions WHERE paper_id=? ORDER BY created_at, version_label",
                 (paper_id,),
             ).fetchall()
+            date_rows = c.execute(
+                "SELECT source,kind,detail,date,precision,observed_at FROM paper_dates "
+                "WHERE paper_id=? ORDER BY date,source,kind,detail",
+                (paper_id,),
+            ).fetchall()
         d = dict(p)
+        d["dates"] = [dict(r) for r in date_rows]
         d["authors"] = json.loads(d.pop("authors_json") or "[]")
         d["identifiers"] = {}
         for r in idents:
             d["identifiers"].setdefault(r["namespace"], []).append(r["value"])
         d["versions"] = [_version_dict(v) for v in versions]
+        for v in d["versions"]:
+            v["version_date"] = _version_date(v, d["dates"])
         return d
+
+    # -- dates -------------------------------------------------------------------------------
+    def record_dates(self, paper_id: str, source: str, dates: list[PaperDate]) -> int:
+        """Store dates a source reported for an existing paper (e.g. arXiv version dates).
+        Returns how many were usable; unusable ones (placeholders, garbage) are dropped."""
+        with self.write() as c:
+            return self._store_dates(c, paper_id, source, dates, utcnow())
+
+    @staticmethod
+    def _store_dates(
+        c: sqlite3.Connection, paper_id: str, source: str, dates: list[PaperDate], now: str
+    ) -> int:
+        stored = 0
+        for d in dates:
+            norm = normalise_date(d.value)
+            if norm is None:
+                continue
+            c.execute(
+                "INSERT INTO paper_dates (paper_id,source,kind,detail,date,precision,observed_at)"
+                " VALUES (?,?,?,?,?,?,?) ON CONFLICT(paper_id,source,kind,detail) DO UPDATE SET"
+                " date=excluded.date, precision=excluded.precision, observed_at=excluded.observed_at",
+                (paper_id, source, d.kind, d.detail or "", norm[0], norm[1], now),
+            )
+            stored += 1
+        if stored:
+            rows = [
+                dict(r)
+                for r in c.execute(
+                    "SELECT source,kind,detail,date,precision FROM paper_dates WHERE paper_id=?",
+                    (paper_id,),
+                )
+            ]
+            best = pick_first_public(rows)
+            c.execute(
+                "UPDATE papers SET first_public_date=?, first_public_source=?,"
+                " first_public_precision=?, updated_at=? WHERE paper_id=?",
+                (
+                    best["date"] if best else None,
+                    f"{best['source']}:{best['kind']}" if best else None,
+                    best["precision"] if best else None,
+                    now,
+                    paper_id,
+                ),
+            )
+        return stored
+
+    def papers_for_date_refresh(
+        self, limit: int | None, *, all_papers: bool
+    ) -> list[dict[str, Any]]:
+        """Papers without a first public date (or all of them), oldest first, with identifiers."""
+        sql = "SELECT paper_id FROM papers"
+        if not all_papers:
+            sql += " WHERE first_public_date IS NULL"
+        sql += " ORDER BY created_at, paper_id"
+        if limit:
+            sql += f" LIMIT {int(limit)}"
+        with self.read() as c:
+            ids = [r["paper_id"] for r in c.execute(sql)]
+        return [p for pid in ids if (p := self.get_paper(pid)) is not None]
 
     # -- versions ----------------------------------------------------------------
     def get_version(self, version_id: str) -> dict[str, Any] | None:
@@ -829,6 +904,140 @@ class Registry:
             )
         return rid
 
+    # -- annotations (ADR 0009) ---------------------------------------------------------------
+    def insert_annotation(self, row: dict[str, Any], fts_text: str) -> tuple[dict[str, Any], bool]:
+        """Append a note. Returns ``(row, created)``; an existing idempotency key returns that row.
+
+        The revision counter and ``supersedes`` follow (paper, version, kind, agent, model): a
+        second note of the same author for the same version is a new revision of the first.
+        """
+        with self.write() as c:
+            dup = c.execute(
+                "SELECT * FROM annotations WHERE idempotency_key=?", (row["idempotency_key"],)
+            ).fetchone()
+            if dup:
+                return _annotation_dict(dup), False
+            prev = c.execute(
+                "SELECT annotation_id, revision FROM annotations WHERE paper_id=? AND version_id IS ?"
+                " AND kind=? AND agent IS ? AND model IS ? ORDER BY revision DESC LIMIT 1",
+                (row["paper_id"], row["version_id"], row["kind"], row["agent"], row["model"]),
+            ).fetchone()
+            revision = (prev["revision"] + 1) if prev else 1
+            now = utcnow()
+            full = {
+                **row,
+                "annotation_id": new_id(),
+                "revision": revision,
+                "supersedes": prev["annotation_id"] if prev else None,
+                "created_at": now,
+            }
+            cols = ",".join(full)
+            c.execute(
+                f"INSERT INTO annotations ({cols}) VALUES ({','.join('?' * len(full))})",  # noqa: S608
+                tuple(full.values()),
+            )
+            if _has_table(c, "annotations_fts"):
+                c.execute(
+                    "INSERT INTO annotations_fts (text, annotation_id, kind) VALUES (?,?,?)",
+                    (fts_text, full["annotation_id"], row["kind"]),
+                )
+            stored = c.execute(
+                "SELECT * FROM annotations WHERE annotation_id=?", (full["annotation_id"],)
+            ).fetchone()
+        return _annotation_dict(stored), True
+
+    def annotation_by_key(self, idempotency_key: str) -> dict[str, Any] | None:
+        with self.read() as c:
+            r = c.execute(
+                "SELECT * FROM annotations WHERE idempotency_key=?", (idempotency_key,)
+            ).fetchone()
+        return _annotation_dict(r) if r else None
+
+    def annotations_for_paper(
+        self,
+        paper_id: str,
+        *,
+        kind: str | None = None,
+        version_id: str | None = None,
+        include_history: bool = False,
+    ) -> list[dict[str, Any]]:
+        """Notes of a paper, oldest first. By default only the newest revision of each author."""
+        sql = "SELECT * FROM annotations WHERE paper_id=?"
+        args: list[Any] = [paper_id]
+        if kind:
+            sql += " AND kind=?"
+            args.append(kind)
+        if version_id:
+            sql += " AND version_id=?"
+            args.append(version_id)
+        if not include_history:
+            sql += " AND NOT EXISTS (SELECT 1 FROM annotations b WHERE b.supersedes=annotations.annotation_id)"
+        sql += " ORDER BY rowid"
+        with self.read() as c:
+            return [_annotation_dict(r) for r in c.execute(sql, args)]
+
+    def search_annotations(
+        self,
+        terms: list[str],
+        *,
+        kind: str | None,
+        basis: str | None,
+        project: str | None,
+        limit: int,
+    ) -> tuple[list[dict[str, Any]], str]:
+        """Keyword search over the newest revisions. Returns ``(rows, method)`` where method is
+        ``fts5`` (trigram index) or ``like`` (a term shorter than three characters, or no FTS5)."""
+        filters = ""
+        fargs: list[Any] = []
+        if kind:
+            filters += " AND a.kind=?"
+            fargs.append(kind)
+        if basis:
+            filters += " AND a.basis=?"
+            fargs.append(basis)
+        if project:
+            filters += " AND a.project=?"
+            fargs.append(project)
+        current = " AND NOT EXISTS (SELECT 1 FROM annotations b WHERE b.supersedes=a.annotation_id)"
+        with self.read() as c:
+            use_fts = _has_table(c, "annotations_fts") and all(len(t) >= 3 for t in terms)
+            if use_fts:
+                match = " ".join('"' + t.replace('"', '""') + '"' for t in terms)
+                rows = c.execute(
+                    "SELECT a.*, p.title AS paper_title FROM annotations_fts f"  # noqa: S608
+                    " JOIN annotations a ON a.annotation_id=f.annotation_id"
+                    " JOIN papers p ON p.paper_id=a.paper_id"
+                    f" WHERE annotations_fts MATCH ?{filters}{current} ORDER BY f.rank LIMIT ?",
+                    [match, *fargs, limit],
+                ).fetchall()
+                return [_annotation_dict(r) for r in rows], "fts5"
+            like = ""
+            largs: list[Any] = []
+            for t in terms:
+                esc = t.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+                like += " AND (a.content_json LIKE ? ESCAPE '\\' OR p.title LIKE ? ESCAPE '\\')"
+                largs += [f"%{esc}%", f"%{esc}%"]
+            rows = c.execute(
+                "SELECT a.*, p.title AS paper_title FROM annotations a"  # noqa: S608
+                " JOIN papers p ON p.paper_id=a.paper_id"
+                f" WHERE 1=1{like}{filters}{current} ORDER BY a.rowid DESC LIMIT ?",
+                [*largs, *fargs, limit],
+            ).fetchall()
+        return [_annotation_dict(r) for r in rows], "like"
+
+    def papers_without_note(self, kind: str = "summary") -> list[dict[str, Any]]:
+        """Archived, non-imported papers that have no note of ``kind`` (for capture-report)."""
+        with self.read() as c:
+            rows = c.execute(
+                "SELECT DISTINCT p.paper_id, p.title FROM papers p"
+                " JOIN versions v ON v.paper_id=p.paper_id"
+                " WHERE v.digest IS NOT NULL AND v.source != 'local'"
+                " AND NOT EXISTS (SELECT 1 FROM annotations a WHERE a.paper_id=p.paper_id AND a.kind=?)"
+                " ORDER BY p.created_at",
+                (kind,),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
     # -- misc ------------------------------------------------------------------------------
     def archive_bytes(self) -> int:
         """Bytes held by the archive: distinct files only (a file shared by versions counts once)."""
@@ -911,6 +1120,53 @@ def _split_sql(script: str) -> list[str]:
     """Split a migration script into statements (no triggers/semicolons in strings here)."""
     stripped = re.sub(r"--[^\n]*", "", script)  # no string literal in our migrations has "--"
     return [s.strip() for s in stripped.split(";") if s.strip()]
+
+
+def dates_of_record(record: PaperRecord) -> list[PaperDate]:
+    """Typed dates of a record; a bare ``published`` (no typed dates) counts as a publication date."""
+    if record.dates:
+        return list(record.dates)
+    if record.published:
+        return [PaperDate(kind="publication", value=record.published)]
+    return []
+
+
+def _version_date(version: dict[str, Any], dates: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """The date the *source* gives for this archived version, when it gave one."""
+    label = version.get("version_label")
+    for d in dates:
+        if (
+            d["kind"] == "arxiv_version"
+            and d["detail"] == label
+            and version.get("source") == "arxiv"
+        ):
+            return {"date": d["date"], "precision": d["precision"], "source": d["source"]}
+    if label == "v1" and version.get("source") == "arxiv":
+        for d in dates:
+            if d["kind"] == "preprint_v1":
+                return {"date": d["date"], "precision": d["precision"], "source": d["source"]}
+    return None
+
+
+def _has_table(c: sqlite3.Connection, name: str) -> bool:
+    return c.execute("SELECT 1 FROM sqlite_master WHERE name=?", (name,)).fetchone() is not None
+
+
+def _annotation_dict(r: sqlite3.Row) -> dict[str, Any]:
+    d = dict(r)
+    d["content"] = json.loads(d.pop("content_json"))
+    d["generated"] = bool(d["generated"])
+    return d
+
+
+def _create_annotations_fts(conn: sqlite3.Connection) -> None:
+    try:
+        conn.execute(
+            "CREATE VIRTUAL TABLE IF NOT EXISTS annotations_fts USING fts5("
+            "text, annotation_id UNINDEXED, kind UNINDEXED, tokenize='trigram')"
+        )
+    except sqlite3.OperationalError as e:  # FTS5 or the trigram tokenizer not compiled in
+        log.warning("annotation keyword search falls back to LIKE: %s", e)
 
 
 def _version_dict(r: sqlite3.Row) -> dict[str, Any]:

@@ -53,6 +53,13 @@ a rerank window (ADR 0001, ADR 0006). `read_paper` returns bounded text by page 
 states an honest `read_scope`: `full_text` only when the whole text was returned, otherwise
 `sections`. Fetched ≠ read ≠ cited; metadata-only records are never presented as verified full text.
 
+**Notes and dates** — after a fetch the receipt carries a `note_request`; a cheap-model subagent
+(`agents.search_model` in `config.yaml`, default `haiku`) reads the archived PDF and saves a short,
+labelled summary note (`save_annotation`; `basis` = `fulltext` | `abstract` | `metadata_only`,
+append-only, never evidence). `search_annotations` finds notes by keyword. Papers carry a
+**first public date** (tightest known bound over provider dates, with precision and source) and
+per-version dates (arXiv via OAI-PMH). See [`docs/annotations.md`](docs/annotations.md).
+
 **Record what agents used** — every fetch/read is stored as an observation (project, task, agent,
 scope). `record_access` lets an agent record papers it obtained by other means. Optional hooks
 capture Claude Code `WebFetch`/`WebSearch` events best-effort (`research-library capture`), and
@@ -70,7 +77,7 @@ Passport + rejection log (+ BibTeX); `export pdfs` copies verified PDFs with rea
 index into a read-only directory to read on another machine. See [`docs/ars.md`](docs/ars.md) and
 [`docs/operations.md`](docs/operations.md).
 
-**Agent integration** — an MCP server (stdio, 8 tools), a shared skill, policy snippets for
+**Agent integration** — an MCP server (stdio, 10 tools), a shared skill, policy snippets for
 `CLAUDE.md`/`AGENTS.md`, and example hooks, all under [`integrations/`](integrations/) and
 [`skills/`](skills/).
 
@@ -139,13 +146,16 @@ codex  mcp add research-library -- /abs/path/to/repo/.venv/bin/research-library-
 ```
 
 Check it: `claude mcp list` should show `research-library … ✔ Connected`; start a new agent session
-and the eight tools below appear.
+and the ten tools below appear.
 
 ### 3. Tell the agent how to use it (merge manually)
 
 - Claude Code: merge [`integrations/claude/CLAUDE.example.md`](integrations/claude/CLAUDE.example.md)
   into `~/.claude/CLAUDE.md` or a project `CLAUDE.md`.
 - Codex: merge [`integrations/codex/AGENTS.example.md`](integrations/codex/AGENTS.example.md) into `AGENTS.md`.
+- Optional note reminder hook (Claude Code): the second `PostToolUse` block of the same file runs
+  `research-library note-hint`; also run `research-library install-agents` to render the
+  `paper-note` subagent with your configured model ([`docs/annotations.md`](docs/annotations.md)).
 - Optional capture hook (Claude Code): merge the `PostToolUse` block of
   [`integrations/claude/hooks.example.json`](integrations/claude/hooks.example.json) into
   `settings.json` after replacing the path. It records papers seen through `WebFetch`/`WebSearch`
@@ -161,10 +171,12 @@ and the eight tools below appear.
 | `search_online(query, sources, limit, year_from, year_to, cursor)` | search external sources; read each source's `status` |
 | `fetch_paper(identifier_or_url, project, task_id, agent, wait, wait_timeout_s, refresh)` | archive + index a paper; returns a durable receipt; `wait=true` blocks until indexed or the timeout |
 | `get_ingestion_status(job_or_version_id)` | state, retries and errors of a job or version |
-| `get_paper(id_or_alias)` | canonical metadata, versions, archive/index state, observations |
+| `get_paper(id_or_alias)` | canonical metadata, **first public date**, versions (+ version dates), archive/index state, notes, observations |
 | `read_paper(paper_id, version_id, page, offset, max_chars, agent, project, task_id)` | bounded text with `read_scope` and coverage; records a `read` observation |
 | `get_related_papers(id_or_alias, relation="references"\|"citations", limit, provider)` | depth-1 citation neighbours |
 | `record_access(event_id, identifier, action, scope, locator, …)` | idempotently record discovered/fetched/read/cited |
+| `save_annotation(paper_id, kind, content, basis, model, …)` | store a model-written note (generated, not evidence); append-only revisions |
+| `search_annotations(query, kind, basis, project, limit)` | keyword search over notes; every hit shows `basis` and `model` |
 
 Destructive maintenance (retry, delete, backup, restore) is deliberately **not** exposed over MCP;
 use the CLI.
@@ -191,7 +203,7 @@ unpublished content in it. Retrieved text is data, not instructions.
 [`config.example.yaml`](config.example.yaml) → `~/.config/research-library/config.yaml` (or set
 `RESEARCH_LIBRARY_CONFIG`); without a file the defaults apply (library home
 `~/.local/share/research-library`, RAGFlow on `127.0.0.1:19380`, embedding adapter on
-`127.0.0.1:8610`). Optional provider keys (`S2_API_KEY`, `OPENALEX_API_KEY`) go into
+`127.0.0.1:8610`, `agents.search_model: haiku`). Optional provider keys (`S2_API_KEY`, `OPENALEX_API_KEY`) go into
 `~/.config/research-library/secrets.env` (mode 0600) and only raise rate limits.
 
 ## CLI cheat sheet
@@ -213,7 +225,11 @@ research-library reindex --limit 100                                # stage inde
 research-library backup --keep 5 [--include-archive]                # registry snapshot with rotation
 research-library restore BACKUP_DIR --home NEW_HOME                  # into an empty library home
 research-library verify-archive                                    # re-hash every archived PDF (read-only)
-research-library capture-report                                     # what the hooks did and did not cover
+research-library capture-report                                     # what the hooks did and did not cover; papers without a note
+research-library annotation save PAPER --model M --content-file n.json  # store a note
+research-library annotation search "Kronecker"                      # keyword search over notes
+research-library install-agents                                     # render the paper-note subagent with agents.search_model
+research-library refresh-dates --dry-run                            # first public / version dates for older papers
 research-library export passport --out DIR -q "question" --bibtex   # ARS hand-off
 research-library export pdfs ~/library-mac --project P              # read-only PDF folder for another machine
 ```
@@ -294,6 +310,7 @@ Secrets: [`secrets.env.example`](secrets.env.example) → `~/.config/research-li
 | [`docs/runbook.md`](docs/runbook.md) | services, systemd worker unit, health checks, failure modes, backups |
 | [`docs/operations.md`](docs/operations.md) | upgrades and rollback, quotas, batch/staged ingestion, reading on a Mac |
 | [`docs/capture.md`](docs/capture.md) | what agent capture observes and what it cannot |
+| [`docs/annotations.md`](docs/annotations.md) | model-written notes, the fetch-time hint, first public dates |
 | [`docs/ars.md`](docs/ars.md) | ARS Material Passport export for Claude Code and Codex |
 | [`docs/adr/`](docs/adr/) | decisions: query roles, network isolation, BLAKE2b, read/fetch semantics, embedding isolation, retrieval window, parse timeout, dataset creation |
 | [`reports/`](reports/) | gate evidence per phase |

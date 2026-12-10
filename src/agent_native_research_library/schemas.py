@@ -104,6 +104,14 @@ class PaperIdentifier(BaseModel):
         return f"{self.namespace.value}:{v}"
 
 
+class PaperDate(BaseModel):
+    """One date a source reported for a paper. ``kind`` says what it means (see ``dates.py``)."""
+
+    kind: str  # preprint_v1 | publication | submitted | arxiv_version
+    value: str | int | float  # as reported: ISO text, RFC 2822, or epoch milliseconds
+    detail: str | None = None  # source version label for latest_version / arxiv_version
+
+
 class PaperRecord(BaseModel):
     """Bibliographic metadata as reported by a source. Unknown fields stay ``None``."""
 
@@ -114,6 +122,7 @@ class PaperRecord(BaseModel):
     year: int | None = None
     venue: str | None = None
     published: str | None = None  # source-reported date, ISO-8601 date or datetime
+    dates: list[PaperDate] = Field(default_factory=list)  # typed dates, see dates.py
     source_url: str | None = None  # landing page
     pdf_url: str | None = None  # direct legal PDF location, if the source gives one
     license: str | None = None

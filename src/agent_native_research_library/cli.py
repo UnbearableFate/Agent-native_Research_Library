@@ -28,6 +28,10 @@ app = typer.Typer(
 )
 _state: dict[str, Any] = {"json": False, "config": None}
 app.add_typer(export_cli.app, name="export", help="ARS Material Passport and BibTeX export.")
+annotation_app = typer.Typer(
+    no_args_is_help=True, help="Model-written paper notes (generated, not evidence)."
+)
+app.add_typer(annotation_app, name="annotation")
 JsonOpt = Annotated[bool, typer.Option("--json", help="Machine-readable JSON output.")]
 
 
@@ -415,6 +419,125 @@ def reindex(
     from . import maintenance
 
     _emit(maintenance.reindex(_lib(), dataset, limit=limit, retry_failed=retry_failed), json_out)
+
+
+@app.command("refresh-dates")
+@_guard
+def refresh_dates_cmd(
+    limit: Annotated[int | None, typer.Option(help="at most N papers (oldest first)")] = None,
+    all_papers: Annotated[
+        bool, typer.Option("--all", help="also papers that already have a first public date")
+    ] = False,
+    dry_run: Annotated[bool, typer.Option(help="ask the providers, write nothing")] = False,
+    json_out: JsonOpt = False,
+) -> None:
+    """Fill first-public / version dates for papers that predate them (network; writes the registry)."""
+    from . import maintenance
+
+    _emit(
+        maintenance.refresh_dates(_lib(), limit=limit, all_papers=all_papers, dry_run=dry_run),
+        json_out,
+    )
+
+
+@app.command("install-agents")
+@_guard
+def install_agents(
+    target: Annotated[Path, typer.Option(help="agents directory")] = Path("~/.claude/agents"),
+    force: Annotated[bool, typer.Option(help="overwrite files this command did not write")] = False,
+    dry_run: Annotated[bool, typer.Option(help="show what would be written")] = False,
+    json_out: JsonOpt = False,
+) -> None:
+    """Write the subagent definitions (paper-note) with the model from config `agents.*`."""
+    from . import agents_install
+
+    cfg = load_config(_state["config"])
+    _emit(agents_install.install(cfg.agents, target, force=force, dry_run=dry_run), json_out)
+
+
+@app.command("note-hint")
+def note_hint_cmd() -> None:
+    """PostToolUse hook: read one event on stdin; print a reminder only if a note is still needed.
+
+    Fail-open: any problem produces no output and exit code 0.
+    """
+    from . import hints
+
+    try:
+        event = json.loads(sys.stdin.read(2_000_000))
+        out = hints.reminder_for(event) if isinstance(event, dict) else None
+    except Exception:  # noqa: BLE001
+        return
+    if out is not None:
+        typer.echo(json.dumps(out, ensure_ascii=False))
+
+
+@annotation_app.command("save")
+@_guard
+def annotation_save(
+    paper_id: str,
+    kind: Annotated[str, typer.Option(help="summary")] = "summary",
+    basis: Annotated[str, typer.Option(help="fulltext | abstract | metadata_only")] = "fulltext",
+    model: Annotated[str, typer.Option(help="model id of the author")] = "",
+    content_file: Annotated[
+        str, typer.Option(help="JSON file with the note content, or - for stdin")
+    ] = "-",
+    version: Annotated[str | None, typer.Option("--version")] = None,
+    basis_detail: str | None = None,
+    agent: str | None = None,
+    skill: str | None = None,
+    project: str | None = None,
+    task_id: str | None = None,
+    json_out: JsonOpt = False,
+) -> None:
+    """Store a note (JSON content from a file or stdin). Same rules as the MCP tool."""
+    from . import annotations
+
+    raw = (
+        sys.stdin.read() if content_file == "-" else Path(content_file).read_text(encoding="utf-8")
+    )
+    try:
+        content = json.loads(raw)
+    except ValueError as e:
+        raise LibraryError("content_invalid", f"content is not valid JSON: {e}") from None
+    _emit(
+        annotations.save_annotation(
+            _lib(),
+            paper_id=paper_id,
+            kind=kind,
+            content=content,
+            basis=basis,
+            model=model,
+            version_id=version,
+            basis_detail=basis_detail,
+            agent=agent,
+            skill=skill,
+            project=project,
+            task_id=task_id,
+        ),
+        json_out,
+    )
+
+
+@annotation_app.command("search")
+@_guard
+def annotation_search(
+    query: str,
+    kind: str | None = None,
+    basis: str | None = None,
+    project: str | None = None,
+    limit: int = 20,
+    json_out: JsonOpt = False,
+) -> None:
+    """Keyword search over saved notes."""
+    from . import annotations
+
+    _emit(
+        annotations.search_annotations(
+            _lib(), query, kind=kind, basis=basis, project=project, limit=limit
+        ),
+        json_out,
+    )
 
 
 @app.command()

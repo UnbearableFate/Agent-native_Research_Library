@@ -11,10 +11,11 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from . import annotations as notes
 from . import retrieval
 from .identifiers import InvalidIdentifier, parse_identifier
 from .library import Library, LibraryError
-from .registry import filesystem_type
+from .registry import dates_of_record, filesystem_type
 from .schemas import (
     Action,
     JobState,
@@ -84,6 +85,10 @@ def _receipt(lib: Library, job: dict[str, Any]) -> dict[str, Any]:
                 local_path=v["path"],
                 integrity=v["integrity"],
             )
+        if out.get("paper_id"):
+            hint = notes.note_request(lib, out["paper_id"], vid)
+            if hint is not None:
+                out["note_request"] = hint
     return out
 
 
@@ -339,6 +344,7 @@ def get_paper(lib: Library, id_or_alias: str) -> dict[str, Any]:
             for d in lib.registry.index_documents_for_version(v["version_id"])
         ]
         v.pop("metadata", None)
+    paper["annotations"] = notes.notes_for_paper(lib, paper_id)
     obs = lib.registry.observations_for(paper_id)
     paper["observations"] = [
         {k: o[k] for k in ("action", "read_scope", "project", "agent", "locator", "observed_at")}
@@ -805,13 +811,15 @@ def _annotate_and_cache(lib: Library, results: list[dict[str, Any]], run_id: str
             )
         else:
             known += 1 if pid else 0
+            if pid and (dates := dates_of_record(rec)):
+                lib.registry.record_dates(
+                    pid, rec.source, dates
+                )  # a known paper still learns dates
         r["paper_id"] = pid
-        r["in_library"] = bool(
-            pid
-            and any(
-                v.get("digest") for v in (lib.registry.get_paper(pid) or {}).get("versions", [])
-            )
-        )
+        paper = (lib.registry.get_paper(pid) if pid else None) or {}
+        r["in_library"] = any(v.get("digest") for v in paper.get("versions", []))
+        r["first_public_date"] = paper.get("first_public_date")
+        r["first_public_precision"] = paper.get("first_public_precision")
     return sum(1 for r in results if r["in_library"])
 
 

@@ -6,7 +6,14 @@ from typing import Any
 
 import httpx
 
-from ..schemas import Namespace, PaperIdentifier, PaperRecord, SearchFilters, SearchPage
+from ..schemas import (
+    Namespace,
+    PaperDate,
+    PaperIdentifier,
+    PaperRecord,
+    SearchFilters,
+    SearchPage,
+)
 from .base import (
     USER_AGENT_BASE,
     MinIntervalLimiter,
@@ -60,6 +67,11 @@ def note_to_record(n: dict[str, Any]) -> PaperRecord | None:
         pdf_url=f"https://openreview.net/pdf?id={forum}" if pdf else None,
         license=None,
         source="openreview",
+        dates=[
+            PaperDate(kind=kind, value=n[field])
+            for kind, field in (("publication", "pdate"), ("submitted", "cdate"))
+            if isinstance(n.get(field), int)
+        ],
         extra={"venueid": _val(c, "venueid")},
     )
 

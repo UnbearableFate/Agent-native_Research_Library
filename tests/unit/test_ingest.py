@@ -27,7 +27,19 @@ ATOM = """<?xml version="1.0" encoding="UTF-8"?>
 </feed>"""
 
 
+OAI = """<?xml version="1.0" encoding="UTF-8"?>
+<OAI-PMH xmlns="http://www.openarchives.org/OAI/2.0/">
+ <GetRecord><record><metadata>
+  <arXivRaw xmlns="http://arxiv.org/OAI/arXivRaw/"><id>2402.12345</id>
+   <version version="v1"><date>Mon, 19 Feb 2024 10:00:00 GMT</date><size>1kb</size></version>
+   <version version="v2"><date>Fri, 01 Mar 2024 12:30:00 GMT</date><size>1kb</size></version>
+  </arXivRaw></metadata></record></GetRecord>
+</OAI-PMH>"""
+
+
 def mock_arxiv(router: respx.MockRouter, versions: dict[str, bytes], latest: str = "2") -> None:
+    router.get("https://oaipmh.arxiv.org/oai").mock(return_value=httpx.Response(200, content=OAI))
+
     def api(request: httpx.Request) -> httpx.Response:
         idl = request.url.params.get("id_list", "")
         v = idl.rsplit("v", 1)[1] if "v" in idl else latest

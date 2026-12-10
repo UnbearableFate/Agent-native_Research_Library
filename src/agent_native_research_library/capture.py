@@ -270,6 +270,20 @@ def coverage_report(lib: Library) -> dict[str, Any]:
         "failed": [r for r in rows if r.get("status") == "failed"][-10:],
         "unobservable_paths": UNOBSERVABLE,
         "claim": "best-effort capture only; not universal interception",
+        "papers_without_summary_note": _notes_gap(lib),
+    }
+
+
+def _notes_gap(lib: Library) -> dict[str, Any]:
+    """Archived papers (not imported ones) that have no summary note: the hint was not followed."""
+    if not lib.cfg.agents.notes_enabled:
+        return {"enabled": False}
+    rows = lib.registry.papers_without_note("summary")
+    return {
+        "enabled": True,
+        "count": len(rows),
+        "examples": [{"paper_id": r["paper_id"], "title": r["title"]} for r in rows[:10]],
+        "note": "notes are advisory (fetch_paper note_request); a gap means no agent wrote one",
     }
 
 

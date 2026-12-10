@@ -12,6 +12,7 @@ from typing import Any
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
 
+from . import annotations as notes
 from . import service
 from .config import load_config
 from .library import Library, LibraryError
@@ -190,6 +191,61 @@ def read_paper_tool(
 def get_ingestion_status(job_or_version_id: str) -> dict[str, Any]:
     """State, retry info and errors for a fetch/index job or a paper version."""
     return service.status(lib(), job_or_version_id)
+
+
+@mcp.tool
+@_wrap
+def save_annotation(
+    paper_id: str,
+    kind: str,
+    content: dict[str, Any],
+    basis: str,
+    model: str,
+    version_id: str | None = None,
+    basis_detail: str | None = None,
+    agent: str | None = None,
+    skill: str | None = None,
+    project: str | None = None,
+    task_id: str | None = None,
+    idempotency_key: str | None = None,
+) -> dict[str, Any]:
+    """Store a model-written note about a paper (kind "summary": one_line, problem, main_method,
+    key_claims[], datasets_metrics[], limitations, language). Notes are generated, never evidence.
+
+    ``basis`` is what you wrote it from: "fulltext" (you read the archived PDF; needs one),
+    "abstract" or "metadata_only". ``model`` is your own model id. Append-only: saving again
+    makes a new revision. The library does not verify basis or model."""
+    return notes.save_annotation(
+        lib(),
+        paper_id=paper_id,
+        kind=kind,
+        content=content,
+        basis=basis,
+        model=model,
+        version_id=version_id,
+        basis_detail=basis_detail,
+        agent=agent,
+        skill=skill,
+        project=project,
+        task_id=task_id,
+        idempotency_key=idempotency_key,
+    )
+
+
+@mcp.tool
+@_wrap
+def search_annotations(
+    query: str,
+    kind: str | None = None,
+    basis: str | None = None,
+    project: str | None = None,
+    limit: int = 20,
+) -> dict[str, Any]:
+    """Keyword search over saved notes (model-written summaries; not evidence). Every hit shows
+    its basis (fulltext | abstract | metadata_only), model and paper_id."""
+    return notes.search_annotations(
+        lib(), query, kind=kind, basis=basis, project=project, limit=limit
+    )
 
 
 @mcp.tool

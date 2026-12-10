@@ -194,6 +194,29 @@ async def _resolve_and_close(provider: Any, ident: PaperIdentifier) -> PaperReco
         await provider.aclose()
 
 
+def _record_arxiv_version_dates(lib: Library, paper_id: str, resolved: Resolved) -> None:
+    """Dates of every arXiv version (OAI-PMH). A failure only leaves the dates unknown."""
+    if resolved.source != "arxiv" or not lib.cfg.library.arxiv_version_dates:
+        return
+    arxiv = next((i for i in resolved.record.identifiers if i.namespace is Namespace.ARXIV), None)
+    if arxiv is None:
+        return
+    provider = ArxivProvider(contact=lib.cfg.library.contact)
+    try:
+        dates = lib.run(_version_dates_and_close(provider, arxiv))
+    except ProviderError as e:
+        log.info("arXiv version dates unavailable for %s: %s", arxiv.value, e.code)
+        return
+    lib.registry.record_dates(paper_id, "arxiv", dates)
+
+
+async def _version_dates_and_close(provider: ArxivProvider, ident: PaperIdentifier) -> Any:
+    try:
+        return await provider.version_dates(ident)
+    finally:
+        await provider.aclose()
+
+
 def handle_fetch(lib: Library, job: dict[str, Any]) -> dict[str, Any]:
     p = job["payload"]
     ident = PaperIdentifier.model_validate(p["identifier"])
@@ -201,6 +224,7 @@ def handle_fetch(lib: Library, job: dict[str, Any]) -> dict[str, Any]:
     resolved = resolve_for_fetch(lib, ident, p.get("url"))
     out = reg.upsert_paper(resolved.record, provenance=f"fetch:{resolved.source}")
     paper_id = out.paper_id
+    _record_arxiv_version_dates(lib, paper_id, resolved)
     result: dict[str, Any] = {"paper_id": paper_id, "identity_conflicts": out.conflicts}
 
     existing = reg.find_version(paper_id, resolved.source, resolved.label)
