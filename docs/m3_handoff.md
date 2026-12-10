@@ -42,6 +42,13 @@ Decided after the ADR's last commit (909964f):
   train them.
 - **Resources.** Local CPU and GPU only (no miyabi for this work). No budget limit: neither API
   cost nor wall-clock time is capped.
+- **Pilot scope** (2026-12-10, later the same day). The pilot runs no experiment; it only
+  generates hypotheses. It stops after step 6 (screening, cross-family critique, novelty) and
+  does not run steps 7 and 8 (staged plans, `gates.yaml`, portfolio and budget). The skill's brief
+  gets a stop-point field, `STOP_AFTER` (default: the whole workflow); the pilot sets it to step 6
+  (ADR D7.10). Because nothing is run, the single L4 no longer constrains the domain-B profile;
+  the screening's feasibility judgements still assume the brief's `RESOURCES` (this host's CPU and
+  GPU), unless the owner says otherwise.
 
 ## 3. The pilot
 
@@ -49,15 +56,17 @@ Decided after the ADR's last commit (909964f):
   skill worktree from `_template.md`. The domain labels are `domain-b.video-world-models` and
   `domain-a.modern-optimizers`.
   - The skill requires the owner to confirm the profile before a run: fairness rules, primary
-    endpoint, minimum meaningful effect, P0/P1 experiments and caps. Ask in your tab.
+    endpoint, minimum meaningful effect, P0/P1 experiments and caps. Ask in your tab. The
+    profile describes B as it is, not what this host can run (see "Pilot scope" in section 2).
   - Check its `BASE_SOTA` and seed problems through a test library, not from memory.
-- **Hardware for the plans** (measured on 2026-12-10): one NVIDIA L4 with 24 GB, of which about
-  6.6 GB is held by the parse stack's MinerU and embedding services; 32 CPU cores; 251 GB RAM.
-  The target setting, the P0/P1 experiments and the caps must fit that GPU. "No budget limit"
-  lifts the total budget, not the hardware.
+- **Hardware** (measured on 2026-12-10): one NVIDIA L4 with 24 GB, of which about 6.6 GB is
+  held by the parse stack's MinerU and embedding services; 32 CPU cores; 251 GB RAM. This is
+  `RESOURCES` in the brief, and the screening's feasibility judgements assume it. It does not
+  constrain the profile, and no plan is written (the pilot stops after step 6).
 - **Brief.**
   - `RESOURCES` as above; `TOTAL_BUDGET` unlimited.
   - `N_IDEAS` 8 and `N_HYPOTHESES` 2 (ADR, phase D); `AUTONOMY` and `CUTOFF` recorded.
+  - `STOP_AFTER` step 6: no staged plans, no `gates.yaml`, no portfolio or budget, no experiments.
   - `TEAM` and `HORIZON` are required and not decided yet: ask the owner.
 - **Refresh run.** After the pilot run, run again on the same B with a later cut-off (ADR, phase
   D).

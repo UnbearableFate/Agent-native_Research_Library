@@ -353,6 +353,10 @@ These touch `~/.claude` and the production processes, so they are the owner's.
 9. **Privacy.** The rules stay as they are. The 5d critique packet is a second transmission to the
    other provider, next to the novelty review packet; the owner's decision of 2026-12-10 covers the
    latter, and the critique sends idea cards by design.
+10. **Stop point.** The brief gains a field `STOP_AFTER`: the last step the run carries out
+    (default: the whole workflow, step 8). The run ends after that step with the deliverables
+    written so far and says in `overview.md` and the report which steps were not run. The pilot
+    (phase D) sets it to step 6 (owner, 2026-12-10).
 
 ### D8. Domain dossiers (library, layer 3)
 
@@ -454,7 +458,7 @@ supported way to change it and a guard against a home and an index that do not b
 | A. Wiring | D5; D7.1 and D7.2 in the skill. Until D1 is merged, each hypothesis uses its own project `<short-repo>.<RUN_TAG>-Hxx` (at most 64 characters) | a session finds `novelty-check-lib`, `literature-search` and `paper-note`; `doctor` is clean; the agent session's MCP server and the worker have the key, and Semantic Scholar answers through each of them at least once |
 | B. Library (M3) | D1–D4, D6, D8–D10; tests, including several processes sharing one limiter (measured spacing at least the interval, a 429 back-off seen by all), a relocation (copy, path rewrite, a running process refusing writes to the old home) and refused datasets (another library's marker, no marker); docs; two review rounds per `AGENTS.md`; migration 0008 tried on a copy of the production registry | offline suite green; migration check on the copy; reviews closed |
 | C. Skill | D7.3–D7.9 | reviewed the way the skill's earlier rounds were (cross-family, `codex exec`) |
-| D. Pilot (live gate) | one reduced run on a real topic in a test library with its own config file (home and dataset), passed to the pilot session's MCP server and to its own worker as in the M2 gate; production is not touched. `N_IDEAS` 8, `N_HYPOTHESES` 2, `AUTONOMY` recorded; then a refresh run on the same B with a later cut-off | every proposal has its own claims, packet, review and report, with no collision; the audit is clean on every deliverable; the ledger shows each task's sources; the problem inventory is saved as a dossier revision with its audit facts; the refresh run reads it, re-runs only the recorded queries plus new phrasings, shows the diff and saves the next revision. Recorded: wall clock and cost per step, tool calls, searches per source status (Semantic Scholar's answer rate among them), papers fetched and parsed, audit counts |
+| D. Pilot (live gate) | one reduced run on a real topic in a test library with its own config file (home and dataset), passed to the pilot session's MCP server and to its own worker as in the M2 gate; production is not touched. `N_IDEAS` 8, `N_HYPOTHESES` 2, `AUTONOMY` recorded, `STOP_AFTER` step 6 (D7.10): the pilot generates and screens hypotheses, runs the cross-family critique and the novelty checks, and writes no staged plans, no `gates.yaml` and no portfolio or budget (steps 7 and 8); no experiment is run. Because nothing is run, the local GPU does not constrain the domain-B profile; the screening's feasibility judgements assume the brief's `RESOURCES` (this host's CPU and GPU) unless the owner says otherwise; then a refresh run on the same B with a later cut-off | every proposal has its own claims, packet, review and report, with no collision; the audit is clean on every deliverable of steps 1–6; the ledger shows each task's sources; the problem inventory is saved as a dossier revision with its audit facts; the refresh run reads it, re-runs only the recorded queries plus new phrasings, shows the diff and saves the next revision. Recorded: wall clock and cost per step, tool calls, searches per source status (Semantic Scholar's answer rate among them), papers fetched and parsed, audit counts |
 
 The production migration (0008) needs the owner's approval and a backup first, as 0007 did. The
 pilot's numbers decide the deferred items below.
@@ -520,6 +524,16 @@ pilot's numbers decide the deferred items below.
 10. D9: `relocate` prints the config change and leaves the config file to the owner.
 11. D5: the Semantic Scholar key stays exported in `~/.bashrc`, not in `secrets.env`.
 
+Added later (recorded in [the M3 handoff](../m3_handoff.md), section 2):
+
+12. The pilot's topic: A = modern optimizer research, B = video or diffusion world models, the
+    object to improve being the optimizer that trains them; local CPU and GPU only; no budget
+    limit.
+13. The pilot runs no experiment and stops after step 6 (screening, cross-family critique,
+    novelty); steps 7 and 8 are not run. The skill's brief gets a stop-point field whose default
+    is the whole workflow (D7.10). The single L4 no longer constrains the domain-B profile;
+    feasibility in the screening assumes the brief's `RESOURCES` unless the owner says otherwise.
+
 ## Open questions for the owner
 
-1. The pilot's topic and budget.
+1. ~~The pilot's topic and budget.~~ Answered on 2026-12-10 (decisions 12 and 13).
