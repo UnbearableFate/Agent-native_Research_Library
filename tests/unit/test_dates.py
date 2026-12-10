@@ -256,3 +256,112 @@ def test_search_results_report_first_public_date(lib: Library) -> None:
     results2 = [again.model_dump(mode="json")]
     service._annotate_and_cache(lib, results2, "run2")
     assert results2[0]["first_public_date"] == "2023-12-01"
+
+
+# -- fetch and refresh-dates ----------------------------------------------------------------------
+@respx.mock
+def test_fetch_records_the_dates_of_every_arxiv_version(lib: Library) -> None:
+    from agent_native_research_library import service
+    from tests.conftest import make_pdf
+    from tests.unit.test_ingest import mock_arxiv
+
+    mock_arxiv(respx.mock, {"2": make_pdf("v2")})
+    r = service.fetch_paper(lib, "arXiv:2402.12345", wait=True, wait_timeout_s=30)
+    p = service.get_paper(lib, r["paper_id"])
+    assert (p["first_public_date"], p["first_public_source"]) == ("2024-02-19", "arxiv:preprint_v1")
+    (v,) = [v for v in p["versions"] if v["version_label"] == "v2"]
+    assert v["version_date"]["date"] == "2024-03-01"  # the date of v2, not of v1
+    assert {d["detail"] for d in p["dates"] if d["kind"] == "arxiv_version"} == {"v1", "v2"}
+
+
+@respx.mock
+def test_a_failing_version_date_lookup_never_fails_the_fetch(lib: Library) -> None:
+    from agent_native_research_library import service
+    from tests.conftest import make_pdf
+    from tests.unit.test_ingest import mock_arxiv
+
+    mock_arxiv(respx.mock, {"2": make_pdf("v2")})
+    respx.get("https://oaipmh.arxiv.org/oai").mock(return_value=httpx.Response(503))
+    r = service.fetch_paper(lib, "arXiv:2402.12345", wait=True, wait_timeout_s=30)
+    assert r["state"] == "succeeded"
+    p = service.get_paper(lib, r["paper_id"])
+    assert p["first_public_date"] == "2024-02-19"  # the entry's own v1 date is still known
+    (v,) = [v for v in p["versions"] if v["version_label"] == "v2"]
+    assert v["version_date"] is None  # unknown stays unknown
+
+
+@respx.mock
+def test_version_dates_can_be_switched_off(lib: Library) -> None:
+    from agent_native_research_library import service
+    from tests.conftest import make_pdf
+    from tests.unit.test_ingest import mock_arxiv
+
+    mock_arxiv(respx.mock, {"2": make_pdf("v2")})
+    oai = respx.get("https://oaipmh.arxiv.org/oai").mock(return_value=httpx.Response(200, content=OAI))
+    lib.cfg.library.arxiv_version_dates = False
+    service.fetch_paper(lib, "arXiv:2402.12345", wait=True, wait_timeout_s=30)
+    assert not oai.called
+
+
+@respx.mock
+def test_refresh_dates_fills_old_papers_and_reports_what_it_cannot(
+    lib: Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agent_native_research_library import maintenance
+    from agent_native_research_library.search.openalex import OpenAlexProvider
+    from tests.unit.test_ingest import ATOM
+
+    respx.get("https://export.arxiv.org/api/query").mock(
+        return_value=httpx.Response(200, content=ATOM.format(v="2"))
+    )
+    respx.get("https://oaipmh.arxiv.org/oai").mock(return_value=httpx.Response(200, content=OAI))
+    reg = lib.registry
+    a = reg.upsert_paper(_record(), "t").paper_id  # arXiv paper without dates
+    d = reg.upsert_paper(
+        PaperRecord(
+            identifiers=[PaperIdentifier(namespace=Namespace.DOI, value="10.1234/abc")],
+            source="openalex",
+            title="D",
+        ),
+        "t",
+    ).paper_id
+    u = reg.upsert_paper(
+        PaperRecord(
+            identifiers=[PaperIdentifier(namespace=Namespace.URL, value="https://example.org/p")],
+            source="url",
+        ),
+        "t",
+    ).paper_id
+
+    async def fake_resolve(self: OpenAlexProvider, ident: PaperIdentifier) -> PaperRecord:
+        return PaperRecord(
+            identifiers=[ident],
+            source="openalex",
+            dates=[PaperDate(kind="publication", value="2021-03-04")],
+        )
+
+    monkeypatch.setattr(OpenAlexProvider, "resolve", fake_resolve)
+
+    dry = maintenance.refresh_dates(lib, dry_run=True)
+    assert dry["dry_run"] is True and (reg.get_paper(a) or {})["first_public_date"] is None
+
+    out = maintenance.refresh_dates(lib)
+    by_id = {i["paper_id"]: i for i in out["items"]}
+    assert by_id[a]["status"] == "updated" and by_id[a]["first_public_date"] == "2024-02-19"
+    assert by_id[d]["status"] == "updated" and by_id[d]["first_public_date"] == "2021-03-04"
+    assert by_id[u]["status"] == "skipped"
+    assert out["counts"] == {"updated": 2, "skipped": 1}
+    # the next run only looks at what is still missing; --all revisits everything
+    assert [i["paper_id"] for i in maintenance.refresh_dates(lib)["items"]] == [u]
+    assert len(maintenance.refresh_dates(lib, all_papers=True)["items"]) == 3
+
+
+@respx.mock
+def test_refresh_dates_reports_provider_failures_per_paper(lib: Library) -> None:
+    from agent_native_research_library import maintenance
+
+    respx.get("https://export.arxiv.org/api/query").mock(return_value=httpx.Response(404))
+    pid = lib.registry.upsert_paper(_record(), "t").paper_id
+    out = maintenance.refresh_dates(lib)
+    assert out["counts"] == {"failed": 1} and out["items"][0]["paper_id"] == pid
+    assert (lib.registry.get_paper(pid) or {})["first_public_date"] is None
