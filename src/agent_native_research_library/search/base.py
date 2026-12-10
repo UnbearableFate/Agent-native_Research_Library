@@ -75,13 +75,15 @@ class SharedIntervalLimiter:
     every process of this user (ADR 0011 D10): MCP servers of all agent sessions, the worker, CLI
     commands and live gates.
 
-    The next free start time (wall clock) is kept in one small file per provider under
-    ``~/.cache/research-library/rate-limits/``. A process holds the file lock only to reserve its
-    slot (read the next free time, move it on by the interval) and waits outside the lock. A
-    stored time implausibly far ahead (clock skew) is reset. ``push`` moves the shared next slot
-    after a refusal (429), so the other processes wait too. With ``min_interval_s`` 0 nothing is
-    shared or waited for. The file lock is ``flock``; on NFS it is a whole-file POSIX lock, which
-    does not exclude threads of one process, so a per-file thread lock is held around it.
+    One small file per provider under ``~/.cache/research-library/rate-limits/`` keeps two wall
+    clock times: the next free start and the start of the latest request reserved by any process.
+    A process holds the file lock only to reserve its slot and waits outside the lock. Its slot
+    starts no earlier than the next free start and no earlier than its own interval after the
+    latest request: processes whose libraries configure different intervals each keep their own
+    spacing from everyone's requests. ``push`` moves the next free start after a refusal (429), so
+    the other processes wait too; an interval of 0 still honours it. A stored time implausibly far
+    ahead (clock skew) is reset. The file lock is ``flock``; on NFS it is a whole-file POSIX lock,
+    which does not exclude threads of one process, so a per-file thread lock is held around it.
     """
 
     def __init__(
@@ -116,39 +118,43 @@ class SharedIntervalLimiter:
             finally:
                 os.close(fd)  # releases the lock, also when the process is killed
 
-    def _stored(self, fd: int, now: float) -> float:
+    def _stored(self, fd: int, now: float) -> tuple[float, float | None]:
+        """(next free start, start of the latest request or None)."""
         os.lseek(fd, 0, os.SEEK_SET)
         try:
-            value = float(os.read(fd, 64).decode("ascii").strip())
+            values = [float(v) for v in os.read(fd, 128).decode("ascii").split()]
         except (UnicodeDecodeError, ValueError):
-            return now  # empty or torn file
-        return now if value > now + MAX_AHEAD_S else value
+            values = []  # torn file
+        if not values or max(values) > now + MAX_AHEAD_S:
+            return now, None  # empty, torn or skewed
+        return values[0], values[1] if len(values) > 1 else None
 
     @staticmethod
-    def _store(fd: int, value: float) -> None:
+    def _store(fd: int, nxt: float, last: float | None) -> None:
         os.lseek(fd, 0, os.SEEK_SET)
         os.ftruncate(fd, 0)
-        os.write(fd, f"{value:.6f}\n".encode("ascii"))
+        os.write(fd, f"{nxt:.6f} {'' if last is None else f'{last:.6f}'}\n".encode("ascii"))
 
     def reserve(self) -> float:
         """Take the next free slot; returns when it starts (wall clock)."""
         with self._locked() as fd:
             now = self._clock()
-            start = max(now, self._stored(fd, now))
-            self._store(fd, start + self.min_interval_s)
+            nxt, last = self._stored(fd, now)
+            interval = max(self.min_interval_s, 0.0)
+            start = max(now, nxt, last + interval if last is not None else now)
+            self._store(fd, start + interval, start)
         return start
 
     def push(self, delay_s: float) -> None:
         """No request to this provider starts before ``now + delay_s`` (a 429's wait)."""
-        if self.min_interval_s <= 0 or delay_s <= 0:
+        if delay_s <= 0:
             return
         with self._locked() as fd:
             now = self._clock()
-            self._store(fd, max(self._stored(fd, now), now + min(delay_s, MAX_AHEAD_S)))
+            nxt, last = self._stored(fd, now)
+            self._store(fd, max(nxt, now + min(delay_s, MAX_AHEAD_S)), last)
 
     async def __aenter__(self) -> None:
-        if self.min_interval_s <= 0:
-            return
         start = await asyncio.to_thread(self.reserve)
         wait = start - self._clock()
         if wait > 0:

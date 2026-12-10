@@ -1034,7 +1034,7 @@ def test_migration_0007_on_a_populated_registry(tmp_path: Any) -> None:
     ).paper_id
     old = reg.record_search_run("an old query", "online", [{"source": "arxiv", "status": "ok"}])
     with reg.write() as c:  # a registry as it was at version 6, with data in it
-        _undo_0008(c)
+        undo_0008(c)
         for t in (
             "novelty_reviews",
             "novelty_assessments",
@@ -1067,12 +1067,21 @@ def test_migration_0007_on_a_populated_registry(tmp_path: Any) -> None:
     again.record_search_run("new", "online", [], project="p", claim_id="C1", purpose="window")
 
 
-def _undo_0008(c: Any) -> None:
-    """Remove what migration 0008 added (the novelty tables are dropped by the caller)."""
-    for t in ("dossier_citations", "dossiers", "library_meta"):
+def undo_0008(c: Any) -> None:
+    """Turn a registry back into one at version 7 (what a backup taken before 0008 holds)."""
+    for t in ("dossier_citations", "dossiers", "library_meta", "search_run_papers"):
         c.execute(f"DROP TABLE {t}")
     c.execute("DROP INDEX search_runs_task")
     c.execute("ALTER TABLE search_runs DROP COLUMN task_id")
+    for t in ("novelty_claims", "novelty_reviews"):
+        c.execute(f"DROP INDEX {t}_proposal")
+        c.execute(f"ALTER TABLE {t} DROP COLUMN proposal_id")
+    c.execute("DROP TABLE novelty_proposals")
+    c.execute(
+        "CREATE TABLE novelty_proposals (project TEXT NOT NULL, revision INTEGER NOT NULL, "
+        "text TEXT NOT NULL, agent TEXT, model TEXT, created_at TEXT NOT NULL, "
+        "PRIMARY KEY (project, revision))"
+    )
     c.execute("DELETE FROM schema_migrations WHERE version=8")
 
 

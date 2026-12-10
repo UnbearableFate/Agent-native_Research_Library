@@ -18,6 +18,7 @@ import uuid
 from typing import Any
 
 from .embedding.model import MODEL_ID, Role, prompt_for
+from .errors import LibraryMoved
 from .library import Library, LibraryError
 from .ragflow import RagflowError
 from .schemas import ReadScope
@@ -391,15 +392,18 @@ def read_paper(
         locator=(f"page={page}" if page is not None else f"chars={offset}-{offset + len(window)}"),
     )
     if record and window:
-        reg.record_observation(
-            f"read:{uuid.uuid4().hex}",
-            action="read",
-            read_scope=scope.value,
-            paper_id=paper_id,
-            version_id=v["version_id"],
-            project=project,
-            agent=agent,
-            task_id=task_id,
-            locator=out["locator"],
-        )
+        try:
+            reg.record_observation(
+                f"read:{uuid.uuid4().hex}",
+                action="read",
+                read_scope=scope.value,
+                paper_id=paper_id,
+                version_id=v["version_id"],
+                project=project,
+                agent=agent,
+                task_id=task_id,
+                locator=out["locator"],
+            )
+        except LibraryMoved as e:  # a moved library still reads; the read is not recorded
+            out["read_not_recorded"] = e.message
     return out

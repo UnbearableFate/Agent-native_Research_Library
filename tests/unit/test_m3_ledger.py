@@ -176,3 +176,31 @@ def test_caller_rephrasings_are_listed_in_the_coverage_block(lib: Library) -> No
     text = novelty.export_novelty_report(lib, "repo", "R261210-H01")["text"]
     assert 'rephrasings (1): "adaptive retrieval depth"' in text
     assert "R261210-H01.C1: 2 distinct queries" in text
+
+
+@pytest.mark.asyncio
+async def test_an_attributed_search_records_its_hits_without_making_them_project_members(
+    lib: Library,
+    fake_arxiv: dict[str, Any],  # noqa: F811
+) -> None:
+    """Project membership (exports, the search_local filter) keeps its pre-M3 meaning: a search
+    hit is not a member. The hits are stored with the run for the dossier staleness facts."""
+    from agent_native_research_library.export.model import SelectionParams, select_candidates
+
+    out = await service.search_online(
+        lib, "world model optimizer", sources=["arxiv"], project="repo", task_id="R261210/f1/I01"
+    )
+    pids = [r["paper_id"] for r in out["results"]]
+    assert len(pids) == 2 and all(pids)
+    assert select_candidates(lib, SelectionParams(project="repo")).candidates == []
+    with lib.registry.read() as c:
+        assert (
+            c.execute("SELECT COUNT(*) FROM observations WHERE project='repo'").fetchone()[0] == 0
+        )
+        hits = c.execute(
+            "SELECT paper_id FROM search_run_papers WHERE run_id=? ORDER BY rank", (out["run_id"],)
+        ).fetchall()
+    assert [h[0] for h in hits] == pids
+    await service.search_online(lib, "world model optimizer", sources=["arxiv"])  # no project
+    with lib.registry.read() as c:
+        assert c.execute("SELECT COUNT(*) FROM search_run_papers").fetchone()[0] == 2

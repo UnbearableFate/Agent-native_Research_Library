@@ -26,8 +26,10 @@ against one registry.
 ## Choosing and moving a library
 
 A library *is* its config file (ADR 0011 D9): `library.home` holds the registry, the archive, the
-metadata and the logs, and `ragflow.primary_dataset` names its RAGFlow index. Production uses
-`~/.config/research-library/config.yaml`. There is no other way to move the home (the old
+metadata and the logs, and `ragflow.primary_dataset` names its RAGFlow index. Production reads
+`~/.config/research-library/config.yaml` when that file exists, else the built-in defaults (home
+`~/.local/share/research-library`, dataset `papers-passages-specter3-v1`); moving a defaults-only
+library means creating that file. There is no other way to move the home (the old
 `RESEARCH_LIBRARY_HOME` variable is gone).
 
 **A second library** (a test library, a live gate, a pilot) gets its own config file with its own
@@ -37,12 +39,15 @@ the CLI and the worker, and the same variable in the `env` of the MCP server ent
 sessions (`claude --mcp-config … --strict-mcp-config`). `research-library doctor` prints the config
 file, the home, the dataset and the library id (check `library`); start there when in doubt.
 
-**A home and its dataset belong together.** Every registry has a random `library_id` (created with
-it; migration 0008 gives existing registries one). The library writes it into the RAGFlow dataset's
+**A home and its dataset belong together.** Every registry has a `library_id`: a random one for a
+registry created with migration 0008 in place; a registry that already knew datasets when 0008 ran
+derives it from them, so every copy and backup of it taken before the upgrade gets the same id (a
+restored pre-upgrade backup, upgraded again, still owns the dataset the first upgrade marked). The library writes it into the RAGFlow dataset's
 description (`research-library library_id=…`): a new dataset right after creation, a dataset the
 registry already knows on its first use by a process. A dataset marked by another library is
 refused, and so is a dataset of the configured name that the registry does not know unless its
-marker names this library (`dataset_not_ours`; index jobs fail for good with that code). The fix is
+marker names this library (`dataset_not_ours`; index jobs fail for good with that code). `doctor`
+only reports the marker (`dataset_owner`); it never writes one. The fix is
 always a new dataset name in that library's config, never editing the marker. A restored copy of a
 home keeps its library id (restore serves rollbacks and moves): run a copy next to its original
 only with its own dataset name.
@@ -52,7 +57,8 @@ only with its own dataset name.
 1. Stop the worker (`relocate` refuses while a worker holds a job lease: `worker_busy`).
 2. `research-library relocate NEW_HOME` (NEW_HOME absent or empty, outside the current home). From
    the first step on, every process that still uses the old home, the MCP servers of running agent
-   sessions included, can read but every write fails with `library_moved`. The command copies the
+   sessions included, can read but every write fails with `library_moved` (`read_paper` still
+   returns the text, with `read_not_recorded`). The command copies the
    registry (SQLite backup API), the archive (each PDF checked against its digest) and the metadata
    into a temporary sibling, rewrites the stored PDF paths, renames it into place and marks the old
    registry as moved. `backups/`, `exports/`, `logs/` and `tmp/` stay in the old home.

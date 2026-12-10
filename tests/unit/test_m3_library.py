@@ -3,6 +3,7 @@ across processes)."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 import subprocess
 import sys
@@ -14,7 +15,7 @@ import httpx
 import pytest
 import respx
 
-from agent_native_research_library import maintenance, service
+from agent_native_research_library import maintenance, retrieval, service
 from agent_native_research_library.config import Config
 from agent_native_research_library.errors import DatasetNotOurs, LibraryMoved
 from agent_native_research_library.library import Library, LibraryError, dataset_marker
@@ -138,6 +139,8 @@ def test_relocate_copies_checks_and_stops_writes_to_the_old_home(
     lib2.registry.record_search_run("after the move", "online", [])
     # the old home: reads still work, every write fails, in every process
     assert service.get_paper(lib, pid)["paper_id"] == pid
+    read = retrieval.read_paper(lib, pid, project="repo")
+    assert read["text"] and "library moved" in read["read_not_recorded"]
     for one in (lib, bystander):
         with pytest.raises(LibraryMoved) as e:
             one.registry.record_search_run("too late", "online", [])
@@ -203,6 +206,32 @@ def test_an_interrupted_move_can_be_cancelled(lib: Library, tmp_path: Path) -> N
     lib.registry.record_search_run("q", "online", [])
 
 
+def test_a_move_that_stopped_after_the_copy_was_in_place_is_finished_by_a_rerun(
+    indexed: tuple[Library, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lib, _ = indexed
+    finish = maintenance._finish_relocation
+
+    def die(*a: object, **kw: object) -> None:
+        raise KeyboardInterrupt  # the process dies after the rename, before the final mark
+
+    monkeypatch.setattr(maintenance, "_finish_relocation", die)
+    with pytest.raises(KeyboardInterrupt):
+        maintenance.relocate(lib, tmp_path / "moved")
+    monkeypatch.setattr(maintenance, "_finish_relocation", finish)
+    new = (tmp_path / "moved").resolve()
+    assert (new / "registry.sqlite3").is_file() and lib.registry.relocation() == {
+        "state": "moving",
+        "target": str(new),
+    }
+    with pytest.raises(LibraryError) as e:  # cancelling would leave two writable copies
+        maintenance.relocate(lib, tmp_path, cancel=True)
+    assert e.value.code == "invalid_state" and "complete" in e.value.message
+    out = maintenance.relocate(lib, tmp_path / "moved")
+    assert out["resumed"] is True and out["archived_pdfs"] == 1
+    assert lib.registry.relocation() == {"state": "moved", "target": str(new)}
+
+
 def test_the_worker_stops_when_the_library_has_moved(
     indexed: tuple[Library, str], tmp_path: Path
 ) -> None:
@@ -221,6 +250,51 @@ def test_doctor_names_the_library(lib: Library, fake_rf: FakeRagflow) -> None:
     assert lib_check["dataset"] == lib.cfg.ragflow.primary_dataset
     assert checks["dataset_owner"]["level"] == "ok"
     assert "relocation" not in checks
+
+
+def test_a_pre_upgrade_backup_upgraded_again_still_owns_its_dataset(
+    tmp_path: Path, fake_rf: FakeRagflow
+) -> None:
+    """Rollback after migration 0008, then upgrade again: the restored backup (version 7) gets the
+    id the first upgrade gave the registry, so it is not refused by the marker that upgrade wrote.
+    ``doctor`` on such a copy writes no marker."""
+    import shutil
+
+    from agent_native_research_library.registry import Registry
+    from tests.unit.test_novelty import undo_0008
+
+    def at_version_7(lib: Library) -> Path:  # production before the upgrade: no id, no marker
+        with lib.registry.write() as c:
+            undo_0008(c)
+        for ds in fake_rf.datasets.values():
+            ds["description"] = None
+        return lib.registry.path
+
+    cfg = Config.model_validate({"library": {"home": str(tmp_path / "prod")}})
+    prod = Library(cfg, ragflow=fake_rf)  # type: ignore[arg-type]
+    prod.ensure_dataset("papers-prod")
+    db = at_version_7(prod)
+    backup = tmp_path / "backup.sqlite3"
+    shutil.copyfile(db, backup)
+
+    copy_cfg = Config.model_validate(
+        {"library": {"home": str(tmp_path / "copy")}, "ragflow": {"primary_dataset": "papers-prod"}}
+    )
+    (tmp_path / "copy").mkdir()
+    shutil.copyfile(backup, tmp_path / "copy" / "registry.sqlite3")
+    copy = Library(copy_cfg, ragflow=fake_rf)  # type: ignore[arg-type]
+    checks = {c["check"]: c for c in service.doctor(copy)["checks"]}
+    assert checks["dataset_owner"]["level"] == "warn"  # unmarked, and left unmarked
+    assert all(ds["description"] is None for ds in fake_rf.datasets.values())
+
+    upgraded = Library(cfg, ragflow=fake_rf)  # type: ignore[arg-type]
+    first_id = upgraded.registry.library_id()
+    upgraded.ensure_dataset("papers-prod")  # first use marks the dataset
+    shutil.copyfile(backup, db)  # rollback: restore the pre-upgrade backup
+    again = Library(cfg, ragflow=fake_rf)  # type: ignore[arg-type]
+    assert again.registry.library_id() == first_id == copy.registry.library_id()
+    again.ensure_dataset("papers-prod")  # not refused
+    assert Registry(tmp_path / "other.sqlite3").library_id() != first_id  # no datasets: random
 
 
 def test_the_home_override_variable_is_gone(
@@ -277,6 +351,34 @@ def test_a_refusal_holds_back_every_process(tmp_path: Path) -> None:
     b = SharedIntervalLimiter("s2", 1.1, state_dir=tmp_path)  # another process: only the file
     a.push(30.0)
     assert b.reserve() >= time.time() + 29
+
+
+def test_each_process_keeps_its_own_interval_and_zero_still_honours_a_push(tmp_path: Path) -> None:
+    """Libraries may configure different intervals for one key: a process never starts within its
+    own interval of anyone's latest request, and an interval of 0 still waits out a 429 push."""
+    now = [1000.0]
+
+    def clock() -> float:
+        return now[0]
+
+    fast = SharedIntervalLimiter("s2", 0.2, clock=clock, state_dir=tmp_path)
+    slow = SharedIntervalLimiter("s2", 1.1, clock=clock, state_dir=tmp_path)
+    a = fast.reserve()
+    b = slow.reserve()
+    assert b - a >= 1.1  # the slow process's spacing holds after the fast one's request
+    assert fast.reserve() - b >= 0.2
+    waited: list[float] = []
+
+    async def sleep(d: float) -> None:
+        waited.append(d)
+
+    async def one_request() -> None:
+        async with SharedIntervalLimiter("s2", 0.0, clock=clock, sleep=sleep, state_dir=tmp_path):
+            pass
+
+    slow.push(30.0)
+    asyncio.run(one_request())
+    assert waited and waited[0] >= 30 - 1e-6
 
 
 def test_a_stored_time_far_ahead_is_reset(tmp_path: Path) -> None:

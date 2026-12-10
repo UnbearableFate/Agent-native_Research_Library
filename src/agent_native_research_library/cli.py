@@ -843,17 +843,6 @@ def worker(
     w.run_forever()
 
 
-def main() -> None:
-    try:
-        app()
-    except BrokenPipeError:
-        sys.exit(0)
-
-
-if __name__ == "__main__":
-    main()
-
-
 # -- dossiers (ADR 0011 D8) -----------------------------------------------------------------------
 KindOpt = Annotated[str, typer.Option("--kind", help="problem_inventory | survey")]
 RevOpt = Annotated[str, typer.Option("--revision", help="latest | confirmed | a number")]
@@ -983,3 +972,14 @@ def dossier_list(
         for d in out["dossiers"]
     ]
     _emit(out, json_out, "\n".join(lines) or "(no dossiers)")
+
+
+def main() -> None:
+    try:
+        app()
+    except BrokenPipeError:
+        sys.exit(0)
+
+
+if __name__ == "__main__":
+    main()

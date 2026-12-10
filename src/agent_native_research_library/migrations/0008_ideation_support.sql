@@ -26,6 +26,17 @@ CREATE INDEX novelty_reviews_proposal ON novelty_reviews(project, proposal_id);
 ALTER TABLE search_runs ADD COLUMN task_id TEXT;
 CREATE INDEX search_runs_task ON search_runs(project, task_id);
 
+-- Every paper a search with a project returned (all hits, not only the top ten in the run row). A
+-- label's staleness facts (D8) read these, so they do not depend on which search, under which
+-- project, first discovered a paper; the discovery itself stays an observation without a project.
+CREATE TABLE search_run_papers (
+    run_id   TEXT NOT NULL REFERENCES search_runs(run_id),
+    paper_id TEXT NOT NULL REFERENCES papers(paper_id),
+    rank     INTEGER NOT NULL,
+    PRIMARY KEY (run_id, paper_id)
+);
+CREATE INDEX search_run_papers_paper ON search_run_papers(paper_id);
+
 -- D8: domain dossiers (layer 3): agent-written syntheses whose citations and quotes the library
 -- checks. Append-only; one row per revision of (label, kind).
 CREATE TABLE dossiers (

@@ -4,6 +4,7 @@ the papers they cite."""
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 from typer.testing import CliRunner
@@ -11,7 +12,11 @@ from typer.testing import CliRunner
 from agent_native_research_library import cli, dossiers, service
 from agent_native_research_library.library import Library, LibraryError
 from tests.conftest import FakeRagflow
-from tests.unit.test_novelty import index_version, make_paper
+from tests.unit.test_novelty import (
+    fake_arxiv,  # noqa: F401 - fixture
+    index_version,
+    make_paper,
+)
 
 runner = CliRunner()
 LABEL = "domain-b.video-world-models"
@@ -99,6 +104,33 @@ def test_staleness_facts(lib: Library, cited: tuple[str, str]) -> None:
     assert nv["ref"] == "arxiv:2401.00001" and nv["latest_label"] == "v2"
 
 
+@pytest.mark.asyncio
+async def test_staleness_counts_every_hit_of_the_labels_searches_whoever_found_it_first(
+    lib: Library,
+    cited: tuple[str, str],
+    fake_arxiv: dict[str, Any],  # noqa: F811
+) -> None:
+    """A paper first discovered by an unrelated search is still new for the label when the
+    label's refresh search returns it."""
+    from tests.unit.test_novelty import _arxiv_page
+
+    save(lib)
+    fake_arxiv["page"] = _arxiv_page("2612.00005")
+    await service.search_online(lib, "elsewhere", sources=["arxiv"])  # no project: discovers X
+    fake_arxiv["page"] = _arxiv_page("2612.00005", "2612.00006")
+    out = await service.search_online(
+        lib, "refresh", sources=["arxiv"], project=LABEL, task_id="R261220/survey-b/critics"
+    )
+    x, y = (r["paper_id"] for r in out["results"])
+    with lib.registry.write() as c:  # both first public after the cut-off
+        c.execute(
+            "UPDATE papers SET first_public_date='2026-12-05' WHERE paper_id IN (?,?)", (x, y)
+        )
+    st = dossiers.get_dossier(lib, LABEL, "problem_inventory")["staleness"]
+    assert st["papers_seen_under_label_after_cutoff"] == 2
+    assert {p["paper_id"] for p in st["published_after_cutoff_not_cited"]} == {x, y}
+
+
 def test_the_audit_is_recomputed_when_read(lib: Library, fake_rf: FakeRagflow) -> None:
     _, vid = make_paper(lib, "2401.00001")  # archived, not yet indexed
     r = save(lib)
@@ -163,3 +195,33 @@ def test_cli_round_trip(
     show = runner.invoke(cli.app, ["dossier", "show", LABEL, "--kind", "survey"])
     assert show.exit_code == 0 and "cut-off 2026-12-01" in show.output
     assert "survey: latest 1" in runner.invoke(cli.app, ["dossier", "list"]).output
+
+
+def test_every_cli_command_exists_under_python_dash_m(tmp_path: Path) -> None:
+    """``python -m agent_native_research_library.cli`` runs ``main()`` while the module is still
+    executing: a command defined after that point exists for the console script but not here."""
+    import subprocess
+    import sys
+
+    import typer
+
+    root = typer.main.get_command(cli.app)
+    subs: dict[str, Any] = getattr(root, "commands", {})
+    groups = {"": root} | {n: c for n, c in subs.items() if hasattr(c, "commands")}
+    assert "dossier" in groups and len(subs) > 20
+    for name, group in groups.items():
+        out = subprocess.run(  # noqa: S603
+            [
+                sys.executable,
+                "-m",
+                "agent_native_research_library.cli",
+                *([name] if name else []),
+                "--help",
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+            env={"COLUMNS": "200", "PATH": "/usr/bin:/bin", "HOME": str(tmp_path)},
+        ).stdout
+        missing = [c for c in group.commands if c not in out]
+        assert not missing, (name or "top level", missing)

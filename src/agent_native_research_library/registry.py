@@ -45,6 +45,23 @@ def new_id() -> str:
     return uuid.uuid4().hex
 
 
+def _initial_library_id(conn: sqlite3.Connection) -> str:
+    """The id a registry gets when migration 0008 runs. A registry that already knows datasets
+    derives it from them (BLAKE2b over name, RAGFlow id and creation time), so every copy and backup
+    of it made before 0008 gets the id the original got: a restored pre-upgrade backup, upgraded
+    again, still owns the dataset the first upgrade marked. A registry without datasets gets a
+    random id."""
+    rows = conn.execute(
+        "SELECT name, ragflow_id, created_at FROM datasets ORDER BY name"
+    ).fetchall()
+    if not rows:
+        return new_id()
+    h = hashlib.blake2b(digest_size=16, person=b"rl-library-id")
+    for row in rows:
+        h.update("\x1f".join(str(v) for v in row).encode() + b"\x1e")
+    return h.hexdigest()
+
+
 def _iso(dt: datetime) -> str:
     return dt.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -179,10 +196,10 @@ class Registry:
                     _backfill_ident_keys(conn)
                 if version == 6:  # FTS5 is optional in some SQLite builds: never fail the registry
                     _create_annotations_fts(conn)
-                if version == 8:  # ADR 0011 D9: every registry gets its own random library id
+                if version == 8:  # ADR 0011 D9: the library id
                     conn.execute(
                         "INSERT OR IGNORE INTO library_meta (key,value,updated_at) VALUES (?,?,?)",
-                        ("library_id", new_id(), utcnow()),
+                        ("library_id", _initial_library_id(conn), utcnow()),
                     )
                 conn.execute("INSERT INTO schema_migrations VALUES (?, ?)", (version, utcnow()))
             conn.execute("COMMIT")
@@ -989,6 +1006,16 @@ class Registry:
                 ),
             )
         return rid
+
+    def record_search_papers(self, run_id: str, paper_ids: list[str]) -> None:
+        """The papers a search returned, in rank order (ADR 0011 D8 staleness)."""
+        rows = [(run_id, pid, rank) for rank, pid in enumerate(dict.fromkeys(paper_ids), 1)]
+        if rows:
+            with self.write() as c:
+                c.executemany(
+                    "INSERT OR IGNORE INTO search_run_papers (run_id,paper_id,rank) VALUES (?,?,?)",
+                    rows,
+                )
 
     # -- annotations (ADR 0009) ---------------------------------------------------------------
     def insert_annotation(

@@ -195,9 +195,10 @@ class Library:
         finally:
             os.close(fd)  # closing releases the lock, also if the process is killed
 
-    def ensure_dataset(self, name: str) -> dict[str, Any]:
+    def ensure_dataset(self, name: str, *, claim: bool = True) -> dict[str, Any]:
         """Registry-backed get-or-create. Verifies the stored fingerprint on every call, and, once
-        per process, that the RAGFlow dataset is this library's (ADR 0011 D9)."""
+        per process, that the RAGFlow dataset is this library's (ADR 0011 D9). ``claim=False``
+        (``doctor``) checks a known dataset without marking or refusing it."""
         fp = self.current_fingerprint()
         fid = fingerprint_digest(fp)
         row = self.registry.get_dataset(name)
@@ -212,7 +213,7 @@ class Library:
                 f"current model/parser stack is {fid}. Create a new dataset (new name) and "
                 "rebuild from the archive; do not mix vector spaces."
             )
-        if row["ragflow_id"] not in self._owned:
+        if claim and row["ragflow_id"] not in self._owned:
             self._claim_dataset(name, row["ragflow_id"])
         return row
 

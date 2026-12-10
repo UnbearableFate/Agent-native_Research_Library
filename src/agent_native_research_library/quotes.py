@@ -61,11 +61,6 @@ def streams(texts: list[str]) -> tuple[list[tuple[str, int, int]], list[tuple[st
     return kept, joined
 
 
-def normalise_for_match(text: str) -> str:
-    """The token form of ``text`` used for matching (line-end hyphens kept), space-separated."""
-    return " ".join(t for t, _, _ in streams([text])[0])
-
-
 class Hay:
     """A token stream searchable for a token sequence (matches start and end on token borders)."""
 

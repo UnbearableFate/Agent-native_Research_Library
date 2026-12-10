@@ -189,13 +189,21 @@ def relocate(lib: Library, new_home: Path, *, cancel: bool = False) -> dict[str,
 
     On failure the copy is removed and the moving mark cleared. The config file is not edited and
     the old home is not deleted; the RAGFlow dataset stays where it is (the library id moves with
-    the registry). ``cancel`` clears the mark of an interrupted move."""
+    the registry). Running it again with the same target resumes an interrupted move, also one that
+    stopped after the copy was in place. ``cancel`` clears the mark of an interrupted move whose
+    copy is not complete."""
     reg = lib.registry
     old = lib.cfg.home.resolve()
     mark = reg.relocation()
     if cancel:
         if mark is None or mark["state"] != "moving":
             raise LibraryError("invalid_state", "no relocation of this library is in progress")
+        if _finished_copy(Path(mark["target"]), old, reg.library_id()):
+            raise LibraryError(
+                "invalid_state",
+                f"the copy at {mark['target']} is complete: run relocate {mark['target']} again "
+                "to finish the move, or delete that directory first to cancel it",
+            )
         reg.set_meta("moving_to", None, allow_moving=True)
         return {"cancelled": mark["target"], "home": str(old)}
     new = new_home.expanduser().resolve()
@@ -209,6 +217,8 @@ def relocate(lib: Library, new_home: Path, *, cancel: bool = False) -> dict[str,
         )
     if new == old or new.is_relative_to(old) or old.is_relative_to(new):
         raise LibraryError("invalid_argument", f"{new} must lie outside the current home {old}")
+    if mark is not None and _finished_copy(new, old, reg.library_id()):
+        return _finish_relocation(lib, old, new, None)  # stopped after the rename: just mark
     if new.exists() and (not new.is_dir() or any(new.iterdir())):
         raise LibraryError("not_empty", f"{new} exists and is not empty")
     with reg.write(allow_moving=True) as c:
@@ -272,6 +282,36 @@ def relocate(lib: Library, new_home: Path, *, cancel: bool = False) -> dict[str,
         with contextlib.suppress(Exception):
             reg.set_meta("moving_to", None, allow_moving=True)
         raise
+    return _finish_relocation(lib, old, new, sorted(damaged))
+
+
+def _finished_copy(new: Path, old: Path, library_id: str) -> bool:
+    """Whether ``new`` holds the complete copy of this library that ``relocate`` renames into place
+    last: same library id, moved from ``old``, no marks."""
+    db = new / "registry.sqlite3"
+    if not db.is_file():
+        return False
+    try:
+        con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+        try:
+            meta = dict(con.execute("SELECT key, value FROM library_meta").fetchall())
+        finally:
+            con.close()
+    except sqlite3.Error:
+        return False
+    return (
+        meta.get("library_id") == library_id
+        and meta.get("relocated_from") == str(old)
+        and not {"moving_to", "moved_to"} & meta.keys()
+    )
+
+
+def _finish_relocation(
+    lib: Library, old: Path, new: Path, damaged: list[str] | None
+) -> dict[str, Any]:
+    """Mark this registry as moved to ``new`` (whose copy is in place) and say what to do next.
+    ``damaged`` is None when a re-run only finished an earlier move."""
+    reg = lib.registry
     with reg.write(allow_moving=True) as c:
         c.execute(
             "INSERT INTO library_meta (key,value,updated_at) VALUES ('moved_to',?,?) "
@@ -279,6 +319,13 @@ def relocate(lib: Library, new_home: Path, *, cancel: bool = False) -> dict[str,
             (str(new), utcnow()),
         )
         c.execute("DELETE FROM library_meta WHERE key='moving_to'")
+    con = sqlite3.connect(f"file:{new / 'registry.sqlite3'}?mode=ro", uri=True)
+    try:
+        archived = con.execute(
+            "SELECT COUNT(DISTINCT digest) FROM versions WHERE digest IS NOT NULL"
+        ).fetchone()[0]
+    finally:
+        con.close()
     left = sorted(
         p.name for p in old.iterdir() if p.name not in ("archive", "metadata", "registry.sqlite3")
     )
@@ -290,13 +337,20 @@ def relocate(lib: Library, new_home: Path, *, cancel: bool = False) -> dict[str,
         "moved_from": str(old),
         "moved_to": str(new),
         "library_id": reg.library_id(),
-        "archived_pdfs": len(digests),
-        "archive_damage_carried_over": sorted(damaged),
+        "archived_pdfs": archived,
+        "archive_damage_carried_over": damaged,
+        "resumed": damaged is None,
         "left_in_old_home": left,
         "config_file": str(cfg_file) if cfg_file else None,
         "config_change": change,
         "next": [
-            f"edit {cfg_file or 'the config file'}: " + "; ".join(change),
+            (
+                f"edit {cfg_file}: "
+                if cfg_file
+                else "create ~/.config/research-library/config.yaml (this library runs on the "
+                "built-in defaults; no config file was read) with: "
+            )
+            + "; ".join(change),
             "restart the worker and every agent session (their MCP servers) with that config; "
             "until then they can read but every write fails with library_moved",
             f"the RAGFlow dataset {lib.cfg.ragflow.primary_dataset!r} stays as it is",

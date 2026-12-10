@@ -86,7 +86,7 @@ Passport + rejection log (+ BibTeX); `export pdfs` copies verified PDFs with rea
 index into a read-only directory to read on another machine. See [`docs/ars.md`](docs/ars.md) and
 [`docs/operations.md`](docs/operations.md).
 
-**Agent integration** — an MCP server (stdio, 17 tools), a shared skill, policy snippets for
+**Agent integration** — an MCP server (stdio, 20 tools), a shared skill, policy snippets for
 `CLAUDE.md`/`AGENTS.md`, and example hooks, all under [`integrations/`](integrations/) and
 [`skills/`](skills/).
 
@@ -167,7 +167,7 @@ codex  mcp add research-library -- /abs/path/to/repo/.venv/bin/research-library-
 ```
 
 Check it: `claude mcp list` should show `research-library … ✔ Connected`; start a new agent session
-and the 17 tools below appear.
+and the 20 tools below appear.
 
 ### 3. Tell the agent how to use it (merge manually)
 

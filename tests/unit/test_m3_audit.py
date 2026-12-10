@@ -154,6 +154,33 @@ def test_reference_parsing() -> None:
     assert [r["line"] for r in audit.reference_lines(text)] == [4]
 
 
+def test_reference_detection_does_not_fail_on_prose_and_joins_wrapped_entries() -> None:
+    text = (
+        "As shown by the two surveys cited above, see\n"
+        "[4] and [5], is not a reference.\n"  # hard-wrapped prose outside a references section
+        "\n## Sources of training instability\n"  # a heading that only starts with "Sources"
+        "- loss spikes in long runs\n"
+        "\n## 11. References\n"
+        '[1] A. Author, B. Author, "A wrapped reference whose identifier is on the next line,"\n'
+        "    Venue, 2024. arXiv:2401.00001\n"
+        '[2] C. Author, "Read on the HTML page," 2025. https://arxiv.org/html/2509.02046v1\n'
+        '[3] D. Author, "Published in a proceedings," KDD, 2019.\n'
+        "https://dl.acm.org/doi/10.1145/3292500.3330701\n"
+        "\nBody text after the list ends the last entry.\n"
+    )
+    refs = audit.reference_lines(text)
+    assert [r["marker"] for r in refs] == ["[1]", "[2]", "[3]"]
+    parsed = [audit.parse_reference(r["text"]) for r in refs]
+    assert [p["identifiers"] for p in parsed] == [
+        ["arxiv:2401.00001"],
+        ["arxiv:2509.02046"],
+        ["doi:10.1145/3292500.3330701"],
+    ]
+    assert parsed[0]["year"] == 2024 and parsed[0]["title"].startswith("A wrapped reference")
+    # outside a references section, a [n] line that looks like a reference still counts
+    assert len(audit.reference_lines('[7] E. Author, "Title," 2023. arXiv:2301.00007\n')) == 1
+
+
 def test_cli_strict_exit_code(
     lib: Library, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

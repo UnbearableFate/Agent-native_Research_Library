@@ -42,8 +42,10 @@ SCOPES = ("unknown", "abstract_only", "sections", "full_text")  # narrowest to w
 _REF_NUM = re.compile(r"^\s*\[(\d{1,4})\]\s+(.+)$")
 _LIST_ITEM = re.compile(r"^\s*(?:[-*+]|\d{1,4}[.)])\s+(.+)$")
 _HEADING = re.compile(r"^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$")
-_REF_HEADING = re.compile(
-    r"^(references|bibliography|works cited|sources|参考文献|参考资料|文献)\b", re.IGNORECASE
+_REF_HEADING = re.compile(  # the whole heading text, optionally numbered ("11. References")
+    r"^(?:\d+(?:\.\d+)*\.?\s+)?(references|bibliography|works cited|sources|参考文献|参考资料|文献)"
+    r"\s*[:：]?$",
+    re.IGNORECASE,
 )
 _TITLE = re.compile(r"\"([^\"\n]{3,400})\"|“([^”\n]{3,400})”")
 _YEAR = re.compile(r"(?<!\d)(19\d{2}|20\d{2})(?!\d)")
@@ -83,11 +85,19 @@ def _key(ident: PaperIdentifier) -> str:
     return f"{ident.namespace.value}:{ident.value}"
 
 
+def _looks_like_reference(text: str) -> bool:
+    return bool(_TITLE.search(text) or TEXT_ID_RE.search(text) or _URL.search(text))
+
+
 def reference_lines(text: str) -> list[dict[str, Any]]:
-    """``[n] …`` lines anywhere, and list items under a references heading."""
+    """The entries of a references section (a heading whose whole text is "References",
+    "参考文献", ...): ``[n]`` lines and list items, each joined with the lines that continue it.
+    Outside such a section a ``[n]`` line counts only when it carries a quoted title, a paper
+    identifier or a link (so wrapped prose that starts with ``[4]`` is not a reference)."""
     out: list[dict[str, Any]] = []
     in_refs: int | None = None  # heading level of the open references section
     pos = 0
+    current: dict[str, Any] | None = None  # the entry the next lines may continue
     for n, line in enumerate(text.split("\n"), start=1):
         start = pos
         pos += len(line) + 1
@@ -98,13 +108,24 @@ def reference_lines(text: str) -> list[dict[str, Any]]:
                 in_refs = None
             if _REF_HEADING.match(h.group(2).strip("*_ ")):
                 in_refs = level
+            current = None
+            continue
+        if not line.strip():
+            current = None
             continue
         m = _REF_NUM.match(line)
-        if m:
-            out.append({"line": n, "marker": f"[{m.group(1)}]", "text": m.group(2), "pos": start})
+        if m and (in_refs is not None or _looks_like_reference(m.group(2))):
+            current = {"line": n, "marker": f"[{m.group(1)}]", "text": m.group(2), "pos": start}
+            out.append(current)
             continue
         if in_refs is not None and (m := _LIST_ITEM.match(line)):
-            out.append({"line": n, "marker": None, "text": m.group(1), "pos": start})
+            current = {"line": n, "marker": None, "text": m.group(1), "pos": start}
+            out.append(current)
+            continue
+        if in_refs is not None and current is not None:  # a wrapped entry
+            current["text"] = f"{current['text']} {line.strip()}"
+        else:
+            current = None
     return out
 
 

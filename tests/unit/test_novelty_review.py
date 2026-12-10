@@ -491,7 +491,8 @@ def test_elided_parts_out_of_order_or_too_short_do_not_verify(
 
 
 def test_matching_ignores_case_whitespace_ligatures_and_quote_marks() -> None:
-    assert quotes.normalise_for_match("The  “Gate”\n ﬁnal  Acc.") == "the gate final acc"
+    state, _ = quotes.find_in_text("the gate final acc", "Here The  “Gate”\n ﬁnal  Acc. ends.")
+    assert state == "verified"
 
 
 # -- M7/M8/L6: privacy and exports ----------------------------------------------------------------------------

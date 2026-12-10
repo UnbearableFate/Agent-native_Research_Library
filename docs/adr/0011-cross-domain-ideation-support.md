@@ -374,8 +374,8 @@ These touch `~/.claude` and the production processes, so they are the owner's.
 - **Reading.** `get_dossier(label, kind, revision="latest" | "confirmed" | <number>)` returns the
   text and its metadata, the audit facts recomputed from the current records (a quote that was
   pending at save time may have been verified since), the label's ledger summary (D2), and
-  staleness facts: days since the cut-off, papers observed under the label after the cut-off, and
-  cited papers with a newer archived version. `list_dossiers(prefix=None)` lists labels and kinds
+  staleness facts: days since the cut-off, papers the label's searches returned or that were
+  observed under it after the cut-off, and cited papers with a newer archived version. `list_dossiers(prefix=None)` lists labels and kinds
   with their latest and latest confirmed revisions and cut-off dates. CLI:
   `dossier list|show|diff|export`.
 - **Links to papers.** `get_paper` lists the dossier revisions that cite the paper, as references,
@@ -398,7 +398,8 @@ supported way to change it and a guard against a home and an index that do not b
   dataset. The README and `docs/operations.md` gain a section on choosing and moving a library,
   and `doctor` prints the config file in use, the home, the dataset and the library id.
 - **A home and its dataset belong together.** The registry gets a `library_id`, a random id created
-  with the registry; migration 0008 gives existing registries one. The library writes it into the
+  with the registry; migration 0008 gives existing registries one (derived from their datasets, see
+  the implementation notes). The library writes it into the
   description of the RAGFlow dataset it uses, through the update endpoint (fact 14):
   - a new dataset gets the marker right after it is created;
   - a dataset the registry already knows gets it the first time a process uses it after 0008, if it
@@ -464,33 +465,52 @@ Where the code settled details the decisions above leave open, or differs from t
 - **D2.** Task ids allow letters, digits and `. _ : - /`, at most 128 characters; the prefix filter
   is literal (no wildcards). Each ledger entry's per-source record also counts answered and failed
   runs, and the summary gives these per task and per source, which is the answer rate the pilot
-  records. A paper first discovered by an attributed search is observed under its project and task,
-  so the dossier staleness facts (D8) see it.
+  records. A search with a project stores the ids of all the papers it returned
+  (`search_run_papers`, not only the top ten in the run row); the dossier staleness facts (D8) read
+  them. A discovery stays an observation without a project, so project membership (exports, the
+  `search_local` filter) keeps its ADR 0010 meaning: fetched, read, cited, recorded by an agent.
 - **D3.** A reference line without a paper identifier but with a web link is listed as `web` (not
   verifiable) and is not a strict failure; one with neither is `reference_without_identifier`.
   A quote found in the stored abstract is verified even when the full text is pending or does not
   contain it. A quote whose bracket has no identifier (`"…" [3]`) is not checked. Pending and
   unverifiable quotes, author mismatches, year differences and page differences are reported but
   never fail `--strict`. The quote matcher lives in `quotes.py`; the identifier patterns move to
-  `identifiers.py` and `reconcile` gains the `openreview:` prefix with them.
+  `identifiers.py` and `reconcile` gains the `openreview:` prefix, arXiv `/html/` links and DOIs in
+  publisher `/doi/` paths with them. References are the entries of a section whose whole heading
+  is "References", "参考文献" and the like (numbered or not), with wrapped lines joined; outside
+  such a section a `[n]` line counts only when it has a quoted title, an identifier or a link. A
+  reference whose only link is a publisher page without a DOI in its path (ACL Anthology, NeurIPS
+  proceedings) is `web`: the skill's rule that papers carry an identifier is not enforced here.
 - **D8.** The audit at save and read time takes the read scope from `read_paper` reads under the
   dossier's label. Saving the same text with the same cut-off returns the stored revision, unless
   it is now declared confirmed and the stored one was not; a new cut-off is a new revision.
-  Staleness: days since the cut-off; papers observed under the label whose first observation is
-  after the cut-off; papers observed under the label first public after the cut-off and not cited
-  (up to 50 listed); cited papers whose latest archived version is newer than the one recorded at
-  save time. `dossier save --strict` refuses with `audit_failed`.
+  Staleness: days since the cut-off; papers first seen under the label (returned by its searches,
+  or fetched, read or cited under it) after the cut-off, whichever search first discovered them;
+  those first public after the cut-off and not cited (up to 50 listed); cited papers whose latest
+  archived version is newer than the one recorded at save time. `dossier save --strict` refuses
+  with `audit_failed`. A dossier label follows the project-label rule (at most 64 characters), so
+  the label can also carry searches and reads.
 - **D9.** A foreign or unknown unmarked dataset is refused with `dataset_not_ours`; an index job
   that meets it fails for good instead of retrying as an outage. A new dataset whose marker cannot be
   written (or does not read back) is deleted again. `relocate` checks the lease and sets the moving
   mark in one transaction (`worker_busy`), refuses a target inside the home or not empty, carries
   over damage already in the source archive (reported), and has `--cancel` for an interrupted move;
-  re-running it with the same target resumes. `doctor` adds the checks `library`, `relocation` and
-  `dataset_owner`. Note for the production migration: whichever library first uses an unmarked
-  dataset after 0008 marks it, so no other home may know the production dataset at that moment
-  (checked 2026-12-10: only the production registry does).
-- **D10.** A stored next slot more than 600 s ahead is treated as clock skew and reset;
-  `search.min_interval_s` applies also to limiters created after the config is read.
+  re-running it with the same target resumes, also after a stop between the rename into place and
+  the final mark (it then only writes the mark), and `--cancel` is refused once the copy at the
+  target is complete. A moved library still reads; `read_paper` then returns the text with
+  `read_not_recorded`. `doctor` adds the checks `library`, `relocation` and `dataset_owner`; it
+  reports the marker and never writes one. A registry that knows datasets when 0008 runs derives
+  its `library_id` from them (BLAKE2b over name, RAGFlow id and creation time), so a pre-upgrade
+  backup restored after a rollback and upgraded again gets the same id and still owns the dataset;
+  a registry without datasets gets a random id. Note for the production migration: whichever
+  library first uses an unmarked dataset after 0008 marks it (there is no compare-and-set in
+  RAGFlow), so no other home with a different id may know the production dataset at that moment
+  (checked 2026-12-10: only the production registry does; copies of it derive the same id).
+- **D10.** The shared state keeps the next free start and the start of the latest request; a
+  process starts no earlier than its own interval after anyone's latest request, so libraries that
+  configure different intervals for one key each keep their own spacing, and an interval of 0
+  still waits out a 429 push. A stored time more than 600 s ahead is treated as clock skew and
+  reset; `search.min_interval_s` applies also to limiters created after the config is read.
 
 ## Phases and gates
 

@@ -621,7 +621,7 @@ def doctor(lib: Library) -> dict[str, Any]:
                     else f"marked as library {owner}'s index; this library is {me}",
                 )
                 try:
-                    cur = lib.ensure_dataset(cfg.ragflow.primary_dataset)
+                    cur = lib.ensure_dataset(cfg.ragflow.primary_dataset, claim=False)
                     add(
                         "fingerprint", "ok", f"stored fingerprint matches ({cur['fingerprint_id']})"
                     )
@@ -806,9 +806,12 @@ async def search_online(
             top_hits=[_hit_brief(r) for r in results[:10]] if ledger else None,
             **ledger,
         )
-        return rid, _annotate_and_cache(
-            lib, results, rid, project=ledger.get("project"), task_id=ledger.get("task_id")
-        )
+        known = _annotate_and_cache(lib, results, rid)
+        if ledger.get("project"):
+            lib.registry.record_search_papers(
+                rid, [r["paper_id"] for r in results if r["paper_id"]]
+            )
+        return rid, known
 
     run_id, local_known = await asyncio.to_thread(persist)
     return {
@@ -902,16 +905,8 @@ def _record_key(rec: PaperRecord) -> str:
     return f"{i.namespace.value}:{i.value}"
 
 
-def _annotate_and_cache(
-    lib: Library,
-    results: list[dict[str, Any]],
-    run_id: str,
-    *,
-    project: str | None = None,
-    task_id: str | None = None,
-) -> int:
-    """Mark results already in the library; optionally cache discovery metadata (capped). A new
-    discovery made by an attributed search is observed under its project and task."""
+def _annotate_and_cache(lib: Library, results: list[dict[str, Any]], run_id: str) -> int:
+    """Mark results already in the library; optionally cache discovery metadata (capped)."""
     known = 0
     for r in results:
         rec = PaperRecord.model_validate(
@@ -929,8 +924,6 @@ def _annotate_and_cache(
                 action=Action.DISCOVERED.value,
                 paper_id=pid,
                 source_url=rec.source_url,
-                project=project,
-                task_id=task_id,
             )
         else:
             known += 1 if pid else 0

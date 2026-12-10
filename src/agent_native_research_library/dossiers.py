@@ -21,25 +21,26 @@ from . import audit
 from .errors import LibraryError
 from .ledger import query_ledger, summarise
 from .library import Library
-from .novelty import today
+from .novelty import project_label, today
 from .registry import new_id
 from .schemas import utcnow
 
 KINDS = ("problem_inventory", "survey")
 MAX_TEXT = 2_000_000  # characters
-_DOSSIER_LABEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._\-]{0,127}$")
 _ISO_DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
 def _label(label: str) -> str:
-    s = str(label or "").strip()
-    if not _DOSSIER_LABEL.match(s):
+    """A domain label is a project label (the same rule as ``search_online(project=…)`` and the
+    ledger), so a dossier's label can also carry its searches and reads."""
+    try:
+        return project_label(str(label or ""))
+    except LibraryError:
         raise LibraryError(
             "invalid_argument",
             "label must be a domain label such as domain-b.video-world-models "
-            "(letters, digits, . _ -)",
-        )
-    return s
+            "(letters, digits, . _ -, at most 64 characters)",
+        ) from None
 
 
 def _kind(kind: str) -> str:
@@ -275,11 +276,17 @@ def _staleness(
 ) -> dict[str, Any]:
     cut = row["cutoff_date"]
     with lib.registry.read() as c:
+        # every paper the label's searches returned, or observed under the label (fetched, read,
+        # cited), with the first time it appeared there
         seen = c.execute(
-            "SELECT o.paper_id, MIN(o.observed_at) AS first_seen, p.title, p.first_public_date "
-            "FROM observations o JOIN papers p ON p.paper_id=o.paper_id WHERE o.project=? "
-            "GROUP BY o.paper_id",
-            (label,),
+            "SELECT x.paper_id, MIN(x.at) AS first_seen, p.title, p.first_public_date FROM ("
+            " SELECT paper_id, observed_at AS at FROM observations"
+            "  WHERE project=? AND paper_id IS NOT NULL"
+            " UNION ALL"
+            " SELECT h.paper_id, s.created_at FROM search_run_papers h"
+            "  JOIN search_runs s ON s.run_id=h.run_id WHERE s.project=?"
+            ") x JOIN papers p ON p.paper_id=x.paper_id GROUP BY x.paper_id",
+            (label, label),
         ).fetchall()
         newer_versions = []
         for ct in cites:
@@ -312,9 +319,7 @@ def _staleness(
     return {
         "cutoff_date": cut,
         "days_since_cutoff": (date.fromisoformat(today()) - date.fromisoformat(cut)).days,
-        "papers_observed_under_label_after_cutoff": sum(
-            1 for r in seen if r["first_seen"][:10] > cut
-        ),
+        "papers_seen_under_label_after_cutoff": sum(1 for r in seen if r["first_seen"][:10] > cut),
         "papers_published_after_cutoff": len(published_after),
         "published_after_cutoff_not_cited": [
             p for p in published_after if p["paper_id"] not in cited

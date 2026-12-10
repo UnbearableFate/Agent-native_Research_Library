@@ -15,7 +15,7 @@ from agent_native_research_library import novelty
 from agent_native_research_library.config import Config
 from agent_native_research_library.library import Library, LibraryError
 from tests.conftest import FakeRagflow
-from tests.unit.test_novelty import claim, ev, index_version, make_paper
+from tests.unit.test_novelty import claim, ev, index_version, make_paper, undo_0008
 
 H1, H2 = "R261210-H01", "R261210-H02"
 
@@ -173,21 +173,8 @@ def test_migration_0008_keeps_existing_novelty_records_in_the_default_proposal(
 
     db = tmp_path / "r.sqlite3"
     reg = Registry(db)
-    with reg.write() as c:  # back to version 7: drop what 0008 added, restore the old table
-        for tbl in ("dossier_citations", "dossiers", "library_meta"):
-            c.execute(f"DROP TABLE {tbl}")
-        c.execute("DROP INDEX search_runs_task")
-        c.execute("ALTER TABLE search_runs DROP COLUMN task_id")
-        for tbl in ("novelty_claims", "novelty_reviews"):
-            c.execute(f"DROP INDEX {tbl}_proposal")
-            c.execute(f"ALTER TABLE {tbl} DROP COLUMN proposal_id")
-        c.execute("DROP TABLE novelty_proposals")
-        c.execute(
-            "CREATE TABLE novelty_proposals (project TEXT NOT NULL, revision INTEGER NOT NULL, "
-            "text TEXT NOT NULL, agent TEXT, model TEXT, created_at TEXT NOT NULL, "
-            "PRIMARY KEY (project, revision))"
-        )
-        c.execute("DELETE FROM schema_migrations WHERE version=8")
+    with reg.write() as c:  # back to version 7, then rows as the old code wrote them
+        undo_0008(c)
         for rev, text in ((1, "first"), (2, "second")):
             c.execute(
                 "INSERT INTO novelty_proposals VALUES ('demo', ?, ?, 'a', 'm', '2026-12-01T00:00:00Z')",
