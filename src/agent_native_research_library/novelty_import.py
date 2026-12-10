@@ -163,6 +163,11 @@ _HEADER_ROLES = (
 )
 _QUERY_HEADING = re.compile(r"quer(?:y|ies)|查询|检索记录|查新检索", re.I)
 _CUTOFF = re.compile(r"(?:[Cc]utoff|截止日?)[^\d\n]{0,12}" + _DATE)
+# A date range ("2024-11-25 至 2026-11-25", "after:… before:…") describes a search window, never the
+# day the searches were run; the run date is a date in a heading or beside a word for "executed".
+_RANGE = re.compile(_DATE + r"\s*(?:至|到|to|[–—~～-])\s*" + _DATE, re.I)
+_FILTER = re.compile(r"(?:after|before):" + _DATE, re.I)
+_RUN_WORDS = re.compile(r"执行|运行|检索日|executed|\bran\b|\brun\b|\bdate\b", re.I)
 
 
 def _roles(cells: list[str]) -> dict[str, int] | None:
@@ -173,6 +178,20 @@ def _roles(cells: list[str]) -> dict[str, int] | None:
                 roles[role] = i
                 break
     return roles if "query" in roles else None
+
+
+def _is_separator(cells: list[str]) -> bool:
+    return any(cells) and all(re.fullmatch(r":?-{2,}:?", c) for c in cells if c)
+
+
+def _separator_follows(lines: list[str], idx: int) -> bool:
+    """A Markdown header row is the line directly above the ``|---|`` separator row."""
+    for nxt in lines[idx + 1 :]:
+        t = nxt.strip()
+        if not t:
+            continue
+        return t.startswith("|") and _is_separator([c.strip() for c in t.strip("|").split("|")])
+    return False
 
 
 def _split_source_window(cell: str) -> tuple[str, str]:
@@ -194,7 +213,8 @@ def parse_queries(path: Path) -> tuple[list[dict[str, Any]], list[str]]:
     ncols = 0
     loose = 0
     cols: dict[str, int] | None = None
-    for line in path.read_text(encoding="utf-8").splitlines():
+    lines = path.read_text(encoding="utf-8").splitlines()
+    for idx, line in enumerate(lines):
         s = line.strip()
         if not s:
             continue
@@ -212,15 +232,17 @@ def parse_queries(path: Path) -> tuple[list[dict[str, Any]], list[str]]:
         cm = _CUTOFF.search(s)
         if cm and not s.startswith("|"):
             cutoff = cm.group(1)
-        dm = re.search(_DATE, s)
-        if dm and not s.startswith(("|", "-", "*")) and not re.match(_DATE + r"\s*\|", s):
-            context_date = dm.group(1)  # "executed 2026-11-25", "执行日 … 2026-12-01"
+        if not s.startswith(("|", "-", "*")) and not re.match(_DATE + r"\s*\|", s):
+            plain = _FILTER.sub(" ", _RANGE.sub(" ", s))
+            dm = re.search(_DATE, plain)
+            if dm and (head or _RUN_WORDS.search(plain)):
+                context_date = dm.group(1)  # "executed 2026-11-25", "执行日 … 2026-12-01"
         row: dict[str, Any] | None = None
         if s.startswith("|"):
             cells = [c.strip() for c in s.strip("|").split("|")]
-            if all(re.fullmatch(r":?-{2,}:?", c) for c in cells if c):
+            if _is_separator(cells):
                 continue
-            header = _roles(cells)
+            header = _roles(cells) if _separator_follows(lines, idx) else None
             if header is not None:
                 cols, ncols = header, len(cells)
                 continue
@@ -279,6 +301,11 @@ def parse_queries(path: Path) -> tuple[list[dict[str, Any]], list[str]]:
         warnings.append(
             f"{loose} bullet lines in queries.md are free text and were not read as queries"
         )
+    early = sum(1 for r in rows if r["cutoff"] and r["date"] < r["cutoff"])
+    if early:
+        warnings.append(
+            f"{early} query rows have a run date before their own cut-off date; check the dates"
+        )
     return rows, warnings
 
 
@@ -310,7 +337,9 @@ def _table_row(
 
 def _purpose(window: str) -> str | None:
     w = window.strip().lower()
-    if w.startswith(("unbounded", "no limit", "unrestricted", "无限", "历史")) or w in ("h",):
+    if w.startswith(("unbounded", "no limit", "unrestricted", "无限", "不限", "历史")) or w in (
+        "h",
+    ):
         return "unbounded"
     if w in ("", "—", "-"):
         return None
@@ -394,7 +423,7 @@ def import_legacy(lib: Library, root: Path, *, project: str, apply: bool = False
                         (
                             new_id(),
                             proj,
-                            label,
+                            label or None,
                             pid,
                             p["basis"],
                             bullet[:MAX_EXCERPT],

@@ -260,6 +260,7 @@ def test_pending_after_an_outage_is_rechecked_when_the_state_is_read(
     r = ev(lib, pid, project="p")
     assert r["quote_state"] == "pending" and r["quote_detail"]["reason"] == "ragflow_unavailable"
     monkeypatch.setattr(fake_rf, "list_chunks", real)  # RAGFlow is back
+    monkeypatch.setattr(novelty, "RECHECK_BACKOFF_S", 0)  # (the back-off has its own test)
     st = novelty.get_novelty_state(lib, "p")
     assert st["evidence"][0]["quote_state"] == "verified"
 
@@ -849,6 +850,22 @@ def test_dates_already_known_cause_no_write(lib: Library, monkeypatch: pytest.Mo
     assert after["dates"] == before["dates"]
     lib.registry.record_dates(pid, "arxiv", [PaperDate(kind="preprint_v1", value="2024-01-04")])
     assert lib.registry.get_paper(pid)["first_public_date"] == "2024-01-04"  # a change still lands
+
+
+def test_a_known_date_is_not_rewritten_when_another_one_is_new(
+    lib: Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agent_native_research_library import registry as registry_mod
+
+    pid, _ = make_paper(lib, first_public="2024-01-05")
+    known = PaperDate(kind="preprint_v1", value="2024-01-05")
+    before = [d for d in lib.registry.get_paper(pid)["dates"] if d["kind"] == "preprint_v1"]
+    monkeypatch.setattr(registry_mod, "utcnow", lambda: "2099-01-01T00:00:00Z")
+    new = PaperDate(kind="publication", value="2025-02-02")
+    lib.registry.record_dates(pid, "arxiv", [known, new])
+    dates = lib.registry.get_paper(pid)["dates"]
+    assert [d for d in dates if d["kind"] == "preprint_v1"] == before  # observed_at untouched
+    assert any(d["kind"] == "publication" for d in dates)
 
 
 def test_abstract_only_wording_wins_over_a_html_word_in_the_metadata(tmp_path: Path) -> None:

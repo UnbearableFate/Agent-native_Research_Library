@@ -113,7 +113,7 @@ async def search_online(
     """Search online literature sources. Reports per-source status; failures are not 'searched'.
 
     In a novelty check pass project (and claim_id, purpose = window | unbounded | rephrase |
-    citation; unbounded means no year_from, cutoff_date YYYY-MM-DD): the library then records the query, window and
+    citation; unbounded means no year_from and no year_to before the cut-off year, cutoff_date YYYY-MM-DD): the library then records the query, window and
     per-source status, so you do not keep a query log yourself."""
     return await service.search_online(
         lib(),
@@ -308,7 +308,8 @@ def save_evidence(
     text; the library checks it against the parsed text or abstract: quote_state verified |
     not_found | pending | unverifiable) or "paraphrase" (your statement of what is there; not
     machine-checked). Keep excerpts short and contiguous (an ellipsis splits a quote into parts that
-    must each be found, in order). Pass version_id from read_paper's result so the quote is checked
+    must each be found, in order and within about 60 words of each other; such a match is
+    marked elided and does not alone satisfy the verified-excerpt warning). Pass version_id from read_paper's result so the quote is checked
     against the text you read. Saving the same excerpt again returns the stored row (duplicate:
     true). Do not store model-written notes as evidence."""
     return novelty.save_evidence(

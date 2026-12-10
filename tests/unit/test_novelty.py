@@ -313,11 +313,21 @@ def test_abstract_quote_is_checked_against_the_stored_abstract(lib: Library, pro
     assert bad["quote_state"] == "not_found"
 
 
-def test_abstract_quote_without_stored_abstract_is_unverifiable(lib: Library, project: str) -> None:
+def test_abstract_quote_without_stored_abstract_waits_for_one(lib: Library, project: str) -> None:
+    """An abstract can arrive with a later metadata update: the row stays pending, then verifies."""
     pid, _ = make_paper(lib, abstract=None)
-    out = ev(lib, pid, basis="abstract", locator={}, excerpt="stops retrieval once it is high")
-    assert out["quote_state"] == "unverifiable"
+    excerpt = "The gate reads the retriever score and stops retrieval once it is high"
+    out = ev(lib, pid, basis="abstract", locator={}, excerpt=excerpt)
+    assert out["quote_state"] == "pending"
     assert out["quote_detail"] == {"reason": "no_stored_abstract"}
+    rec = PaperRecord(
+        identifiers=[PaperIdentifier(namespace=Namespace.ARXIV, value="2401.00001")],
+        source="arxiv",
+        abstract=f"We introduce X. {excerpt}.",
+    )
+    lib.registry.upsert_paper(rec, "fetch:arxiv")
+    state = novelty.get_novelty_state(lib, "demo")["evidence"][0]
+    assert state["quote_state"] == "verified"
 
 
 def test_short_excerpt_cannot_be_verified(lib: Library, project: str) -> None:

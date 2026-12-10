@@ -44,8 +44,10 @@ do not.
   answered run (`sources`); `sources_failed` are the sources whose latest attempt in that window
   failed (not searched there); `last_full_run` is the date from which every source ever asked in that
   window has an answered search (`null` while one never answered; a later run that asked fewer
-  sources does not count as full). `purpose=unbounded` must not carry `year_from`; assessment
-  warnings read the recorded `window_from`, not the label.
+  sources does not count as full). To continue an entry, search again with the same window; a search
+  with other year filters is another entry and never advances this one. `purpose=unbounded` must not
+  carry `year_from` nor a `year_to` before the cut-off year; assessment warnings read the recorded
+  `window_from` / `window_to`, not the label.
 - **Evidence** (`novelty_evidence`): excerpt, locator (section, page, equation, table, figure,
   algorithm, note), `basis` (`fulltext` needs an archived PDF and a locator; `abstract` is
   "abstract only"), `form` (`verbatim` or `paraphrase`), the claim revision, the date the author says
@@ -60,11 +62,16 @@ do not.
 
 For `form = verbatim` the library looks for the excerpt in the text it holds as a sequence of word
 tokens (a decimal number is one token): it ignores case, whitespace, ligatures, punctuation and line
-breaks, but must start and end on token borders, so "by 3" is not found in "by 37%". A hyphen at
+breaks, but must start and end on token borders, so "by 3" is not found in "by 37%". Signs and
+comparison symbols (`< > = ≤ ≥ ≠ ± × %`, a `+` or `-` in front of a number; U+2212 counts as `-`) are
+tokens, so "p > 0.05" is not found in "p < 0.05" and "+0.3" is not found in "−0.3". A hyphen at
 the end of a line is tried both ways (joined: "optimi-⏎zation"; kept: "state-of-the-⏎art"), also across
 chunk boundaries. Two reading orders of the chunks are tried (page/top, and page/column/top for
 two-column papers). An ellipsis (`...`, `…`, `[...]`) splits the excerpt into parts that must each be
-found, in order. The row is stored on the version `read_paper` reads (the latest indexed version)
+found, in order, each starting within 60 tokens of the end of the previous one (an ellipsis hides a
+clause, not pages). Such a match is `verified` but marked: `quote_detail.elided_parts`, the evidence
+flag `quote_elided`, "verified (elided …)" in the review packet. An ellipsis can hide a word such as
+a negation, so elided quotes alone do not satisfy the "verified excerpt" warning. The row is stored on the version `read_paper` reads (the latest indexed version)
 unless `version_id` is given; saving the same excerpt again returns the stored row. The result is
 written only if the row did not change meanwhile, and a `pending` result never replaces `verified`
 or `not_found`.
@@ -73,8 +80,8 @@ or `not_found`.
 | --- | --- |
 | `verified` | found in the stored abstract (basis `abstract`) or in the parsed text of the archived version; `quote_detail` lists the pages and whether the stated page matches |
 | `not_found` | the text is there and the excerpt is not: a quote error, or a formula/OCR difference (the parsed text is MinerU output); look at the PDF |
-| `pending` | not checked yet; `quote_detail.reason` is `not_indexed_yet`, `parse_failed`, `ragflow_unavailable`, `chunk_list_incomplete` (RAGFlow returned fewer chunks than were indexed: absence proves nothing) or `verification_error`. Every one of these can pass, so it is re-checked when the version's index job finishes, every time `get_novelty_state` / an export is called, and by `research-library novelty verify` |
-| `unverifiable` | final: too short to tell from a coincidence (< 15 normalised characters, or < 10 for a part of an elided quote), no stored abstract |
+| `pending` | not checked yet; `quote_detail.reason` is `not_indexed_yet`, `parse_failed`, `ragflow_unavailable`, `chunk_list_incomplete` (RAGFlow returned fewer chunks than were indexed: absence proves nothing), `index_unavailable` (this version's index cannot be read), `no_stored_abstract` (an abstract-basis quote and no abstract stored yet) or `verification_error`. Every one of these can pass, so it is re-checked when the version's index job finishes, when `save_assessment` runs, whenever `get_novelty_state` / an export is called, and by `research-library novelty verify`. The read-path re-check leaves a row whose last check needed RAGFlow and failed alone for 30 seconds (a hung RAGFlow costs one timeout per 30 s, not one per call); an unchanged result is not written again |
+| `unverifiable` | final: too short to tell from a coincidence (< 15 normalised characters, or < 10 for a part of an elided quote) |
 | `not_applicable` | `paraphrase`: the author's statement, never machine-checked |
 
 `verified` means *the text occurs in the parsed text*, not that the paper supports the claim.
@@ -87,13 +94,17 @@ do not support it. They are computed from the recorded facts, not from labels:
 
 - `prior_art` / `partial_overlap`: no evidence for the closest paper on the *current claim revision*
   (imported rows and rows of an older revision do not count), abstract-only evidence, no `verified`
-  verbatim excerpt, excerpts that were not found, a first public date that is unknown, after the
-  cut-off, or whose precision leaves it possibly after the cut-off;
+  verbatim excerpt (only elided ones do not count), excerpts that were not found, a first public
+  date that is unknown, after the cut-off, or whose precision leaves it possibly after the cut-off;
 - `no_equivalent_found`: no online search in which at least one source answered, or none with
-  `window_from` empty (no start year);
+  `window_from` empty (no start year) that reaches the cut-off year (`window_to` empty or later);
 - a revised claim with no evidence for its current text.
 
-`export_novelty_report` repeats them and adds one line per search window and source that failed.
+Facts change after an assessment is saved (a quote gets verified or turns out not to be in the text,
+an index finishes, a date arrives), so `get_novelty_state` and `export_novelty_report` recompute the
+warnings of each latest assessment from the current records (`warnings`); the ones given when it was
+saved stay as `warnings_at_save`. `save_assessment` re-checks pending quotes first. The report adds
+one line per search window and source that failed.
 
 ## Importing the old `.novelty/` directories
 
@@ -154,8 +165,9 @@ becomes of the old files:
   `save_review` refuses `completed` when both families are the same; it cannot tell which model
   actually ran.
 - Records are scoped by `project`, which is a label, **not** access control: any agent on this
-  machine that names the project reads it. Backups contain it. Passport, BibTeX and PDF exports
-  never read these tables (guarded by a test).
+  machine that names the project reads it. Backups contain it. No export module reads these tables;
+  a test scans the passport and BibTeX files for novelty and note text (the PDF export copies
+  archived papers and is not covered by that test).
 - `search_online` sends the query text to the external indexes. The skill tells the agent to put
   public terms there, not the unpublished idea; nothing enforces it.
 - **The cross-family review sends the review packet to the other model provider**: it contains the

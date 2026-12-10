@@ -175,10 +175,15 @@ Differences from, and additions to, the text above:
   window text. `purpose=unbounded` may not carry `year_from`; `local` was dropped from the purposes.
 - **Warnings** on `save_assessment` are computed from recorded facts (window columns, per-source
   status, claim revision, quote checks, first public date against the cut-off), not from labels.
+  Round 2: they are recomputed from the current records whenever the state or report is read
+  (`warnings_at_save` keeps the original), `save_assessment` re-checks pending quotes first, and
+  `purpose=unbounded` must also reach the cut-off year (`year_to`).
 - **Quote verification.** Token-boundary matching with both hyphen readings, two chunk reading
-  orders, ordered elided parts; one version choice shared with `read_paper` (the latest indexed
+  orders, ordered elided parts (at most 60 tokens apart, flagged `quote_elided`, not enough alone for
+  the verified-excerpt warning), signs and comparison symbols as tokens; one version choice shared with `read_paper` (the latest indexed
   version); conditional (compare-and-set) writes; retryable causes stay `pending` with a reason and
-  are re-checked on index completion and on every state/export call; `save_evidence` is idempotent
+  are re-checked on index completion, on `save_assessment` and on state/export calls (with a 30 s
+  back-off for causes that need RAGFlow); `save_evidence` is idempotent
   and never raises from the check. The worker hook lists each version once and stops at the first
   RAGFlow failure.
 - **Importer.** Idempotent per project, claim labels from inline `[Cx]`, unknown check dates stay

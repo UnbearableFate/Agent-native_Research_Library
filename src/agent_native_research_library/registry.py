@@ -327,8 +327,52 @@ class Registry:
     def record_dates(self, paper_id: str, source: str, dates: list[PaperDate]) -> int:
         """Store dates a source reported for an existing paper (e.g. arXiv version dates).
         Returns how many were usable; unusable ones (placeholders, garbage) are dropped."""
+        usable = [(d, n) for d in dates if (n := normalise_date(d.value)) is not None]
+        with self.read() as c:  # a search that sees only known papers must not take the writer lock
+            if all(self._date_known(c, paper_id, source, d, n) for d, n in usable):
+                want, have = self._first_public(c, paper_id)
+                if want == have:
+                    return len(usable)
         with self.write() as c:
             return self._store_dates(c, paper_id, source, dates, utcnow())
+
+    @staticmethod
+    def _date_known(
+        c: sqlite3.Connection, paper_id: str, source: str, d: PaperDate, norm: tuple[str, str]
+    ) -> bool:
+        return (
+            c.execute(
+                "SELECT 1 FROM paper_dates WHERE paper_id=? AND source=? AND kind=? AND detail=?"
+                " AND date=? AND precision=?",
+                (paper_id, source, d.kind, d.detail or "", norm[0], norm[1]),
+            ).fetchone()
+            is not None
+        )
+
+    @staticmethod
+    def _first_public(
+        c: sqlite3.Connection, paper_id: str
+    ) -> tuple[tuple[Any, ...], tuple[Any, ...]]:
+        """``(wanted, stored)`` first-public columns of a paper, from its stored dates."""
+        rows = [
+            dict(r)
+            for r in c.execute(
+                "SELECT source,kind,detail,date,precision FROM paper_dates WHERE paper_id=?",
+                (paper_id,),
+            )
+        ]
+        best = pick_first_public(rows)
+        want = (
+            best["date"] if best else None,
+            f"{best['source']}:{best['kind']}" if best else None,
+            best["precision"] if best else None,
+        )
+        have = c.execute(
+            "SELECT first_public_date, first_public_source, first_public_precision "
+            "FROM papers WHERE paper_id=?",
+            (paper_id,),
+        ).fetchone()
+        return want, tuple(have)
 
     @staticmethod
     def _store_dates(
@@ -341,13 +385,8 @@ class Registry:
             if norm is None:
                 continue
             stored += 1
-            same = c.execute(
-                "SELECT 1 FROM paper_dates WHERE paper_id=? AND source=? AND kind=? AND detail=?"
-                " AND date=? AND precision=?",
-                (paper_id, source, d.kind, d.detail or "", norm[0], norm[1]),
-            ).fetchone()
-            if same:  # nothing new: no write, so a search that sees known papers stays read-only
-                continue
+            if Registry._date_known(c, paper_id, source, d, norm):
+                continue  # nothing new: no row is rewritten
             changed = True
             c.execute(
                 "INSERT INTO paper_dates (paper_id,source,kind,detail,date,precision,observed_at)"
@@ -356,25 +395,8 @@ class Registry:
                 (paper_id, source, d.kind, d.detail or "", norm[0], norm[1], now),
             )
         if stored:
-            rows = [
-                dict(r)
-                for r in c.execute(
-                    "SELECT source,kind,detail,date,precision FROM paper_dates WHERE paper_id=?",
-                    (paper_id,),
-                )
-            ]
-            best = pick_first_public(rows)
-            want = (
-                best["date"] if best else None,
-                f"{best['source']}:{best['kind']}" if best else None,
-                best["precision"] if best else None,
-            )
-            have = c.execute(
-                "SELECT first_public_date, first_public_source, first_public_precision "
-                "FROM papers WHERE paper_id=?",
-                (paper_id,),
-            ).fetchone()
-            if changed or tuple(have) != want:
+            want, have = Registry._first_public(c, paper_id)
+            if changed or have != want:
                 c.execute(
                     "UPDATE papers SET first_public_date=?, first_public_source=?,"
                     " first_public_precision=?, updated_at=? WHERE paper_id=?",

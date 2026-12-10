@@ -666,6 +666,7 @@ async def search_online(
         purpose=purpose,
         cutoff_date=cutoff_date,
         year_from=flt.year_from,
+        year_to=flt.year_to,
     )
     cfg = lib.cfg.search
     names = sources or cfg.default_sources
