@@ -1,0 +1,306 @@
+{
+  "ok": true,
+  "meta": {
+    "base": "/home/<user>/.local/share/rl-m3-tests/gatea-261210-1796903739",
+    "dataset": "papers-m3-gatea-261210-3739",
+    "started": 1796903739.0978546,
+    "doctor_before": {
+      "registry": "warn",
+      "archive_writable": "ok",
+      "archive_quota": "ok",
+      "disk_free": "ok",
+      "secret:RAGFLOW_API_KEY": "ok",
+      "embedding": "ok",
+      "embedding_runtime": "ok",
+      "ragflow": "ok",
+      "primary_dataset": "warn",
+      "parser": "warn",
+      "queue": "ok"
+    },
+    "mcp_server_pid": 1443918,
+    "session_seconds": 7,
+    "session": {
+      "exit": 0,
+      "cost_usd": 0.0686154,
+      "result": "Call 1: status `ok`, error: none (the result had no error field).",
+      "stderr_tail": ""
+    },
+    "mcp_s2_attempts": [
+      {
+        "status": "ok",
+        "error": null
+      }
+    ],
+    "fetch": {
+      "identifier": "s2:0cd2f12db4a2414baa4a56e4dc6a5a80631940a5",
+      "job_id": "61a0ba66e4944115a0af87f81b594c28",
+      "status": {
+        "state": "succeeded",
+        "attempts": 3,
+        "error_code": null,
+        "error": null,
+        "version_state": "indexed",
+        "index": {
+          "job_id": "8ad1f325a1404d8b8a69a604a328aed4",
+          "state": "succeeded",
+          "attempts": 1,
+          "error_code": null,
+          "error": null,
+          "next_run": "2026-12-10T11:58:31Z"
+        }
+      },
+      "provenance": [
+        "search:semantic_scholar",
+        "search:semantic_scholar",
+        "search:semantic_scholar"
+      ],
+      "attempts": 3
+    },
+    "doctor_after": {
+      "registry": [
+        "warn",
+        "/home/<user>/.local/share/rl-m3-tests/gatea-261210-1796903739/home/registry.sqlite3 (fs=nfs4, journal=DELETE, counts={'papers': 5, 'versions': 1, 'index_documents':"
+      ],
+      "archive_writable": [
+        "ok",
+        "/home/<user>/.local/share/rl-m3-tests/gatea-261210-1796903739/home/archive"
+      ],
+      "archive_quota": [
+        "ok",
+        "0.01 GiB of 20 GiB (0 %)"
+      ],
+      "disk_free": [
+        "ok",
+        "28163.7 GiB free"
+      ],
+      "secret:RAGFLOW_API_KEY": [
+        "ok",
+        "set"
+      ],
+      "embedding": [
+        "ok",
+        "allenai/specter3-base@6bacee4d dim=1024 dtype=bfloat16"
+      ],
+      "embedding_runtime": [
+        "ok",
+        "golden=ok min_cosine=1.0 torch=2.15.0+cu132 transformers=5.27.0 src=eea859ca1c0f55b5ef97ca7c67480d3c"
+      ],
+      "ragflow": [
+        "ok",
+        "{'db': 'ok', 'redis': 'ok', 'doc_engine': 'ok', 'storage': 'ok', 'message_queue': 'ok', 'status': 'ok'}"
+      ],
+      "primary_dataset": [
+        "ok",
+        "papers-m3-gatea-261210-3739 chunks=34 docs=1 fp=faee635abf8ec2274b8386ec74525205"
+      ],
+      "fingerprint": [
+        "ok",
+        "stored fingerprint matches (faee635abf8ec2274b8386ec74525205)"
+      ],
+      "parser": [
+        "warn",
+        "mineru (basic) is reachable only from inside the compose network; validated by indexing, not probed from the host"
+      ],
+      "queue": [
+        "ok",
+        "{'succeeded': 2} oldest_open=None"
+      ]
+    },
+    "finished": 1796903914.4671283,
+    "dataset_deleted": true
+  },
+  "checks": [
+    {
+      "check": "this process has S2_API_KEY (started from a shell that read ~/.bashrc)",
+      "ok": true,
+      "detail": null
+    },
+    {
+      "check": "dataset name unused (production registry, RAGFlow)",
+      "ok": true,
+      "detail": null
+    },
+    {
+      "check": "doctor reports no failure",
+      "ok": true,
+      "detail": {
+        "registry": "warn",
+        "archive_writable": "ok",
+        "archive_quota": "ok",
+        "disk_free": "ok",
+        "secret:RAGFLOW_API_KEY": "ok",
+        "embedding": "ok",
+        "embedding_runtime": "ok",
+        "ragflow": "ok",
+        "primary_dataset": "warn",
+        "parser": "warn",
+        "queue": "ok"
+      }
+    },
+    {
+      "check": "the session finds the novelty-check-lib skill",
+      "ok": true,
+      "detail": [
+        "brainstorming-research-ideas",
+        "creative-thinking-for-research",
+        "cross-domain-ideation",
+        "deep-research",
+        "herdr",
+        "herdr-projects",
+        "novelty-check-lib",
+        "research-library",
+        "visual-explainer:visual-explainer",
+        "humanizer:humanizer",
+        "design",
+        "design-sync",
+        "dataviz",
+        "update-config",
+        "verify",
+        "debug",
+        "code-review",
+        "simplify",
+        "batch",
+        "fewer-permission-prompts",
+        "doctor",
+        "claude-approvals",
+        "loop",
+        "schedule",
+        "claude-api",
+        "workflow-authoring",
+        "run",
+        "run-skill-generator",
+        "plugin-authoring"
+      ]
+    },
+    {
+      "check": "the session finds literature-search and paper-note",
+      "ok": true,
+      "detail": [
+        "claude",
+        "Explore",
+        "general-purpose",
+        "literature-search",
+        "paper-note",
+        "Plan",
+        "statusline-setup",
+        "web-fetch"
+      ]
+    },
+    {
+      "check": "the session's MCP server is the test library's and connected",
+      "ok": true,
+      "detail": [
+        {
+          "name": "research-library",
+          "status": "connected",
+          "source": "dynamic"
+        }
+      ]
+    },
+    {
+      "check": "the session's MCP server has S2_API_KEY",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "check": "Semantic Scholar answered through the MCP server",
+      "ok": true,
+      "detail": [
+        {
+          "status": "ok",
+          "error": null
+        }
+      ]
+    },
+    {
+      "check": "the worker has S2_API_KEY",
+      "ok": true,
+      "detail": true
+    },
+    {
+      "check": "Semantic Scholar answered through the worker (fetch by s2 id succeeded)",
+      "ok": true,
+      "detail": {
+        "state": "succeeded",
+        "attempts": 3,
+        "error_code": null,
+        "error": null,
+        "version_state": "indexed",
+        "index": {
+          "job_id": "8ad1f325a1404d8b8a69a604a328aed4",
+          "state": "succeeded",
+          "attempts": 1,
+          "error_code": null,
+          "error": null,
+          "next_run": "2026-12-10T11:58:31Z"
+        }
+      }
+    },
+    {
+      "check": "... and the paper was indexed in the test dataset",
+      "ok": true,
+      "detail": {
+        "job_id": "8ad1f325a1404d8b8a69a604a328aed4",
+        "state": "succeeded",
+        "attempts": 1,
+        "error_code": null,
+        "error": null,
+        "next_run": "2026-12-10T11:58:31Z"
+      }
+    },
+    {
+      "check": "doctor reports no failure afterwards",
+      "ok": true,
+      "detail": {
+        "registry": [
+          "warn",
+          "/home/<user>/.local/share/rl-m3-tests/gatea-261210-1796903739/home/registry.sqlite3 (fs=nfs4, journal=DELETE, counts={'papers': 5, 'versions': 1, 'index_documents':"
+        ],
+        "archive_writable": [
+          "ok",
+          "/home/<user>/.local/share/rl-m3-tests/gatea-261210-1796903739/home/archive"
+        ],
+        "archive_quota": [
+          "ok",
+          "0.01 GiB of 20 GiB (0 %)"
+        ],
+        "disk_free": [
+          "ok",
+          "28163.7 GiB free"
+        ],
+        "secret:RAGFLOW_API_KEY": [
+          "ok",
+          "set"
+        ],
+        "embedding": [
+          "ok",
+          "allenai/specter3-base@6bacee4d dim=1024 dtype=bfloat16"
+        ],
+        "embedding_runtime": [
+          "ok",
+          "golden=ok min_cosine=1.0 torch=2.15.0+cu132 transformers=5.27.0 src=eea859ca1c0f55b5ef97ca7c67480d3c"
+        ],
+        "ragflow": [
+          "ok",
+          "{'db': 'ok', 'redis': 'ok', 'doc_engine': 'ok', 'storage': 'ok', 'message_queue': 'ok', 'status': 'ok'}"
+        ],
+        "primary_dataset": [
+          "ok",
+          "papers-m3-gatea-261210-3739 chunks=34 docs=1 fp=faee635abf8ec2274b8386ec74525205"
+        ],
+        "fingerprint": [
+          "ok",
+          "stored fingerprint matches (faee635abf8ec2274b8386ec74525205)"
+        ],
+        "parser": [
+          "warn",
+          "mineru (basic) is reachable only from inside the compose network; validated by indexing, not probed from the host"
+        ],
+        "queue": [
+          "ok",
+          "{'succeeded': 2} oldest_open=None"
+        ]
+      }
+    }
+  ]
+}
