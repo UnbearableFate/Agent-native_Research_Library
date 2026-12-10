@@ -1,6 +1,6 @@
 # ADR 0009: paper annotations (agent-authored notes next to the evidence)
 
-Status: **M1 implemented 2026-12-10** (branch `m1-dev`; live check `reports/m1_live.json`; the
+Status: **M1 implemented and merged to main 2026-12-10** (live check `reports/m1_live.json`; the
 text below records the decisions, and "As built" in item 8 lists where the code differs from the
 original draft). Revised 2026-12-10 after
 the owner decided that `/novelty-check` becomes a library-owned skill: the idea-side records moved

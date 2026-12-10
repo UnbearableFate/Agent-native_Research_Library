@@ -1,6 +1,6 @@
 # ADR 0010: novelty-check as a library-owned skill; its records live in the registry
 
-Status: **implemented on branch `m2-dev` (not merged; the production registry is untouched), 2026-12-10**; see "As built" at the end for what differs from the text below. Builds on ADR 0009.
+Status: **implemented and merged to main 2026-12-10; the production registry was migrated to version 7 the same day (backup taken first) and the worker restarted on the new code**; see "As built" at the end for what differs from the text below. Builds on ADR 0009.
 
 ## Context
 
@@ -192,7 +192,8 @@ Differences from, and additions to, the text above:
   row is created without them; the date is kind `claimed_first_public`).
 - **Review packet.** `export_review_packet(include_proposal=false)`; the skill, tool descriptions
   and `docs/novelty.md` say plainly that the cross-family review sends the packet to the other
-  provider. Open for the owner: whether that stays the default for projects with unpublished ideas.
+  provider. Decided by the owner on 2026-12-10: the default stays as it is (the packet includes the
+  proposal text); `include_proposal=false` / `--no-proposal` remains available per project.
 - **Not done / known limits.** Two of the owner's six `.novelty` directories are free-form prose
   and import queries but no evidence; a claim cannot be retired; the review step can be skipped by an
   agent (only text forbids it); notes, evidence, verdicts and review identity are self-declared.
