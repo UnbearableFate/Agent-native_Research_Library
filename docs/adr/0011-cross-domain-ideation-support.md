@@ -1,8 +1,9 @@
 # ADR 0011: library support for the `cross-domain-ideation` skill
 
 Status: **proposed** (2026-12-10). Nothing below is implemented. On the same day the owner
-accepted the library's content model and the place of domain material, answered the earlier open
-questions, and added two requirements, D9 and D10 (see "Decisions of the owner"). The design spans
+accepted the library's content model and the place of domain material, answered every open
+question except the pilot's topic and budget, and added two requirements, D9 and D10 (see
+"Decisions of the owner"). The design spans
 two repositories, and the owner allows both to change for it: this library (tools, subagents,
 `novelty-check-lib`) and the owner's skill repository `~/agents/skill` (`cross-domain-ideation`).
 Builds on [ADR 0009](0009-paper-annotations.md) (notes, dates) and
@@ -67,7 +68,12 @@ What was found on 2026-12-10 (both repositories read; production registry read-o
     16); arXiv and OpenAlex answered 8 of 8. No `config.yaml` exists, so the defaults apply
     (`search_model: haiku`, `max_parallel_search: 3`).
 11. Parsing takes about 45–50 s per paper, one at a time, first in first out; at most 200 new
-    fetches per hour.
+    fetches per hour. `fetch_paper` only queues a job and returns a receipt; the separate worker
+    process downloads, archives and parses in the background. Until a paper is indexed,
+    `search_local` does not find its passages and `read_paper` returns the archived PDF's path (or
+    metadata only before the download). `wait=true` blocks only the calling tool call (120 s by
+    default, at most 300 s) and runs that job in the MCP server; FastMCP runs synchronous tools in
+    a thread pool, so the session's other calls go on.
 
 **Cost reference**
 
@@ -272,23 +278,19 @@ session.
 
 ### D5. Operations (owner steps)
 
-- Semantic Scholar stays a default source; the owner's key is valid (fact 16). A process has the
-  key only if it was started from an environment that has it. The running worker and this
-  session's MCP server were not. With the key only in `~/.bashrc`, both must be started again from
-  a new shell: a new agent session, because a `/mcp` reconnect starts the server from the old
-  session's environment, and the worker restarted from a new shell.
-- Recommended: the key in `secrets.env` instead of the `~/.bashrc` export. Every library process
-  reads that file at start however it was started (a systemd unit, cron, a non-interactive shell,
-  a `/mcp` reconnect), and only library processes read it. An exported variable reaches every
-  program started from the shell, including the tools of agent sessions. When both are set, the
-  exported variable wins.
+- Semantic Scholar stays a default source; the owner's key is valid (fact 16) and stays exported
+  in `~/.bashrc` (the owner's choice; `secrets.env` was the alternative). A process has the key
+  only if it was started from a shell that read `~/.bashrc`. The running worker and this session's
+  MCP server were not, so both must be started again from a new shell: a new agent session,
+  because a `/mcp` reconnect starts the server from the old session's environment, and the worker
+  restarted from a new shell. A library process started any other way (a systemd unit, cron) runs
+  without the key.
 - Even with the key, Semantic Scholar refused most direct requests in the probe. Coverage blocks
   keep reporting it as failed when it fails, and the pilot records its answer rate per search.
 - `research-library install-agents`; link `novelty-check-lib`; the worker running and `doctor`
   clean.
 
-These touch `~/.claude`, the shell profile and the production configuration, so they are the
-owner's.
+These touch `~/.claude` and the production processes, so they are the owner's.
 
 ### D6. `novelty-check-lib` (this repository)
 
@@ -514,12 +516,10 @@ pilot's numbers decide the deferred items below.
 8. New requirements: the library's location is a setting the owner can choose and change (D9), and
    Semantic Scholar's limit of one request per second, cumulative across endpoints, is enforced
    (D10).
+9. D9: the `RESEARCH_LIBRARY_HOME` override is removed; config files are the only selector.
+10. D9: `relocate` prints the config change and leaves the config file to the owner.
+11. D5: the Semantic Scholar key stays exported in `~/.bashrc`, not in `secrets.env`.
 
 ## Open questions for the owner
 
 1. The pilot's topic and budget.
-2. D9: removing the undocumented `RESEARCH_LIBRARY_HOME` override, so that config files are the
-   only selector.
-3. D9: `relocate` prints the config change instead of editing the config file. Is that what you
-   want?
-4. D5: move `S2_API_KEY` from `~/.bashrc` into `secrets.env` (recommended), or keep the export?
