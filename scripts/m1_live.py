@@ -97,7 +97,7 @@ def claude_session(
     archive = str(Path(conf.library.home) / "archive")
     cp = subprocess.run(  # noqa: S603, S607
         [
-            "claude",
+            "claude",  # noqa: S607
             "-p",
             prompt,
             "--model",
