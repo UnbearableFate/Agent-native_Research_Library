@@ -96,7 +96,7 @@ def claude_session(
     settings.write_text(json.dumps({"hooks": hooks}))
     archive = str(Path(conf.library.home) / "archive")
     cp = subprocess.run(  # noqa: S603, S607
-        [
+        [  # noqa: S607
             "claude",  # noqa: S607
             "-p",
             prompt,
