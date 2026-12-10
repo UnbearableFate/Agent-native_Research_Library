@@ -68,18 +68,18 @@ description: 对研究想法、方法或实验发现做文献查新，记录存�
 **Claude 会话 → GPT 家族复核 · GPT-6.2 Sol**
 
 ```sh
-REVIEWER_MODEL=gpt-6.2-sol
-codex exec --model "$REVIEWER_MODEL" -c 'model_reasoning_effort="high"' \
+codex exec --model gpt-6.2-sol -c 'model_reasoning_effort="high"' \
   --sandbox read-only --ephemeral --skip-git-repo-check - < review.txt
 ```
 
 **GPT 会话 → Claude 家族复核 · Opus 5.5**
 
 ```sh
-REVIEWER_MODEL=claude-opus-5-5
-claude -p --model "$REVIEWER_MODEL" --effort high --no-session-persistence \
+claude -p --model claude-opus-5-5 --effort high --no-session-persistence \
   --tools "" --strict-mcp-config --output-format json < review.txt
 ```
+
+模型名直接写在命令里，不要先赋给 shell 变量：按命令前缀放行的会话（无人值守运行、权限白名单）会拒绝在命令里设变量的调用。`save_review` 的 `reviewer_model` 记这里写的模型名。
 
 读取成功返回的审稿意见（Claude CLI 的 JSON 正文在 `result` 字段）。逐项核查新出现的论文，用原文裁定异议。用 `save_review`（带 `proposal_id`）记录：`session_family` 与 `reviewer_family`（claude | gpt | gemini | other）、`reviewer_model`、`reviewer_effort`、`status`（`completed` / `not_completed`）和仍影响结论的分歧（`unresolved`）。库不接受两个家族相同的 `completed`。对方家族的 CLI 或精确模型不可用、effort 无法设定、调用失败或返回了其他模型时，不得改用同家族模型代替；记为 `not_completed` 并写明 `reason`，交付已有的文献判断。**`not_completed` 只用于这些无法完成的情形**（以及用户明确不允许外发材料）：不要因为想缩小检查范围、省时间或省费用而跳过复核；用户要求缩小范围时缩小的是检索，不是复核。
 
