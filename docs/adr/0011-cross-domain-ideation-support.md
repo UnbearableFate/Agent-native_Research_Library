@@ -1,9 +1,11 @@
 # ADR 0011: library support for the `cross-domain-ideation` skill
 
-Status: **proposed** (2026-12-10). Nothing below is implemented. The design spans two
-repositories, and the owner allows both to change for it: this library (tools, subagents,
-`novelty-check-lib`) and the owner's skill repository `~/agents/skill` (`cross-domain-ideation`).
-Builds on [ADR 0009](0009-paper-annotations.md) (notes, dates) and
+Status: **proposed** (2026-12-10). Nothing below is implemented. On the same day the owner
+accepted the library's content model and the place of domain material (see "Decisions of the
+owner"); the rest is still a proposal. The design spans two repositories, and the owner allows
+both to change for it: this library (tools, subagents, `novelty-check-lib`) and the owner's skill
+repository `~/agents/skill` (`cross-domain-ideation`). Builds on
+[ADR 0009](0009-paper-annotations.md) (notes, dates) and
 [ADR 0010](0010-library-owned-novelty-check.md) (novelty records).
 
 ## Context
@@ -75,7 +77,52 @@ What was found on 2026-12-10 (both repositories read; production registry read-o
     before the two surveys. This is an extrapolation: the skill's README says its cost has not been
     measured, and it has never run on a real topic.
 
+**Domain material**
+
+13. The domain-B profile (`references/domain-b/llm-optimizers.md`) mixes the skill's rules
+    (fairness rules, endpoints, thresholds, budgets, experiment ladder) with literature evidence
+    (seed problems with arXiv ids, checked against abstracts only). The problem inventory a run
+    builds lives only in that run's directory inside one research repository, where the next run
+    on the same B does not look.
+
 ## Decision
+
+### The library's content model
+
+What the library holds, in five layers. The owner accepted this model on 2026-12-10; the decisions
+below follow it.
+
+| Layer | What it holds | Produced by | What it is | Today |
+| --- | --- | --- | --- | --- |
+| 1. Papers | archived PDFs (content-addressed, never overwritten); parsed text and the search index (MinerU output, rebuildable from the PDF); metadata (title, authors, abstract, identifiers, first public date, version dates) | publishers, metadata providers, the parser | the only layer that is evidence; the PDF is authoritative, and the parsed text can differ from it in formulas and OCR | implemented; citation neighbours are fetched from the provider on demand and not stored |
+| 2. Notes on one paper | summary, the paper's own claims, method, datasets and metrics, limitations | agents (the configured cheap model) | generated, never evidence; basis and model declared; append-only | implemented (kind `summary`) |
+| 3. Syntheses across papers | domain surveys and problem inventories: evidence-type material only | agents, confirmed by the owner | generated; the library checks their citations and quotes; cut-off date and revision | proposed here (D8) |
+| 4. Records of our own ideas | novelty proposals, claims, evidence excerpts, verdicts, cross-family reviews | agents | unpublished and private; verdicts are the session's | implemented (ADR 0010) |
+| 5. Process records | search ledger (queries, sources, failures, windows), observations (discovered, fetched, read, cited, with read scope), ingestion jobs | the library itself | facts; they back coverage statements, resumable searches and "fetched ≠ read ≠ cited" | implemented; `task_id` proposed (D2) |
+
+Outside the library:
+
+- rule-type material, such as a domain profile's fairness rules, endpoints, thresholds and budgets:
+  the skill repository, versioned with the skill whose judgement it defines;
+- run documents (brief, idea pool, critique log, plans, `gates.yaml`): the research repository, in
+  git, because preregistration needs commits;
+- experiment data and results (training logs, checkpoints, P0 and P1 results): the research
+  repository or cluster storage;
+- web pages that are not papers (issues, blogs, documentation): links only for now, reported as
+  not verifiable.
+
+Principles for every layer:
+
+1. Every record says what it is: source, machine-derived (parsed text, quote checks) or
+   agent-written. Only layer 1 is evidence; the other layers stand only through what they cite
+   from it.
+2. Papers are linked by `paper_id`, and by version where it matters, never by free-text titles.
+3. Records are append-only and dated (cut-off date, first public date). Judgements belong to their
+   author; the library checks and reports facts.
+4. Layers 1–3 are about published work. Layer 4 holds unpublished ideas, which leave the machine
+   only in a cross-family review packet.
+5. A paper's own claims (layer 2) and the claims of our ideas (layer 4) are different records and
+   are not merged.
 
 ### Interfaces at a glance
 
@@ -84,18 +131,22 @@ What was found on 2026-12-10 (both repositories read; production registry read-o
 | `proposal_id` on `save_claims`, `get_novelty_state`, `export_review_packet`, `save_review`, `export_novelty_report` | parameter (D1) | `novelty-check-lib`, once per hypothesis |
 | `task_id` on `search_online` | parameter (D2) | `literature-scout`, the skill |
 | `get_search_ledger` | new MCP tool and CLI `ledger` (D2) | the skill (survey reuse, Methodology section) |
-| `research-library audit` | new CLI command (D3) | the skill (surveys, inventory, plans, delivery) |
+| `research-library audit` | new CLI command (D3) | the skill (surveys, inventory, plans, delivery); `dossier save` |
 | `literature-scout` | subagent template for `install-agents` (D4) | the skill, steps 2, 3 and 5a |
-| migration 0008 | schema (D1, D2) | |
+| `get_dossier`, `list_dossiers` | new MCP tools (D8) | the skill (reuse of domain material) |
+| `research-library dossier save\|show\|diff\|export\|list` | new CLI command (D8) | the skill, the owner |
+| `dossiers` in the output of `get_paper` | new field (D8) | anyone reading a paper |
+| migration 0008 | schema (D1, D2, D8) | |
 
 ### D0. Who owns what
 
 - The skill stays in `~/agents/skill` and is changed in place. It has never run on a real topic,
   so there is nothing to stay compatible with, and a `-lib` copy would leave two orchestrations to
   keep in step. It declares the `research-library` MCP a requirement of steps 2, 3, 5a and 6.
-- The library adds tools, subagent definitions and mechanical checks. It does not store the run's
-  documents: brief, idea pool, plans and `gates.yaml` stay files in git, because the skill's
-  preregistration rule needs commits. It still judges nothing and calls no LLM.
+- The library adds tools, subagent definitions, mechanical checks and the evidence-type domain
+  material of layer 3 (D8). It does not store the run's documents: brief, idea pool, plans and
+  `gates.yaml` stay files in git, because the skill's preregistration rule needs commits. It still
+  judges nothing and calls no LLM.
 - `novelty-check-lib` is the skill's only novelty path. The owner's file-based `novelty-check`
   stays untouched for standalone use. When the MCP is unavailable, the literature steps stop and
   say so; they do not fall back to `.novelty/` files, which would split one run's evidence across
@@ -137,10 +188,11 @@ an error. It is the interim rule until D1 is merged (see "Phases").
   built on the existing ledger code: one entry per (claim, task, query text, window) with
   `last_full_run` and `sources_failed`; `summary=true` gives counts per task and source instead of
   the entries.
-- Naming used by the skill: the domain projects `domain-b.<slug>` and `domain-a.<slug>` for survey
-  searches and fetches, so that a later run in another repository finds them; the repository
-  project for F1 checks and novelty; task ids `<RUN_TAG>/<step>[/<item>]`, for example
-  `R261210/survey-b/critics`.
+- Naming used by the skill: one domain label per domain, `domain-b.<slug>` (the slug of the
+  profile file, for example `domain-b.llm-optimizers`) and `domain-a.<slug>`, used as the project
+  of the survey searches, of the survey fetches and of the dossiers (D8), so that a later run in
+  another repository finds all three; the repository project for F1 checks and novelty; task ids
+  `<RUN_TAG>/<step>[/<item>]`, for example `R261210/survey-b/critics`.
 
 ### D3. `research-library audit FILE…`: a deterministic citation and quote check (library, CLI)
 
@@ -148,13 +200,12 @@ It reports facts per file and assigns no grades.
 
 - **References.** Identifiers are found with the existing `reconcile` patterns (arXiv and
   OpenReview URLs, `arXiv:` ids, DOIs) plus an `openreview:` prefix. They are resolved from the
-  registry or, with `--online`,
-  through the providers' `resolve` (metadata only, no PDF fetch). For a reference line the quoted
-  title, the first author's surname and the year are compared with the resolved record
-  (`exact | close | different`, year difference). The audit also reports the archive and index
-  state and, with `--project`, the widest read scope recorded through `read_paper` for that project
-  (direct PDF reads are not observed and do not count). A reference line without an identifier is
-  reported as such.
+  registry or, with `--online`, through the providers' `resolve` (metadata only, no PDF fetch).
+  For a reference line the quoted title, the first author's surname and the year are compared with
+  the resolved record (`exact | close | different`, year difference). The audit also reports the
+  archive and index state and, with `--project`, the widest read scope recorded through
+  `read_paper` for that project (direct PDF reads are not observed and do not count). A reference
+  line without an identifier is reported as such.
 - **Quotes** written as `"…" [arxiv:2509.02046, p. 7]` (or with `“…”`) are checked with the
   novelty matcher, which moves into a shared module rather than being copied: same tokenisation,
   signs and numbers as tokens, the same elision rules and states. Without an archived full text a
@@ -207,13 +258,13 @@ the owner's.
    directories go through `research-library novelty import` (into production only with the owner's
    approval).
 2. **Run identity.** `RUN_TAG` is `R` plus the date as YYMMDD, with a letter added when the tag
-   already appears in the ledger or the proposal index. The domain-B profile gains a
-   `library_project` row; the brief names the A slug.
+   already appears in the ledger or the proposal index. The domain-B profile gains a row with its
+   domain label; the brief names the A slug.
 3. **Surveys (steps 2 and 3)**, written as adaptation rules next to the existing ones for
    `idea-evaluator`:
    - scouting by `literature-scout` subagents, one per perspective; searches and fetches attributed
-     to the domain project and `RUN_TAG/survey-<a|b>/<perspective>`; papers found by other tools
-     are submitted to `fetch_paper`;
+     to the domain label and `RUN_TAG/survey-<a|b>/<perspective>`; papers found by other tools are
+     submitted to `fetch_paper`;
    - reading through `read_paper`, so that the read level is recorded;
    - every reference carries an identifier (this overrides deep-research's "No URLs, no DOIs"; the
      numbered format stays), and quotes that carry numbers use `"…" [id, p. N]`;
@@ -222,15 +273,22 @@ the owner's.
      unconfirmable references were removed under the citation protocol's grey-zone rule (pending
      quotes are allowed with their reason). The skill states how the audit facts map onto
      deep-research's five grades (VERIFIED, MINOR, MAJOR, UNVERIFIABLE, PAYWALL).
-4. **Reuse of B.** The problem inventory gets a canonical home next to the profile
-   (`references/domain-b/<b>/problem_inventory.md`, with its cut-off and audit summary). A run reads
-   it and `get_search_ledger("domain-b.<b>")`: when the research questions match, it re-runs the
+4. **Reuse of B.** The problem inventory is a dossier in the library (D8): label `domain-b.<b>`,
+   kind `problem_inventory`. A run reads the latest confirmed revision with `get_dossier`, which
+   also gives the label's ledger summary. When the research questions match, the run re-runs the
    recorded queries from `last_full_run` to the new cut-off and adds at least one new phrasing per
-   perspective (the novelty-check rule), instead of a new survey. The run directory keeps a snapshot
-   with the commit id, because its plans depend on that version. Domain A is reused through its
-   ledger and corpus only.
-5. **Seed problems** in `llm-optimizers.md` (so far checked against abstracts only): fetch the cited
-   papers once, audit, and record the verification level and date per seed problem.
+   perspective (the novelty-check rule), instead of a new survey. At the checkpoint it shows the
+   owner the diff to the previous revision, then saves the new revision with
+   `research-library dossier save … --confirmed`; a run under `AUTONOMY` saves it unconfirmed, and
+   later runs reuse only confirmed revisions. The run directory keeps a snapshot of the revision it
+   used and records its label, revision and digest, committed with the plans. On the A side, the
+   frontier part of the survey (RQ1) may be saved as kind `survey` under `domain-a.<slug>`; the A→B
+   bridges (RQ2) depend on the pair and stay in the run directory.
+5. **Domain profiles keep the rules only.** The seed problems in `llm-optimizers.md` (so far
+   checked against abstracts only) move into the first revision of the `problem_inventory` dossier
+   after their papers are fetched and audited; the profile keeps the rules and names its domain
+   label. `BASE_SOTA` stays in the profile as a candidate list that each run verifies (screening
+   rule F3).
 6. **F1 (5a).** One `literature-scout` per idea with `RUN_TAG/f1/<idea>`, library first; the main
    session decides; the queries become hints for step 6.
 7. **Novelty (step 6).** `novelty-check-lib` once per hypothesis with the repository project,
@@ -245,22 +303,52 @@ the owner's.
    other provider, next to the novelty review packet; the owner's decision of 2026-12-10 covers the
    latter, and the critique sends idea cards by design.
 
+### D8. Domain dossiers (library, layer 3)
+
+- **Records.** `dossiers`: domain label, kind (`problem_inventory` or `survey`; nothing else is
+  accepted), revision, Markdown text, BLAKE2b digest, cut-off date, `confirmed` (declared by the
+  caller, like the reviewer identity in ADR 0010), note, agent, model, and the project and task of
+  the run that wrote it. `dossier_citations`: for each revision, the papers it cites and the states
+  of the quotes attributed to each, filled by the audit (D3) at save time. Append-only; saving the
+  same text again returns the stored revision.
+- **Saving** is a CLI command, for the reason given in D3:
+  `research-library dossier save LABEL --kind K --file F --cutoff YYYY-MM-DD [--confirmed]
+  [--note …] [--project P --task-id T]`. It runs the audit and stores its facts with the revision;
+  `--strict` refuses to save when the strict audit fails.
+- **Reading.** `get_dossier(label, kind, revision="latest" | "confirmed" | <number>)` returns the
+  text and its metadata, the audit facts recomputed from the current records (a quote that was
+  pending at save time may have been verified since), the label's ledger summary (D2), and
+  staleness facts: days since the cut-off, papers observed under the label after the cut-off, and
+  cited papers with a newer archived version. `list_dossiers(prefix=None)` lists labels and kinds
+  with their latest and latest confirmed revisions and cut-off dates. CLI:
+  `dossier list|show|diff|export`.
+- **Links to papers.** `get_paper` lists the dossier revisions that cite the paper, as references,
+  never as evidence.
+- **Boundaries.** Dossiers are agent-written: the library checks their citations and quotes, not
+  their conclusions. Exports (passport, BibTeX, PDFs) do not include them, and the label is not
+  access control, as for novelty records.
+
 ## Phases and gates
 
 | Phase | Content | Gate |
 | --- | --- | --- |
 | A. Wiring | D5; D7.1 and D7.2 in the skill. Until D1 is merged, each hypothesis uses its own project `<short-repo>.<RUN_TAG>-Hxx` (at most 64 characters) | a session finds `novelty-check-lib`, `literature-search` and `paper-note`; `doctor` is clean; Semantic Scholar answers or is removed from the defaults |
-| B. Library (M3) | D1–D4 and D6; tests; docs; two review rounds per `AGENTS.md`; migration 0008 tried on a copy of the production registry | offline suite green; migration check on the copy; reviews closed |
+| B. Library (M3) | D1–D4, D6 and D8; tests; docs; two review rounds per `AGENTS.md`; migration 0008 tried on a copy of the production registry | offline suite green; migration check on the copy; reviews closed |
 | C. Skill | D7.3–D7.9 | reviewed the way the skill's earlier rounds were (cross-family, `codex exec`) |
-| D. Pilot (live gate) | one reduced run on a real topic in a gate home: `N_IDEAS` 8, `N_HYPOTHESES` 2, `AUTONOMY` recorded | every proposal has its own claims, packet, review and report, with no collision; the audit is clean on every deliverable; the ledger shows each task's sources; a second B-survey refresh with a later cut-off re-runs only the recorded queries plus new phrasings. Recorded: wall clock and cost per step, tool calls, searches per source status, papers fetched and parsed, audit counts |
+| D. Pilot (live gate) | one reduced run on a real topic in a gate home: `N_IDEAS` 8, `N_HYPOTHESES` 2, `AUTONOMY` recorded; then a refresh run on the same B with a later cut-off | every proposal has its own claims, packet, review and report, with no collision; the audit is clean on every deliverable; the ledger shows each task's sources; the problem inventory is saved as a dossier revision with its audit facts; the refresh run reads it, re-runs only the recorded queries plus new phrasings, shows the diff and saves the next revision. Recorded: wall clock and cost per step, tool calls, searches per source status, papers fetched and parsed, audit counts |
 
 The production migration (0008) needs the owner's approval and a backup first, as 0007 did. The
 pilot's numbers decide the deferred items below.
 
 ## Deferred and rejected
 
-- **Ideation documents in the registry**: rejected. Files in git are the record; there is one
-  source of truth.
+- **Run documents in the registry**: rejected. Files in git are the record, and preregistration
+  needs commits. Dossiers (D8) are domain material, not run documents.
+- **Keyword search over dossiers**, as for notes: deferred until there are several domains.
+- **Structured problem records** (one row per problem, linked to evidence rows): deferred. Markdown
+  plus the audit comes first, and the skill keeps control of the format.
+- **Storing citation neighbours** in layer 1: deferred; `get_related_papers` asks the provider each
+  time.
 - **A note kind `transfer`** for A-side structures (equations, invariants, constraints, parameter
   ranges, evidence tier): deferred. Add it only if the pilot shows that the main session spends a
   large share of its reading on extracting these for `survey_a.md`.
@@ -280,22 +368,31 @@ pilot's numbers decide the deferred items below.
   that carries a number in a deliverable is checked mechanically; coverage statements come from
   recorded searches, not from the session's memory.
 - Cost: search work moves to the configured cheap model; each novelty check reads only its own
-  proposal; the B survey, the most expensive step, is refreshed instead of redone when B repeats
-  (both cross-domain projects so far, `neuroscience-nested-learning` and
+  proposal; when B repeats, the B survey, the most expensive step, is refreshed from its dossier
+  instead of redone (both cross-domain projects so far, `neuroscience-nested-learning` and
   `computational_immunology_llm_optimizer_research`, target LLM optimizers); every paper is parsed
   and verified once for all runs.
 - The first run pays for ingestion (about 45–50 s of GPU parsing per fetched paper) and for
   Semantic Scholar's absence until the key is set.
-- The library grows by one migration, one MCP tool, one CLI command, one parameter on five novelty
-  tools, one parameter on `search_online` and one subagent template.
+- The library grows by one migration, three MCP tools (`get_search_ledger`, `get_dossier`,
+  `list_dossiers`), three CLI commands (`audit`, `ledger`, `dossier`), one parameter on five
+  novelty tools, one parameter on `search_online`, one output field on `get_paper` and one subagent
+  template.
 - The audit can say that a quote occurs in the parsed text and that a title matches; it cannot say
   that a paper supports a claim. That stays the session's judgement, as in ADR 0010.
+
+## Decisions of the owner (2026-12-10)
+
+1. The content model above: five layers, what stays outside the library, and the principles.
+2. Evidence-type domain material (problem inventories, domain surveys) lives in the library as
+   dossiers (D8), not in the skill repository; rule-type material stays in the skill's domain
+   profiles.
 
 ## Open questions for the owner
 
 1. D1 (proposals inside one project) or one project per hypothesis?
-2. The domain project names (`domain-b.llm-optimizers`, …) and the canonical problem-inventory
-   location in the skill repository.
+2. The domain labels: `domain-b.<slug>` with the slug of the profile file
+   (`domain-b.llm-optimizers`), and `domain-a.<slug>` named in the brief.
 3. Semantic Scholar: request an API key, or drop it from the default sources?
 4. The pilot: topic, budget, and gate home (recommended) or production.
 5. Confirm that the skill gets no `.novelty/` fallback.
