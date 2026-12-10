@@ -2,15 +2,17 @@
  "gate": "m3-phase-b-live",
  "ok": true,
  "meta": {
-  "base": "/home/yu/.local/share/rl-m3-tests/gateb-261210-1796906133",
+  "commit": "b640f14",
+  "code_changed_since_commit": false,
+  "base": "/home/yu/.local/share/rl-m3-tests/gateb-261210-1796909436",
   "datasets": {
-   "a": "papers-m3-gateb-261210-6133-a",
-   "raw": "papers-m3-gateb-261210-6133-raw",
-   "old": "papers-m3-gateb-261210-6133-old"
+   "a": "papers-m3-gateb-261210-9436-a",
+   "raw": "papers-m3-gateb-261210-9436-raw",
+   "old": "papers-m3-gateb-261210-9436-old"
   },
-  "started": 1796906133.6701405,
-  "relocate_s": 0.06,
-  "finished": 1796906134.8592036
+  "started": 1796909436.0936356,
+  "relocate_s": 0.04,
+  "finished": 1796909437.1981654
  },
  "checks": [
   {
@@ -21,7 +23,7 @@
   {
    "check": "new dataset carries this library's marker (read back from RAGFlow)",
    "ok": true,
-   "detail": "research-library library_id=40c104d55f3f4bcc995003392629f437"
+   "detail": "research-library library_id=6ce44bc0e14a468da1450c08223cf48d"
   },
   {
    "check": "the same library in another process uses it",
@@ -31,17 +33,17 @@
   {
    "check": "another home on the same dataset name is refused",
    "ok": true,
-   "detail": "RAGFlow dataset 'papers-m3-gateb-261210-6133-a' (id 8a62ceb2f1c14b77815196aceef1748c) is marked as the index of library 40c104d55f3f4bcc995003392629f437 (this library is 802037040ae24d4fb911156ae93f586d). This library will not use it: give this library its own ragflow.primary_dataset in its config file (a dataset name never used before). If it is an empty leftover of an interrupted creation by this library, delete it in RAGFlow first."
+   "detail": "RAGFlow dataset 'papers-m3-gateb-261210-9436-a' (id a28252ac158b4cdeb80c5c6146be72fd) is marked as the index of library 6ce44bc0e14a468da1450c08223cf48d (this library is 8296b5b4f0314cf2beefde4b9682d422). This library will not use it: give this library its own ragflow.primary_dataset in its config file (a dataset name never used before). If it is an empty leftover of an interrupted creation by this library, delete it in RAGFlow first."
   },
   {
    "check": "an unknown unmarked dataset is refused (production's case)",
    "ok": true,
-   "detail": "RAGFlow dataset 'papers-m3-gateb-261210-6133-raw' (id 523fde3cfd744bd8b0a71791a1364c2d) is not known to this library and carries no library marker, so it may be another library's index. This library will not use it: give this library its own ragflow.primary_dataset in its config file (a dataset name never used before). If it is an empty leftover of an interrupted creation by this library, delete it in RAGFlow first."
+   "detail": "RAGFlow dataset 'papers-m3-gateb-261210-9436-raw' (id affbfa96b4fd46df9de083b2e1b1ba07) is not known to this library and carries no library marker, so it may be another library's index. This library will not use it: give this library its own ragflow.primary_dataset in its config file (a dataset name never used before). If it is an empty leftover of an interrupted creation by this library, delete it in RAGFlow first."
   },
   {
    "check": "a known unmarked dataset is marked on first use, keeping its description",
    "ok": true,
-   "detail": "owner text\nresearch-library library_id=27ff6ede64664b6c88028679a0541895"
+   "detail": "owner text\nresearch-library library_id=4bf6dd5c2b26493aa3c9205e1a56cf48"
   },
   {
    "check": "marking changes nothing but the description (parser config, model, ... kept)",
@@ -69,7 +71,7 @@
      "corrupt": [],
      "ok": true
     },
-    "moved": "/home/yu/.local/share/rl-m3-tests/gateb-261210-1796906133/a-moved"
+    "moved": "/home/yu/.local/share/rl-m3-tests/gateb-261210-1796909436/a-moved"
    }
   },
   {
@@ -84,23 +86,23 @@
     "old": {
      "check": "relocation",
      "level": "fail",
-     "detail": "this library was moved to /home/yu/.local/share/rl-m3-tests/gateb-261210-1796906133/a-moved: use a config whose library.home is that directory"
+     "detail": "this library was moved to /home/yu/.local/share/rl-m3-tests/gateb-261210-1796909436/a-moved: use a config whose library.home is that directory"
     },
     "new": {
      "check": "library",
      "level": "ok",
-     "detail": "config=/home/yu/.local/share/rl-m3-tests/gateb-261210-1796906133/a-moved.yaml home=/home/yu/.local/share/rl-m3-tests/gateb-261210-1796906133/a-moved dataset=papers-m3-gateb-261210-6133-a library_id=40c104d55f3f4bcc995003392629f437",
-     "config_file": "/home/yu/.local/share/rl-m3-tests/gateb-261210-1796906133/a-moved.yaml",
-     "home": "/home/yu/.local/share/rl-m3-tests/gateb-261210-1796906133/a-moved",
-     "dataset": "papers-m3-gateb-261210-6133-a",
-     "library_id": "40c104d55f3f4bcc995003392629f437"
+     "detail": "config=/home/yu/.local/share/rl-m3-tests/gateb-261210-1796909436/a-moved.yaml home=/home/yu/.local/share/rl-m3-tests/gateb-261210-1796909436/a-moved dataset=papers-m3-gateb-261210-9436-a library_id=6ce44bc0e14a468da1450c08223cf48d",
+     "config_file": "/home/yu/.local/share/rl-m3-tests/gateb-261210-1796909436/a-moved.yaml",
+     "home": "/home/yu/.local/share/rl-m3-tests/gateb-261210-1796909436/a-moved",
+     "dataset": "papers-m3-gateb-261210-9436-a",
+     "library_id": "6ce44bc0e14a468da1450c08223cf48d"
     }
    }
   },
   {
    "check": "a worker started on the old home stops at once with library_moved",
    "ok": true,
-   "detail": "2026-12-10 12:35:34,811 ERROR research_library.worker worker fern01:1533618:8841d6e8 stopping: library moved to /home/yu/.local/share/rl-m3-tests/gateb-261210-1796906133/a-moved\nerror [library_moved]: library moved to /home/yu/.local/share/rl-m3-tests/gateb-261210-1796906133/a-moved\n"
+   "detail": "2026-12-10 13:30:37,145 ERROR research_library.worker worker fern01:1855522:521ad136 stopping: library moved to /home/yu/.local/share/rl-m3-tests/gateb-261210-1796909436/a-moved\nerror [library_moved]: library moved to /home/yu/.local/share/rl-m3-tests/gateb-261210-1796909436/a-moved\n"
   },
   {
    "check": "the production dataset's description is unchanged",
