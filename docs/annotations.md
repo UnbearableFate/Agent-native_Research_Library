@@ -93,9 +93,14 @@ capped at 16 KiB. Quotes are **not verified** in this version.
 - Kinds that count as "public": `preprint_v1` (arXiv version 1) and `publication` (a provider's
   publication date). An OpenReview `cdate` (`submitted`) is shown but never counts: a double-blind
   submission is private until the decision.
-- The result is the **tightest upper bound**: each public date says "public no later than the end of
-  its period", and the earliest end wins (day precision beats month beats year on ties). A year-only
-  2017 date beats a day-precision 2018 date.
+- The result is the **earliest reported public date**: each public date says "public no later than
+  the end of its period", and the earliest end wins (day precision beats month beats year on ties).
+  A year-only 2017 date beats a day-precision 2018 date. It is only as good as the providers: an
+  arXiv `published` is the v1 *submission* time (announcement follows 0–3 working days later) and
+  Crossref/OpenAlex dates can be issue or cover dates, so the value can precede the day the paper
+  could be read. Treat a date within days of a cut-off as uncertain; the novelty report lists every
+  reported public date when they differ, and `save_assessment` warns when the date is unknown,
+  after the cut-off, or imprecise enough to straddle it.
 - Dates a provider reports are normalised (ISO, RFC 2822, epoch ms); placeholders such as `0001-01-01`
   are dropped. The latest report of one (source, kind) replaces its earlier one.
 - Version dates: arXiv `published` (v1) and `updated` come with the paper; the date of **every**

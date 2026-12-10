@@ -53,8 +53,9 @@ CREATE TABLE novelty_evidence (
                          ('pending','verified','not_found','unverifiable','not_applicable')),
     quote_checked_at TEXT,
     quote_detail_json TEXT,
-    verified_on      TEXT NOT NULL,        -- date the author says the original was checked
-    legacy_key       TEXT UNIQUE,          -- idempotency of imports
+    verified_on      TEXT,                 -- date the author says the original was checked; NULL = unknown (imported)
+    legacy_key       TEXT UNIQUE,          -- idempotency of imports (includes the project)
+    legacy_title     TEXT,                 -- title in the imported file; never copied to the paper
     agent            TEXT,
     model            TEXT,
     created_at       TEXT NOT NULL

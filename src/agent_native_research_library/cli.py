@@ -123,7 +123,8 @@ def search(
     ] = None,
     claim: Annotated[str | None, typer.Option(help="novelty claim id, e.g. C1")] = None,
     purpose: Annotated[
-        str | None, typer.Option(help="local | window | unbounded | citation | rephrase")
+        str | None,
+        typer.Option(help="window | unbounded (no --year-from) | citation | rephrase"),
     ] = None,
     cutoff: Annotated[str | None, typer.Option(help="novelty cut-off date YYYY-MM-DD")] = None,
     cursor: str | None = None,
@@ -145,7 +146,7 @@ def search(
                 limit=limit,
                 filters={"year_from": year_from, "year_to": year_to},
                 cursor=cursor,
-                project=project if (claim or purpose or cutoff) else None,
+                project=project,
                 claim_id=claim,
                 purpose=purpose,
                 cutoff_date=cutoff,
@@ -585,12 +586,18 @@ def novelty_state(
 def novelty_packet(
     project: Annotated[str | None, typer.Option()] = None,
     claim: Annotated[list[str] | None, typer.Option(help="limit to these claims")] = None,
+    proposal: Annotated[
+        bool, typer.Option(help="include the proposal text (leave it out: --no-proposal)")
+    ] = True,
     json_out: JsonOpt = False,
 ) -> None:
-    """The independent reviewer's material (no verdicts, no model-written notes)."""
+    """The independent reviewer's material (no verdicts, no model-written notes). Giving it to
+    another provider's model sends it to that provider."""
     from . import novelty
 
-    out = novelty.export_review_packet(_lib(), _novelty_project(project), claim)
+    out = novelty.export_review_packet(
+        _lib(), _novelty_project(project), claim, include_proposal=proposal
+    )
     _emit(out, json_out, out["text"])
 
 
@@ -638,8 +645,9 @@ def novelty_import(
     human = (
         f"{'imported' if apply else 'would import'} into project {out['project']}: "
         f"{out['papers_usable']}/{out['paper_files']} paper records, {out['evidence_rows']} evidence "
-        f"rows, {out['query_rows']} queries; skipped {len(out['skipped'])}"
-        + ("" if apply else "  (dry run; add --apply to write)")
+        f"rows, {out['query_rows']} queries; skipped {len(out['skipped'])}; "
+        f"{len(out['papers_without_evidence'])} papers without evidence rows; "
+        f"{len(out['warnings'])} warnings" + ("" if apply else "  (dry run; add --apply to write)")
     )
     _emit(out, json_out, human)
 

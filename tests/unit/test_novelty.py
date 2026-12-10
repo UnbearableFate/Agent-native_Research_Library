@@ -374,7 +374,7 @@ def test_incomplete_chunk_list_never_condemns_a_quote(
     [row] = lib.registry.index_documents_for_version(vid)
     lib.registry.update_index_document(row["id"], chunk_count=9)
     gone = ev(lib, pid, excerpt="The decoder never stops retrieving in any setting")
-    assert gone["quote_state"] == "unverifiable"
+    assert gone["quote_state"] == "pending"  # may become decidable once the list is complete
     assert gone["quote_detail"] == {"reason": "chunk_list_incomplete"}
     assert ev(lib, pid)["quote_state"] == "verified"  # a hit is still a hit
 
@@ -426,14 +426,17 @@ def test_ragflow_outage_leaves_quotes_pending_not_failed(
     assert out["quote_detail"]["reason"] == "ragflow_unavailable"
 
 
-def test_failed_parse_makes_the_quote_unverifiable(
+def test_failed_parse_leaves_the_quote_pending_until_a_reparse(
     lib: Library, fake_rf: FakeRagflow, project: str
 ) -> None:
     pid, vid = make_paper(lib)
     index_version(lib, fake_rf, vid, state="parse_failed")
     out = ev(lib, pid)
-    assert out["quote_state"] == "unverifiable"
+    assert out["quote_state"] == "pending"
     assert out["quote_detail"] == {"reason": "parse_failed"}
+    [row] = lib.registry.index_documents_for_version(vid)
+    lib.registry.update_index_document(row["id"], state="indexed")  # a successful retry
+    assert novelty.verify_pending(lib)["states"] == {"verified": 1}
 
 
 def test_verification_after_indexing_never_raises(
@@ -473,6 +476,8 @@ def test_finishing_an_index_job_verifies_pending_quotes(lib: Library, fake_rf: F
     out = ev(lib, pid, excerpt="chunk 1 text chunk 2 text", locator={"page": 2})
     assert out["quote_state"] == "pending"
     drain(lib)
+    with lib.registry.read() as c:  # straight from the table: reading the state would recheck
+        assert c.execute("SELECT quote_state FROM novelty_evidence").fetchone()[0] == "verified"
     row = novelty.get_novelty_state(lib, "demo")["evidence"][0]
     assert row["quote_state"] == "verified"
     missing = ev(lib, pid, excerpt="text the parser never produced")
@@ -526,7 +531,7 @@ def test_assessment_warns_when_the_closest_paper_has_no_evidence(
 ) -> None:
     pid, _ = make_paper(lib)
     out = assess(lib, verdict="prior_art", closest_paper_id=pid)
-    assert "no recorded evidence for the closest paper on this claim" in out["warnings"]
+    assert "no recorded evidence for the closest paper on this claim revision" in out["warnings"]
 
 
 def test_assessment_warns_about_abstract_only_and_missing_quotes(
@@ -545,7 +550,7 @@ def test_assessment_warns_about_abstract_only_and_missing_quotes(
 def test_assessment_with_good_evidence_has_no_warnings(
     lib: Library, fake_rf: FakeRagflow, project: str
 ) -> None:
-    pid, vid = make_paper(lib)
+    pid, vid = make_paper(lib, first_public="2024-01-05")
     index_version(lib, fake_rf, vid)
     ev(lib, pid)
     out = assess(lib, verdict="prior_art", closest_paper_id=pid)
@@ -554,7 +559,9 @@ def test_assessment_with_good_evidence_has_no_warnings(
 
 def test_no_equivalent_found_warns_without_searches(lib: Library, project: str) -> None:
     out = assess(lib, verdict="no_equivalent_found")
-    assert "no online search is recorded for this claim" in out["warnings"]
+    assert any(
+        "no online search in which at least one source answered" in w for w in out["warnings"]
+    )
     lib.registry.record_search_run(
         "q",
         "online",
@@ -768,7 +775,8 @@ def test_a_later_failure_is_not_hidden_by_an_earlier_success(lib: Library, proje
     [q] = novelty.get_novelty_state(lib, project)["queries"]
     assert q["last_run"] == "2026-12-01" and q["last_full_run"] == "2026-10-01"
     assert q["sources_failed"] == ["openalex"]  # the October success does not cover December
-    assert q["sources_ok"] == ["arxiv", "openalex"]  # but both did answer at some point
+    assert q["sources_ok"] == ["arxiv"]  # the latest attempt of each source decides
+    assert q["sources"]["openalex"] == {"latest": "failed", "last_ok": "2026-10-01"}
     reg.record_search_run("gated retrieval", "online", ok, created_at="2026-12-09T10:00:00Z", **kw)
     [q] = novelty.get_novelty_state(lib, project)["queries"]
     assert q["last_full_run"] == "2026-12-09" and q["sources_failed"] == []
@@ -899,8 +907,8 @@ def test_report_draft_covers_table_coverage_and_warnings(lib: Library, project: 
     assert "| C1 | partial_overlap |" in t and "section 3.2" in t
     assert "| C2 | (not assessed) |" in t
     assert "Cut-off date(s): 2026-12-10" in t
-    assert "windows 2024–2026" in t and "sources answered: arxiv" in t
-    assert "openalex (1)" in t  # failed sources are named
+    assert "2024–2026: 1 queries" in t and "arxiv answered 1/1" in t
+    assert "openalex answered 0/1 — NOT searched there" in t  # failed sources are named
     assert "NOT COMPLETED — codex missing" in t
     assert any("no recorded evidence" in w for w in rep["warnings"])
 

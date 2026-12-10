@@ -113,7 +113,7 @@ async def search_online(
     """Search online literature sources. Reports per-source status; failures are not 'searched'.
 
     In a novelty check pass project (and claim_id, purpose = window | unbounded | rephrase |
-    citation | local, cutoff_date YYYY-MM-DD): the library then records the query, window and
+    citation; unbounded means no year_from, cutoff_date YYYY-MM-DD): the library then records the query, window and
     per-source status, so you do not keep a query log yourself."""
     return await service.search_online(
         lib(),
@@ -281,7 +281,8 @@ def save_claims(
     """Store the research proposal and its numbered claims. Each claim: claim_id (C1..), kind
     (mechanism | setup | finding), text, conditions[] (necessary conditions of an equivalent prior
     work), hypothesis (bool). A changed claim becomes a new revision; old evidence is flagged stale.
-    Stays on this machine."""
+    Stored in the local registry only. (export_review_packet is the one call that produces text
+    meant to leave the machine, for a reviewer from another provider.)"""
     return novelty.save_claims(lib(), project, claims, proposal=proposal, agent=agent, model=model)
 
 
@@ -306,7 +307,10 @@ def save_evidence(
     equation | table | figure | algorithm) or "abstract" (abstract only). form = "verbatim" (copied
     text; the library checks it against the parsed text or abstract: quote_state verified |
     not_found | pending | unverifiable) or "paraphrase" (your statement of what is there; not
-    machine-checked). Keep excerpts short. Do not store model-written notes as evidence."""
+    machine-checked). Keep excerpts short and contiguous (an ellipsis splits a quote into parts that
+    must each be found, in order). Pass version_id from read_paper's result so the quote is checked
+    against the text you read. Saving the same excerpt again returns the stored row (duplicate:
+    true). Do not store model-written notes as evidence."""
     return novelty.save_evidence(
         lib(),
         project=project,
@@ -325,10 +329,16 @@ def save_evidence(
 
 @mcp.tool
 @_wrap
-def export_review_packet(project: str, claim_ids: list[str] | None = None) -> dict[str, Any]:
+def export_review_packet(
+    project: str, claim_ids: list[str] | None = None, include_proposal: bool = True
+) -> dict[str, Any]:
     """The text to give an independent reviewer: proposal, claims with necessary conditions,
-    candidate links and evidence. Contains no verdicts and no model-written notes."""
-    return novelty.export_review_packet(lib(), project, claim_ids)
+    candidate links and evidence. Contains no verdicts and no model-written notes. If the review
+    is run by another provider's model, this text is sent to that provider; with
+    include_proposal=false the proposal text is left out (claims and excerpts stay)."""
+    return novelty.export_review_packet(
+        lib(), project, claim_ids, include_proposal=include_proposal
+    )
 
 
 @mcp.tool

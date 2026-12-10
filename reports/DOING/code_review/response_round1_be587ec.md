@@ -1,0 +1,43 @@
+# Response to review round 1 (`claude-opus-5-5_be587ec_261210-0619.md`)
+
+Author's answer, finding by finding. "Test" names are in `tests/unit/test_novelty_review.py` unless
+stated. Offline checks after the fixes: 917 tests pass, ruff and mypy clean; the M2 mutation script
+kills 53/54 mutations (1 is equivalent: see "Mutation notes"). **Nothing in this response was
+re-checked live yet** (the live gate is re-run after round 2).
+
+| ID | Status | What changed |
+| --- | --- | --- |
+| H1 | fixed | Ledger entry per (claim, query, window); per source latest attempt + latest answered run; `sources_failed` = latest attempt in that window failed; `last_full_run` = oldest of the per-source latest answered dates (null while a source never answered), so a run asking fewer sources is not "full". The report lists every window with `answered n/m` per source and one warning per failed (claim, window, source, query). Tests: `test_a_failed_unbounded_window_is_not_hidden…`, `…fewer_sources…`, `…normalised_for_the_ledger_key`, `…distinct_queries_count_once…`. |
+| M1 | fixed | Warnings computed from recorded facts: `window_from IS NULL` for unbounded; only runs with ≥1 answering source count; evidence filtered by current claim revision and `legacy_key IS NULL` (and a hint when only stale/imported rows exist); new warnings for no verified verbatim excerpt and for first public date unknown / after / possibly after the cut-off (`_bounds`, partial dates). `ledger_fields` rejects `purpose=unbounded` with `year_from`. Tests: the `test_unbounded_*`, `…every_source_failed…`, `…older_claim_revision…`, `…adopted_imported_rows…`, `…cutoff_warnings…`, `…no_verified_excerpt…`. |
+| M2 | fixed | One helper (`retrieval.indexed_documents`) decides the version for `read_paper` and `save_evidence` (latest indexed, else latest archived); SKILL.md and the tool text tell the agent to pass `read_paper`'s `version_id`. Test: `test_evidence_defaults_to_the_version_read_paper_reads`. |
+| M3 | fixed | (1) compare-and-set write on (`quote_state`, `quote_checked_at`), and `pending` never replaces `verified`/`not_found`; (2)+(3) every retryable cause (not indexed, parse failed, RAGFlow down, incomplete chunk list, unexpected error) stays `pending` with a `reason`, and is re-checked on index completion, on every `get_novelty_state`/export, and by `novelty verify`. I did not add an MCP verify tool: re-check on read covers it. `unverifiable` is now final only for too-short and no-abstract. Tests: `…concurrent_hook_result…`, `…rechecked_when_the_state_is_read`, `…never_replaces_a_final_state`, `…parse_failed…` (test_novelty.py), `…unexpected_error…`, `…missing_secret…`. |
+| M4 | fixed | Token matching on word boundaries (decimal number = one token, CJK per character); line-end hyphen read both ways for text and quote, also across chunk boundaries; two chunk reading orders (page/top and page/column/top); elided quotes split into ordered parts (each ≥10 normalised chars). Tests: `test_a_quote_must_end_on_…`, `…decimal…`, `…mid_word`, `…compound_hyphen…`, `…split_by_a_line_end_hyphen…`, `…hyphenation_across_a_chunk_boundary…`, `…two_column…`, `…elided…`. |
+| M5 | fixed for 4 of 6 directories | Check date empty when the file states none (`Verified on`, `核实日期` accepted); identifier searched in the whole metadata block incl. markdown links; claim label from leading `[Cx]` / `**Cx`; basis words counted outside URLs; header-driven table parser, `date \| source \| window \| query \| hits` lines, `- query -> hits` bullets; every unread line is reported and free-text bullets counted; `papers_without_evidence` listed. Dry parse of the owner's six directories (read-only): all papers usable except 3 files without a link; evidence rows 162 / 28 / 592 / 0 / 30 / 0; query rows 48 / 68 / 514 / 50 / 12 / 84. **Not importable:** `latent-branch-recovery` and `latent-branch-recovery-smr` keep their evidence as free-form Chinese prose (0 evidence rows, reported as such). |
+| M6 | fixed | Evidence key = project + file + claim label + bullet text (no position); query dedupe includes window/topic/row (exact `sources_json`) and runs in one transaction with the insert; evidence in one transaction per paper; the report gives `*_already_imported`. Tests: `…second_project…`, `…inserting_a_bullet…`, `…same_day_queries…`. |
+| M7 | fixed | The paper row is created without title/authors (title kept on the evidence row as `legacy_title`); the claimed first public date is kind `claimed_first_public` (shown, never picked). Tests: `…never_become_the_papers_metadata`, `test_claimed_first_public_date_is_shown_but_never_picked` (test_novelty_import.py). Migration 0007 is unreleased, so `verified_on` was made nullable and `legacy_title` added there. |
+| M8 | text fixed, **decision still the owner's** | SKILL.md, the MCP tool texts, the CLI help and docs/novelty.md now say plainly that the cross-family review sends the packet (full proposal, claims, excerpts) to the other provider; `export_review_packet(include_proposal=false)` / `novelty packet --no-proposal` leave the proposal text out; declining is recorded as `not_completed`. Whether sending stays the default is for the owner. |
+| L1 | fixed | Find-or-insert in one transaction (same excerpt/place/version/claim revision returns the stored row, `duplicate: true`); the check never raises (any error → `pending/verification_error`). |
+| L2 | fixed | `_IndexCache`: each version listed once per run, no further RAGFlow call after the first failure. Test: `…listed_once_per_run_and_an_outage_stops_the_run`. |
+| L3 | documented | Docs/docstring now say "earliest reported public date" with the arXiv submission-time and issue-date caveats; the report and packet show every reported public date when they differ; the assessment warns near the cut-off. No ranking of sources (no ground truth to rank by). |
+| L4 | fixed | Key and content-conflict checks moved into the insert transaction; reverting a note stores a new revision (a retry of the revert is a duplicate); external keys stay idempotent. Tests: `test_reverting_a_note…`, `test_an_external_key…`. |
+| L5 | fixed / documented | `search --online --project P` records to the ledger; `purpose=local` removed; query key collapses whitespace; the SKILL.md states the exact default-project rule (same as the CLI) so MCP and CLI name the same project; the two label rules are documented. |
+| L6 | fixed | Behavioural test: sentinel text in claims, proposal, evidence, assessment, ledger and notes; passport + BibTeX export files are scanned (`test_library_exports_never_contain…`). The text-grep guard stays. |
+| Nits 1–7 | fixed | README tool count (17); ADR 0010 status, name, as-built, owner decisions; duplicated `## Question` removed from the skill text; dead `failed` state gone; `ORDER BY rowid` for index documents; `_locator` rejects `True`/fractional pages; `adopt` compares the stored (truncated) label. |
+| Nits 8–11 | not done | Retiring a claim (documented as a limit); `note-hint` fires on every poll while `needed` (unchanged, M1 behaviour); FTS5 missing at migration time (unchanged); an enum of `not_completed` reasons (the skill text forbids skipping; not machine-checkable). |
+| Simplification | partly | Shared `fetch_chunks`/`indexed_documents`; one transaction per imported paper; `purpose=local` removed; `record_dates` skips unchanged rows, so a search over known papers no longer writes (test `test_dates_already_known_cause_no_write`). Not done: one validators module (`_clean`/`_dumps` duplicates), the duplicated latest-assessment query in `export_novelty_report`, removing the `dates_of_record` fallback. |
+| Missing tests | added | All items of the list, including the real v1–v5 → v7 migration (`test_a_registry_built_by_migrations_1_to_5…`). |
+
+## Mutation notes
+
+`mutate_m2.py` (54 mutations of novelty.py / novelty_import.py / registry.py / ingest.py; kept in the
+session scratchpad, not in the repository): 53 killed, 1 survivor that is an equivalent mutant. The
+matcher tries four (text variant × quote variant) combinations; replacing `(kept text, kept quote)`
+by `(joined text, joined quote)` changes nothing observable because the other combinations cover the
+same cases. (A second survivor, removing `(joined text, joined quote)`, was made killable by one
+extra test: a quote wrapped at a different place than the text.)
+
+## Not changed on purpose
+
+- No MCP `verify_evidence` tool (re-check on read instead).
+- The production registry, worker and the owner's `.novelty` directories were not touched; the
+  importer was only run read-only (parse functions) on them.

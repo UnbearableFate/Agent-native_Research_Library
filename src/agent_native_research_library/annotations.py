@@ -16,6 +16,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from .library import Library, LibraryError
+from .registry import IdempotencyConflict
 
 # kind -> current schema version
 KINDS: dict[str, int] = {"summary": 1}
@@ -185,39 +186,35 @@ def save_annotation(
     default_key = _blake(
         pid, vid or "", kind, str(schema_version), basis, agent_label or "", model_label or "", body
     )
-    if idempotency_key:
-        key = _blake("ext", agent_label or "", idempotency_key)
-        existing = reg.annotation_by_key(key)
-        if existing is not None and (
-            _dumps(existing["content"]) != body or existing["paper_id"] != pid
-        ):
-            raise LibraryError(
-                "idempotency_conflict",
-                "this idempotency_key was already used for a different note; use a new key "
-                "(or omit it) to store a revision",
-            )
-    else:
-        key = default_key
+    key = _blake("ext", agent_label or "", idempotency_key) if idempotency_key else default_key
     fts_text = "\n".join([paper.get("title") or "", *_flatten(clean)])
-    row, created = reg.insert_annotation(
-        {
-            "idempotency_key": key,
-            "paper_id": pid,
-            "version_id": vid,
-            "kind": kind,
-            "schema_version": schema_version,
-            "basis": basis,
-            "basis_detail": detail,
-            "content_json": body,
-            "generated": 1,
-            "agent": agent_label,
-            "model": model_label,
-            "skill": skill_label,
-            "project": _plain("project", project),
-            "task_id": _plain("task_id", task_id),
-        },
-        fts_text,
-    )
+    try:
+        row, created = reg.insert_annotation(
+            {
+                "idempotency_key": key,
+                "paper_id": pid,
+                "version_id": vid,
+                "kind": kind,
+                "schema_version": schema_version,
+                "basis": basis,
+                "basis_detail": detail,
+                "content_json": body,
+                "generated": 1,
+                "agent": agent_label,
+                "model": model_label,
+                "skill": skill_label,
+                "project": _plain("project", project),
+                "task_id": _plain("task_id", task_id),
+            },
+            fts_text,
+            allow_revert=not idempotency_key,
+        )
+    except IdempotencyConflict as e:
+        raise LibraryError(
+            "idempotency_conflict",
+            "this idempotency_key was already used for a different note; use a new key "
+            "(or omit it) to store a revision",
+        ) from e
     return {
         "annotation_id": row["annotation_id"],
         "paper_id": pid,

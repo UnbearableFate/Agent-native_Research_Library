@@ -31,7 +31,7 @@ searchable for all agents; the archive happens inside the service, not by agent 
    and `model`, both declared by its author. `search_annotations` finds notes by keyword; `get_paper`
    lists them under `annotations`. Cite the paper (via `read_paper`), never a note.
 7. **Dates**: `get_paper` and online results carry `first_public_date` (+ `precision`, `source`):
-   the tightest known bound on when the paper became public. Use it, not the venue year, for priority.
+   the earliest reported public date (it can precede availability by a few days). Use it, not the venue year, for priority.
 8. **Record consulted sources** you obtained by other tools: `record_access(event_id,
    identifier, action="discovered|fetched|read|cited", scope=…)`. Use a stable `event_id`.
 

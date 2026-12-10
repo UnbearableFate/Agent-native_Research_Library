@@ -644,7 +644,7 @@ async def search_online(
     """Federated literature search. A source that fails is reported as failed, never as searched.
 
     With ``project`` the query joins that novelty check's ledger (see ``novelty``): the query, its
-    purpose (window | unbounded | rephrase | citation | local), the year window, the cut-off date
+    purpose (window | unbounded | rephrase | citation), the year window, the cut-off date
     and the per-source status are recorded so a later run knows what was already searched."""
     import asyncio
 
@@ -658,14 +658,19 @@ async def search_online(
 
     if not query.strip():
         raise LibraryError("invalid_query", "query is empty")
+    flt = SearchFilters.model_validate(filters or {})
     ledger = novelty.ledger_fields(
-        lib, project=project, claim_id=claim_id, purpose=purpose, cutoff_date=cutoff_date
+        lib,
+        project=project,
+        claim_id=claim_id,
+        purpose=purpose,
+        cutoff_date=cutoff_date,
+        year_from=flt.year_from,
     )
     cfg = lib.cfg.search
     names = sources or cfg.default_sources
     limit = max(1, min(limit, cfg.max_results_per_source))
     cursors = _source_cursors(cursor, names)
-    flt = SearchFilters.model_validate(filters or {})
     contact = lib.cfg.library.contact
     registry: dict[str, Any] = {
         "arxiv": lambda: ArxivProvider(contact=contact),

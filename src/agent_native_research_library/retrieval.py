@@ -242,6 +242,44 @@ def _chunk_sort_key(c: dict[str, Any]) -> tuple[int, int, int]:
     return (1, 0, 0)
 
 
+def indexed_documents(
+    lib: Library, versions: list[dict[str, Any]]
+) -> list[tuple[dict[str, Any], dict[str, Any]]]:
+    """``(version, index document)`` pairs whose document is fully indexed, in version order.
+
+    The last pair is what ``read_paper`` reads by default; anything that must quote the same text
+    (novelty evidence) picks its version the same way."""
+    return [
+        (v, d)
+        for v in versions
+        for d in lib.registry.index_documents_for_version(v["version_id"])
+        if d["state"] == "indexed"
+    ]
+
+
+def fetch_chunks(lib: Library, doc: dict[str, Any]) -> tuple[list[dict[str, Any]], bool]:
+    """All parsed chunks of one indexed document as ``(chunks, complete)``.
+
+    ``complete`` is False when RAGFlow returned fewer chunks than were indexed. Raises
+    ``RagflowError`` when the index cannot be read."""
+    ds = lib.registry.get_dataset(doc["dataset_name"])
+    if ds is None:
+        raise RagflowError(f"dataset {doc['dataset_name']} is not registered", retryable=False)
+    rf = lib.ragflow()
+    chunks: list[dict[str, Any]] = []
+    pg = 1
+    while True:
+        batch, total = rf.list_chunks(
+            ds["ragflow_id"], doc["ragflow_doc_id"], page=pg, page_size=100
+        )
+        chunks += batch
+        if len(chunks) >= total or not batch:
+            break
+        pg += 1
+    expected = doc.get("chunk_count")
+    return chunks, expected is None or len(chunks) == int(expected)
+
+
 def read_paper(
     lib: Library,
     paper_id: str,
@@ -286,12 +324,7 @@ def read_paper(
             "read_scope": ReadScope.UNKNOWN.value,
             "note": "no archived full text for this paper (metadata only)",
         }
-    indexed = [
-        (v, d)
-        for v in versions
-        for d in reg.index_documents_for_version(v["version_id"])
-        if d["state"] == "indexed"
-    ]
+    indexed = indexed_documents(lib, versions)
     out: dict[str, Any] = {"paper_id": paper_id}
     if section:
         out["section_note"] = (
@@ -310,20 +343,8 @@ def read_paper(
         )
         return out
     v, d = indexed[-1]
-    ds = reg.get_dataset(d["dataset_name"])
-    assert ds is not None
-    rf = lib.ragflow()
-    all_chunks: list[dict[str, Any]] = []
-    pg = 1
     try:
-        while True:
-            batch, total = rf.list_chunks(
-                ds["ragflow_id"], d["ragflow_doc_id"], page=pg, page_size=100
-            )
-            all_chunks += batch
-            if len(all_chunks) >= total or not batch:
-                break
-            pg += 1
+        all_chunks, complete = fetch_chunks(lib, d)
     except RagflowError as e:
         # index lost or RAGFlow down: the archived PDF is still authoritative
         out.update(
@@ -336,8 +357,6 @@ def read_paper(
             "read the archived PDF directly. `research-library reindex` rebuilds the index.",
         )
         return out
-    expected = d.get("chunk_count")
-    complete = expected is None or len(all_chunks) == int(expected)
     all_chunks.sort(key=_chunk_sort_key)
     selected = all_chunks
     if page is not None:
@@ -364,7 +383,7 @@ def read_paper(
             "offset": offset,
             "truncated": truncated,
             "chunks_available": len(all_chunks),
-            "chunks_expected": expected,
+            "chunks_expected": d.get("chunk_count"),
             "chunk_list_complete": complete,
             "pages_in_selection": pages or None,
             "page_mapping": "from parser positions" if pages else "unknown",

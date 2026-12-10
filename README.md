@@ -57,7 +57,7 @@ states an honest `read_scope`: `full_text` only when the whole text was returned
 (`agents.search_model` in `config.yaml`, default `haiku`) reads the archived PDF and saves a short,
 labelled summary note (`save_annotation`; `basis` = `fulltext` | `abstract` | `metadata_only`,
 append-only, never evidence). `search_annotations` finds notes by keyword. Papers carry a
-**first public date** (tightest known bound over provider dates, with precision and source) and
+**first public date** (earliest reported public date over provider dates, with precision and source; it can precede availability by days) and
 per-version dates (arXiv via OAI-PMH). See [`docs/annotations.md`](docs/annotations.md).
 
 **Novelty check** — the `novelty-check-lib` skill ([`skills/novelty-check-lib`](skills/novelty-check-lib/SKILL.md))
@@ -155,7 +155,7 @@ codex  mcp add research-library -- /abs/path/to/repo/.venv/bin/research-library-
 ```
 
 Check it: `claude mcp list` should show `research-library … ✔ Connected`; start a new agent session
-and the ten tools below appear.
+and the 17 tools below appear.
 
 ### 3. Tell the agent how to use it (merge manually)
 
@@ -189,10 +189,10 @@ and the ten tools below appear.
 | `record_access(event_id, identifier, action, scope, locator, …)` | idempotently record discovered/fetched/read/cited |
 | `save_annotation(paper_id, kind, content, basis, model, …)` | store a model-written note (generated, not evidence); append-only revisions |
 | `search_annotations(query, kind, basis, project, limit)` | keyword search over notes; every hit shows `basis` and `model` |
-| `get_novelty_state(project)` | claims, evidence (with stale / abstract-only / unverified flags), queries with `last_full_run`, verdicts, reviews, configured subagent model |
+| `get_novelty_state(project)` | claims, evidence (with stale / abstract-only / unverified flags), queries per window with `last_full_run`, verdicts, reviews, configured subagent model |
 | `save_claims(project, claims, proposal)` | numbered claims with necessary conditions; changed claims get new revisions |
 | `save_evidence(project, claim_id, paper_id, excerpt, locator, basis, form, …)` | what a paper says and where; verbatim excerpts are checked against the parsed text / abstract |
-| `export_review_packet(project, claim_ids)` | text for the independent reviewer: no verdicts, no generated notes |
+| `export_review_packet(project, claim_ids, include_proposal)` | text for the independent reviewer: no verdicts, no generated notes; **it is what a cross-family review sends to the other provider** (`include_proposal=false` leaves the proposal text out) |
 | `save_review(project, status, session_family, reviewer_family, reviewer_model, reviewer_effort, …)` | cross-family review record; a same-family `completed` is refused |
 | `save_assessment(project, claim_id, verdict, closest_paper_id, …)` | the session's conclusion; returns warnings where the records do not support it |
 | `export_novelty_report(project)` | verdict table and coverage block (cut-off, windows, sources answered/failed, review status) |
@@ -250,7 +250,7 @@ research-library annotation search "Kronecker"                      # keyword se
 research-library install-agents                                     # render the paper-note and literature-search subagents with agents.search_model
 research-library novelty import REPO/.novelty                       # describe an old .novelty directory (--apply to import)
 research-library novelty state --project P                          # claims, evidence flags, queries, verdicts
-research-library novelty packet|report --project P                  # reviewer packet / report draft
+research-library novelty packet|report --project P                  # reviewer packet (--no-proposal) / report draft
 research-library novelty verify                                     # re-check pending quotes against parsed text
 research-library refresh-dates --dry-run                            # first public / version dates for older papers
 research-library export passport --out DIR -q "question" --bibtex   # ARS hand-off

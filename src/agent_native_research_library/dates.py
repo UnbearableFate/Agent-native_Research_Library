@@ -10,10 +10,13 @@ Providers report dates with different meanings and precision:
 * ``arxiv_version``: the date of one numbered arXiv version (``detail`` holds the label such as
   ``v2``). Never used as a first-public date except through ``preprint_v1``.
 
-The first public date is the tightest known *upper bound*: every public claim says "the paper was
+The first public date is the *earliest reported* public date: each public claim says "the paper was
 public no later than the end of its period", so the claim with the earliest end wins (day
 precision beats month beats year on ties). A year-only 2017 beats a day-precision 2018 date,
-because the paper must already have been public by the end of 2017.
+because the paper must already have been public by the end of 2017. It is only as good as the
+providers: an arXiv ``published`` is the submission time (the paper is announced 0-3 working days
+later) and Crossref/OpenAlex dates can be issue or cover dates, so the value may precede the day
+the paper could actually be read. Treat a date within days of a cut-off as uncertain.
 """
 
 from __future__ import annotations

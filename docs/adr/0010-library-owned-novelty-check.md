@@ -1,6 +1,6 @@
 # ADR 0010: novelty-check as a library-owned skill; its records live in the registry
 
-Status: **proposed, for owner review** (nothing below is implemented yet). Builds on ADR 0009.
+Status: **implemented on branch `m2-dev` (not merged; the production registry is untouched), 2026-12-10**; see "As built" at the end for what differs from the text below. Builds on ADR 0009.
 
 ## Context
 
@@ -28,10 +28,10 @@ What the current skill requires, and therefore what the records must keep (taken
 
 ## Decision
 
-1. **The skill moves into this repository** as `skills/novelty-check/SKILL.md`, rewritten around the
-   MCP tools below. The owner's current skill (`~/agents/skill/novelty-check`) is not edited; the
-   installer will **not** replace it. It links the library skill only when asked
-   (`install.sh --novelty-check`), because the same name would shadow the owner's skill.
+1. **The skill moves into this repository** as `skills/novelty-check-lib/SKILL.md` (owner's choice
+   of name), rewritten around the MCP tools below. The owner's current skill
+   (`~/agents/skill/novelty-check`) is not edited and nothing in this repository replaces or links
+   over it; linking the library skill is an owner step (`ln -s … ~/.claude/skills/novelty-check-lib`).
 2. **The `.novelty/` files become registry tables** (migration 0007). Evidence, claims, queries,
    assessments and review records are separate tables so that the evidence can be exported to a
    reviewer without the judgements and without generated notes (ADR 0009: generated ≠ evidence).
@@ -46,7 +46,7 @@ What the current skill requires, and therefore what the records must keep (taken
    (full PDF vs metadata only), archive digest. "Abstract only" is `basis = abstract` on the
    evidence row.
 5. **Query records are written by the library.** `search_online` gains `project`, `claim_id` and
-   `purpose` (`local` | `window` | `unbounded` | `citation` | `rephrase`) and records the window and
+   `purpose` (`window` | `unbounded` | `citation` | `rephrase`) and records the window and
    the cut-off date next to the existing per-source status. `get_novelty_state` returns, per claim,
    the queries already run with their last execution date and says whether an unseen phrasing has
    been tried, so the "resume from the last date" and "at least one new phrasing" rules need no
@@ -157,9 +157,38 @@ refer to an older revision are flagged stale by `get_novelty_state`.
   invocation; a full model id works only through the rendered subagent definition.
 - Claude Code only in v1; a Codex flavour of the skill is a later step.
 
-## Open questions for the owner
+## Decisions of the owner (were open questions)
 
-1. Name collision: ship the skill as `novelty-check` (and switch your symlink yourself), or under
-   another name first (for example `novelty-check-lib`) so both exist during the trial?
-2. Do you have existing `.novelty/` directories worth importing (M2 importer), or start clean?
-3. Should the project key default to the repository directory name, or always be given explicitly?
+1. Name: **`novelty-check-lib`**; the owner's `novelty-check` stays as is.
+2. Existing `.novelty/` directories: **import** (`research-library novelty import`), starting with
+   `neuroscience-nested-learning/.novelty`.
+3. The project defaults to **the repository directory name**.
+
+## As built (2026-12-10)
+
+Differences from, and additions to, the text above:
+
+- **Ledger.** The state has one entry per (claim, query text, window), with the latest attempt and
+  the latest answered run per source. `last_full_run` is the date from which every source ever
+  asked in that window has an answered search; a failure in one window is never hidden by a success
+  in another, and a run that asked fewer sources is not "full". Imported rows keep their legacy
+  window text. `purpose=unbounded` may not carry `year_from`; `local` was dropped from the purposes.
+- **Warnings** on `save_assessment` are computed from recorded facts (window columns, per-source
+  status, claim revision, quote checks, first public date against the cut-off), not from labels.
+- **Quote verification.** Token-boundary matching with both hyphen readings, two chunk reading
+  orders, ordered elided parts; one version choice shared with `read_paper` (the latest indexed
+  version); conditional (compare-and-set) writes; retryable causes stay `pending` with a reason and
+  are re-checked on index completion and on every state/export call; `save_evidence` is idempotent
+  and never raises from the check. The worker hook lists each version once and stops at the first
+  RAGFlow failure.
+- **Importer.** Idempotent per project, claim labels from inline `[Cx]`, unknown check dates stay
+  empty, markdown links and Chinese metadata, three query-log layouts, warnings for every unread
+  line. Imported title and claimed first public date never become shared paper metadata (the paper
+  row is created without them; the date is kind `claimed_first_public`).
+- **Review packet.** `export_review_packet(include_proposal=false)`; the skill, tool descriptions
+  and `docs/novelty.md` say plainly that the cross-family review sends the packet to the other
+  provider. Open for the owner: whether that stays the default for projects with unpublished ideas.
+- **Not done / known limits.** Two of the owner's six `.novelty` directories are free-form prose
+  and import queries but no evidence; a claim cannot be retired; the review step can be skipped by an
+  agent (only text forbids it); notes, evidence, verdicts and review identity are self-declared.
+  Live results: `reports/m2_live*.json` and the review reports under `reports/DOING/code_review/`.

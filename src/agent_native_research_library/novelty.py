@@ -10,28 +10,42 @@ names the project can read it. Nothing here is exported by ``passport``, ``pdfs`
 
 from __future__ import annotations
 
+import bisect
 import json
+import logging
 import re
 import unicodedata
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
+from . import retrieval
+from .dates import PUBLIC_KINDS, latest_possible
 from .library import Library, LibraryError
 from .ragflow import RagflowError
 from .registry import new_id
 from .schemas import utcnow
 
+log = logging.getLogger(__name__)
+
 CLAIM_KINDS = ("mechanism", "setup", "finding")
 VERDICTS = ("prior_art", "partial_overlap", "no_equivalent_found", "insufficient_evidence")
 BASES = ("fulltext", "abstract")
 FORMS = ("verbatim", "paraphrase")
-PURPOSES = ("local", "window", "unbounded", "citation", "rephrase")
+PURPOSES = ("window", "unbounded", "citation", "rephrase")
 REVIEW_STATUS = ("completed", "not_completed")
 FAMILIES = ("claude", "gpt", "gemini", "other")
 LOCATOR_KEYS = ("section", "page", "equation", "table", "figure", "algorithm", "note")
 MAX_EXCERPT = 1500
 MIN_VERIFIABLE = 15  # normalised characters; a shorter excerpt cannot be told from a coincidence
+MIN_PIECE = 10  # the same, for each part of an excerpt that was elided with an ellipsis
+RETRYABLE = (
+    "not_indexed_yet",
+    "ragflow_unavailable",
+    "parse_failed",
+    "chunk_list_incomplete",
+    "verification_error",
+)
 
 _LABEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._\-]{0,63}$")
 _CLAIM = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._\-]{0,23}$")
@@ -142,7 +156,7 @@ def adopt_imported_evidence(
         cur = c.execute(
             "UPDATE novelty_evidence SET claim_id=?, claim_revision=? WHERE project=? AND "
             "claim_label=? AND claim_id IS NULL AND legacy_key IS NOT NULL",
-            (cid, claim["revision"], proj, claim_label),
+            (cid, claim["revision"], proj, claim_label[:200]),
         )
     return {"project": proj, "claim_id": cid, "claim_label": claim_label, "attached": cur.rowcount}
 
@@ -154,9 +168,10 @@ def ledger_fields(
     claim_id: str | None,
     purpose: str | None,
     cutoff_date: str | None,
+    year_from: int | None = None,
 ) -> dict[str, Any]:
     """Validate the novelty-check attribution of a search and return its ``search_runs`` fields
-    (empty for a plain search)."""
+    (empty for a plain search). A search labelled ``unbounded`` must not carry a start year."""
     if project is None or not str(project).strip():
         if claim_id or purpose or cutoff_date:
             raise LibraryError(
@@ -174,6 +189,11 @@ def ledger_fields(
                 )
     if purpose is not None and purpose not in PURPOSES:
         raise LibraryError("invalid_argument", f"purpose must be one of {list(PURPOSES)}")
+    if purpose == "unbounded" and year_from is not None:
+        raise LibraryError(
+            "invalid_argument",
+            "purpose=unbounded means no start-year filter; drop year_from or use purpose=window",
+        )
     return {
         "project": proj,
         "claim_id": cid,
@@ -327,6 +347,8 @@ def _locator(value: Any, basis: str) -> dict[str, Any]:
         if v is None or v == "":
             continue
         if k == "page":
+            if isinstance(v, bool) or (isinstance(v, float) and v != int(v)):
+                raise LibraryError("invalid_argument", "locator.page must be a page number")
             try:
                 page = int(v)
             except (TypeError, ValueError) as e:
@@ -343,6 +365,33 @@ def _locator(value: Any, basis: str) -> dict[str, Any]:
             "table, figure or algorithm",
         )
     return out
+
+
+def _fulltext_version(lib: Library, paper: dict[str, Any], version_id: str | None) -> str:
+    """The version a ``fulltext`` excerpt belongs to: the one given, else the one ``read_paper``
+    reads (the latest indexed version, else the latest archived one), so the quote is checked
+    against the text the agent actually saw."""
+    versions = {v["version_id"]: v for v in paper["versions"]}
+    archived = [v for v in paper["versions"] if v.get("digest")]
+    if version_id is not None:
+        if version_id not in versions:
+            raise LibraryError(
+                "not_found", f"version {version_id} does not belong to paper {paper['paper_id']}"
+            )
+        if not versions[version_id].get("digest"):
+            raise LibraryError(
+                "basis_unsupported",
+                f"version {version_id} has no archived PDF; basis=fulltext is not possible",
+            )
+        return version_id
+    if not archived:
+        raise LibraryError(
+            "basis_unsupported",
+            "basis=fulltext needs an archived PDF of this paper (fetch_paper first); "
+            "use basis=abstract for 'abstract only' evidence",
+        )
+    indexed = retrieval.indexed_documents(lib, archived)
+    return str((indexed[-1][0] if indexed else archived[-1])["version_id"])
 
 
 def save_evidence(
@@ -365,7 +414,8 @@ def save_evidence(
     ``basis`` = ``fulltext`` (the original was read; needs an archived PDF and a locator) or
     ``abstract`` ("abstract only"). ``form`` = ``verbatim`` (copied from the paper; the library
     looks for it in the parsed text, or in the stored abstract) or ``paraphrase`` (the author's
-    statement of what the paper shows at that place; never machine-checked).
+    statement of what the paper shows at that place; never machine-checked). Saving the same
+    excerpt again for the same claim revision, paper, version and place returns the stored row.
     """
     proj = project_label(project)
     cid = _claim_label(claim_id)
@@ -386,64 +436,54 @@ def save_evidence(
         claim = _latest_claims(c, proj).get(cid)
     if claim is None:
         raise LibraryError("not_found", f"project {proj} has no claim {cid}; save_claims first")
+    if version_id is not None and version_id not in {v["version_id"] for v in paper["versions"]}:
+        raise LibraryError("not_found", f"version {version_id} does not belong to paper {pid}")
+    vid = _fulltext_version(lib, paper, version_id) if basis == "fulltext" else None
 
-    versions = {v["version_id"]: v for v in paper["versions"]}
-    archived = [v for v in paper["versions"] if v.get("digest")]
-    vid = version_id
-    if vid is not None and vid not in versions:
-        raise LibraryError("not_found", f"version {vid} does not belong to paper {pid}")
-    if basis == "fulltext":
-        if vid is None:
-            if not archived:
-                raise LibraryError(
-                    "basis_unsupported",
-                    "basis=fulltext needs an archived PDF of this paper (fetch_paper first); "
-                    "use basis=abstract for 'abstract only' evidence",
-                )
-            vid = archived[-1]["version_id"]
-        elif not versions[vid].get("digest"):
-            raise LibraryError(
-                "basis_unsupported",
-                f"version {vid} has no archived PDF; basis=fulltext is not possible",
-            )
-    else:
-        vid = None
-
-    evidence_id = new_id()
     state = "not_applicable" if form == "paraphrase" else "pending"
-    with reg.write() as c:
-        c.execute(
-            "INSERT INTO novelty_evidence (evidence_id,project,claim_id,claim_revision,paper_id,"
-            "version_id,basis,form,excerpt,locator_json,quote_state,verified_on,agent,model,"
-            "created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            (
-                evidence_id,
-                proj,
-                cid,
-                claim["revision"],
-                pid,
-                vid,
-                basis,
-                form,
-                text,
-                _dumps(loc),
-                state,
-                day,
-                _label("agent", agent),
-                _label("model", model),
-                utcnow(),
-            ),
-        )
+    with reg.write() as c:  # find-or-insert in one transaction: a retry never duplicates the row
+        dup = c.execute(
+            "SELECT evidence_id FROM novelty_evidence WHERE project=? AND claim_id=? AND "
+            "claim_revision=? AND paper_id=? AND version_id IS ? AND basis=? AND form=? AND "
+            "excerpt=? AND locator_json=? AND legacy_key IS NULL",
+            (proj, cid, claim["revision"], pid, vid, basis, form, text, _dumps(loc)),
+        ).fetchone()
+        duplicate = dup is not None
+        evidence_id = dup["evidence_id"] if dup else new_id()
+        if not duplicate:
+            c.execute(
+                "INSERT INTO novelty_evidence (evidence_id,project,claim_id,claim_revision,paper_id,"
+                "version_id,basis,form,excerpt,locator_json,quote_state,verified_on,agent,model,"
+                "created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    evidence_id,
+                    proj,
+                    cid,
+                    claim["revision"],
+                    pid,
+                    vid,
+                    basis,
+                    form,
+                    text,
+                    _dumps(loc),
+                    state,
+                    day,
+                    _label("agent", agent),
+                    _label("model", model),
+                    utcnow(),
+                ),
+            )
     if form == "verbatim":
-        verify_evidence_row(lib, evidence_id)
+        verify_evidence_row(lib, evidence_id)  # never raises: a failed check leaves it pending
     row = _evidence_row(lib, evidence_id)
     return {
         "evidence_id": evidence_id,
+        "duplicate": duplicate,
         "project": proj,
         "claim_id": cid,
         "claim_revision": claim["revision"],
         "paper_id": pid,
-        "version_id": vid,
+        "version_id": row["version_id"],
         "basis": basis,
         "form": form,
         "quote_state": row["quote_state"],
@@ -455,7 +495,8 @@ def save_evidence(
 _STATE_NOTES = {
     "verified": "the excerpt was found in the parsed text (MinerU output; formulas may differ from the PDF)",
     "not_found": "indexed text exists but the excerpt was not found: a quote error, or a formula/OCR difference; check the PDF",
-    "pending": "no parsed text yet; the excerpt is checked automatically when indexing finishes",
+    "pending": "not checked yet (see quote_detail.reason); it is re-checked when the version finishes "
+    "indexing and whenever get_novelty_state or an export is called, or by `research-library novelty verify`",
     "unverifiable": "no text to check against (see quote_detail) or the excerpt is too short to verify",
     "not_applicable": "a paraphrase is the author's statement and is not machine-checked",
 }
@@ -474,151 +515,307 @@ def _evidence_row(lib: Library, evidence_id: str) -> dict[str, Any]:
     return d
 
 
-_FOLD = {
-    0x2018: "'",
-    0x2019: "'",
-    0x201C: '"',
-    0x201D: '"',
-    0x2013: "-",
-    0x2014: "-",
-    0x2212: "-",
-    0x00AD: None,  # soft hyphen
-}
+# -- quote matching ---------------------------------------------------------------------------------
+# A quote is compared with the parsed text as a sequence of word tokens, so it must start and end
+# on token boundaries ("by 3" is not found in "by 37%"). Whitespace, case, ligatures, quote marks
+# and layout line breaks do not matter. A hyphen at the end of a line is tried both ways, joined
+# ("optimi-\nzation") and kept ("state-of-the-\nart"), for the text and for the quote.
+_FOLD = {0x2010: "-", 0x2011: "-", 0x00AD: None}  # hyphens; soft hyphen
+_CJK = "぀-ヿ㐀-䶿一-鿿豈-﫿"
+_TOKEN = re.compile(rf"\d+(?:[.,]\d+)+|[{_CJK}]|[^\W_{_CJK}]+")
+_LINE_HYPHEN = re.compile(r"-[ \t]*\r?\n[ \t]*")
+_ELLIPSIS = re.compile(r"\s*(?:\[\s*(?:\.{3}|…)\s*\]|\(\s*(?:\.{3}|…)\s*\)|\.(?:\s*\.){2,}|…)\s*")
+
+
+def _streams(texts: list[str]) -> tuple[list[tuple[str, int, int]], list[tuple[str, int, int]]]:
+    """Token streams of ``texts`` (one per chunk, read in the given order) as
+    ``(token, first_chunk, last_chunk)``: with line-end hyphens kept, and with them joined."""
+    folded = [unicodedata.normalize("NFKC", t).translate(_FOLD).casefold() for t in texts]
+    starts: list[int] = []
+    pos = 0
+    for f in folded:
+        starts.append(pos)
+        pos += len(f) + 1
+    text = "\n".join(folded)
+    ms = list(_TOKEN.finditer(text))
+    chunk = [bisect.bisect_right(starts, m.start()) - 1 for m in ms]
+    kept = [(m.group(), chunk[i], chunk[i]) for i, m in enumerate(ms)]
+    joined: list[tuple[str, int, int]] = []
+    i = 0
+    while i < len(ms):
+        tok, first, last = ms[i].group(), chunk[i], chunk[i]
+        while i + 1 < len(ms) and _LINE_HYPHEN.fullmatch(text[ms[i].end() : ms[i + 1].start()]):
+            i += 1
+            tok += ms[i].group()
+            last = chunk[i]
+        joined.append((tok, first, last))
+        i += 1
+    return kept, joined
 
 
 def normalise_for_match(text: str) -> str:
-    """Whitespace-, hyphenation-, ligature-, quote- and case-insensitive form of ``text``."""
-    t = unicodedata.normalize("NFKC", text).translate(_FOLD)
-    t = re.sub(r"-\s*\n\s*", "", t)
-    return re.sub(r"\s+", "", t.casefold())
+    """The token form of ``text`` used for matching (line-end hyphens kept), space-separated."""
+    return " ".join(t for t, _, _ in _streams([text])[0])
 
 
-def _indexed_chunks(lib: Library, version_id: str) -> tuple[list[dict[str, Any]], bool] | None:
-    """All parsed chunks of a version, ``(chunks, complete)``, or ``None`` if none are indexed."""
-    reg = lib.registry
-    docs = [d for d in reg.index_documents_for_version(version_id) if d["state"] == "indexed"]
-    if not docs:
+class _Hay:
+    """A token stream searchable for a token sequence (matches start and end on token borders)."""
+
+    def __init__(self, stream: list[tuple[str, int, int]]) -> None:
+        self.stream = stream
+        self.s = " " + " ".join(t for t, _, _ in stream) + " "
+        self.offs: list[int] = []
+        p = 1
+        for t, _, _ in stream:
+            self.offs.append(p)
+            p += len(t) + 1
+
+    def find(self, needle: list[str], from_tok: int = 0) -> int | None:
+        if from_tok >= len(self.offs):
+            return None
+        at = self.s.find(" " + " ".join(needle) + " ", self.offs[from_tok] - 1)
+        return None if at < 0 else bisect.bisect_left(self.offs, at + 1)
+
+
+def _pieces(excerpt: str) -> list[str]:
+    """The parts of an excerpt between ellipses (``...``, ``…``, ``[...]``), in order."""
+    return [p for p in _ELLIPSIS.split(excerpt) if p.strip()]
+
+
+def _needle_pieces(excerpt: str) -> tuple[list[list[str]], list[list[str]]] | None:
+    """``(pieces_kept, pieces_joined)``, or None when the excerpt is too short to verify."""
+    parts = _pieces(excerpt)
+    kept: list[list[str]] = []
+    joined: list[list[str]] = []
+    for part in parts:
+        k, j = _streams([part])
+        kept.append([t for t, _, _ in k])
+        joined.append([t for t, _, _ in j])
+    sizes = [sum(len(t) for t in toks) for toks in kept]
+    if not sizes or sum(sizes) < MIN_VERIFIABLE or (len(parts) > 1 and min(sizes) < MIN_PIECE):
         return None
-    d = docs[-1]
-    ds = reg.get_dataset(d["dataset_name"])
-    if ds is None:
+    return kept, joined
+
+
+def _match(haystacks: list[_Hay], excerpt: str) -> tuple[bool, set[int], int, int] | None:
+    """Look for ``excerpt`` in the token streams. Returns ``(found, chunks, occurrences, pieces)``
+    or ``None`` when the excerpt is too short."""
+    pieces = _needle_pieces(excerpt)
+    if pieces is None:
         return None
-    rf = lib.ragflow()
-    chunks: list[dict[str, Any]] = []
-    page = 1
-    while True:
-        batch, total = rf.list_chunks(
-            ds["ragflow_id"], d["ragflow_doc_id"], page=page, page_size=100
-        )
-        chunks += batch
-        if len(chunks) >= total or not batch:
-            break
-        page += 1
-    expected = d.get("chunk_count")
-    return chunks, expected is None or len(chunks) == int(expected)
-
-
-def verify_evidence_row(lib: Library, evidence_id: str) -> str:
-    """Check one verbatim evidence row against the text the library holds. Returns its state.
-
-    ``abstract`` evidence is checked against the stored abstract; ``fulltext`` evidence against the
-    parsed chunks of its version. With no parsed text the state stays ``pending`` (the version may
-    still be indexing) and a RAGFlow outage is reported as ``pending`` too, never as a failure.
-    """
-    row = _evidence_row(lib, evidence_id)
-    if row["form"] != "verbatim":
-        return str(row["quote_state"])
-    needle = normalise_for_match(row["excerpt"])
-    state: str
-    detail: dict[str, Any] = {}
-    if len(needle) < MIN_VERIFIABLE:
-        state, detail = "unverifiable", {"reason": "excerpt_too_short"}
-    elif row["basis"] == "abstract":
-        abstract = (lib.registry.get_paper(row["paper_id"]) or {}).get("abstract")
-        if not abstract:
-            state, detail = "unverifiable", {"reason": "no_stored_abstract"}
-        elif needle in normalise_for_match(abstract):
-            state, detail = "verified", {"against": "stored abstract"}
+    kept, joined = pieces
+    for hay, needles in (
+        (haystacks[0], kept),
+        (haystacks[1], joined),
+        (haystacks[0], joined),
+        (haystacks[1], kept),
+    ):
+        chunks: set[int] = set()
+        if len(needles) == 1:  # every occurrence counts, so every page it is on is reported
+            toks = needles[0]
+            i = hay.find(toks)
+            hits = 0
+            while i is not None:
+                hits += 1
+                for _, c0, c1 in hay.stream[i : i + len(toks)]:
+                    chunks.update(range(c0, c1 + 1))
+                i = hay.find(toks, i + 1)
+            if hits:
+                return True, chunks, hits, 1
+            continue
+        at = 0
+        for toks in needles:  # elided quote: every part, in order
+            i = hay.find(toks, at)
+            if i is None:
+                break
+            for _, c0, c1 in hay.stream[i : i + len(toks)]:
+                chunks.update(range(c0, c1 + 1))
+            at = i + len(toks)
         else:
-            state, detail = "not_found", {"against": "stored abstract"}
-    else:
-        try:
-            got = _indexed_chunks(lib, row["version_id"])
-        except RagflowError as e:
-            got = None
-            detail = {"reason": "ragflow_unavailable", "error": str(e)[:120]}
-        if got is None:
-            state = "pending"
-            detail = detail or {"reason": "not_indexed_yet"}
-            # a version whose parse has failed for good will never have text
-            idx = lib.registry.index_documents_for_version(row["version_id"])
-            if idx and all(d["state"] in ("parse_failed", "failed") for d in idx):
-                state, detail = "unverifiable", {"reason": "parse_failed"}
-        else:
-            chunks, complete = got
-            chunks.sort(key=_chunk_order)
-            state, detail = _find_in_chunks(needle, chunks, complete, row["locator"].get("page"))
-    with lib.registry.write() as c:
-        c.execute(
-            "UPDATE novelty_evidence SET quote_state=?, quote_checked_at=?, quote_detail_json=? "
-            "WHERE evidence_id=?",
-            (state, utcnow(), _dumps(detail), evidence_id),
-        )
-    return state
+            return True, chunks, 1, len(needles)
+    return False, set(), 0, len(kept)
+
+
+def _orderings(chunks: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
+    """Plausible reading orders of a document's chunks: by page then top (what RAGFlow and
+    ``read_paper`` give), and by page, then column, then top (two-column papers)."""
+    by_top = sorted(chunks, key=_chunk_order)
+    cols = sorted(chunks, key=_chunk_order_columns(chunks))
+    return [by_top] if cols == by_top else [by_top, cols]
+
+
+def _box(c: dict[str, Any]) -> tuple[int, float, float, float] | None:
+    pos = c.get("positions") or []
+    try:
+        p = pos[0]
+        return int(p[0]), float(p[1]), float(p[2]), float(p[3])
+    except (TypeError, ValueError, IndexError, KeyError):
+        return None
+
+
+def _chunk_order(c: dict[str, Any]) -> tuple[int, int, float]:
+    b = _box(c)
+    return (0, b[0], b[3]) if b else (1, 0, 0.0)
+
+
+def _chunk_order_columns(chunks: list[dict[str, Any]]) -> Any:
+    width: dict[int, float] = {}
+    left: dict[int, float] = {}
+    for c in chunks:
+        b = _box(c)
+        if b:
+            width[b[0]] = max(width.get(b[0], 0.0), b[2])
+            left[b[0]] = min(left.get(b[0], b[1]), b[1])
+
+    def key(c: dict[str, Any]) -> tuple[int, int, int, float]:
+        b = _box(c)
+        if not b:
+            return (1, 0, 0, 0.0)
+        mid = (left[b[0]] + width[b[0]]) / 2
+        return (0, b[0], 0 if b[1] < mid else 1, b[3])
+
+    return key
 
 
 def _find_in_chunks(
-    needle: str, chunks: list[dict[str, Any]], complete: bool, want_page: int | None
+    excerpt: str, chunks: list[dict[str, Any]], complete: bool, want_page: int | None
 ) -> tuple[str, dict[str, Any]]:
-    """Look for ``needle`` in the concatenated parsed chunks. Returns the quote state and detail.
+    """Look for ``excerpt`` in the parsed chunks. Returns the quote state and detail.
 
-    A quote may cross a chunk boundary, so the search runs over the joined text and each hit is
-    mapped back to the chunks it overlaps; the pages of those chunks are where it was found."""
-    parts = [normalise_for_match(c.get("content", "")) for c in chunks]
-    joined = "".join(parts)
-    spans: list[tuple[int, int]] = []
-    pos = 0
-    for part in parts:
-        spans.append((pos, pos + len(part)))
-        pos += len(part)
-    pages: set[int] = set()
-    hits = 0
-    at = joined.find(needle)
-    while at != -1:
-        hits += 1
-        end = at + len(needle)
-        for (lo, hi), chunk in zip(spans, chunks, strict=True):
-            if lo < end and at < hi:
-                pages.update(int(p[0]) for p in (chunk.get("positions") or []) if p)
-        at = joined.find(needle, at + 1)
-    if not hits:
+    A quote may cross a chunk boundary, so the search runs over the chunks joined in reading
+    order (two plausible orders are tried); the pages of the chunks it overlaps are where it was
+    found."""
+    found: tuple[set[int], int, int, list[dict[str, Any]]] | None = None
+    for ordered in _orderings(chunks):
+        hays = [_Hay(s) for s in _streams([c.get("content", "") for c in ordered])]
+        m = _match(hays, excerpt)
+        if m is None:
+            return "unverifiable", {"reason": "excerpt_too_short"}
+        if m[0]:
+            found = (m[1], m[2], m[3], ordered)
+            break
+    if found is None:
         if not complete:
             # the list RAGFlow returned is shorter than the indexed chunk count: absence proves nothing
-            return "unverifiable", {"reason": "chunk_list_incomplete"}
+            return "pending", {"reason": "chunk_list_incomplete"}
         return "not_found", {"against": "parsed text"}
-    found = sorted(pages)
-    return "verified", {
+    idx, hits, pieces, ordered = found
+    pages = sorted({int(p[0]) for i in idx for p in (ordered[i].get("positions") or []) if p})
+    detail: dict[str, Any] = {
         "against": "parsed text",
         "occurrences": hits,
-        "pages_found": found or None,
-        "locator_page_matches": (want_page in found) if (want_page and found) else None,
+        "pages_found": pages or None,
+        "locator_page_matches": (want_page in pages) if (want_page and pages) else None,
     }
+    if pieces > 1:
+        detail["elided_parts"] = pieces
+    return "verified", detail
 
 
-def _chunk_order(c: dict[str, Any]) -> tuple[int, int, int]:
-    pos = c.get("positions") or []
-    if pos:
-        try:
-            return (0, int(pos[0][0]), int(pos[0][3]))
-        except (TypeError, ValueError, IndexError):
-            pass
-    return (1, 0, 0)
+def _find_in_text(excerpt: str, text: str) -> tuple[str, dict[str, Any]]:
+    m = _match([_Hay(s) for s in _streams([text])], excerpt)
+    if m is None:
+        return "unverifiable", {"reason": "excerpt_too_short"}
+    return ("verified" if m[0] else "not_found"), {"against": "stored abstract"}
+
+
+class _IndexCache:
+    """Parsed text of versions for one verification run: each version is listed once, and after
+    the first RAGFlow failure no further listing is attempted."""
+
+    def __init__(self, lib: Library) -> None:
+        self.lib = lib
+        self.down: str | None = None
+        self._seen: dict[str, tuple[str, Any]] = {}
+
+    def lookup(self, version_id: str) -> tuple[str, Any]:
+        """``("chunks", (chunks, complete))``, ``("not_indexed", None)``, ``("parse_failed",
+        None)`` or ``("down", message)``."""
+        if version_id in self._seen:
+            return self._seen[version_id]
+        docs = self.lib.registry.index_documents_for_version(version_id)
+        indexed = [d for d in docs if d["state"] == "indexed"]
+        out: tuple[str, Any]
+        if indexed:
+            if self.down is not None:
+                return "down", self.down
+            try:
+                out = "chunks", retrieval.fetch_chunks(self.lib, indexed[-1])
+            except (RagflowError, LibraryError) as e:
+                self.down = str(e)[:120]
+                return "down", self.down
+        elif docs and all(d["state"] == "parse_failed" for d in docs):
+            out = "parse_failed", None
+        else:
+            out = "not_indexed", None
+        self._seen[version_id] = out
+        return out
+
+
+def _check(lib: Library, row: dict[str, Any], cache: _IndexCache) -> tuple[str, dict[str, Any]]:
+    """The quote state and detail of one verbatim evidence row."""
+    if row["basis"] == "abstract":
+        abstract = (lib.registry.get_paper(row["paper_id"]) or {}).get("abstract")
+        if not abstract:
+            return "unverifiable", {"reason": "no_stored_abstract"}
+        return _find_in_text(row["excerpt"], abstract)
+    if not row["version_id"]:
+        return "unverifiable", {"reason": "no_version"}
+    kind, payload = cache.lookup(row["version_id"])
+    if kind == "down":
+        return "pending", {"reason": "ragflow_unavailable", "error": payload}
+    if kind == "parse_failed":
+        return "pending", {"reason": "parse_failed"}
+    if kind == "not_indexed":
+        return "pending", {"reason": "not_indexed_yet"}
+    chunks, complete = payload
+    return _find_in_chunks(row["excerpt"], chunks, complete, row["locator"].get("page"))
+
+
+def verify_evidence_row(lib: Library, evidence_id: str, *, cache: _IndexCache | None = None) -> str:
+    """Check one verbatim evidence row against the text the library holds. Returns its state.
+
+    ``abstract`` evidence is checked against the stored abstract; ``fulltext`` evidence against the
+    parsed chunks of its version. A cause that can pass (no parsed text yet, a failed parse, a
+    RAGFlow outage, an incomplete chunk list) leaves the row ``pending`` with the reason, never a
+    failure. The write is conditional on the row not having changed since it was read, and a
+    ``pending`` result never replaces a ``verified`` or ``not_found`` one. Never raises."""
+    row = _evidence_row(lib, evidence_id)
+    if row["form"] != "verbatim":
+        return str(row["quote_state"])
+    try:
+        state, detail = _check(lib, row, cache or _IndexCache(lib))
+    except Exception as e:  # noqa: BLE001 - a check must never fail the caller or the index job
+        log.warning("evidence verification failed for %s", evidence_id, exc_info=True)
+        state, detail = "pending", {"reason": "verification_error", "error": type(e).__name__}
+    if state == "pending" and row["quote_state"] in ("verified", "not_found"):
+        return str(row["quote_state"])
+    with lib.registry.write() as c:
+        cur = c.execute(
+            "UPDATE novelty_evidence SET quote_state=?, quote_checked_at=?, quote_detail_json=? "
+            "WHERE evidence_id=? AND quote_state IS ? AND quote_checked_at IS ?",
+            (
+                state,
+                utcnow(),
+                _dumps(detail),
+                evidence_id,
+                row["quote_state"],
+                row["quote_checked_at"],
+            ),
+        )
+        if cur.rowcount == 0:  # someone else wrote meanwhile (the worker hook): theirs stands
+            r = c.execute(
+                "SELECT quote_state FROM novelty_evidence WHERE evidence_id=?", (evidence_id,)
+            ).fetchone()
+            return str(r["quote_state"])
+    return state
 
 
 def verify_pending(
     lib: Library, *, project: str | None = None, version_id: str | None = None, limit: int = 200
 ) -> dict[str, Any]:
-    """Re-check evidence still ``pending`` (optionally of one project or version)."""
+    """Re-check evidence still ``pending`` (optionally of one project or version). Each version's
+    text is listed once, and the run stops asking RAGFlow after its first failure."""
     sql = "SELECT evidence_id FROM novelty_evidence WHERE quote_state='pending'"
     args: list[Any] = []
     if project:
@@ -627,13 +824,14 @@ def verify_pending(
     if version_id:
         sql += " AND version_id=?"
         args.append(version_id)
-    sql += " ORDER BY created_at LIMIT ?"
+    sql += " ORDER BY version_id, created_at LIMIT ?"
     args.append(max(1, min(limit, 1000)))
     with lib.registry.read() as c:
         ids = [r["evidence_id"] for r in c.execute(sql, args)]
     counts: dict[str, int] = {}
+    cache = _IndexCache(lib)
     for eid in ids:
-        st = verify_evidence_row(lib, eid)
+        st = verify_evidence_row(lib, eid, cache=cache)
         counts[st] = counts.get(st, 0) + 1
     return {"checked": len(ids), "states": counts}
 
@@ -643,14 +841,108 @@ def verify_pending_for_version(lib: Library, version_id: str) -> None:
     try:
         verify_pending(lib, version_id=version_id)
     except Exception:  # noqa: BLE001
-        import logging
+        log.warning("evidence verification after indexing failed", exc_info=True)
 
-        logging.getLogger(__name__).warning(
-            "evidence verification after indexing failed", exc_info=True
-        )
+
+def _recheck(lib: Library, project: str) -> None:
+    """Re-check this project's pending rows before they are read; best effort."""
+    try:
+        verify_pending(lib, project=project)
+    except Exception:  # noqa: BLE001
+        log.warning("re-check of pending evidence failed", exc_info=True)
 
 
 # -- assessments & reviews -------------------------------------------------------------------------------
+def _bounds(value: str, precision: str) -> tuple[str, str]:
+    """The first and last day a (possibly partial) date can stand for."""
+    first = {"year": f"{value}-01-01", "month": f"{value}-01"}.get(precision, value)
+    return first, latest_possible(value, precision)
+
+
+def _assessment_warnings(
+    lib: Library,
+    proj: str,
+    cid: str,
+    claim: dict[str, Any],
+    verdict: str,
+    closest: str | None,
+    cutoff: str,
+) -> list[str]:
+    """What the recorded facts do not support for this verdict. Computed from the records
+    (windows, source status, claim revision, quote checks, dates), never from labels."""
+    reg = lib.registry
+    with reg.read() as c:
+        ev = c.execute(
+            "SELECT basis, form, quote_state, paper_id, claim_revision, legacy_key "
+            "FROM novelty_evidence WHERE project=? AND claim_id=?",
+            (proj, cid),
+        ).fetchall()
+        runs = c.execute(
+            "SELECT window_from, sources_json FROM search_runs "
+            "WHERE project=? AND claim_id=? AND mode='online'",
+            (proj, cid),
+        ).fetchall()
+    # imported rows are unverified paraphrases and rows of an older revision describe another claim
+    mine_all = [e for e in ev if e["paper_id"] == closest] if closest else []
+    current = [
+        e for e in ev if e["legacy_key"] is None and e["claim_revision"] == claim["revision"]
+    ]
+    warnings: list[str] = []
+    if verdict in ("prior_art", "partial_overlap") and closest:
+        mine = [e for e in current if e["paper_id"] == closest]
+        if not mine:
+            warnings.append(
+                "no recorded evidence for the closest paper on this claim revision"
+                + (" (only imported rows or rows of an earlier revision exist)" if mine_all else "")
+            )
+        else:
+            if all(e["basis"] == "abstract" for e in mine):
+                warnings.append("the evidence for the closest paper is abstract-only")
+            if not any(e["form"] == "verbatim" and e["quote_state"] == "verified" for e in mine):
+                warnings.append(
+                    "no verbatim excerpt of the closest paper has been verified in its text"
+                )
+            if any(e["quote_state"] == "not_found" for e in mine):
+                warnings.append(
+                    "some excerpts of the closest paper were not found in its parsed text"
+                )
+        paper = reg.get_paper(closest) or {}
+        fp = paper.get("first_public_date")
+        if not fp:
+            warnings.append(
+                "the closest paper's first public date is unknown; it cannot be shown to precede "
+                f"the cut-off {cutoff}"
+            )
+        else:
+            prec = paper.get("first_public_precision") or "day"
+            earliest, latest = _bounds(fp, prec)
+            if earliest > cutoff:
+                warnings.append(
+                    f"the closest paper's first public date ({fp}) is after the cut-off {cutoff}"
+                )
+            elif latest > cutoff:
+                warnings.append(
+                    f"the closest paper's first public date ({fp}, {prec} precision) may fall "
+                    f"after the cut-off {cutoff}"
+                )
+    if verdict == "no_equivalent_found":
+        answered = [
+            r for r in runs if _source_names(json.loads(r["sources_json"] or "[]"), ok=True)
+        ]
+        if not answered:
+            warnings.append(
+                "no online search in which at least one source answered is recorded for this claim"
+            )
+        elif not any(r["window_from"] is None for r in answered):
+            warnings.append(
+                "no unbounded search (no start-year filter) that a source answered is recorded "
+                "for this claim"
+            )
+    if claim["revision"] > 1 and not [e for e in current]:
+        warnings.append("the claim was revised and has no evidence recorded for its current text")
+    return warnings
+
+
 def save_assessment(
     lib: Library,
     *,
@@ -692,35 +984,7 @@ def save_assessment(
     cutoff = _day("cutoff_date", cutoff_date)
     gaps = _text("coverage_gaps", coverage_gaps, max_len=2000, required=False)
 
-    warnings: list[str] = []
-    with reg.read() as c:
-        ev = c.execute(
-            "SELECT basis, form, quote_state, paper_id FROM novelty_evidence "
-            "WHERE project=? AND claim_id=?",
-            (proj, cid),
-        ).fetchall()
-        runs = c.execute(
-            "SELECT purpose FROM search_runs WHERE project=? AND claim_id=? AND mode='online'",
-            (proj, cid),
-        ).fetchall()
-    if verdict in ("prior_art", "partial_overlap"):
-        mine = [e for e in ev if e["paper_id"] == closest]
-        if not mine:
-            warnings.append("no recorded evidence for the closest paper on this claim")
-        elif all(e["basis"] == "abstract" for e in mine):
-            warnings.append("the evidence for the closest paper is abstract-only")
-        if any(e["quote_state"] == "not_found" for e in mine):
-            warnings.append("some excerpts of the closest paper were not found in its parsed text")
-    if verdict == "no_equivalent_found":
-        purposes = {r["purpose"] for r in runs}
-        if not runs:
-            warnings.append("no online search is recorded for this claim")
-        elif "unbounded" not in purposes:
-            warnings.append(
-                "no unbounded (any start year) mechanism search is recorded for this claim"
-            )
-    if claim["revision"] > 1 and not ev:
-        warnings.append("the claim was revised and has no evidence recorded yet")
+    warnings = _assessment_warnings(lib, proj, cid, claim, verdict, closest, cutoff)
 
     aid = new_id()
     with reg.write() as c:
@@ -839,49 +1103,77 @@ def _source_names(sources: Any, *, ok: bool) -> set[str]:
     }
 
 
-def _query_ledger(c: Any, project: str) -> list[dict[str, Any]]:
-    """One entry per (claim, query text).
+def _qkey(query: str) -> str:
+    return " ".join(query.lower().split())
 
-    ``last_run`` is the latest attempt; ``last_full_run`` the latest attempt in which no source
-    failed (a resumed query must start from there, not from ``last_run``). ``sources_failed`` are
-    the sources that failed on the latest attempt, whatever an earlier attempt achieved, because
-    the latest window was not searched there. ``sources_ok`` are all sources that ever answered."""
+
+def _window_label(wf: int | None, wt: int | None) -> str:
+    if wf is None:
+        return f"unbounded (to {wt})" if wt else "unbounded"
+    return f"{wf}–{wt or 'now'}"
+
+
+def _query_ledger(c: Any, project: str) -> list[dict[str, Any]]:
+    """One entry per (claim, query text, window); never merges searches that asked different things.
+
+    For each source the entry keeps the latest attempt and the latest answered run.
+    ``sources_failed`` are the sources whose latest attempt in this window failed (that window was
+    not searched there); ``sources_ok`` those whose latest attempt answered. ``last_full_run`` is
+    the date from which every source ever asked in this window has an answered search (the oldest
+    of their latest answered runs; ``None`` while one never answered): resume from there."""
     rows = c.execute(
         "SELECT query, mode, purpose, claim_id, window_from, window_to, cutoff_date, "
         "sources_json, created_at FROM search_runs WHERE project=? ORDER BY created_at, rowid",
         (project,),
     ).fetchall()
-    ledger: dict[tuple[str | None, str], dict[str, Any]] = {}
-    answered: dict[tuple[str | None, str], set[str]] = {}
+    ledger: dict[tuple[str | None, str, int | None, int | None, str | None], dict[str, Any]] = {}
     for r in rows:
-        key = (r["claim_id"], r["query"].strip().lower())
         sources = json.loads(r["sources_json"] or "[]")
-        failed = _source_names(sources, ok=False)
-        answered.setdefault(key, set()).update(_source_names(sources, ok=True))
+        legacy = (
+            str(sources[0].get("window") or "") if r["mode"] == "imported" and sources else None
+        )
+        key = (r["claim_id"], _qkey(r["query"]), r["window_from"], r["window_to"], legacy)
+        day = r["created_at"][:10]
         e = ledger.setdefault(
             key,
             {
                 "claim_id": r["claim_id"],
                 "query": r["query"],
+                "window_from": r["window_from"],
+                "window_to": r["window_to"],
+                "window": (
+                    f"imported: {legacy or 'no window stated'}"
+                    if legacy is not None
+                    else _window_label(r["window_from"], r["window_to"])
+                ),
                 "runs": 0,
-                "first_run": r["created_at"][:10],
-                "last_full_run": None,
+                "first_run": day,
+                "purposes": set(),
+                "sources": {},
             },
         )
         e.update(
             runs=e["runs"] + 1,
-            last_run=r["created_at"][:10],
+            last_run=day,
             last_purpose=r["purpose"],
-            window_from=r["window_from"],
-            window_to=r["window_to"],
             cutoff_date=r["cutoff_date"],
             imported=r["mode"] == "imported",
-            sources_failed=sorted(failed),
         )
-        if not failed:
-            e["last_full_run"] = r["created_at"][:10]
-    for key, e in ledger.items():
-        e["sources_ok"] = sorted(answered[key])
+        if r["purpose"]:
+            e["purposes"].add(r["purpose"])
+        ok, failed = _source_names(sources, ok=True), _source_names(sources, ok=False)
+        for name in sorted(ok | failed):
+            st = e["sources"].setdefault(name, {"latest": None, "last_ok": None})
+            st["latest"] = "ok" if name in ok else "failed"
+            if name in ok:
+                st["last_ok"] = day
+    for e in ledger.values():
+        srcs = e["sources"]
+        e["purposes"] = sorted(e["purposes"])
+        e["sources_ok"] = sorted(n for n, st in srcs.items() if st["latest"] == "ok")
+        e["sources_failed"] = sorted(n for n, st in srcs.items() if st["latest"] == "failed")
+        oks = [st["last_ok"] for st in srcs.values()]
+        e["last_full_run"] = min(oks) if oks and None not in oks else None
     return list(ledger.values())
 
 
@@ -890,6 +1182,7 @@ def get_novelty_state(lib: Library, project: str) -> dict[str, Any]:
     already run (with last execution date), judgements, reviews, and the configured subagent."""
     proj = project_label(project)
     reg = lib.registry
+    _recheck(lib, proj)  # evidence that was waiting for text is checked now, if the text is there
     with reg.read() as c:
         claims = _latest_claims(c, proj)
         prop = c.execute(
@@ -933,8 +1226,16 @@ def get_novelty_state(lib: Library, project: str) -> dict[str, Any]:
                 e["paper_id"],
                 {
                     "paper_id": e["paper_id"],
-                    "title": paper.get("title"),
+                    "title": paper.get("title") or e["legacy_title"],
                     "first_public_date": paper.get("first_public_date"),
+                    "claimed_first_public": next(
+                        (
+                            d["date"]
+                            for d in paper.get("dates", [])
+                            if d["kind"] == "claimed_first_public"
+                        ),
+                        None,
+                    ),
                     "basis": e["basis"],
                     "claim_labels": set(),
                     "rows": 0,
@@ -958,6 +1259,7 @@ def get_novelty_state(lib: Library, project: str) -> dict[str, Any]:
             flags.append("newer_version_archived")
         if e["quote_state"] in ("not_found", "pending"):
             flags.append(f"quote_{e['quote_state']}")
+        detail = json.loads(e["quote_detail_json"] or "null") or {}
         if e["legacy_key"]:
             flags.append("imported_unverified")
         evidence.append(
@@ -967,13 +1269,14 @@ def get_novelty_state(lib: Library, project: str) -> dict[str, Any]:
                 "claim_label": e["claim_label"],
                 "claim_revision": e["claim_revision"],
                 "paper_id": e["paper_id"],
-                "title": paper.get("title"),
+                "title": paper.get("title") or e["legacy_title"],
                 "first_public_date": paper.get("first_public_date"),
                 "version_id": e["version_id"],
                 "basis": e["basis"],
                 "form": e["form"],
                 "locator": json.loads(e["locator_json"]),
                 "quote_state": e["quote_state"],
+                "quote_reason": detail.get("reason"),
                 "imported": bool(e["legacy_key"]),
                 "verified_on": e["verified_on"],
                 "flags": flags,
@@ -994,7 +1297,7 @@ def get_novelty_state(lib: Library, project: str) -> dict[str, Any]:
                 "conditions": cl["conditions"],
                 "evidence_count": len(mine),
                 "evidence_flagged": sum(1 for e in mine if e["flags"]),
-                "queries_run": len(qs),
+                "queries_run": len({_qkey(q["query"]) for q in qs}),
                 "last_query_date": max((q["last_run"] for q in qs), default=None),
             }
         )
@@ -1045,7 +1348,7 @@ def get_novelty_state(lib: Library, project: str) -> dict[str, Any]:
             "max_parallel": agents.max_parallel_search,
         },
         "notes": [
-            "Resume a query from its last_full_run (the latest run with no failed source), not from last_run; add at least one unseen phrasing per claim.",
+            "queries has one entry per (claim, query, window). Resume an entry from its last_full_run (the date from which every source asked in that window has an answered search; null = redo it), not from last_run; sources_failed = not searched there in that window. Add at least one unseen phrasing per claim.",
             "imported_unattached = rows imported from a legacy .novelty directory that belong to no claim yet (paraphrases, not machine-verified); re-record what you rely on with save_evidence. "
             "Evidence flags: claim_revised, abstract_only, newer_version_archived, quote_not_found, quote_pending, imported_unverified.",
         ],
@@ -1070,16 +1373,33 @@ def _paper_line(paper: dict[str, Any]) -> str:
         else "first public date unknown"
     )
     authors = ", ".join((paper.get("authors") or [])[:6]) or "authors unknown"
+    reported = sorted(
+        {
+            f"{d['source']} {d['kind']} {d['date']}"
+            for d in paper.get("dates") or []
+            if d["kind"] in PUBLIC_KINDS
+        }
+    )
+    if len(reported) > 1:
+        when += " [reported: " + "; ".join(reported) + "]"
     return f"{paper.get('title') or 'untitled'} — {authors} — {link or 'no stable link'} — {when}"
 
 
 def export_review_packet(
-    lib: Library, project: str, claim_ids: list[str] | None = None
+    lib: Library,
+    project: str,
+    claim_ids: list[str] | None = None,
+    *,
+    include_proposal: bool = True,
 ) -> dict[str, Any]:
     """The independent reviewer's material: proposal, numbered claims with their necessary
-    conditions, candidate links and evidence excerpts. No verdicts, no generated notes."""
+    conditions, candidate links and evidence excerpts. No verdicts, no generated notes.
+
+    The packet is what leaves this machine when the review is run by another provider's model;
+    ``include_proposal=False`` leaves the proposal text out (the claims and excerpts remain)."""
     proj = project_label(project)
     reg = lib.registry
+    _recheck(lib, proj)
     with reg.read() as c:
         claims = _latest_claims(c, proj)
         prop = c.execute(
@@ -1102,7 +1422,7 @@ def export_review_packet(
     if not claims:
         raise LibraryError("not_found", f"project {proj} has no claims")
     lines = ["# Novelty review packet", ""]
-    if prop:
+    if prop and include_proposal:
         lines += ["## Proposal", prop["text"], ""]
     lines += ["## Claims and necessary conditions"]
     for cid, cl in claims.items():
@@ -1132,7 +1452,7 @@ def export_review_packet(
             kind = "quote" if e["form"] == "verbatim" else "paraphrase"
             lines.append(
                 f"- {p.get('title') or e['paper_id']} [{what}; {kind}; {loc}; "
-                f"checked {e['verified_on']}; text check: {e['quote_state']}]"
+                f"checked {e['verified_on'] or 'date unknown'}; text check: {e['quote_state']}]"
             )
             lines.append(f"  > {e['excerpt']}")
     lines += [
@@ -1149,7 +1469,9 @@ def export_review_packet(
         "claims": len(claims),
         "papers": len(papers),
         "evidence": sum(1 for e in ev if e["claim_id"] in claims),
-        "excludes": "verdicts, session conclusions and model-written notes",
+        "excludes": "verdicts, session conclusions and model-written notes"
+        + ("" if include_proposal else "; the proposal text"),
+        "contains_proposal": bool(prop) and include_proposal,
         "text": text,
     }
 
@@ -1205,23 +1527,30 @@ def export_novelty_report(lib: Library, project: str) -> dict[str, Any]:
     by_claim: dict[Any, list[dict[str, Any]]] = {}
     for q in state["queries"]:
         by_claim.setdefault(q["claim_id"], []).append(q)
-    failed_sources: dict[str, set[str]] = {}
-    for qs in by_claim.values():
-        for q in qs:
-            for s in q.get("sources_failed", []):
-                failed_sources.setdefault(s, set()).add(q["query"])
+    failed: list[str] = []
     for cl in state["claims"]:
         qs = by_claim.get(cl["claim_id"], [])
-        wins = sorted({f"{q['window_from'] or '…'}–{q['window_to'] or '…'}" for q in qs})
-        srcs = sorted({s for q in qs for s in q.get("sources_ok", [])})
+        distinct = len({_qkey(q["query"]) for q in qs})
+        lines.append(f"- {cl['claim_id']}: {distinct} distinct queries")
+        for wlabel in sorted({q["window"] for q in qs}):
+            wq = [q for q in qs if q["window"] == wlabel]
+            if all(q["imported"] for q in wq):
+                lines.append(f"  - {wlabel}: {len(wq)} imported queries (source status unknown)")
+                continue
+            parts = []
+            for src in sorted({n for q in wq for n in q["sources"]}):
+                asked = [q for q in wq if src in q["sources"]]
+                bad = [q for q in asked if src in q["sources_failed"]]
+                parts.append(
+                    f"{src} answered {len(asked) - len(bad)}/{len(asked)}"
+                    + (" — NOT searched there on the rest" if bad else "")
+                )
+                failed += [f"{cl['claim_id']} {wlabel} {src}: {q['query']}" for q in bad]
+            lines.append(f"  - {wlabel}: {len(wq)} queries; " + "; ".join(parts))
+    if failed:
         lines.append(
-            f"- {cl['claim_id']}: {len(qs)} distinct queries; windows {', '.join(wins) or 'none'}; "
-            f"sources answered: {', '.join(srcs) or 'none'}"
-        )
-    if failed_sources:
-        lines.append(
-            "- Sources that failed on some queries (those queries were NOT searched there): "
-            + "; ".join(f"{s} ({len(q)})" for s, q in sorted(failed_sources.items()))
+            "- Searches where a source failed (those windows were NOT searched there): "
+            + str(len(failed))
         )
     rv = state["reviews"][0] if state["reviews"] else None
     if rv is None:
@@ -1240,6 +1569,8 @@ def export_novelty_report(lib: Library, project: str) -> dict[str, Any]:
             + ", ".join(sorted({f for e in flagged for f in e["flags"]}))
             + ")"
         )
+    if failed:
+        warnings += [f"search failed, not searched there: {f}" for f in failed]
     if warnings:
         lines += ["", "## Warnings"] + [f"- {w}" for w in warnings]
     return {"project": proj, "warnings": warnings, "text": "\n".join(lines) + "\n"}

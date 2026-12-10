@@ -7,6 +7,7 @@ WAL on local disks (rollback journal on network filesystems), numbered SQL migra
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -75,6 +76,10 @@ class IdentityOutcome:
     paper_id: str
     created: bool
     conflicts: list[tuple[str, str]]  # (namespace, value) claims that disagreed
+
+
+class IdempotencyConflict(Exception):
+    """An idempotency key was already used for different content."""
 
 
 class Registry:
@@ -330,17 +335,26 @@ class Registry:
         c: sqlite3.Connection, paper_id: str, source: str, dates: list[PaperDate], now: str
     ) -> int:
         stored = 0
+        changed = False
         for d in dates:
             norm = normalise_date(d.value)
             if norm is None:
                 continue
+            stored += 1
+            same = c.execute(
+                "SELECT 1 FROM paper_dates WHERE paper_id=? AND source=? AND kind=? AND detail=?"
+                " AND date=? AND precision=?",
+                (paper_id, source, d.kind, d.detail or "", norm[0], norm[1]),
+            ).fetchone()
+            if same:  # nothing new: no write, so a search that sees known papers stays read-only
+                continue
+            changed = True
             c.execute(
                 "INSERT INTO paper_dates (paper_id,source,kind,detail,date,precision,observed_at)"
                 " VALUES (?,?,?,?,?,?,?) ON CONFLICT(paper_id,source,kind,detail) DO UPDATE SET"
                 " date=excluded.date, precision=excluded.precision, observed_at=excluded.observed_at",
                 (paper_id, source, d.kind, d.detail or "", norm[0], norm[1], now),
             )
-            stored += 1
         if stored:
             rows = [
                 dict(r)
@@ -350,17 +364,22 @@ class Registry:
                 )
             ]
             best = pick_first_public(rows)
-            c.execute(
-                "UPDATE papers SET first_public_date=?, first_public_source=?,"
-                " first_public_precision=?, updated_at=? WHERE paper_id=?",
-                (
-                    best["date"] if best else None,
-                    f"{best['source']}:{best['kind']}" if best else None,
-                    best["precision"] if best else None,
-                    now,
-                    paper_id,
-                ),
+            want = (
+                best["date"] if best else None,
+                f"{best['source']}:{best['kind']}" if best else None,
+                best["precision"] if best else None,
             )
+            have = c.execute(
+                "SELECT first_public_date, first_public_source, first_public_precision "
+                "FROM papers WHERE paper_id=?",
+                (paper_id,),
+            ).fetchone()
+            if changed or tuple(have) != want:
+                c.execute(
+                    "UPDATE papers SET first_public_date=?, first_public_source=?,"
+                    " first_public_precision=?, updated_at=? WHERE paper_id=?",
+                    (*want, now, paper_id),
+                )
         return stored
 
     def papers_for_date_refresh(
@@ -666,7 +685,7 @@ class Registry:
     def index_documents_for_version(self, version_id: str) -> list[dict[str, Any]]:
         with self.read() as c:
             rows = c.execute(
-                "SELECT * FROM index_documents WHERE version_id=?", (version_id,)
+                "SELECT * FROM index_documents WHERE version_id=? ORDER BY rowid", (version_id,)
             ).fetchall()
         return [dict(r) for r in rows]
 
@@ -935,23 +954,41 @@ class Registry:
         return rid
 
     # -- annotations (ADR 0009) ---------------------------------------------------------------
-    def insert_annotation(self, row: dict[str, Any], fts_text: str) -> tuple[dict[str, Any], bool]:
+    def insert_annotation(
+        self, row: dict[str, Any], fts_text: str, *, allow_revert: bool = False
+    ) -> tuple[dict[str, Any], bool]:
         """Append a note. Returns ``(row, created)``; an existing idempotency key returns that row.
 
         The revision counter and ``supersedes`` follow (paper, version, kind, agent, model): a
         second note of the same author for the same version is a new revision of the first.
+        The key check, the content-conflict check and the insert are one transaction. With
+        ``allow_revert`` (a content-derived key), saving content that an earlier revision had, and
+        that a later revision has replaced, stores a new revision instead of returning the old one.
         """
         with self.write() as c:
-            dup = c.execute(
-                "SELECT * FROM annotations WHERE idempotency_key=?", (row["idempotency_key"],)
-            ).fetchone()
-            if dup:
-                return _annotation_dict(dup), False
             prev = c.execute(
-                "SELECT annotation_id, revision FROM annotations WHERE paper_id=? AND version_id IS ?"
+                "SELECT * FROM annotations WHERE paper_id=? AND version_id IS ?"
                 " AND kind=? AND agent IS ? AND model IS ? ORDER BY revision DESC LIMIT 1",
                 (row["paper_id"], row["version_id"], row["kind"], row["agent"], row["model"]),
             ).fetchone()
+            dup = c.execute(
+                "SELECT * FROM annotations WHERE idempotency_key=?", (row["idempotency_key"],)
+            ).fetchone()
+            if dup is not None:
+                if dup["content_json"] != row["content_json"] or dup["paper_id"] != row["paper_id"]:
+                    raise IdempotencyConflict(row["idempotency_key"])
+                superseded = prev is not None and prev["annotation_id"] != dup["annotation_id"]
+                if not (allow_revert and superseded):
+                    return _annotation_dict(dup), False
+                if prev["content_json"] == row["content_json"]:  # the revert is already stored
+                    return _annotation_dict(prev), False
+                row = {
+                    **row,
+                    "idempotency_key": hashlib.blake2b(
+                        f"{row['idempotency_key']}\x1f{prev['annotation_id']}".encode(),
+                        digest_size=16,
+                    ).hexdigest(),
+                }
             revision = (prev["revision"] + 1) if prev else 1
             now = utcnow()
             full = {

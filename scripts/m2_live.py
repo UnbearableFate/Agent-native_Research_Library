@@ -145,9 +145,18 @@ def main() -> int:
             check(
                 "apply imports every usable record",
                 ap["papers_added"] == dry["papers_usable"]
-                and ap["evidence_added"] == dry["evidence_rows"]
-                and ap["queries_added"] == dry["query_rows"],
-                {k: ap[k] for k in ("papers_added", "evidence_added", "queries_added")},
+                and ap["evidence_added"] + ap["evidence_already_imported"] == dry["evidence_rows"]
+                and ap["queries_added"] + ap["queries_already_imported"] == dry["query_rows"],
+                {
+                    k: ap[k]
+                    for k in (
+                        "papers_added",
+                        "evidence_added",
+                        "evidence_already_imported",
+                        "queries_added",
+                        "queries_already_imported",
+                    )
+                },
             )
             again = json.loads(
                 run([*cli, "novelty", "import", str(legacy), "--apply", "--json"], env).stdout
@@ -174,7 +183,9 @@ def main() -> int:
             }
             check(
                 "imported evidence is summarised per paper, unverified",
-                len(st1["imported_unattached"]) == dry["papers_usable"] and st1["evidence"] == [],
+                len(st1["imported_unattached"])
+                == dry["papers_usable"] - len(dry["papers_without_evidence"])
+                and st1["evidence"] == [],
                 len(st1["imported_unattached"]),
             )
 

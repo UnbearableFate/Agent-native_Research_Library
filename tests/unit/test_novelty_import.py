@@ -122,7 +122,8 @@ def test_query_tables_with_topics_and_odd_rows(legacy: Path) -> None:
     assert [r["n"] for r in rows] == ["1", "2", "18", "H1"]
     assert {r["n"]: r["topic"] for r in rows} == {"1": "H04", "2": "H04", "18": "H04", "H1": "H05"}
     assert {r["cutoff"] for r in rows} == {"2026-12-09"}
-    assert any("4 skipped" in w for w in warnings) and any("not a date" in w for w in warnings)
+    assert any("4 cells, the header has 5" in w for w in warnings)
+    assert any("not a date" in w for w in warnings)
 
 
 # -- dry run, apply, idempotence ---------------------------------------------------------------------
@@ -150,7 +151,8 @@ def test_apply_imports_papers_evidence_queries_and_leaves_the_source_alone(
     assert st["evidence"] == []  # unattached legacy rows are summarised, not listed
     summary = {u["title"]: u for u in st["imported_unattached"]}
     first = summary["Revisiting Replay and Gradient Alignment"]
-    assert first["rows"] == 3 and first["first_public_date"] == "2025-08-03"
+    assert first["rows"] == 3 and first["first_public_date"] is None  # a claim is not a date
+    assert first["claimed_first_public"] == "2025-08-03"
     assert first["claim_labels"] == ["C1 / C4-related", "H05-C2"]
     assert summary["Calibrated Multi-Task Learning"]["basis"] == "abstract"
     q = {x["query"]: x for x in st["queries"]}
@@ -194,13 +196,27 @@ def test_changed_bullet_is_a_new_row_and_an_unchanged_one_is_not(
     assert again["evidence_added"] == 1
 
 
-def test_first_public_date_joins_the_paper_dates(lib: Library, legacy: Path) -> None:
+def test_claimed_first_public_date_is_shown_but_never_picked(lib: Library, legacy: Path) -> None:
+    from agent_native_research_library.schemas import PaperDate
+
     novelty_import.import_legacy(lib, legacy, project="demo", apply=True)
     pid = lib.resolve_paper_id("arxiv:2508.01908")
     paper = lib.registry.get_paper(pid)
-    assert paper["first_public_date"] == "2025-08-03"
+    assert paper["first_public_date"] is None
     assert any(
-        d["source"] == "novelty-import" and d["kind"] == "preprint_v1" for d in paper["dates"]
+        d["source"] == "novelty-import" and d["kind"] == "claimed_first_public"
+        for d in paper["dates"]
+    )
+    # a wrong, earlier claim cannot beat what a provider reports
+    reg = lib.registry
+    reg.record_dates(pid, "openalex", [PaperDate(kind="publication", value="2025-06-11")])
+    reg.record_dates(
+        pid, "novelty-import", [PaperDate(kind="claimed_first_public", value="2019-01-01")]
+    )
+    p = reg.get_paper(pid)
+    assert (p["first_public_date"], p["first_public_source"]) == (
+        "2025-06-11",
+        "openalex:publication",
     )
 
 
