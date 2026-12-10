@@ -47,6 +47,8 @@ _REF_HEADING = re.compile(  # the whole heading text, optionally numbered ("11. 
     r"\s*[:：]?$",
     re.IGNORECASE,
 )
+_SETEXT = re.compile(r"^\s{0,3}(?:=+|-+)\s*$")
+_BOLD_LINE = re.compile(r"^\s{0,3}(?:\*\*|__)[^*_]+(?:\*\*|__)\s*:?\s*$")
 _TITLE = re.compile(r"\"([^\"\n]{3,400})\"|“([^”\n]{3,400})”")
 _YEAR = re.compile(r"(?<!\d)(19\d{2}|20\d{2})(?!\d)")
 _URL = re.compile(r"https?://[^\s)\]>\"'<]+")
@@ -98,16 +100,34 @@ def reference_lines(text: str) -> list[dict[str, Any]]:
     in_refs: int | None = None  # heading level of the open references section
     pos = 0
     current: dict[str, Any] | None = None  # the entry the next lines may continue
-    for n, line in enumerate(text.split("\n"), start=1):
+    lines = text.split("\n")
+    for n, line in enumerate(lines, start=1):
         start = pos
         pos += len(line) + 1
         h = _HEADING.match(line)
+        nxt = lines[n] if n < len(lines) else ""
         if h:
-            level = len(h.group(1))
+            level, title = len(h.group(1)), h.group(2)
+        elif (
+            line.strip()
+            and _SETEXT.match(nxt)
+            and current is None  # not the last line of a wrapped entry
+            and not _REF_NUM.match(line)
+            and not _LIST_ITEM.match(line)
+        ):  # "References" underlined with === or ---
+            level, title = (1 if nxt.strip()[0] == "=" else 2), line
+        elif _BOLD_LINE.match(line):  # **References** on a line of its own
+            level, title = 7, line  # ends at the next heading of any level
+        else:
+            level = 0
+        if level:
             if in_refs is not None and level <= in_refs:
                 in_refs = None
-            if _REF_HEADING.match(h.group(2).strip("*_ ")):
+            if _REF_HEADING.match(title.strip().strip("*_ ")):
                 in_refs = level
+            current = None
+            continue
+        if _SETEXT.match(line):  # an underline or a rule: never content, ends an entry
             current = None
             continue
         if not line.strip():
@@ -262,12 +282,21 @@ def _paper_facts(lib: Library, pid: str, project: str | None) -> dict[str, Any]:
                 r[0]
                 for r in c.execute(
                     "SELECT DISTINCT read_scope FROM observations WHERE paper_id=? AND project=? "
-                    "AND action='read' AND event_id LIKE 'read:%'",
+                    "AND action='read' AND event_id LIKE 'read:%' AND version_id IS NOT NULL",
                     (pid, project),
                 )
             }
         out["read_scope"] = max(scopes, key=SCOPES.index) if scopes else None
     return out
+
+
+def _unindexed(paper: dict[str, Any] | None, cache: IndexCache) -> str:
+    """Why a paper has no parsed text: ``no_text_or_abstract`` (nothing archived),
+    ``parse_failed`` (its latest version failed to parse for good) or ``not_indexed_yet``."""
+    if not paper or not paper.get("archived_versions"):
+        return "no_text_or_abstract"
+    kind, _ = cache.lookup(paper["latest_version_id"])
+    return "parse_failed" if kind == "parse_failed" else "not_indexed_yet"
 
 
 def _check_quote(
@@ -286,14 +315,14 @@ def _check_quote(
         a_state, a_detail = find_in_text(excerpt, abstract)
         return (a_state, a_detail) if a_state == "verified" else (state, detail)
     if not abstract:
-        why = (
-            "not_indexed_yet" if paper and paper.get("archived_versions") else "no_text_or_abstract"
-        )
-        return "pending", {"reason": why}
+        return "pending", {"reason": _unindexed(paper, cache)}
     state, detail = find_in_text(excerpt, abstract)
     if state == "not_found":
         if paper and paper.get("archived_versions"):  # full text is coming: absence proves nothing
-            return "pending", {"reason": "not_indexed_yet", "abstract": "not in the abstract"}
+            return "pending", {
+                "reason": _unindexed(paper, cache),
+                "abstract": "not in the abstract",
+            }
         return "not_in_abstract", {"against": "stored abstract", "hint": "fetch the paper"}
     return state, detail
 
@@ -317,15 +346,18 @@ def audit_text(
     def problem(kind: str, line: int, **detail: Any) -> None:
         problems.append({"kind": kind, "line": line, "strict": kind in STRICT_KINDS, **detail})
 
-    # identifiers anywhere
+    # identifiers anywhere, and in reference entries once their wrapped lines are joined
+    items = reference_lines(text)
+    seen = [(ident, _line_of(text, a)) for ident, a, _ in _ids_in(text)]
+    seen += [(ident, it["line"]) for it in items for ident, _, _ in _ids_in(it["text"])]
     idents: dict[str, dict[str, Any]] = {}
-    for ident, a, _ in _ids_in(text):
+    for ident, line in sorted(seen, key=lambda f: f[1]):
         key = _key(ident)
         if key not in idents:
             r = resolve(ident)
-            idents[key] = {**r, "first_line": _line_of(text, a)}
+            idents[key] = {**r, "first_line": line}
             if r["paper_id"] is None and "record" not in r:
-                problem("unresolved_identifier", _line_of(text, a), ref=key, **_errs(r))
+                problem("unresolved_identifier", line, ref=key, **_errs(r))
     papers = {
         r["paper_id"]: _paper_facts(lib, r["paper_id"], project)
         for r in idents.values()
@@ -348,7 +380,7 @@ def audit_text(
 
     # reference lines
     refs: list[dict[str, Any]] = []
-    for item in reference_lines(text):
+    for item in items:
         parsed = parse_reference(item["text"])
         entry: dict[str, Any] = {
             "line": item["line"],

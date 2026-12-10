@@ -204,3 +204,26 @@ async def test_an_attributed_search_records_its_hits_without_making_them_project
     await service.search_online(lib, "world model optimizer", sources=["arxiv"])  # no project
     with lib.registry.read() as c:
         assert c.execute("SELECT COUNT(*) FROM search_run_papers").fetchone()[0] == 2
+
+
+def test_every_tool_checks_a_task_id_with_the_ledger_rule(lib: Library) -> None:
+    """A task id one tool accepts must not be refused by another (the scout passes the same id to
+    search_online, fetch_paper and read_paper)."""
+    from agent_native_research_library import retrieval
+    from tests.unit.test_novelty import make_paper
+
+    pid, _ = make_paper(lib)
+    bad = "R261210/survey b"  # a space: search_online refuses it
+    calls = {
+        "fetch_paper": lambda: service.fetch_paper(lib, "arXiv:2401.09999", task_id=bad),
+        "read_paper": lambda: retrieval.read_paper(lib, pid, task_id=bad),
+        "record_access": lambda: service.record_access(
+            lib, event_id="e1", identifier="arXiv:2401.00001", action="cited", task_id=bad
+        ),
+    }
+    for name, call in calls.items():
+        with pytest.raises(LibraryError) as e:
+            call()
+        assert e.value.code == "invalid_argument", name
+    out = retrieval.read_paper(lib, pid, task_id="  ")  # blank means no task, as in search_online
+    assert "read_scope" in out

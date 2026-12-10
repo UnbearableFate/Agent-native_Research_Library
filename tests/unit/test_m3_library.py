@@ -20,7 +20,11 @@ from agent_native_research_library.config import Config
 from agent_native_research_library.errors import DatasetNotOurs, LibraryMoved
 from agent_native_research_library.library import Library, LibraryError, dataset_marker
 from agent_native_research_library.search import base
-from agent_native_research_library.search.base import SharedIntervalLimiter, get_with_retry
+from agent_native_research_library.search.base import (
+    ProviderError,
+    SharedIntervalLimiter,
+    get_with_retry,
+)
 from agent_native_research_library.worker import Worker
 from tests.conftest import FakeRagflow, make_pdf
 from tests.unit.test_ingest import mock_arxiv
@@ -232,6 +236,40 @@ def test_a_move_that_stopped_after_the_copy_was_in_place_is_finished_by_a_rerun(
     assert lib.registry.relocation() == {"state": "moved", "target": str(new)}
 
 
+def test_a_stale_config_is_turned_away_after_the_old_home_was_cleaned_up(
+    indexed: tuple[Library, str], fake_rf: FakeRagflow, tmp_path: Path
+) -> None:
+    """Even with the old registry deleted, the old home's MOVED_TO keeps a process started with
+    the old config from creating an empty library there."""
+    import shutil
+
+    lib, _ = indexed
+    old = lib.cfg.home
+    maintenance.relocate(lib, tmp_path / "moved")
+    for p in old.iterdir():  # the owner cleans up more than the next steps say
+        if p.name != "MOVED_TO":
+            shutil.rmtree(p) if p.is_dir() else p.unlink()
+    with pytest.raises(LibraryMoved) as e:
+        Library(lib.cfg, ragflow=fake_rf)  # type: ignore[arg-type]
+    assert e.value.target == str((tmp_path / "moved").resolve())
+    assert sorted(p.name for p in old.iterdir()) == ["MOVED_TO"]  # nothing recreated
+
+
+def test_a_relocate_that_raced_with_another_is_refused(
+    lib: Library, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lib.registry.set_meta("moving_to", str((tmp_path / "first").resolve()))  # the other run
+    monkeypatch.setattr(lib.registry, "relocation", lambda: None)  # read before it marked
+    with pytest.raises(LibraryError) as e:
+        maintenance.relocate(lib, tmp_path / "second")
+    assert e.value.code == "invalid_state" and not (tmp_path / "second").exists()
+    monkeypatch.undo()
+    assert lib.registry.relocation() == {
+        "state": "moving",
+        "target": str((tmp_path / "first").resolve()),
+    }
+
+
 def test_the_worker_stops_when_the_library_has_moved(
     indexed: tuple[Library, str], tmp_path: Path
 ) -> None:
@@ -407,6 +445,28 @@ async def test_a_429_pushes_the_shared_slot(tmp_path: Path) -> None:
     assert r.status_code == 200 and any(7.0 <= w < 9.0 for w in waited)  # Retry-After + jitter
     other = SharedIntervalLimiter("s2", 0.0001, state_dir=tmp_path)
     assert other.reserve() >= time.time() + 6
+
+
+@respx.mock
+async def test_a_long_retry_after_is_reported_and_still_pauses_every_process(
+    tmp_path: Path,
+) -> None:
+    respx.get("https://api.example.org/x").mock(
+        return_value=httpx.Response(429, headers={"Retry-After": "300"})
+    )
+
+    async def sleep(d: float) -> None:
+        pass
+
+    lim = SharedIntervalLimiter("s2", 0.0001, state_dir=tmp_path, sleep=sleep)
+    async with httpx.AsyncClient() as client:
+        with pytest.raises(ProviderError) as e:
+            await get_with_retry(
+                client, "https://api.example.org/x", limiter=lim, sleep=sleep, provider="t"
+            )
+    assert e.value.retry_after == 300.0
+    other = SharedIntervalLimiter("s2", 0.0001, state_dir=tmp_path)
+    assert other.reserve() >= time.time() + 290
 
 
 def test_configured_intervals_reach_providers_imported_later(

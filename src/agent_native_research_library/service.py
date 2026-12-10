@@ -14,6 +14,7 @@ from typing import Any
 from . import annotations as notes
 from . import dossiers, novelty, retrieval
 from .identifiers import InvalidIdentifier, parse_identifier
+from .ledger import optional_task_label
 from .library import Library, LibraryError, dataset_owner
 from .registry import dates_of_record, filesystem_type
 from .schemas import (
@@ -152,6 +153,7 @@ def fetch_paper(
     ``wait`` the call drives the queue in-process until the job settles or the timeout passes;
     on timeout the pending receipt is returned (never a fake success).
     """
+    task_id = optional_task_label(task_id)
     ident = (
         identifier_or_url
         if isinstance(identifier_or_url, PaperIdentifier)
@@ -458,12 +460,12 @@ def record_access(
         raise LibraryError("invalid_argument", str(e)) from e
     if not event_id.strip():
         raise LibraryError("invalid_argument", "event_id is required for idempotency")
+    task_id = optional_task_label(task_id)
     for field, value, cap in (
         ("event_id", event_id, 300),
         ("identifier", identifier, 600),
         ("locator", locator, 500),
         ("project", project, 200),
-        ("task_id", task_id, 200),
         ("agent", agent, 200),
         ("source_url", source_url, 1000),
     ):

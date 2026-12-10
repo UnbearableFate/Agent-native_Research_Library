@@ -244,6 +244,8 @@ async def get_with_retry(
         if attempt + 1 < attempts:
             if last.retry_after is not None:
                 if last.retry_after > max_retry_after_s:
+                    if limiter is not None and last.status == 429:  # every process pauses
+                        await asyncio.to_thread(limiter.push, last.retry_after)
                     raise last  # the server asked for a long pause: report it, do not spin
                 delay = last.retry_after  # honour it fully; retrying earlier is just rude
             else:

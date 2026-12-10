@@ -17,7 +17,7 @@ import httpx
 
 from .config import Config
 from .embedding.model import DOCUMENT_FORMAT_VERSION, INSTRUCTION_VERSION
-from .errors import DatasetNotOurs
+from .errors import DatasetNotOurs, LibraryMoved
 from .errors import LibraryError as LibraryError  # re-exported: callers import it from here
 from .identifiers import InvalidIdentifier, parse_identifier
 from .ragflow import PINNED_RAGFLOW_VERSION, RagflowClient, RagflowError
@@ -53,9 +53,17 @@ def fingerprint_digest(fp: dict[str, Any]) -> str:
     return hashlib.blake2b(blob, digest_size=16).hexdigest()
 
 
+MOVED_TO_FILE = "MOVED_TO"
+"""Written into the old home by ``relocate``: it outlives the deletion of the old registry, so a
+process started later with the old config is turned away instead of creating an empty library."""
+
+
 class Library:
     def __init__(self, cfg: Config, *, ragflow: RagflowClient | None = None) -> None:
         self.cfg = cfg
+        tomb = cfg.home.expanduser() / MOVED_TO_FILE
+        if tomb.is_file() and not cfg.registry_file.exists():
+            raise LibraryMoved(tomb.read_text(encoding="utf-8").strip() or "?", done=True)
         configure_intervals(cfg.search.min_interval_s)
         ensure_dirs(cfg.home)
         self.registry = Registry(cfg.registry_file, cfg.library.journal_mode)

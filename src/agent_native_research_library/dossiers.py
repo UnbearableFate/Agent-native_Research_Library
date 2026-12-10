@@ -19,8 +19,9 @@ from typing import Any
 
 from . import audit
 from .errors import LibraryError
-from .ledger import query_ledger, summarise
+from .ledger import optional_task_label, query_ledger, summarise
 from .library import Library
+from .novelty import _label as _plain_label
 from .novelty import project_label, today
 from .registry import new_id
 from .schemas import utcnow
@@ -132,14 +133,14 @@ def save_dossier(
     with ``strict`` a strict audit failure refuses the save. Saving the same text with the same
     cut-off again returns the stored revision, unless it is now declared confirmed and the stored
     one was not."""
-    from .ledger import task_label
-
     lab, knd, cut = _label(label), _kind(kind), _cutoff(cutoff_date)
     if not isinstance(text, str) or not text.strip():
         raise LibraryError("invalid_argument", "the dossier text is empty")
     if len(text) > MAX_TEXT:
         raise LibraryError("too_large", f"a dossier is at most {MAX_TEXT} characters")
-    task = task_label(task_id) if task_id else None
+    task = optional_task_label(task_id)
+    proj = project_label(project) if project is not None and str(project).strip() else None
+    agent, model = _plain_label("agent", agent), _plain_label("model", model)
     digest = _digest(text)
     with lib.registry.read() as c:
         last = _row(c, lab, knd, "latest")
@@ -182,9 +183,9 @@ def save_dossier(
                 cut,
                 1 if confirmed else 0,
                 (note or "").strip()[:2000] or None,
-                (agent or "").strip()[:200] or None,
-                (model or "").strip()[:200] or None,
-                (project or "").strip()[:200] or None,
+                agent,
+                model,
+                proj,
                 task,
                 json.dumps({"summary": summary, "problems": result["problems"]}),
                 now,
@@ -355,6 +356,17 @@ def list_dossiers(lib: Library, prefix: str | None = None) -> dict[str, Any]:
                 item[name] = dict(d) if d else None
             out.append(item)
     return {"dossiers": out}
+
+
+def dossier_text(lib: Library, label: str, kind: str, revision: str | int = "latest") -> str:
+    """The stored text of one revision, without the audit and staleness work of ``get_dossier``
+    (which can list RAGFlow chunks for every quoted paper)."""
+    lab, knd = _label(label), _kind(kind)
+    with lib.registry.read() as c:
+        row = _row(c, lab, knd, revision)
+    if row is None:
+        raise LibraryError("not_found", f"no {revision} revision of {knd} {lab}")
+    return str(row["text"])
 
 
 def diff_dossier(lib: Library, label: str, kind: str, a: str | int, b: str | int) -> str:

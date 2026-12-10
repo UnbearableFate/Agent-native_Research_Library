@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 from typer.testing import CliRunner
 
-from agent_native_research_library import audit, cli
+from agent_native_research_library import audit, cli, service
 from agent_native_research_library.library import Library
 from agent_native_research_library.schemas import Namespace, PaperIdentifier, PaperRecord
 from agent_native_research_library.search.arxiv import ArxivProvider
@@ -94,16 +94,37 @@ def test_an_archived_paper_waiting_for_its_index_is_pending_not_wrong(lib: Libra
     assert out["summary"]["strict_problems"] == 0
 
 
+def test_a_paper_whose_parse_failed_is_pending_for_that_reason(
+    lib: Library, fake_rf: FakeRagflow
+) -> None:
+    _, vid = make_paper(lib, "2401.00004")
+    index_version(lib, fake_rf, vid, state="parse_failed")
+    out = audit.audit_text(
+        lib, '"Our method wins every benchmark by a wide margin" [arxiv:2401.00004]'
+    )
+    [q] = out["quotes"]
+    assert q["state"] == "pending" and q["detail"]["reason"] == "parse_failed"
+
+
 def test_the_read_scope_counts_only_reads_through_read_paper(lib: Library, paper: str) -> None:
     reg = lib.registry
-    reg.record_observation(
-        "read:1", action="read", read_scope="sections", paper_id=paper, project="p"
+    vid = reg.get_paper(paper)["versions"][0]["version_id"]
+    reg.record_observation(  # as read_paper records it: read:<uuid>, with the version read
+        "read:1", action="read", read_scope="sections", paper_id=paper, version_id=vid, project="p"
     )
     reg.record_observation(  # a self-reported read (record_access) is not a read_paper read
         "claude:x", action="read", read_scope="full_text", paper_id=paper, project="p"
     )
+    service.record_access(  # ... not even when its event id imitates read_paper's
+        lib,
+        event_id="read:2401.00001",
+        identifier="arXiv:2401.00001",
+        action="read",
+        scope="full_text",
+        project="p",
+    )
     reg.record_observation(
-        "read:2", action="read", read_scope="full_text", paper_id=paper, project="q"
+        "read:2", action="read", read_scope="full_text", paper_id=paper, version_id=vid, project="q"
     )
     out = audit.audit_text(
         lib, '[1] A. Author, "Confidence-gated retrieval," arXiv:2401.00001', project="p"
@@ -179,6 +200,31 @@ def test_reference_detection_does_not_fail_on_prose_and_joins_wrapped_entries() 
     assert parsed[0]["year"] == 2024 and parsed[0]["title"].startswith("A wrapped reference")
     # outside a references section, a [n] line that looks like a reference still counts
     assert len(audit.reference_lines('[7] E. Author, "Title," 2023. arXiv:2301.00007\n')) == 1
+
+
+def test_identifiers_split_across_lines_or_in_publisher_paths_are_resolved(lib: Library) -> None:
+    text = (
+        "## References\n"
+        '[1] A. Smith, "Some title," arXiv:\n'
+        "    2412.99999, 2025.\n"
+        '[2] B. Jones, "A journal paper," MLJ, 2020. '
+        "https://link.springer.com/article/10.1007/s10994-020-05900-1\n"
+        '[3] C. Lee, "Emphasised," 2021. **10.1234/abcd**\n'
+    )
+    out = audit.audit_text(lib, text)
+    unresolved = {p["ref"] for p in out["problems"] if p["kind"] == "unresolved_identifier"}
+    assert unresolved == {"arxiv:2412.99999", "doi:10.1007/s10994-020-05900-1", "doi:10.1234/abcd"}
+    assert [r["kind"] for r in out["references"]] == ["paper", "paper", "paper"]
+    assert out["summary"]["strict_problems"] == 3  # unknown to an offline registry: strict
+
+
+@pytest.mark.parametrize(
+    "heading", ["**References**", "References\n==========", "References\n----------"]
+)
+def test_bold_and_setext_reference_headings_open_a_references_section(heading: str) -> None:
+    text = f"Intro.\n\n{heading}\n[1] OpenAI, GPT-4 technical report, 2023.\n---\n\nAfter.\n"
+    refs = audit.reference_lines(text)
+    assert [r["text"] for r in refs] == ["OpenAI, GPT-4 technical report, 2023."]
 
 
 def test_cli_strict_exit_code(

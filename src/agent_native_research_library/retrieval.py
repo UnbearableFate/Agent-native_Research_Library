@@ -19,6 +19,7 @@ from typing import Any
 
 from .embedding.model import MODEL_ID, Role, prompt_for
 from .errors import LibraryMoved
+from .ledger import optional_task_label
 from .library import Library, LibraryError
 from .ragflow import RagflowError
 from .schemas import ReadScope
@@ -302,6 +303,7 @@ def read_paper(
     actually delivered. Without a semantic index we return the archived PDF path instead.
     """
     reg = lib.registry
+    task_id = optional_task_label(task_id)
     if offset < 0:
         raise LibraryError("invalid_argument", "offset must be >= 0")
     if page is not None and page < 1:

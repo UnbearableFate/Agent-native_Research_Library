@@ -17,9 +17,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from .library import Library, LibraryError
+from .library import MOVED_TO_FILE, Library, LibraryError
 from .ragflow import RagflowError
-from .registry import dates_of_record
+from .registry import _relocation, dates_of_record
 from .schemas import Namespace, PaperDate, PaperIdentifier, VersionState, utcnow
 from .search.arxiv import ArxivProvider
 from .search.base import ProviderError
@@ -222,6 +222,10 @@ def relocate(lib: Library, new_home: Path, *, cancel: bool = False) -> dict[str,
     if new.exists() and (not new.is_dir() or any(new.iterdir())):
         raise LibraryError("not_empty", f"{new} exists and is not empty")
     with reg.write(allow_moving=True) as c:
+        if _relocation(c) != mark:  # another relocate marked it since we looked
+            raise LibraryError(
+                "invalid_state", "another relocation of this library started; run relocate again"
+            )
         busy = c.execute(
             "SELECT DISTINCT lease_owner FROM jobs WHERE state='leased' AND lease_expires>?",
             (utcnow(),),
@@ -319,6 +323,7 @@ def _finish_relocation(
             (str(new), utcnow()),
         )
         c.execute("DELETE FROM library_meta WHERE key='moving_to'")
+    (old / MOVED_TO_FILE).write_text(f"{new}\n", encoding="utf-8")  # outlives the old registry
     con = sqlite3.connect(f"file:{new / 'registry.sqlite3'}?mode=ro", uri=True)
     try:
         archived = con.execute(
@@ -327,7 +332,9 @@ def _finish_relocation(
     finally:
         con.close()
     left = sorted(
-        p.name for p in old.iterdir() if p.name not in ("archive", "metadata", "registry.sqlite3")
+        p.name
+        for p in old.iterdir()
+        if p.name not in ("archive", "metadata", "registry.sqlite3", MOVED_TO_FILE)
     )
     cfg_file = lib.cfg.config_file
     change = [f"library.home: {new}"]
@@ -354,7 +361,10 @@ def _finish_relocation(
             "restart the worker and every agent session (their MCP servers) with that config; "
             "until then they can read but every write fails with library_moved",
             f"the RAGFlow dataset {lib.cfg.ragflow.primary_dataset!r} stays as it is",
-            f"the old home {old} is kept; delete it yourself once the new one works",
+            f"the old home {old} is kept; once the new one works, delete its archive/ and "
+            f"metadata/ but keep registry.sqlite3 and {MOVED_TO_FILE}: they turn away every "
+            "process still configured for the old home (with them gone, such a process would "
+            "start an empty library there)",
         ],
     }
 

@@ -930,11 +930,11 @@ def dossier_export(
     """The Markdown text of a revision."""
     from . import dossiers
 
-    d = dossiers.get_dossier(_lib(), label, kind, revision)
+    text = dossiers.dossier_text(_lib(), label, kind, revision)
     if out is None:
-        typer.echo(d["text"], nl=False)
+        typer.echo(text, nl=False)
     else:
-        out.write_text(d["text"], encoding="utf-8")
+        out.write_text(text, encoding="utf-8")
 
 
 @dossier_app.command("diff")

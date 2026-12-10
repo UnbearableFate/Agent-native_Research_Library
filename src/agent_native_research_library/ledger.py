@@ -28,6 +28,14 @@ def task_label(task_id: str, *, name: str = "task_id") -> str:
     return t
 
 
+def optional_task_label(task_id: str | None) -> str | None:
+    """``task_label`` for an optional argument: None or blank means no task. Every tool that
+    takes a ``task_id`` checks it here, so an id one tool accepts is never refused by another."""
+    if task_id is None or not str(task_id).strip():
+        return None
+    return task_label(task_id)
+
+
 def source_names(sources: Any, *, ok: bool) -> set[str]:
     """Sources that answered (``ok``) or that failed; imported rows are neither."""
     if not isinstance(sources, list):

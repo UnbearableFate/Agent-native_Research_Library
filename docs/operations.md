@@ -42,7 +42,9 @@ file, the home, the dataset and the library id (check `library`); start there wh
 **A home and its dataset belong together.** Every registry has a `library_id`: a random one for a
 registry created with migration 0008 in place; a registry that already knew datasets when 0008 ran
 derives it from them, so every copy and backup of it taken before the upgrade gets the same id (a
-restored pre-upgrade backup, upgraded again, still owns the dataset the first upgrade marked). The library writes it into the RAGFlow dataset's
+restored pre-upgrade backup, upgraded again, still owns the dataset the first upgrade marked). That
+holds only while the backup's `datasets` rows are those of the registry that upgraded first: do not
+reindex into a new dataset while rolled back. The library writes it into the RAGFlow dataset's
 description (`research-library library_id=…`): a new dataset right after creation, a dataset the
 registry already knows on its first use by a process. A dataset marked by another library is
 refused, and so is a dataset of the configured name that the registry does not know unless its
@@ -65,7 +67,11 @@ only with its own dataset name.
 3. Set `library.home: NEW_HOME` in the config file (and remove `library.registry_path` if set), then
    start the worker and new agent sessions. The RAGFlow dataset stays as it is: its marker names the
    library id, which moved with the registry.
-4. `research-library doctor` on the new home; delete the old home yourself once it works.
+4. `research-library doctor` on the new home. Once it works, delete the old home's `archive/` and
+   `metadata/` yourself, but keep its `registry.sqlite3` and `MOVED_TO`: they make every process
+   still configured for the old home (a stale `--config`, a cron job, or any process when a
+   defaults-only library forgot to create the config file) fail with `library_moved` instead of
+   starting an empty library there.
 
 A move that was interrupted (the process was killed) leaves the old registry marked as moving;
 `doctor` says so. Run `relocate NEW_HOME` again with the same target, or `relocate --cancel`.

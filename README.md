@@ -247,8 +247,9 @@ A library *is* its config file: `library.home` (registry, archive, metadata, log
 `ragflow.primary_dataset` (its RAGFlow index) are chosen together there. A second library (a test
 library, a gate) gets its own config file with its own home **and a dataset name never used
 before**, passed with `--config` or `RESEARCH_LIBRARY_CONFIG` to the CLI, the worker and the MCP
-server. Each registry has a random `library_id`, which the library writes into the description of
-its RAGFlow dataset; a library refuses a dataset marked by another library, and an existing dataset
+server. Each registry has a `library_id` (random for a new registry; a registry that knew datasets
+when migration 0008 ran derives it from them), which the library writes into the description of its
+RAGFlow dataset; a library refuses a dataset marked by another library, and an existing dataset
 it does not know unless the marker names it (`dataset_not_ours`). `research-library doctor` prints
 the config file, home, dataset and library id.
 

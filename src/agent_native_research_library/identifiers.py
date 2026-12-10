@@ -418,20 +418,34 @@ TEXT_ID_RE = re.compile(
     r"|https?://(?:www\.)?openreview\.net/(?:forum|pdf)\?id=[A-Za-z0-9_.-]+"
     r"|(?<![\w/.])arXiv:\s?\d{4}\.\d{4,5}(?:v\d+)?"
     r"|(?<![\w/.])openreview:[A-Za-z0-9_.-]+"
-    r"|(?:(?<![\w/.])|(?<=/doi/)|(?<=/doi/abs/)|(?<=/doi/full/)|(?<=/doi/pdf/)|(?<=/doi/epdf/))"
-    r"10\.\d{4,9}/[^\s)\]\"'<>,;]{3,}",
+    r"|https?://[^\s)\]\"'<>]+?/10\.\d{4,9}/[^\s)\]\"'<>,;]{3,}"
+    r"|(?<![\w/.])10\.\d{4,9}/[^\s)\]\"'<>,;]{3,}",
     re.IGNORECASE,
 )
 """Strict patterns for paper identifiers in free text: arXiv (abs, pdf, html), DOI and OpenReview
-URLs, ``arXiv:`` and ``openreview:`` ids, bare DOIs and DOIs in publisher ``/doi/`` paths."""
+URLs, ``arXiv:`` and ``openreview:`` ids, bare DOIs, and any URL whose path contains a DOI (a
+publisher page such as ``/doi/10.…`` or ``/article/10.…``)."""
+
+_DOI_IN_PATH = re.compile(r"/(10\.\d{4,9}/[^\s?#]+)")
 
 TEXT_ID_NAMESPACES = (Namespace.ARXIV, Namespace.DOI, Namespace.OPENREVIEW)
 
 
 def paper_identifier(text: str) -> PaperIdentifier | None:
-    """The paper identifier a ``TEXT_ID_RE`` match names, or None."""
+    """The paper identifier a ``TEXT_ID_RE`` match names, or None. Markdown emphasis around it is
+    ignored; a publisher URL names the DOI in its path."""
+    s = text.strip().lstrip("*_").rstrip(".,;)*_")
     try:
-        ident = parse_identifier(text.strip().rstrip(".,;)"))
+        ident: PaperIdentifier | None = parse_identifier(s)
     except (InvalidIdentifier, ValueError):
-        return None
-    return ident if ident.namespace in TEXT_ID_NAMESPACES else None
+        ident = None
+    if ident is not None and ident.namespace in TEXT_ID_NAMESPACES:
+        return ident
+    if s.lower().startswith(("http://", "https://")) and (m := _DOI_IN_PATH.search(s)):
+        doi = re.sub(r"\.pdf$", "", m.group(1), flags=re.IGNORECASE)
+        try:
+            ident = parse_identifier(doi)
+        except (InvalidIdentifier, ValueError):
+            return None
+        return ident if ident.namespace is Namespace.DOI else None
+    return None

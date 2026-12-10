@@ -19,7 +19,7 @@ from typing import Any
 
 from . import retrieval
 from .dates import PUBLIC_KINDS, latest_possible
-from .ledger import qkey, query_ledger, source_names, task_label
+from .ledger import optional_task_label, qkey, query_ledger, source_names
 from .library import Library, LibraryError
 from .quotes import IndexCache, check_in_version, find_in_text
 from .registry import new_id
@@ -200,7 +200,7 @@ def ledger_fields(
             )
         return {}
     proj = project_label(project)
-    task = task_label(task_id) if task_id is not None and str(task_id).strip() else None
+    task = optional_task_label(task_id)
     cid: str | None = None
     if claim_id:
         cid = check_claim_id(claim_id)

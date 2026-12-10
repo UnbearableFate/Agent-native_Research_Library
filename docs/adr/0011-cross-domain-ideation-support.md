@@ -1,6 +1,7 @@
 # ADR 0011: library support for the `cross-domain-ideation` skill
 
-Status: **proposed** (2026-12-10). Nothing below is implemented. On the same day the owner
+Status: **accepted** (2026-12-10). Phases A and B are implemented on branch `m3-dev` (see
+"Implementation notes"); phases C and D are in progress. On the day it was proposed the owner
 accepted the library's content model and the place of domain material, answered every open
 question except the pilot's topic and budget, and added two requirements, D9 and D10 (see
 "Decisions of the owner"). The design spans
@@ -467,20 +468,29 @@ Where the code settled details the decisions above leave open, or differs from t
   runs, and the summary gives these per task and per source, which is the answer rate the pilot
   records. A search with a project stores the ids of all the papers it returned
   (`search_run_papers`, not only the top ten in the run row); the dossier staleness facts (D8) read
-  them. A discovery stays an observation without a project, so project membership (exports, the
-  `search_local` filter) keeps its ADR 0010 meaning: fetched, read, cited, recorded by an agent.
+  them; hits that get no paper id (with `search.cache_discoveries: false`, unknown hits are not
+  cached) are not stored. A discovery stays an observation without a project, so project
+  membership (exports, the `search_local` filter) keeps its ADR 0010 meaning: fetched, read, cited,
+  recorded by an agent. Every tool that takes a `task_id` (`search_online`, `fetch_paper`,
+  `read_paper`, `record_access`, `dossier save`) checks it with the same rule.
 - **D3.** A reference line without a paper identifier but with a web link is listed as `web` (not
   verifiable) and is not a strict failure; one with neither is `reference_without_identifier`.
   A quote found in the stored abstract is verified even when the full text is pending or does not
   contain it. A quote whose bracket has no identifier (`"…" [3]`) is not checked. Pending and
   unverifiable quotes, author mismatches, year differences and page differences are reported but
   never fail `--strict`. The quote matcher lives in `quotes.py`; the identifier patterns move to
-  `identifiers.py` and `reconcile` gains the `openreview:` prefix, arXiv `/html/` links and DOIs in
-  publisher `/doi/` paths with them. References are the entries of a section whose whole heading
-  is "References", "参考文献" and the like (numbered or not), with wrapped lines joined; outside
-  such a section a `[n]` line counts only when it has a quoted title, an identifier or a link. A
-  reference whose only link is a publisher page without a DOI in its path (ACL Anthology, NeurIPS
-  proceedings) is `web`: the skill's rule that papers carry an identifier is not enforced here.
+  `identifiers.py` and `reconcile` gains the `openreview:` prefix, arXiv `/html/` links and DOIs
+  anywhere in a URL path (`/doi/10.…`, Springer's `/article/10.…`) with them; Markdown emphasis
+  around an identifier is ignored. References are the entries of a section whose whole heading
+  (ATX, setext or a bold line) is "References", "参考文献" and the like (numbered or not), with
+  wrapped lines joined, and an identifier that appears only in a joined entry is resolved like any
+  other; outside such a section a `[n]` line counts only when it has a quoted title, an identifier
+  or a link. A reference whose only link is a publisher page without a DOI in its path (ACL
+  Anthology, NeurIPS proceedings) is `web`: the skill's rule that papers carry an identifier is
+  not enforced here. A quote of an archived paper without parsed text is pending with the reason
+  `parse_failed` when its latest version failed to parse, else `not_indexed_yet`. The read scope
+  counts only reads recorded by `read_paper` (they name the version read); a `record_access` read
+  does not count, whatever its event id.
 - **D8.** The audit at save and read time takes the read scope from `read_paper` reads under the
   dossier's label. Saving the same text with the same cut-off returns the stored revision, unless
   it is now declared confirmed and the stored one was not; a new cut-off is a new revision.
@@ -489,7 +499,8 @@ Where the code settled details the decisions above leave open, or differs from t
   those first public after the cut-off and not cited (up to 50 listed); cited papers whose latest
   archived version is newer than the one recorded at save time. `dossier save --strict` refuses
   with `audit_failed`. A dossier label follows the project-label rule (at most 64 characters), so
-  the label can also carry searches and reads.
+  the label can also carry searches and reads. `project`, `agent` and `model` are checked like the
+  novelty fields; `dossier export` returns the stored text without re-running the audit.
 - **D9.** A foreign or unknown unmarked dataset is refused with `dataset_not_ours`; an index job
   that meets it fails for good instead of retrying as an outage. A new dataset whose marker cannot be
   written (or does not read back) is deleted again. `relocate` checks the lease and sets the moving
@@ -497,7 +508,10 @@ Where the code settled details the decisions above leave open, or differs from t
   over damage already in the source archive (reported), and has `--cancel` for an interrupted move;
   re-running it with the same target resumes, also after a stop between the rename into place and
   the final mark (it then only writes the mark), and `--cancel` is refused once the copy at the
-  target is complete. A moved library still reads; `read_paper` then returns the text with
+  target is complete. A second `relocate` that started while the first was marking is refused. The
+  old home also gets a `MOVED_TO` file naming the new home; a library opened on a home that has
+  it and no registry fails with `library_moved` instead of starting an empty library there, and
+  the final instruction is to keep `registry.sqlite3` and `MOVED_TO` when cleaning up. A moved library still reads; `read_paper` then returns the text with
   `read_not_recorded`. `doctor` adds the checks `library`, `relocation` and `dataset_owner`; it
   reports the marker and never writes one. A registry that knows datasets when 0008 runs derives
   its `library_id` from them (BLAKE2b over name, RAGFlow id and creation time), so a pre-upgrade
@@ -509,7 +523,9 @@ Where the code settled details the decisions above leave open, or differs from t
 - **D10.** The shared state keeps the next free start and the start of the latest request; a
   process starts no earlier than its own interval after anyone's latest request, so libraries that
   configure different intervals for one key each keep their own spacing, and an interval of 0
-  still waits out a 429 push. A stored time more than 600 s ahead is treated as clock skew and
+  still waits out a 429 push. A `Retry-After` too long to wait in the request (over 120 s) is
+  reported as a failed source and still pushes the shared slot (capped at 600 s), so the other
+  processes pause too. A stored time more than 600 s ahead is treated as clock skew and
   reset; `search.min_interval_s` applies also to limiters created after the config is read.
 
 ## Phases and gates
