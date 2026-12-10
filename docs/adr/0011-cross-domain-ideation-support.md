@@ -1,11 +1,11 @@
 # ADR 0011: library support for the `cross-domain-ideation` skill
 
 Status: **proposed** (2026-12-10). Nothing below is implemented. On the same day the owner
-accepted the library's content model and the place of domain material (see "Decisions of the
-owner"); the rest is still a proposal. The design spans two repositories, and the owner allows
-both to change for it: this library (tools, subagents, `novelty-check-lib`) and the owner's skill
-repository `~/agents/skill` (`cross-domain-ideation`). Builds on
-[ADR 0009](0009-paper-annotations.md) (notes, dates) and
+accepted the library's content model and the place of domain material, answered the earlier open
+questions, and added two requirements, D9 and D10 (see "Decisions of the owner"). The design spans
+two repositories, and the owner allows both to change for it: this library (tools, subagents,
+`novelty-check-lib`) and the owner's skill repository `~/agents/skill` (`cross-domain-ideation`).
+Builds on [ADR 0009](0009-paper-annotations.md) (notes, dates) and
 [ADR 0010](0010-library-owned-novelty-check.md) (novelty records).
 
 ## Context
@@ -63,9 +63,9 @@ What was found on 2026-12-10 (both repositories read; production registry read-o
 
 9. 86 papers, 4 of them with an archived and indexed PDF; no notes; no novelty records. A first
    run will mostly ingest; `search_local` starts to pay off from the second run on the same domain.
-10. Semantic Scholar answered 0 of 8 online searches (HTTP 429; `secrets.env` has no
-    `S2_API_KEY`); arXiv and OpenAlex answered 8 of 8. No `config.yaml` exists, so the defaults
-    apply (`search_model: haiku`, `max_parallel_search: 3`).
+10. Semantic Scholar answered 0 of 8 recorded online searches (HTTP 429, without a key; see fact
+    16); arXiv and OpenAlex answered 8 of 8. No `config.yaml` exists, so the defaults apply
+    (`search_model: haiku`, `max_parallel_search: 3`).
 11. Parsing takes about 45–50 s per paper, one at a time, first in first out; at most 200 new
     fetches per hour.
 
@@ -84,6 +84,39 @@ What was found on 2026-12-10 (both repositories read; production registry read-o
     (seed problems with arXiv ids, checked against abstracts only). The problem inventory a run
     builds lives only in that run's directory inside one research repository, where the next run
     on the same B does not look.
+
+**Configuration and limits**
+
+14. The library home is already a setting: `library.home` in the config file (default
+    `~/.local/share/research-library`, listed in `config.example.yaml`); an undocumented
+    `RESEARCH_LIBRARY_HOME` environment variable overrides it, and neither the repository nor
+    anything running on this host sets it. The index is configured separately
+    (`ragflow.primary_dataset`, default `papers-passages-specter3-v1`), and a home that does not
+    know a dataset adopts an existing RAGFlow dataset of the same name and embedding model
+    (`Library._create_dataset`). A second home left on the default dataset name would therefore
+    index into the production dataset. Moving a library works today with
+    `backup --include-archive`, `restore BACKUP --home NEW_HOME` (which rewrites the stored
+    absolute PDF paths) and a config change, the rollback procedure of `docs/operations.md`;
+    nothing stops a process still configured for the old home from writing there. RAGFlow 1.x
+    sets a dataset's description only through its update endpoint, not at creation.
+15. Semantic Scholar allows one request per second per API key, cumulative across all endpoints
+    (the provider's terms, as quoted by the owner). The library spaces Semantic Scholar requests
+    1.1 s apart, retries included, but per process: the MCP server of each agent session, the
+    worker (when it resolves a paper known only by a Semantic Scholar id), CLI commands and
+    maintenance runs each keep their own limiter. The arXiv limiter (3 s) is per process too. The
+    home directory, and with it the library home, `~/.config` and `~/.cache`, is an NFS 4 mount
+    from the site's file server (`/tmp` is local), so any other machine that mounts it sees the
+    same files. The library already depends on file locks over that mount: the SQLite registry
+    (rollback journal) and the dataset-creation lock (`flock`).
+16. The owner exported `S2_API_KEY` in `~/.bashrc` on 2026-12-10; `secrets.env` has no key. The
+    running worker (started 08:09) and this session's MCP server (09:04) were started without it,
+    and no other process of the owner on this host has it. A probe outside the library the same
+    day (fewer than 30 requests, none closer than 1.1 s): a made-up key gets 403 `Forbidden` and
+    the owner's key never does, so the key is valid. Still, 8 of 12 direct requests with the key
+    got 429 (`x-amzn-errortype: TooManyRequestsException`); in an interleaved sample of one
+    request every 1.6 s, 3 of 8 with the key and 1 of 8 without it were answered. The library's
+    own provider, with its retries, answered one search and one lookup. Whether the refusals come
+    from load on Semantic Scholar's side or from the key's plan is not known.
 
 ## Decision
 
@@ -136,7 +169,10 @@ Principles for every layer:
 | `get_dossier`, `list_dossiers` | new MCP tools (D8) | the skill (reuse of domain material) |
 | `research-library dossier save\|show\|diff\|export\|list` | new CLI command (D8) | the skill, the owner |
 | `dossiers` in the output of `get_paper` | new field (D8) | anyone reading a paper |
-| migration 0008 | schema (D1, D2, D8) | |
+| `research-library relocate NEW_HOME` | new CLI command (D9) | the owner |
+| `library_id`, the dataset's owner marker, new `doctor` fields | registry and dataset metadata (D9) | every library process |
+| a provider limiter shared across processes, `search.min_interval_s` | runtime and configuration (D10) | every library process |
+| migration 0008 | schema (D1, D2, D8, D9) | |
 
 ### D0. Who owns what
 
@@ -236,10 +272,23 @@ session.
 
 ### D5. Operations (owner steps)
 
-`S2_API_KEY` in `secrets.env`, or `semantic_scholar` removed from `search.default_sources` with the
-coverage block saying so; `research-library install-agents`; link `novelty-check-lib`; the worker
-running and `doctor` clean. These touch `~/.claude` and the production configuration, so they are
-the owner's.
+- Semantic Scholar stays a default source; the owner's key is valid (fact 16). A process has the
+  key only if it was started from an environment that has it. The running worker and this
+  session's MCP server were not. With the key only in `~/.bashrc`, both must be started again from
+  a new shell: a new agent session, because a `/mcp` reconnect starts the server from the old
+  session's environment, and the worker restarted from a new shell.
+- Recommended: the key in `secrets.env` instead of the `~/.bashrc` export. Every library process
+  reads that file at start however it was started (a systemd unit, cron, a non-interactive shell,
+  a `/mcp` reconnect), and only library processes read it. An exported variable reaches every
+  program started from the shell, including the tools of agent sessions. When both are set, the
+  exported variable wins.
+- Even with the key, Semantic Scholar refused most direct requests in the probe. Coverage blocks
+  keep reporting it as failed when it fails, and the pilot records its answer rate per search.
+- `research-library install-agents`; link `novelty-check-lib`; the worker running and `doctor`
+  clean.
+
+These touch `~/.claude`, the shell profile and the production configuration, so they are the
+owner's.
 
 ### D6. `novelty-check-lib` (this repository)
 
@@ -328,14 +377,82 @@ the owner's.
   their conclusions. Exports (passport, BibTeX, PDFs) do not include them, and the label is not
   access control, as for novelty records.
 
+### D9. Choosing and moving the library (library)
+
+The home can already be chosen (fact 14). What the owner asked for, and what is missing, is a
+supported way to change it and a guard against a home and an index that do not belong together.
+
+- **One selector.** A library is its config file: `library.home` (registry, archive, metadata,
+  logs) and `ragflow.primary_dataset` (its index) together. Production uses
+  `~/.config/research-library/config.yaml`; any other library, such as the pilot's test library or
+  a gate, has its own file, passed with `--config` or `RESEARCH_LIBRARY_CONFIG`, as the M2 live
+  gate did for its Claude Code session (`--mcp-config` with that variable) and its worker. The
+  undocumented `RESEARCH_LIBRARY_HOME` override is removed, because it moves the home without the
+  dataset. The README and `docs/operations.md` gain a section on choosing and moving a library,
+  and `doctor` prints the config file in use, the home, the dataset and the library id.
+- **A home and its dataset belong together.** The registry gets a `library_id`, a random id created
+  with the registry; migration 0008 gives existing registries one. The library writes it into the
+  description of the RAGFlow dataset it uses, through the update endpoint (fact 14):
+  - a new dataset gets the marker right after it is created;
+  - a dataset the registry already knows gets it the first time a process uses it after 0008, if it
+    has none (this is how the production dataset gets its marker); if it carries another library's
+    marker, the process refuses to use it;
+  - a dataset the registry does not know is adopted only when its marker names this library (a
+    creation that was interrupted before it was recorded); a dataset with another library's
+    marker, or with none, is refused with a message that names it.
+
+  A fresh test library configured with the production dataset name then fails at once instead of
+  indexing into production. Limit: a restored copy keeps the library id, because `restore` serves
+  rollbacks and moves, so the guard cannot tell a copy from its original. A copy run next to its
+  original needs its own dataset name, and the docs say so.
+- **Moving.** `research-library relocate NEW_HOME` turns the procedure of fact 14 into one command
+  and adds the guard it lacks:
+  - it marks the old registry as moving; every write checks the mark, so running processes (agent
+    sessions and the worker included) stop writing from then on, with the error
+    `library moved to NEW_HOME`;
+  - it then refuses, and removes the mark, if a worker still holds a lease (the owner stops the
+    worker first);
+  - it copies into the empty new home with the existing code: the registry through SQLite's backup
+    API, the archive with each file checked against its digest, the metadata; it rewrites the
+    stored PDF paths as `restore` does;
+  - it marks the old registry as moved to NEW_HOME and prints the config change and the restarts
+    needed (worker, agent sessions). It neither edits the config file nor deletes the old home.
+
+  The RAGFlow dataset stays where it is and keeps its marker, because the library id moves with the
+  registry.
+
+### D10. Provider rate limits across processes (library)
+
+- One limiter per provider is shared by every library process: the MCP servers of all agent
+  sessions, the worker, CLI commands, maintenance runs and the live gates. It replaces the
+  per-process limiters.
+- The limit belongs to the key, so the state is kept per user, not per library home: one small
+  file per provider under `~/.cache/research-library/rate-limits/`, shared by the production
+  library, test libraries and gates. A process locks the file only to reserve its slot (the stored
+  next free time, wall clock, moved on by the interval) and waits outside the lock. A stored time
+  implausibly far ahead (clock skew) is reset.
+- On this host `~` is the NFS home (fact 15), so processes on other machines that mount it are
+  coordinated too. The registry already relies on file locks over that mount, so this adds no new
+  assumption.
+- Semantic Scholar: one slot per 1.1 s, a margin over the documented one request per second per
+  key, cumulative across endpoints. Every request takes a slot: search, paper lookup, references
+  and citations, and every retry. A 429 moves the shared next slot by the delay the process is
+  about to wait (`Retry-After` or its back-off), so the other processes wait too.
+- arXiv uses the same mechanism with its 3 s interval (its API asks for at most one request every
+  three seconds); the other providers keep their current intervals, now shared.
+- The intervals are configurable per provider (`search.min_interval_s`).
+- Limits: a machine with its own home directory that uses the same key is not coordinated, and no
+  client-side spacing prevents throttling by Semantic Scholar itself (fact 16). In both cases the
+  source is reported as failed, as now.
+
 ## Phases and gates
 
 | Phase | Content | Gate |
 | --- | --- | --- |
-| A. Wiring | D5; D7.1 and D7.2 in the skill. Until D1 is merged, each hypothesis uses its own project `<short-repo>.<RUN_TAG>-Hxx` (at most 64 characters) | a session finds `novelty-check-lib`, `literature-search` and `paper-note`; `doctor` is clean; Semantic Scholar answers or is removed from the defaults |
-| B. Library (M3) | D1–D4, D6 and D8; tests; docs; two review rounds per `AGENTS.md`; migration 0008 tried on a copy of the production registry | offline suite green; migration check on the copy; reviews closed |
+| A. Wiring | D5; D7.1 and D7.2 in the skill. Until D1 is merged, each hypothesis uses its own project `<short-repo>.<RUN_TAG>-Hxx` (at most 64 characters) | a session finds `novelty-check-lib`, `literature-search` and `paper-note`; `doctor` is clean; the agent session's MCP server and the worker have the key, and Semantic Scholar answers through each of them at least once |
+| B. Library (M3) | D1–D4, D6, D8–D10; tests, including several processes sharing one limiter (measured spacing at least the interval, a 429 back-off seen by all), a relocation (copy, path rewrite, a running process refusing writes to the old home) and refused datasets (another library's marker, no marker); docs; two review rounds per `AGENTS.md`; migration 0008 tried on a copy of the production registry | offline suite green; migration check on the copy; reviews closed |
 | C. Skill | D7.3–D7.9 | reviewed the way the skill's earlier rounds were (cross-family, `codex exec`) |
-| D. Pilot (live gate) | one reduced run on a real topic in a gate home: `N_IDEAS` 8, `N_HYPOTHESES` 2, `AUTONOMY` recorded; then a refresh run on the same B with a later cut-off | every proposal has its own claims, packet, review and report, with no collision; the audit is clean on every deliverable; the ledger shows each task's sources; the problem inventory is saved as a dossier revision with its audit facts; the refresh run reads it, re-runs only the recorded queries plus new phrasings, shows the diff and saves the next revision. Recorded: wall clock and cost per step, tool calls, searches per source status, papers fetched and parsed, audit counts |
+| D. Pilot (live gate) | one reduced run on a real topic in a test library with its own config file (home and dataset), passed to the pilot session's MCP server and to its own worker as in the M2 gate; production is not touched. `N_IDEAS` 8, `N_HYPOTHESES` 2, `AUTONOMY` recorded; then a refresh run on the same B with a later cut-off | every proposal has its own claims, packet, review and report, with no collision; the audit is clean on every deliverable; the ledger shows each task's sources; the problem inventory is saved as a dossier revision with its audit facts; the refresh run reads it, re-runs only the recorded queries plus new phrasings, shows the diff and saves the next revision. Recorded: wall clock and cost per step, tool calls, searches per source status (Semantic Scholar's answer rate among them), papers fetched and parsed, audit counts |
 
 The production migration (0008) needs the owner's approval and a backup first, as 0007 did. The
 pilot's numbers decide the deferred items below.
@@ -356,9 +473,6 @@ pilot's numbers decide the deferred items below.
   verifiable.
 - **Priority lanes in the job queue**: deferred. The checkpoint after 5e gives the parser time
   between the surveys and the novelty checks.
-- **A rate limiter shared across processes**: not needed while one session runs the skill, because
-  its subagents call the session's MCP server and share its per-process limiters. It is needed
-  before novelty checks run as parallel sessions.
 - **Recording the 5d critique in `novelty_reviews`**: rejected; `critique_log.md` holds it.
 - **A Codex flavour** of the skill and the subagents: later, as for `novelty-check-lib`.
 
@@ -366,18 +480,23 @@ pilot's numbers decide the deferred items below.
 
 - Correctness: the records of different hypotheses cannot collide; every reference and every quote
   that carries a number in a deliverable is checked mechanically; coverage statements come from
-  recorded searches, not from the session's memory.
+  recorded searches, not from the session's memory; a second library can no longer index into
+  another library's dataset.
 - Cost: search work moves to the configured cheap model; each novelty check reads only its own
   proposal; when B repeats, the B survey, the most expensive step, is refreshed from its dossier
   instead of redone (both cross-domain projects so far, `neuroscience-nested-learning` and
   `computational_immunology_llm_optimizer_research`, target LLM optimizers); every paper is parsed
   and verified once for all runs.
-- The first run pays for ingestion (about 45–50 s of GPU parsing per fetched paper) and for
-  Semantic Scholar's absence until the key is set.
+- Provider limits hold across every library process that shares the home directory, at the
+  price of requests waiting for each other: with Semantic Scholar at one request per 1.1 s,
+  parallel scouts and sessions share at most about 54 requests a minute, and fewer are answered
+  while Semantic Scholar throttles (fact 16).
+- The first run pays for ingestion (about 45–50 s of GPU parsing per fetched paper).
 - The library grows by one migration, three MCP tools (`get_search_ledger`, `get_dossier`,
-  `list_dossiers`), three CLI commands (`audit`, `ledger`, `dossier`), one parameter on five
-  novelty tools, one parameter on `search_online`, one output field on `get_paper` and one subagent
-  template.
+  `list_dossiers`), four CLI commands (`audit`, `ledger`, `dossier`, `relocate`), one parameter on
+  five novelty tools, one parameter on `search_online`, one output field on `get_paper`, one
+  configuration key, a shared limiter and one subagent template; it loses the
+  `RESEARCH_LIBRARY_HOME` override.
 - The audit can say that a quote occurs in the parsed text and that a title matches; it cannot say
   that a paper supports a claim. That stays the session's judgement, as in ADR 0010.
 
@@ -387,12 +506,20 @@ pilot's numbers decide the deferred items below.
 2. Evidence-type domain material (problem inventories, domain surveys) lives in the library as
    dossiers (D8), not in the skill repository; rule-type material stays in the skill's domain
    profiles.
+3. D1: the hypotheses of a run are proposals inside the repository's project.
+4. Domain labels `domain-b.<slug>` (the profile's slug) and `domain-a.<slug>` (named in the brief).
+5. Semantic Scholar: the owner has an API key (exported in the shell); it stays a default source.
+6. The pilot runs in a test library, not in production.
+7. The skill gets no `.novelty/` fallback.
+8. New requirements: the library's location is a setting the owner can choose and change (D9), and
+   Semantic Scholar's limit of one request per second, cumulative across endpoints, is enforced
+   (D10).
 
 ## Open questions for the owner
 
-1. D1 (proposals inside one project) or one project per hypothesis?
-2. The domain labels: `domain-b.<slug>` with the slug of the profile file
-   (`domain-b.llm-optimizers`), and `domain-a.<slug>` named in the brief.
-3. Semantic Scholar: request an API key, or drop it from the default sources?
-4. The pilot: topic, budget, and gate home (recommended) or production.
-5. Confirm that the skill gets no `.novelty/` fallback.
+1. The pilot's topic and budget.
+2. D9: removing the undocumented `RESEARCH_LIBRARY_HOME` override, so that config files are the
+   only selector.
+3. D9: `relocate` prints the config change instead of editing the config file. Is that what you
+   want?
+4. D5: move `S2_API_KEY` from `~/.bashrc` into `secrets.env` (recommended), or keep the export?
