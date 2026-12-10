@@ -60,6 +60,15 @@ append-only, never evidence). `search_annotations` finds notes by keyword. Paper
 **first public date** (tightest known bound over provider dates, with precision and source) and
 per-version dates (arXiv via OAI-PMH). See [`docs/annotations.md`](docs/annotations.md).
 
+**Novelty check** — the `novelty-check-lib` skill ([`skills/novelty-check-lib`](skills/novelty-check-lib/SKILL.md))
+is the file-based `novelty-check` workflow with its records in the registry: numbered claims with
+necessary conditions, every online query (window, cut-off, per-source status), evidence with a
+locator whose verbatim excerpts the library checks against the parsed text, per-claim verdicts with
+warnings, the cross-family review record, a reviewer packet without verdicts or generated notes, and
+a report draft. Searching is done by `literature-search` subagents on `agents.search_model`; the
+library judges nothing. `research-library novelty import` brings in an existing `.novelty/`
+directory. See [`docs/novelty.md`](docs/novelty.md).
+
 **Record what agents used** — every fetch/read is stored as an observation (project, task, agent,
 scope). `record_access` lets an agent record papers it obtained by other means. Optional hooks
 capture Claude Code `WebFetch`/`WebSearch` events best-effort (`research-library capture`), and
@@ -77,7 +86,7 @@ Passport + rejection log (+ BibTeX); `export pdfs` copies verified PDFs with rea
 index into a read-only directory to read on another machine. See [`docs/ars.md`](docs/ars.md) and
 [`docs/operations.md`](docs/operations.md).
 
-**Agent integration** — an MCP server (stdio, 10 tools), a shared skill, policy snippets for
+**Agent integration** — an MCP server (stdio, 17 tools), a shared skill, policy snippets for
 `CLAUDE.md`/`AGENTS.md`, and example hooks, all under [`integrations/`](integrations/) and
 [`skills/`](skills/).
 
@@ -156,6 +165,9 @@ and the ten tools below appear.
 - Optional note reminder hook (Claude Code): the second `PostToolUse` block of the same file runs
   `research-library note-hint`; also run `research-library install-agents` to render the
   `paper-note` subagent with your configured model ([`docs/annotations.md`](docs/annotations.md)).
+- Optional novelty check (Claude Code): `ln -s $PWD/skills/novelty-check-lib ~/.claude/skills/novelty-check-lib`
+  (a different name from the file-based `novelty-check`, which this never touches); `install-agents` also
+  renders the `literature-search` subagent ([`docs/novelty.md`](docs/novelty.md)).
 - Optional capture hook (Claude Code): merge the `PostToolUse` block of
   [`integrations/claude/hooks.example.json`](integrations/claude/hooks.example.json) into
   `settings.json` after replacing the path. It records papers seen through `WebFetch`/`WebSearch`
@@ -168,7 +180,7 @@ and the ten tools below appear.
 | Tool | Use |
 | --- | --- |
 | `search_local(query, top_k, level="passage"\|"paper", project)` | search the shared library; hits carry `paper_id`, `chunk_id`, `page`, `legs`, `fingerprint_id` |
-| `search_online(query, sources, limit, year_from, year_to, cursor)` | search external sources; read each source's `status` |
+| `search_online(query, sources, limit, year_from, year_to, cursor, project, claim_id, purpose, cutoff_date)` | search external sources; read each source's `status`; with `project` the query joins that novelty check's ledger |
 | `fetch_paper(identifier_or_url, project, task_id, agent, wait, wait_timeout_s, refresh)` | archive + index a paper; returns a durable receipt; `wait=true` blocks until indexed or the timeout |
 | `get_ingestion_status(job_or_version_id)` | state, retries and errors of a job or version |
 | `get_paper(id_or_alias)` | canonical metadata, **first public date**, versions (+ version dates), archive/index state, notes, observations |
@@ -177,6 +189,13 @@ and the ten tools below appear.
 | `record_access(event_id, identifier, action, scope, locator, …)` | idempotently record discovered/fetched/read/cited |
 | `save_annotation(paper_id, kind, content, basis, model, …)` | store a model-written note (generated, not evidence); append-only revisions |
 | `search_annotations(query, kind, basis, project, limit)` | keyword search over notes; every hit shows `basis` and `model` |
+| `get_novelty_state(project)` | claims, evidence (with stale / abstract-only / unverified flags), queries with `last_full_run`, verdicts, reviews, configured subagent model |
+| `save_claims(project, claims, proposal)` | numbered claims with necessary conditions; changed claims get new revisions |
+| `save_evidence(project, claim_id, paper_id, excerpt, locator, basis, form, …)` | what a paper says and where; verbatim excerpts are checked against the parsed text / abstract |
+| `export_review_packet(project, claim_ids)` | text for the independent reviewer: no verdicts, no generated notes |
+| `save_review(project, status, session_family, reviewer_family, reviewer_model, reviewer_effort, …)` | cross-family review record; a same-family `completed` is refused |
+| `save_assessment(project, claim_id, verdict, closest_paper_id, …)` | the session's conclusion; returns warnings where the records do not support it |
+| `export_novelty_report(project)` | verdict table and coverage block (cut-off, windows, sources answered/failed, review status) |
 
 Destructive maintenance (retry, delete, backup, restore) is deliberately **not** exposed over MCP;
 use the CLI.
@@ -228,7 +247,11 @@ research-library verify-archive                                    # re-hash eve
 research-library capture-report                                     # what the hooks did and did not cover; papers without a note
 research-library annotation save PAPER --model M --content-file n.json  # store a note
 research-library annotation search "Kronecker"                      # keyword search over notes
-research-library install-agents                                     # render the paper-note subagent with agents.search_model
+research-library install-agents                                     # render the paper-note and literature-search subagents with agents.search_model
+research-library novelty import REPO/.novelty                       # describe an old .novelty directory (--apply to import)
+research-library novelty state --project P                          # claims, evidence flags, queries, verdicts
+research-library novelty packet|report --project P                  # reviewer packet / report draft
+research-library novelty verify                                     # re-check pending quotes against parsed text
 research-library refresh-dates --dry-run                            # first public / version dates for older papers
 research-library export passport --out DIR -q "question" --bibtex   # ARS hand-off
 research-library export pdfs ~/library-mac --project P              # read-only PDF folder for another machine
@@ -311,6 +334,7 @@ Secrets: [`secrets.env.example`](secrets.env.example) → `~/.config/research-li
 | [`docs/operations.md`](docs/operations.md) | upgrades and rollback, quotas, batch/staged ingestion, reading on a Mac |
 | [`docs/capture.md`](docs/capture.md) | what agent capture observes and what it cannot |
 | [`docs/annotations.md`](docs/annotations.md) | model-written notes, the fetch-time hint, first public dates |
+| [`docs/novelty.md`](docs/novelty.md) | novelty-check records, quote verification, the `novelty-check-lib` skill, importing `.novelty/` |
 | [`docs/ars.md`](docs/ars.md) | ARS Material Passport export for Claude Code and Codex |
 | [`docs/adr/`](docs/adr/) | decisions: query roles, network isolation, BLAKE2b, read/fetch semantics, embedding isolation, retrieval window, parse timeout, dataset creation |
 | [`reports/`](reports/) | gate evidence per phase |
