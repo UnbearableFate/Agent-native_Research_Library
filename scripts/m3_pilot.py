@@ -238,7 +238,14 @@ def setup(tag: str, search_model: str, search_effort: str) -> None:
 
 # -- run -----------------------------------------------------------------------------------------
 def run(
-    tag: str, name: str, brief: Path, model: str, run_tag: str, run_dir: str, budget: float | None
+    tag: str,
+    name: str,
+    brief: Path,
+    model: str,
+    effort: str,
+    run_tag: str,
+    run_dir: str,
+    budget: float | None,
 ) -> int:
     st = state_of(tag)
     if not has_key(os.getpid()):
@@ -255,13 +262,14 @@ def run(
         PATH=f"{base / 'bin'}:{os.environ['PATH']}",
         RESEARCH_LIBRARY_CONFIG=st["config"],
     )
-    argv = ["claude", "-p", prompt, "--model", model, "--output-format", "stream-json"]
+    argv = ["claude", "-p", prompt, "--model", model, "--effort", effort]
+    argv += ["--output-format", "stream-json"]
     argv += ["--verbose", "--mcp-config", str(base / "mcp.json"), "--strict-mcp-config"]
     argv += ["--settings", str(base / "settings.json"), "--setting-sources", "project,local"]
     argv += ["--add-dir", str(Path(st["home"]) / "archive"), "--allowedTools", *ALLOWED]
     if budget:
         argv += ["--max-budget-usd", str(budget)]
-    rec: dict[str, Any] = {"model": model, "run_tag": run_tag, "run_dir": run_dir}
+    rec: dict[str, Any] = {"model": model, "effort": effort, "run_tag": run_tag, "run_dir": run_dir}
     rec |= {"commit": git_head(), "started": time.time()}
     st["runs"][name] = rec
     save_state(tag, st)
@@ -543,11 +551,12 @@ def main() -> int:
     for p in parsers.values():
         p.add_argument("--tag", required=True)
     parsers["setup"].add_argument("--search-model", default="haiku")
-    parsers["setup"].add_argument("--search-effort", default="medium")
+    parsers["setup"].add_argument("--search-effort", default="xhigh")  # owner, 2026-12-10
     r = parsers["run"]
     r.add_argument("--name", required=True, choices=["pilot", "refresh"])
     r.add_argument("--brief", type=Path, required=True)
-    r.add_argument("--model", default="opus")
+    r.add_argument("--model", default="sonnet")  # owner, 2026-12-10: sonnet at xhigh
+    r.add_argument("--effort", default="xhigh")
     r.add_argument("--run-tag", required=True)
     r.add_argument("--run-dir", required=True, help="relative to the test repository")
     r.add_argument("--budget", type=float)
@@ -558,7 +567,7 @@ def main() -> int:
         setup(a.tag, a.search_model, a.search_effort)
         return 0
     if a.cmd == "run":
-        return run(a.tag, a.name, a.brief, a.model, a.run_tag, a.run_dir, a.budget)
+        return run(a.tag, a.name, a.brief, a.model, a.effort, a.run_tag, a.run_dir, a.budget)
     if a.cmd == "collect":
         return collect(a.tag, a.out)
     cleanup(a.tag, a.delete_dataset)

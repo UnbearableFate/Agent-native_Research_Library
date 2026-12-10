@@ -14,7 +14,7 @@ Implement ADR 0011, phases A–D, in both repositories.
 | --- | --- | --- |
 | A (rest) | D7.1, D7.2 | skill worktree |
 | B (library, "M3") | D1–D4, D6, D8, D9, D10, migration 0008, tests, docs, two review rounds | library worktree |
-| C (skill) | D7.3–D7.9, and the domain-B profile for the pilot (section 3) | skill worktree |
+| C (skill) | D7.3–D7.11, and the domain-B profile for the pilot (section 3) | skill worktree |
 | D (pilot, live gate) | the pilot run and the refresh run of section 3, in a test library | a script like `scripts/m2_live.py` |
 
 The gates are the ADR's "Phases and gates" table. Record the pilot's measurements in
@@ -22,7 +22,7 @@ The gates are the ADR's "Phases and gates" table. Record the pilot's measurement
 
 ## 2. Decisions already made by the owner
 
-All of them are in the ADR's "Decisions of the owner" (items 1–11). In short:
+All of them are in the ADR's "Decisions of the owner" (items 1–11; later ones 12–16). In short:
 
 - the five-layer content model;
 - domain dossiers live in the library, rules stay in the skill's profiles;
@@ -49,6 +49,9 @@ Decided after the ADR's last commit (909964f):
   (ADR D7.10). Because nothing is run, the single L4 no longer constrains the domain-B profile;
   the screening's feasibility judgements still assume the brief's `RESOURCES` (this host's CPU and
   GPU), unless the owner says otherwise.
+- **No team or horizon** (2026-12-10). The skill drops `TEAM` and `HORIZON`; people and deadlines
+  limit neither the screening nor the plans (ADR D7.11). The pilot's models and cut-off are in
+  section 3 (ADR decisions 14–16).
 
 ## 3. The pilot
 
@@ -67,11 +70,15 @@ Decided after the ADR's last commit (909964f):
   - `RESOURCES` as above; `TOTAL_BUDGET` unlimited.
   - `N_IDEAS` 8 and `N_HYPOTHESES` 2 (ADR, phase D); `AUTONOMY` and `CUTOFF` recorded.
   - `STOP_AFTER` step 6: no staged plans, no `gates.yaml`, no portfolio or budget, no experiments.
-  - `TEAM` and `HORIZON` are required and not decided yet: ask the owner.
-- **Refresh run.** After the pilot run, run again on the same B with a later cut-off (ADR, phase
-  D).
-- **Models.** Ask the owner which model runs the pilot's main session (their default is `opus`).
-  Subagents follow `agents.search_model` in the test library's config.
+  - No `TEAM` or `HORIZON`: the owner removed both from the skill (ADR D7.11), so people and
+    deadlines limit neither the screening nor the plans.
+  - `CUTOFF` 2026-11-30. With `AUTONOMY` the problem inventory is saved unconfirmed; after the
+    owner has read it, the same text is saved with `--confirmed`.
+- **Refresh run.** After the pilot run, run again on the same B with the refresh day as the
+  cut-off (ADR, phase D).
+- **Models** (owner, 2026-12-10). The pilot's main session runs `sonnet` at effort `xhigh`.
+  Subagents follow `agents.search_model` and `agents.search_effort` in the test library's config:
+  `haiku` at `xhigh`.
 
 ## 4. Rules that protect production
 
@@ -187,7 +194,6 @@ Semantic Scholar answers through each of them at least once"). Check it in a tes
 The owner watches your herdr tab. Ask there, and wait for the answer, before:
 
 - confirming the profile;
-- fixing `TEAM` and `HORIZON`;
 - touching production or `~/.claude`;
 - the production migration and the merges.
 

@@ -359,6 +359,11 @@ These touch `~/.claude` and the production processes, so they are the owner's.
     (default: the whole workflow, step 8). The run ends after that step with the deliverables
     written so far and says in `overview.md` and the report which steps were not run. The pilot
     (phase D) sets it to step 6 (owner, 2026-12-10).
+11. **No team or horizon.** The brief has no `TEAM` or `HORIZON` field. Neither the screening nor
+    the plans limit or down-grade an idea for the people, skills or time it would take: the
+    upstream fatal flaw F5, the feasibility score and the "can it be defended" judgement look only
+    at whether the experiments run on `RESOURCES` and stay within `P0_CAP`, `P1_CAP` and
+    `TOTAL_BUDGET`, not at how long they take (owner, 2026-12-10).
 
 ### D8. Domain dossiers (library, layer 3)
 
@@ -534,8 +539,8 @@ Where the code settled details the decisions above leave open, or differs from t
 | --- | --- | --- |
 | A. Wiring | D5; D7.1 and D7.2 in the skill. Until D1 is merged, each hypothesis uses its own project `<short-repo>.<RUN_TAG>-Hxx` (at most 64 characters) | a session finds `novelty-check-lib`, `literature-search` and `paper-note`; `doctor` is clean; the agent session's MCP server and the worker have the key, and Semantic Scholar answers through each of them at least once |
 | B. Library (M3) | D1–D4, D6, D8–D10; tests, including several processes sharing one limiter (measured spacing at least the interval, a 429 back-off seen by all), a relocation (copy, path rewrite, a running process refusing writes to the old home) and refused datasets (another library's marker, no marker); docs; two review rounds per `AGENTS.md`; migration 0008 tried on a copy of the production registry | offline suite green; migration check on the copy; reviews closed |
-| C. Skill | D7.3–D7.9 | reviewed the way the skill's earlier rounds were (cross-family, `codex exec`) |
-| D. Pilot (live gate) | one reduced run on a real topic in a test library with its own config file (home and dataset), passed to the pilot session's MCP server and to its own worker as in the M2 gate; production is not touched. `N_IDEAS` 8, `N_HYPOTHESES` 2, `AUTONOMY` recorded, `STOP_AFTER` step 6 (D7.10): the pilot generates and screens hypotheses, runs the cross-family critique and the novelty checks, and writes no staged plans, no `gates.yaml` and no portfolio or budget (steps 7 and 8); no experiment is run. Because nothing is run, the local GPU does not constrain the domain-B profile; the screening's feasibility judgements assume the brief's `RESOURCES` (this host's CPU and GPU) unless the owner says otherwise; then a refresh run on the same B with a later cut-off | every proposal has its own claims, packet, review and report, with no collision; the audit is clean on every deliverable of steps 1–6; the ledger shows each task's sources; the problem inventory is saved as a dossier revision with its audit facts; the refresh run reads it, re-runs only the recorded queries plus new phrasings, shows the diff and saves the next revision. Recorded: wall clock and cost per step, tool calls, searches per source status (Semantic Scholar's answer rate among them), papers fetched and parsed, audit counts |
+| C. Skill | D7.3–D7.11 | reviewed the way the skill's earlier rounds were (cross-family, `codex exec`) |
+| D. Pilot (live gate) | one reduced run on a real topic in a test library with its own config file (home and dataset), passed to the pilot session's MCP server and to its own worker as in the M2 gate; production is not touched. `N_IDEAS` 8, `N_HYPOTHESES` 2, `AUTONOMY` recorded, `STOP_AFTER` step 6 (D7.10), `CUTOFF` 2026-11-30, main session `sonnet` at effort `xhigh`, subagents `haiku` at `xhigh`: the pilot generates and screens hypotheses, runs the cross-family critique and the novelty checks, and writes no staged plans, no `gates.yaml` and no portfolio or budget (steps 7 and 8); no experiment is run. Because nothing is run, the local GPU does not constrain the domain-B profile; the screening's feasibility judgements assume the brief's `RESOURCES` (this host's CPU and GPU) unless the owner says otherwise; then a refresh run on the same B with a later cut-off | every proposal has its own claims, packet, review and report, with no collision; the audit is clean on every deliverable of steps 1–6; the ledger shows each task's sources; the problem inventory is saved as a dossier revision with its audit facts; the refresh run reads it, re-runs only the recorded queries plus new phrasings, shows the diff and saves the next revision. Recorded: wall clock and cost per step, tool calls, searches per source status (Semantic Scholar's answer rate among them), papers fetched and parsed, audit counts |
 
 The production migration (0008) needs the owner's approval and a backup first, as 0007 did. The
 pilot's numbers decide the deferred items below.
@@ -610,6 +615,14 @@ Added later (recorded in [the M3 handoff](../m3_handoff.md), section 2):
     novelty); steps 7 and 8 are not run. The skill's brief gets a stop-point field whose default
     is the whole workflow (D7.10). The single L4 no longer constrains the domain-B profile;
     feasibility in the screening assumes the brief's `RESOURCES` unless the owner says otherwise.
+14. No `TEAM` or `HORIZON` in the skill: people and deadlines limit neither the screening nor the
+    plans (D7.11).
+15. The pilot's main session runs `sonnet` (Claude Sonnet 5.5) at effort `xhigh`; its subagents
+    (`agents.search_model` and `agents.search_effort` in the test library's config) run `haiku`
+    (Claude Haiku 5.5) at `xhigh`.
+16. The pilot's `CUTOFF` is 2026-11-30 and it runs with `AUTONOMY`, so its problem inventory is
+    saved as an unconfirmed dossier revision; after the owner has read it, the same text is saved
+    with `--confirmed`; the refresh run then uses its own day as the cut-off.
 
 ## Open questions for the owner
 
