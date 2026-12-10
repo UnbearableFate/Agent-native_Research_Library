@@ -562,6 +562,6 @@ def test_migration_0006_on_a_populated_registry(tmp_path: Path) -> None:
     assert again.annotations_for_paper(pid) == []
     with again.read() as c:
         assert (
-            c.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 7
-        )  # 0001..0007: 0007 was already there
+            c.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 8
+        )  # 0001..0008: 0007 and 0008 were already there
         assert c.execute("SELECT 1 FROM sqlite_master WHERE name='annotations_fts'").fetchone()

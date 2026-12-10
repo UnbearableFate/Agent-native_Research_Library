@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from agent_native_research_library import novelty, novelty_import, retrieval
+from agent_native_research_library import novelty, novelty_import, quotes, retrieval
 from agent_native_research_library.library import Library, LibraryError
 from agent_native_research_library.ragflow import RagflowError
 from agent_native_research_library.schemas import PaperDate
@@ -80,7 +80,12 @@ def test_a_run_that_asked_fewer_sources_is_not_a_full_run(lib: Library, proj: st
     [q] = novelty.get_novelty_state(lib, proj)["queries"]
     assert q["last_run"] == "2026-12-05"
     assert q["last_full_run"] == "2026-12-01"  # arXiv was last answered on the 1st
-    assert q["sources"]["arxiv"] == {"latest": "ok", "last_ok": "2026-12-01"}
+    assert q["sources"]["arxiv"] == {
+        "latest": "ok",
+        "last_ok": "2026-12-01",
+        "runs_ok": 1,
+        "runs_failed": 0,
+    }
 
 
 def test_query_text_is_normalised_for_the_ledger_key(lib: Library, proj: str) -> None:
@@ -230,7 +235,7 @@ def test_a_concurrent_hook_result_is_not_overwritten_by_a_stale_pending(
     lib: Library, fake_rf: FakeRagflow, proj: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     pid, vid = make_paper(lib)
-    real = novelty._IndexCache.lookup
+    real = quotes.IndexCache.lookup
     fired = {"n": 0}
 
     def racing(self: Any, version_id: str) -> Any:
@@ -241,7 +246,7 @@ def test_a_concurrent_hook_result_is_not_overwritten_by_a_stale_pending(
             novelty.verify_pending_for_version(lib, vid)  # ... and its hook verifies the row
         return got
 
-    monkeypatch.setattr(novelty._IndexCache, "lookup", racing)
+    monkeypatch.setattr(quotes.IndexCache, "lookup", racing)
     r = ev(lib, pid, project="p")
     assert r["quote_state"] == "verified"  # the agent's stale 'pending' did not win
 
@@ -486,7 +491,7 @@ def test_elided_parts_out_of_order_or_too_short_do_not_verify(
 
 
 def test_matching_ignores_case_whitespace_ligatures_and_quote_marks() -> None:
-    assert novelty.normalise_for_match("The  “Gate”\n ﬁnal  Acc.") == "the gate final acc"
+    assert quotes.normalise_for_match("The  “Gate”\n ﬁnal  Acc.") == "the gate final acc"
 
 
 # -- M7/M8/L6: privacy and exports ----------------------------------------------------------------------------
@@ -776,10 +781,11 @@ def test_a_registry_built_by_migrations_1_to_5_upgrades_to_the_current_schema(
     with reg.read() as c:
         assert [
             r[0] for r in c.execute("SELECT version FROM schema_migrations ORDER BY 1")
-        ] == list(range(1, 8))
+        ] == list(range(1, 9))
         run = dict(c.execute("SELECT * FROM search_runs").fetchone())
         tables = {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     assert run["project"] is None and run["window_from"] is None and run["claim_id"] is None
+    assert run["task_id"] is None
     assert {"novelty_claims", "novelty_evidence", "novelty_assessments", "annotations"} <= tables
     assert reg.get_paper("p1")["title"] == "T"  # data intact
 

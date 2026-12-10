@@ -16,14 +16,15 @@ from ..schemas import (
 )
 from .base import (
     USER_AGENT_BASE,
-    MinIntervalLimiter,
     ProviderError,
+    SharedIntervalLimiter,
     convert_records,
     get_with_retry,
+    shared_limiter,
 )
 
 API = "https://api2.openreview.net"
-OPENREVIEW_LIMITER = MinIntervalLimiter(0.3)
+OPENREVIEW_LIMITER = shared_limiter("openreview", 0.3)
 
 
 def _val(content: dict[str, Any], key: str) -> Any:
@@ -83,7 +84,7 @@ class OpenReviewProvider:
         self,
         client: httpx.AsyncClient | None = None,
         *,
-        limiter: MinIntervalLimiter | None = None,
+        limiter: SharedIntervalLimiter | None = None,
         sleep: Any = None,
     ) -> None:
         self._client = client or httpx.AsyncClient(

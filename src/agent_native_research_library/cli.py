@@ -119,9 +119,12 @@ def search(
     year_to: int | None = None,
     project: Annotated[
         str | None,
-        typer.Option(help="restrict local search; with --online: record in this novelty project"),
+        typer.Option(help="restrict local search; with --online: record in this project's ledger"),
     ] = None,
     claim: Annotated[str | None, typer.Option(help="novelty claim id, e.g. C1")] = None,
+    task: Annotated[
+        str | None, typer.Option(help="task id for the ledger, e.g. R261210/survey-b/critics")
+    ] = None,
     purpose: Annotated[
         str | None,
         typer.Option(help="window | unbounded (no --year-from) | citation | rephrase"),
@@ -150,6 +153,7 @@ def search(
                 claim_id=claim,
                 purpose=purpose,
                 cutoff_date=cutoff,
+                task_id=task,
             )
         )
     lines: list[str] = []
@@ -421,6 +425,39 @@ def restore(
 
 @app.command()
 @_guard
+def relocate(
+    new_home: Annotated[
+        Path | None, typer.Argument(help="the new library home (absent or empty)")
+    ] = None,
+    cancel: Annotated[bool, typer.Option(help="clear the mark of an interrupted move")] = False,
+    json_out: JsonOpt = False,
+) -> None:
+    """Move this library to NEW_HOME: running processes stop writing to the old home, the
+    registry, archive and metadata are copied and checked, the old home is marked as moved.
+    Stop the worker first. Edits neither the config file nor the RAGFlow dataset."""
+    from . import maintenance
+
+    if new_home is None and not cancel:
+        raise LibraryError("invalid_argument", "give NEW_HOME, or --cancel")
+    out = maintenance.relocate(_lib(), new_home or Path("."), cancel=cancel)
+    human = (
+        f"cancelled the move to {out['cancelled']}"
+        if cancel
+        else "\n".join(
+            [f"moved {out['moved_from']} -> {out['moved_to']} ({out['archived_pdfs']} PDFs)"]
+            + [f"next: {x}" for x in out["next"]]
+            + (
+                [f"left in the old home: {', '.join(out['left_in_old_home'])}"]
+                if out["left_in_old_home"]
+                else []
+            )
+        )
+    )
+    _emit(out, json_out, human)
+
+
+@app.command()
+@_guard
 def reindex(
     dataset: Annotated[str | None, typer.Option(help="default: configured primary dataset")] = None,
     limit: Annotated[
@@ -563,21 +600,71 @@ def _novelty_project(project: str | None) -> str:
     return project or novelty.default_project()
 
 
+ProposalOpt = Annotated[
+    str | None, typer.Option("--proposal-id", help='one proposal of the project (default: "")')
+]
+
+
+@app.command()
+@_guard
+def ledger(
+    project: Annotated[str, typer.Argument(help="the project whose searches to list")],
+    task_prefix: Annotated[
+        str | None, typer.Option("--task-prefix", help="e.g. R261210/survey-b/")
+    ] = None,
+    claim: Annotated[str | None, typer.Option(help="one novelty claim")] = None,
+    summary: Annotated[bool, typer.Option(help="counts per task and source")] = False,
+    json_out: JsonOpt = False,
+) -> None:
+    """What was already searched under a project (the search ledger)."""
+    out = service.get_search_ledger(
+        _lib(), project, task_prefix=task_prefix, claim_id=claim, summary=summary
+    )
+    lines: list[str] = []
+    if summary:
+        for g in out["summary"]["tasks"]:
+            lines.append(
+                f"{g['task']}: {g['entries']} entries, {g['runs']} runs, "
+                f"{g['first_run']}..{g['last_run']}, full run from {g['last_full_run'] or 'never'}"
+            )
+        for src, n in sorted(out["summary"]["sources"].items()):
+            lines.append(
+                f"  {src}: answered {n['runs_ok']}, failed {n['runs_failed']} runs; "
+                f"{n['entries_failed']} entries whose latest attempt failed"
+            )
+    else:
+        for e in out["entries"]:
+            who = e["task_id"] or (f"claim {e['claim_id']}" if e["claim_id"] else "-")
+            bad = f" FAILED: {','.join(e['sources_failed'])}" if e["sources_failed"] else ""
+            lines.append(
+                f"{who} | {e['window']} | {e['query']!r} | runs {e['runs']}, last {e['last_run']},"
+                f" full {e['last_full_run'] or 'never'}{bad}"
+            )
+    _emit(out, json_out, "\n".join(lines) or "(no searches recorded)")
+
+
 @novelty_app.command("state")
 @_guard
 def novelty_state(
     project: Annotated[str | None, typer.Option(help="default: repository directory name")] = None,
+    proposal_id: ProposalOpt = None,
     json_out: JsonOpt = False,
 ) -> None:
-    """Claims, evidence flags, queries run and judgements of a project."""
+    """Claims, evidence flags, queries run and judgements of one proposal of a project."""
     from . import novelty
 
-    st = novelty.get_novelty_state(_lib(), _novelty_project(project))
+    st = novelty.get_novelty_state(_lib(), _novelty_project(project), proposal_id)
     human = (
-        f"project {st['project']}: {len(st['claims'])} claims, {len(st['evidence'])} evidence rows, "
+        f"project {st['project']}, proposal {st['proposal_id'] or '(default)'}: "
+        f"{len(st['claims'])} claims, {len(st['evidence'])} evidence rows, "
         f"{len(st['queries'])} queries, {len(st['assessments'])} assessments, "
         f"{len(st['reviews'])} reviews"
     )
+    if len(st["proposals"]) > 1:
+        human += "\nproposals: " + ", ".join(
+            f"{p['proposal_id'] or '(default)'} ({p['claims']} claims, review {p['review'] or '-'})"
+            for p in st["proposals"]
+        )
     _emit(st, json_out, human)
 
 
@@ -589,14 +676,19 @@ def novelty_packet(
     proposal: Annotated[
         bool, typer.Option(help="include the proposal text (leave it out: --no-proposal)")
     ] = True,
+    proposal_id: ProposalOpt = None,
     json_out: JsonOpt = False,
 ) -> None:
-    """The independent reviewer's material (no verdicts, no model-written notes). Giving it to
-    another provider's model sends it to that provider."""
+    """The independent reviewer's material for one proposal (no verdicts, no model-written notes).
+    Giving it to another provider's model sends it to that provider."""
     from . import novelty
 
     out = novelty.export_review_packet(
-        _lib(), _novelty_project(project), claim, include_proposal=proposal
+        _lib(),
+        _novelty_project(project),
+        claim,
+        include_proposal=proposal,
+        proposal_id=proposal_id,
     )
     _emit(out, json_out, out["text"])
 
@@ -604,12 +696,14 @@ def novelty_packet(
 @novelty_app.command("report")
 @_guard
 def novelty_report(
-    project: Annotated[str | None, typer.Option()] = None, json_out: JsonOpt = False
+    project: Annotated[str | None, typer.Option()] = None,
+    proposal_id: ProposalOpt = None,
+    json_out: JsonOpt = False,
 ) -> None:
-    """Draft of the verdict table and the coverage block."""
+    """Draft of the verdict table and the coverage block (every proposal, or --proposal-id)."""
     from . import novelty
 
-    out = novelty.export_novelty_report(_lib(), _novelty_project(project))
+    out = novelty.export_novelty_report(_lib(), _novelty_project(project), proposal_id)
     _emit(out, json_out, out["text"])
 
 

@@ -76,7 +76,10 @@ def main() -> int:
     cli = [sys.executable, "-m", "agent_native_research_library.cli", "--config", str(cfg)]
     meta: dict[str, Any] = {"base": str(base), "dataset": dataset, "started": time.time()}
     worker: subprocess.Popen[bytes] | None = None
-    check("this process has S2_API_KEY (started from a shell that read ~/.bashrc)", has_key(os.getpid()))
+    check(
+        "this process has S2_API_KEY (started from a shell that read ~/.bashrc)",
+        has_key(os.getpid()),
+    )
     try:
         # the dataset name is new: not in the production registry (read-only) nor in RAGFlow
         prod = Path(os.path.expanduser("~/.local/share/research-library/registry.sqlite3"))
@@ -91,9 +94,16 @@ def main() -> int:
 
         lib = Library(load_config(cfg))
         remote = lib.ragflow().find_dataset(dataset)
-        check("dataset name unused (production registry, RAGFlow)", dataset not in prod_names and remote is None)
+        check(
+            "dataset name unused (production registry, RAGFlow)",
+            dataset not in prod_names and remote is None,
+        )
 
-        doc = json.loads(subprocess.run([*cli, "doctor", "--json"], env=env, capture_output=True, text=True, check=False).stdout)  # noqa: S603
+        doc = json.loads(
+            subprocess.run(  # noqa: S603
+                [*cli, "doctor", "--json"], env=env, capture_output=True, text=True, check=False
+            ).stdout
+        )  # noqa: S603
         meta["doctor_before"] = {c["check"]: c["level"] for c in doc["checks"]}
         check("doctor reports no failure", doc["status"] != "fail", meta["doctor_before"])
 
@@ -101,26 +111,58 @@ def main() -> int:
         work = base / "work"
         work.mkdir()
         mcp = base / "mcp.json"
-        mcp.write_text(json.dumps({"mcpServers": {"research-library": {
-            "command": sys.executable, "args": ["-m", "agent_native_research_library.mcp_server"],
-            "env": {"PYTHONPATH": str(SRC), "RESEARCH_LIBRARY_CONFIG": str(cfg)}}}}))
+        mcp.write_text(
+            json.dumps(
+                {
+                    "mcpServers": {
+                        "research-library": {
+                            "command": sys.executable,
+                            "args": ["-m", "agent_native_research_library.mcp_server"],
+                            "env": {"PYTHONPATH": str(SRC), "RESEARCH_LIBRARY_CONFIG": str(cfg)},
+                        }
+                    }
+                }
+            )
+        )
         prompt = (
             "Call the research-library tool search_online exactly with query "
-            "\"video diffusion world model training optimizer\", sources [\"semantic_scholar\"], "
+            '"video diffusion world model training optimizer", sources ["semantic_scholar"], '
             "limit 5. If the semantic_scholar source in the result does not have status ok, call it "
             "again with the same arguments, at most 4 calls in total. Then reply with one line per "
             "call: the status and the error of the semantic_scholar source."
         )
         t0 = time.time()
         sess = subprocess.Popen(  # noqa: S603
-            ["claude", "-p", prompt, "--model", "sonnet", "--output-format", "stream-json", "--verbose",  # noqa: S607
-             "--mcp-config", str(mcp), "--strict-mcp-config",
-             "--allowedTools", "mcp__research-library__search_online", "--max-budget-usd", "2"],
-            cwd=work, env=dict(os.environ), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            [  # noqa: S607
+                "claude",
+                "-p",
+                prompt,
+                "--model",
+                "sonnet",
+                "--output-format",
+                "stream-json",
+                "--verbose",
+                "--mcp-config",
+                str(mcp),
+                "--strict-mcp-config",
+                "--allowedTools",
+                "mcp__research-library__search_online",
+                "--max-budget-usd",
+                "2",
+            ],
+            cwd=work,
+            env=dict(os.environ),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
         )
         server_key: bool | None = None
         while sess.poll() is None and server_key is None:
-            pids = [p for p in children_matching("agent_native_research_library.mcp_server") if has_key(p) is not None]
+            pids = [
+                p
+                for p in children_matching("agent_native_research_library.mcp_server")
+                if has_key(p) is not None
+            ]
             mine = [p for p in pids if str(cfg).encode() in Path(f"/proc/{p}/environ").read_bytes()]
             if mine:
                 server_key = has_key(mine[0])
@@ -130,67 +172,138 @@ def main() -> int:
         meta["session_seconds"] = round(time.time() - t0)
         (base / "session.jsonl").write_text(stdout)
         events = [json.loads(x) for x in stdout.splitlines() if x.startswith("{")]
-        init = next((e for e in events if e.get("type") == "system" and e.get("subtype") == "init"), {})
+        init = next(
+            (e for e in events if e.get("type") == "system" and e.get("subtype") == "init"), {}
+        )
         final = next((e for e in events if e.get("type") == "result"), {})
-        meta["session"] = {"exit": sess.returncode, "cost_usd": final.get("total_cost_usd"),
-                           "result": (final.get("result") or "")[:600], "stderr_tail": stderr[-300:]}
-        check("the session finds the novelty-check-lib skill", "novelty-check-lib" in (init.get("skills") or []), init.get("skills"))
-        check("the session finds literature-search and paper-note",
-              {"literature-search", "paper-note"} <= set(init.get("agents") or []), init.get("agents"))
-        check("the session's MCP server is the test library's and connected",
-              any(s.get("name") == "research-library" and s.get("status") == "connected" for s in init.get("mcp_servers") or []),
-              init.get("mcp_servers"))
+        meta["session"] = {
+            "exit": sess.returncode,
+            "cost_usd": final.get("total_cost_usd"),
+            "result": (final.get("result") or "")[:600],
+            "stderr_tail": stderr[-300:],
+        }
+        check(
+            "the session finds the novelty-check-lib skill",
+            "novelty-check-lib" in (init.get("skills") or []),
+            init.get("skills"),
+        )
+        check(
+            "the session finds literature-search and paper-note",
+            {"literature-search", "paper-note"} <= set(init.get("agents") or []),
+            init.get("agents"),
+        )
+        check(
+            "the session's MCP server is the test library's and connected",
+            any(
+                s.get("name") == "research-library" and s.get("status") == "connected"
+                for s in init.get("mcp_servers") or []
+            ),
+            init.get("mcp_servers"),
+        )
         check("the session's MCP server has S2_API_KEY", server_key is True, server_key)
         reg = home / "registry.sqlite3"
         con = sqlite3.connect(reg)
         try:
-            runs = [json.loads(r[0]) for r in con.execute("SELECT sources_json FROM search_runs WHERE mode='online' ORDER BY created_at")]
-            s2_ids = [r[0] for r in con.execute(
-                "SELECT i.value FROM identifiers i JOIN identifiers a ON a.paper_id=i.paper_id "
-                "WHERE i.namespace='s2' AND a.namespace='arxiv'")]
+            runs = [
+                json.loads(r[0])
+                for r in con.execute(
+                    "SELECT sources_json FROM search_runs WHERE mode='online' ORDER BY created_at"
+                )
+            ]
+            s2_ids = [
+                r[0]
+                for r in con.execute(
+                    "SELECT i.value FROM identifiers i JOIN identifiers a ON a.paper_id=i.paper_id "
+                    "WHERE i.namespace='s2' AND a.namespace='arxiv'"
+                )
+            ]
         finally:
             con.close()
         s2 = [s for run in runs for s in run if s.get("source") == "semantic_scholar"]
         meta["mcp_s2_attempts"] = [{"status": s.get("status"), "error": s.get("error")} for s in s2]
-        check("Semantic Scholar answered through the MCP server", any(s.get("status") == "ok" for s in s2), meta["mcp_s2_attempts"])
+        check(
+            "Semantic Scholar answered through the MCP server",
+            any(s.get("status") == "ok" for s in s2),
+            meta["mcp_s2_attempts"],
+        )
 
         # -- worker: a paper resolved by its s2: id ------------------------------------------------
         logf = (base / "worker.log").open("wb")
-        worker = subprocess.Popen([*cli, "worker"], env=env, stdout=logf, stderr=subprocess.STDOUT,  # noqa: S603
-                                  start_new_session=True)
+        worker = subprocess.Popen(  # noqa: S603
+            [*cli, "worker"],
+            env=env,
+            stdout=logf,
+            stderr=subprocess.STDOUT,  # noqa: S603
+            start_new_session=True,
+        )
         time.sleep(2)
         check("the worker has S2_API_KEY", has_key(worker.pid) is True, has_key(worker.pid))
         if not s2_ids:
             check("an s2 id with an arXiv alias came back from the search", False, len(s2_ids))
         else:
             ident = f"s2:{s2_ids[0]}"
-            r = json.loads(subprocess.run([*cli, "fetch", ident, "--json"], env=env, capture_output=True, text=True, check=False).stdout)  # noqa: S603
+            r = json.loads(
+                subprocess.run(  # noqa: S603
+                    [*cli, "fetch", ident, "--json"],
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                ).stdout
+            )  # noqa: S603
             job_id = r["job_id"]
             meta["fetch"] = {"identifier": ident, "job_id": job_id}
             deadline = time.time() + 1500
             st: dict[str, Any] = {}
             while time.time() < deadline:
-                st = json.loads(subprocess.run([*cli, "status", job_id, "--json"], env=env, capture_output=True, text=True, check=False).stdout)  # noqa: S603
+                st = json.loads(
+                    subprocess.run(  # noqa: S603
+                        [*cli, "status", job_id, "--json"],
+                        env=env,
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    ).stdout
+                )  # noqa: S603
                 idx = (st.get("index") or {}).get("state")
                 if st["state"] == "permanent_failure" or idx in ("succeeded", "permanent_failure"):
                     break
                 time.sleep(10)
-            meta["fetch"]["status"] = {k: st.get(k) for k in ("state", "attempts", "error_code", "error", "version_state", "index")}
+            meta["fetch"]["status"] = {
+                k: st.get(k)
+                for k in ("state", "attempts", "error_code", "error", "version_state", "index")
+            }
             con = sqlite3.connect(reg)
             try:
-                prov = [r[0] for r in con.execute(
-                    "SELECT provenance FROM identifiers WHERE paper_id=(SELECT paper_id FROM identifiers WHERE namespace='s2' AND value=?)",
-                    (s2_ids[0],))]
-                attempts = con.execute("SELECT attempts FROM jobs WHERE job_id=?", (job_id,)).fetchone()[0]
+                prov = [
+                    r[0]
+                    for r in con.execute(
+                        "SELECT provenance FROM identifiers WHERE paper_id=(SELECT paper_id FROM identifiers WHERE namespace='s2' AND value=?)",
+                        (s2_ids[0],),
+                    )
+                ]
+                attempts = con.execute(
+                    "SELECT attempts FROM jobs WHERE job_id=?", (job_id,)
+                ).fetchone()[0]
             finally:
                 con.close()
             meta["fetch"]["provenance"] = prov
             meta["fetch"]["attempts"] = attempts
-            check("Semantic Scholar answered through the worker (fetch by s2 id succeeded)",
-                  st.get("state") == "succeeded", meta["fetch"]["status"])
-            check("... and the paper was indexed in the test dataset",
-                  (st.get("index") or {}).get("state") == "succeeded", st.get("index"))
-        doc = json.loads(subprocess.run([*cli, "doctor", "--json"], env=env, capture_output=True, text=True, check=False).stdout)  # noqa: S603
+            check(
+                "Semantic Scholar answered through the worker (fetch by s2 id succeeded)",
+                st.get("state") == "succeeded",
+                meta["fetch"]["status"],
+            )
+            check(
+                "... and the paper was indexed in the test dataset",
+                (st.get("index") or {}).get("state") == "succeeded",
+                st.get("index"),
+            )
+        doc = json.loads(
+            subprocess.run(  # noqa: S603
+                [*cli, "doctor", "--json"], env=env, capture_output=True, text=True, check=False
+            ).stdout
+        )  # noqa: S603
         meta["doctor_after"] = {c["check"]: [c["level"], c["detail"][:160]] for c in doc["checks"]}
         check("doctor reports no failure afterwards", doc["status"] != "fail", meta["doctor_after"])
     finally:

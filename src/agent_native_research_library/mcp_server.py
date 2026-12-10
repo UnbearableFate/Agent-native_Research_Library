@@ -109,12 +109,16 @@ async def search_online(
     claim_id: str | None = None,
     purpose: str | None = None,
     cutoff_date: str | None = None,
+    task_id: str | None = None,
 ) -> dict[str, Any]:
     """Search online literature sources. Reports per-source status; failures are not 'searched'.
 
-    In a novelty check pass project (and claim_id, purpose = window | unbounded | rephrase |
-    citation; unbounded means no year_from and no year_to before the cut-off year, cutoff_date YYYY-MM-DD): the library then records the query, window and
-    per-source status, so you do not keep a query log yourself."""
+    Pass project to record the search in that project's ledger, with claim_id in a novelty check
+    or task_id for other work (a survey perspective, a screen: e.g. "R261210/survey-b/critics"),
+    plus purpose = window | unbounded | rephrase | citation (unbounded means no year_from and no
+    year_to before the cut-off year) and cutoff_date YYYY-MM-DD. The library then records the
+    query, window and per-source status, so you do not keep a query log yourself; read it back
+    with get_search_ledger."""
     return await service.search_online(
         lib(),
         query,
@@ -126,6 +130,24 @@ async def search_online(
         claim_id=claim_id,
         purpose=purpose,
         cutoff_date=cutoff_date,
+        task_id=task_id,
+    )
+
+
+@mcp.tool
+@_wrap
+def get_search_ledger(
+    project: str,
+    task_prefix: str | None = None,
+    claim_id: str | None = None,
+    summary: bool = False,
+) -> dict[str, Any]:
+    """What was already searched under a project: one entry per (claim, task, query, window) with
+    the last full run and the sources that failed (not searched there). task_prefix keeps tasks
+    whose id starts with it (e.g. "R261210/survey-b/"); summary=true gives counts per task and per
+    source instead. Read it before a survey or a screen to continue rather than repeat."""
+    return service.get_search_ledger(
+        lib(), project, task_prefix=task_prefix, claim_id=claim_id, summary=summary
     )
 
 
@@ -262,11 +284,12 @@ def search_annotations(
 
 @mcp.tool
 @_wrap
-def get_novelty_state(project: str) -> dict[str, Any]:
-    """Call first in a novelty check: the project's claims, evidence (with stale/abstract-only/
-    unverified flags), queries already run with their last date, judgements, reviews, and the
-    configured search-subagent model. It saves re-reading papers; it does not replace searching."""
-    return novelty.get_novelty_state(lib(), project)
+def get_novelty_state(project: str, proposal_id: str | None = None) -> dict[str, Any]:
+    """Call first in a novelty check: the claims, evidence (with stale/abstract-only/unverified
+    flags), queries already run with their last date, judgements, reviews and the configured
+    search-subagent model of one proposal of the project (proposal_id; default ""), plus an index
+    of all its proposals. It saves re-reading papers; it does not replace searching."""
+    return novelty.get_novelty_state(lib(), project, proposal_id)
 
 
 @mcp.tool
@@ -275,15 +298,26 @@ def save_claims(
     project: str,
     claims: list[dict[str, Any]],
     proposal: str | None = None,
+    proposal_id: str | None = None,
     agent: str | None = None,
     model: str | None = None,
 ) -> dict[str, Any]:
     """Store the research proposal and its numbered claims. Each claim: claim_id (C1..), kind
     (mechanism | setup | finding), text, conditions[] (necessary conditions of an equivalent prior
     work), hypothesis (bool). A changed claim becomes a new revision; old evidence is flagged stale.
-    Stored in the local registry only. (export_review_packet is the one call that produces text
-    meant to leave the machine, for a reviewer from another provider.)"""
-    return novelty.save_claims(lib(), project, claims, proposal=proposal, agent=agent, model=model)
+    Several proposals of one project (the hypotheses of one run) each take a proposal_id (at most
+    20 characters, e.g. "H03"); their claim ids must be unique in the project, so name them
+    "<proposal_id>.C<n>". Stored in the local registry only. (export_review_packet is the one call
+    that produces text meant to leave the machine, for a reviewer from another provider.)"""
+    return novelty.save_claims(
+        lib(),
+        project,
+        claims,
+        proposal=proposal,
+        proposal_id=proposal_id,
+        agent=agent,
+        model=model,
+    )
 
 
 @mcp.tool
@@ -331,14 +365,18 @@ def save_evidence(
 @mcp.tool
 @_wrap
 def export_review_packet(
-    project: str, claim_ids: list[str] | None = None, include_proposal: bool = True
+    project: str,
+    claim_ids: list[str] | None = None,
+    include_proposal: bool = True,
+    proposal_id: str | None = None,
 ) -> dict[str, Any]:
-    """The text to give an independent reviewer: proposal, claims with necessary conditions,
-    candidate links and evidence. Contains no verdicts and no model-written notes. If the review
-    is run by another provider's model, this text is sent to that provider; with
-    include_proposal=false the proposal text is left out (claims and excerpts stay)."""
+    """The text to give an independent reviewer for one proposal (proposal_id; default ""):
+    proposal, claims with necessary conditions, candidate links and evidence. Contains no verdicts
+    and no model-written notes. If the review is run by another provider's model, this text is
+    sent to that provider; with include_proposal=false the proposal text is left out (claims and
+    excerpts stay)."""
     return novelty.export_review_packet(
-        lib(), project, claim_ids, include_proposal=include_proposal
+        lib(), project, claim_ids, include_proposal=include_proposal, proposal_id=proposal_id
     )
 
 
@@ -353,10 +391,12 @@ def save_review(
     reviewer_effort: str | None = None,
     reason: str | None = None,
     unresolved: list[str] | None = None,
+    proposal_id: str | None = None,
 ) -> dict[str, Any]:
-    """Record the cross-family review. status = "completed" needs both families (claude | gpt |
-    gemini | other), the reviewer model and effort, and the families must differ; otherwise record
-    "not_completed" with the reason. Include the disagreements that still affect the conclusion."""
+    """Record the cross-family review of one proposal (proposal_id; default ""). status =
+    "completed" needs both families (claude | gpt | gemini | other), the reviewer model and
+    effort, and the families must differ; otherwise record "not_completed" with the reason.
+    Include the disagreements that still affect the conclusion."""
     return novelty.save_review(
         lib(),
         project=project,
@@ -367,6 +407,7 @@ def save_review(
         reviewer_effort=reviewer_effort,
         reason=reason,
         unresolved=unresolved,
+        proposal_id=proposal_id,
     )
 
 
@@ -409,10 +450,11 @@ def save_assessment(
 
 @mcp.tool
 @_wrap
-def export_novelty_report(project: str) -> dict[str, Any]:
+def export_novelty_report(project: str, proposal_id: str | None = None) -> dict[str, Any]:
     """Draft of the verdict table and the coverage block (cut-off, windows, sources answered and
-    failed, review status, warnings) built from the stored records."""
-    return novelty.export_novelty_report(lib(), project)
+    failed, review status, warnings) built from the stored records: of every proposal of the
+    project (one table with a Proposal column, then a section per proposal), or of proposal_id."""
+    return novelty.export_novelty_report(lib(), project, proposal_id)
 
 
 @mcp.tool

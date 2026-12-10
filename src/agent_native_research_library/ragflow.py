@@ -7,6 +7,7 @@ internal databases or object storage.
 
 from __future__ import annotations
 
+import contextlib
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -148,8 +149,17 @@ class RagflowClient:
         return found[0] if found else None
 
     def create_dataset(
-        self, name: str, embedding_model_ref: str, *, parser_config: dict[str, Any] | None = None
+        self,
+        name: str,
+        embedding_model_ref: str,
+        *,
+        parser_config: dict[str, Any] | None = None,
+        description: str | None = None,
     ) -> dict[str, Any]:
+        """Create a dataset; parser configuration and description are set right after, through the
+        update endpoint (RAGFlow 1.x takes neither at creation). If that update fails, or the
+        description does not read back, the new dataset is deleted and the error raised, so no
+        half-configured dataset is left for a later run to adopt."""
         body = self._call(
             "POST",
             "/datasets",
@@ -165,9 +175,23 @@ class RagflowClient:
         if ds.get("name") != name:  # duplicate-name suffixing: refuse, never adopt a stray dataset
             self.delete_datasets([ds["id"]])
             raise RagflowError(f"dataset name collision: asked {name!r}, got {ds.get('name')!r}")
+        fields: dict[str, Any] = {}
         if parser_config:
-            self.update_dataset(ds["id"], parser_config=parser_config)
-            ds = self.get_dataset(ds["id"])
+            fields["parser_config"] = parser_config
+        if description is not None:
+            fields["description"] = description
+        if fields:
+            try:
+                self.update_dataset(ds["id"], **fields)
+                ds = self.get_dataset(ds["id"])
+                if description is not None and ds.get("description") != description:
+                    raise RagflowError(
+                        f"dataset {name!r}: the description did not read back after the update"
+                    )
+            except BaseException:
+                with contextlib.suppress(Exception):
+                    self.delete_datasets([ds["id"]])
+                raise
         return ds
 
     def get_dataset(self, dataset_id: str) -> dict[str, Any]:

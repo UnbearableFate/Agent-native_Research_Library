@@ -7,7 +7,7 @@ import pytest
 import respx
 
 from agent_native_research_library.schemas import Namespace, PaperIdentifier, SearchFilters
-from agent_native_research_library.search.base import MinIntervalLimiter, ProviderError
+from agent_native_research_library.search.base import ProviderError, SharedIntervalLimiter
 from agent_native_research_library.search.crossref import CrossrefProvider
 from agent_native_research_library.search.openalex import (
     OpenAlexProvider,
@@ -17,7 +17,7 @@ from agent_native_research_library.search.openreview import OpenReviewProvider
 from agent_native_research_library.search.semantic_scholar import SemanticScholarProvider
 from agent_native_research_library.search.unpaywall import best_oa_pdf
 
-NOWAIT = MinIntervalLimiter(0.0)
+NOWAIT = SharedIntervalLimiter("test-nowait", 0.0)
 
 
 async def nosleep(_: float) -> None:

@@ -58,13 +58,25 @@ class FakeRagflow:
             raise RagflowError(f"{len(found)} datasets named {name!r} exist")
         return found[0] if found else None
 
-    def create_dataset(self, name: str, ref: str, *, parser_config: Any = None) -> dict[str, Any]:
-        ds = {"id": f"ds{next(self._ids)}", "name": name, "embedding_model": ref}
+    def create_dataset(
+        self, name: str, ref: str, *, parser_config: Any = None, description: str | None = None
+    ) -> dict[str, Any]:
+        ds = {
+            "id": f"ds{next(self._ids)}",
+            "name": name,
+            "embedding_model": ref,
+            "description": description,
+        }
         self.datasets[ds["id"]] = ds
         return ds
 
     def get_dataset(self, dataset_id: str) -> dict[str, Any]:
+        if dataset_id not in self.datasets:
+            raise RagflowError(f"dataset {dataset_id} not found", code=102)
         return {**self.datasets[dataset_id], "chunk_count": 0, "document_count": len(self.docs)}
+
+    def update_dataset(self, dataset_id: str, **fields: Any) -> None:
+        self.datasets[dataset_id].update(fields)
 
     # -- documents
     def _maybe_fail(self) -> None:
@@ -231,6 +243,16 @@ def _no_real_network(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyP
         return real(self, address)  # type: ignore[arg-type]
 
     monkeypatch.setattr(socket.socket, "connect", guarded)
+
+
+@pytest.fixture(autouse=True)
+def _private_rate_limits(
+    tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The shared provider limiter keeps its state per user (~/.cache); tests never touch it."""
+    from agent_native_research_library.search import base
+
+    monkeypatch.setattr(base, "RATE_LIMIT_DIR", tmp_path_factory.mktemp("rate-limits"))
 
 
 @pytest.fixture(autouse=True)

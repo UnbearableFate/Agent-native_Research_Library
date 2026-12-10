@@ -23,7 +23,13 @@ from ..schemas import (
     SearchFilters,
     SearchPage,
 )
-from .base import USER_AGENT_BASE, MinIntervalLimiter, ProviderError, get_with_retry
+from .base import (
+    USER_AGENT_BASE,
+    ProviderError,
+    SharedIntervalLimiter,
+    get_with_retry,
+    shared_limiter,
+)
 
 API_URL = "https://export.arxiv.org/api/query"
 # OAI-PMH ``arXivRaw`` lists every version with its date (the Atom API only knows the latest).
@@ -31,7 +37,7 @@ API_URL = "https://export.arxiv.org/api/query"
 OAI_URL = "https://oaipmh.arxiv.org/oai"
 _OAI = {"o": "http://www.openarchives.org/OAI/2.0/", "r": "http://arxiv.org/OAI/arXivRaw/"}
 # arXiv asks for >= 3 s between requests; shared by every provider instance in the process.
-ARXIV_LIMITER = MinIntervalLimiter(3.0)
+ARXIV_LIMITER = shared_limiter("arxiv", 3.0)
 DEFAULT_SLEEP: Callable[[float], Awaitable[None]] = asyncio.sleep  # tests replace this
 NS = {
     "a": "http://www.w3.org/2005/Atom",
@@ -69,7 +75,7 @@ class ArxivProvider:
         client: httpx.AsyncClient | None = None,
         *,
         contact: str | None = None,
-        limiter: MinIntervalLimiter | None = None,
+        limiter: SharedIntervalLimiter | None = None,
         sleep: Callable[[float], Awaitable[None]] | None = None,
     ) -> None:
         ua = USER_AGENT_BASE + (f" (mailto:{contact})" if contact else "")

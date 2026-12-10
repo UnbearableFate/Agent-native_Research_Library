@@ -18,9 +18,9 @@ from tests.conftest import FakeRagflow
 def _slow_create(fake: FakeRagflow) -> None:
     original = fake.create_dataset
 
-    def slow(name: str, ref: str, *, parser_config: Any = None) -> dict[str, Any]:
+    def slow(name: str, ref: str, **kw: Any) -> dict[str, Any]:
         time.sleep(0.2)  # everyone who passed find_dataset() is inside create() together
-        return original(name, ref, parser_config=parser_config)
+        return original(name, ref, **kw)
 
     fake.create_dataset = slow  # type: ignore[method-assign]
 

@@ -14,7 +14,7 @@ from typing import Any
 from . import annotations as notes
 from . import novelty, retrieval
 from .identifiers import InvalidIdentifier, parse_identifier
-from .library import Library, LibraryError
+from .library import Library, LibraryError, dataset_owner
 from .registry import dates_of_record, filesystem_type
 from .schemas import (
     Action,
@@ -505,6 +505,29 @@ def doctor(lib: Library) -> dict[str, Any]:
     def add(name: str, level: str, detail: str, **extra: Any) -> None:
         checks.append({"check": name, "level": level, "detail": detail, **extra})
 
+    # which library this is (ADR 0011 D9)
+    reg = lib.registry
+    add(
+        "library",
+        "ok",
+        f"config={cfg.config_file or '(built-in defaults)'} home={cfg.home} "
+        f"dataset={cfg.ragflow.primary_dataset} library_id={reg.library_id()}",
+        config_file=str(cfg.config_file) if cfg.config_file else None,
+        home=str(cfg.home),
+        dataset=cfg.ragflow.primary_dataset,
+        library_id=reg.library_id(),
+    )
+    moved = reg.relocation()
+    if moved is not None:
+        add(
+            "relocation",
+            "fail",
+            f"this library was moved to {moved['target']}: use a config whose library.home is "
+            "that directory"
+            if moved["state"] == "moved"
+            else f"a move to {moved['target']} is in progress or was interrupted (writes are "
+            "refused): finish it with relocate, or relocate --cancel",
+        )
     # registry + filesystem
     fs = filesystem_type(cfg.registry_file.parent)
     mode = lib.registry.journal_mode
@@ -585,6 +608,17 @@ def doctor(lib: Library) -> dict[str, Any]:
                     f"{ds['name']} chunks={remote.get('chunk_count')} "
                     f"docs={remote.get('document_count')} fp={ds['fingerprint_id']}",
                 )
+                owner = dataset_owner(remote)
+                me = reg.library_id()
+                add(
+                    "dataset_owner",
+                    "ok" if owner == me else "warn" if owner is None else "fail",
+                    "marked as this library's"
+                    if owner == me
+                    else "no library marker yet (set on this library's first use)"
+                    if owner is None
+                    else f"marked as library {owner}'s index; this library is {me}",
+                )
                 try:
                     cur = lib.ensure_dataset(cfg.ragflow.primary_dataset)
                     add(
@@ -640,12 +674,15 @@ async def search_online(
     claim_id: str | None = None,
     purpose: str | None = None,
     cutoff_date: str | None = None,
+    task_id: str | None = None,
 ) -> dict[str, Any]:
     """Federated literature search. A source that fails is reported as failed, never as searched.
 
-    With ``project`` the query joins that novelty check's ledger (see ``novelty``): the query, its
-    purpose (window | unbounded | rephrase | citation), the year window, the cut-off date
-    and the per-source status are recorded so a later run knows what was already searched."""
+    With ``project`` the query joins that project's search ledger (see ``ledger``), attributed to
+    a novelty claim (``claim_id``) and/or a task such as a survey perspective (``task_id``,
+    e.g. ``R261210/survey-b/critics``): the query, its purpose (window | unbounded | rephrase |
+    citation), the year window, the cut-off date and the per-source status are recorded so a later
+    run knows what was already searched."""
     import asyncio
 
     from .schemas import SearchFilters
@@ -667,6 +704,7 @@ async def search_online(
         cutoff_date=cutoff_date,
         year_from=flt.year_from,
         year_to=flt.year_to,
+        task_id=task_id,
     )
     cfg = lib.cfg.search
     names = sources or cfg.default_sources
@@ -781,6 +819,44 @@ async def search_online(
         "note": "RRF fusion across sources; scores are not comparable across providers. "
         "Only sources with status 'ok' were searched.",
     }
+
+
+def get_search_ledger(
+    lib: Library,
+    project: str,
+    *,
+    task_prefix: str | None = None,
+    claim_id: str | None = None,
+    summary: bool = False,
+) -> dict[str, Any]:
+    """What was searched under ``project`` (ADR 0011 D2): one entry per (claim, task, query text,
+    window) with ``last_full_run`` and ``sources_failed``; ``task_prefix`` keeps the tasks whose id
+    starts with it (``R261210/survey-b/``), ``claim_id`` one claim. ``summary`` gives counts per task
+    and per source (entries answered/failed, runs answered/failed) instead of the entries."""
+    from .ledger import query_ledger, summarise, task_label
+
+    proj = novelty.project_label(project)
+    prefix = task_label(task_prefix, name="task_prefix") if task_prefix else None
+    cid = novelty.check_claim_id(claim_id) if claim_id else None
+    with lib.registry.read() as c:
+        entries = query_ledger(c, proj, claim_id=cid, task_prefix=prefix)
+    out: dict[str, Any] = {
+        "project": proj,
+        "task_prefix": prefix,
+        "claim_id": cid,
+        "entries_total": len(entries),
+    }
+    if summary:
+        out["summary"] = summarise(entries)
+    else:
+        out["entries"] = entries
+    out["note"] = (
+        "To continue an entry, search the same query with the same window (same year filters) "
+        "and the same task or claim; last_full_run is the date from which every source asked in "
+        "that window has an answered search (null = redo it); sources_failed were NOT searched in "
+        "that window. Add at least one unseen phrasing per task."
+    )
+    return out
 
 
 def _hit_brief(r: dict[str, Any]) -> dict[str, Any]:

@@ -1,4 +1,5 @@
-"""Operator maintenance: backup, restore, archive verification, reindex (rebuild from archive).
+"""Operator maintenance: backup, restore, relocate, archive verification, reindex (rebuild from
+archive).
 
 The archive is content-addressed and immutable; the RAGFlow index is *derived* data and can be
 rebuilt from it at any time (``reindex``). Backups never include secrets.
@@ -19,14 +20,14 @@ from typing import Any
 from .library import Library, LibraryError
 from .ragflow import RagflowError
 from .registry import dates_of_record
-from .schemas import Namespace, PaperDate, PaperIdentifier, VersionState
+from .schemas import Namespace, PaperDate, PaperIdentifier, VersionState, utcnow
 from .search.arxiv import ArxivProvider
 from .search.base import ProviderError
 from .search.crossref import CrossrefProvider
 from .search.openalex import OpenAlexProvider
 from .search.semantic_scholar import SemanticScholarProvider
 from .service import PARSE_VERDICT_ERRORS, TRANSIENT_INDEX_ERRORS
-from .storage import hash_file
+from .storage import Archive, hash_file
 
 MANIFEST = "manifest.json"
 
@@ -157,18 +158,151 @@ def restore(src: Path, home: Path) -> dict[str, Any]:
         shutil.copytree(src / "metadata", home / "metadata")
     if (src / "archive").is_dir():
         shutil.copytree(src / "archive", home / "archive")
-    # absolute artifact paths in the registry are informational; point them at the new home
-    con = sqlite3.connect(home / "registry.sqlite3")
+    _repoint_paths(home / "registry.sqlite3", home)
+    return {"restored_to": str(home), "includes_archive": manifest.get("includes_archive", False)}
+
+
+def _repoint_paths(registry_file: Path, home: Path) -> None:
+    """Absolute artifact paths in the registry are informational; point them at ``home``."""
+    con = sqlite3.connect(registry_file)
     try:
         for vid, digest in con.execute(
             "SELECT version_id, digest FROM versions WHERE digest IS NOT NULL"
         ).fetchall():
-            new = home / "archive" / "blake2b" / digest[:2] / f"{digest}.pdf"
+            new = Archive(home).pdf_path(digest)
             con.execute("UPDATE versions SET path=? WHERE version_id=?", (str(new), vid))
         con.commit()
     finally:
         con.close()
-    return {"restored_to": str(home), "includes_archive": manifest.get("includes_archive", False)}
+
+
+def relocate(lib: Library, new_home: Path, *, cancel: bool = False) -> dict[str, Any]:
+    """Move this library to an empty ``new_home`` (ADR 0011 D9).
+
+    1. Mark the registry as moving, in the same transaction that checks that no worker holds a
+       lease (refused otherwise: stop the worker first). From then on every write to this
+       registry, by any process, fails with ``library_moved``.
+    2. Copy into a temporary sibling of ``new_home``: the registry through SQLite's backup API, the
+       archive (each copied PDF checked against its digest), the metadata. Repoint the stored PDF
+       paths and clear the marks in the copy; rename it into place.
+    3. Mark this registry as moved to ``new_home``.
+
+    On failure the copy is removed and the moving mark cleared. The config file is not edited and
+    the old home is not deleted; the RAGFlow dataset stays where it is (the library id moves with
+    the registry). ``cancel`` clears the mark of an interrupted move."""
+    reg = lib.registry
+    old = lib.cfg.home.resolve()
+    mark = reg.relocation()
+    if cancel:
+        if mark is None or mark["state"] != "moving":
+            raise LibraryError("invalid_state", "no relocation of this library is in progress")
+        reg.set_meta("moving_to", None, allow_moving=True)
+        return {"cancelled": mark["target"], "home": str(old)}
+    new = new_home.expanduser().resolve()
+    if mark is not None and mark["state"] == "moved":
+        raise LibraryError("library_moved", f"this library was already moved to {mark['target']}")
+    if mark is not None and mark["target"] != str(new):
+        raise LibraryError(
+            "invalid_state",
+            f"a move to {mark['target']} was interrupted: run relocate with that target again, "
+            "or relocate --cancel",
+        )
+    if new == old or new.is_relative_to(old) or old.is_relative_to(new):
+        raise LibraryError("invalid_argument", f"{new} must lie outside the current home {old}")
+    if new.exists() and (not new.is_dir() or any(new.iterdir())):
+        raise LibraryError("not_empty", f"{new} exists and is not empty")
+    with reg.write(allow_moving=True) as c:
+        busy = c.execute(
+            "SELECT DISTINCT lease_owner FROM jobs WHERE state='leased' AND lease_expires>?",
+            (utcnow(),),
+        ).fetchall()
+        if busy:
+            raise LibraryError(
+                "worker_busy",
+                f"a worker holds a job lease ({', '.join(str(r[0]) for r in busy)}); stop the "
+                "worker, then run relocate again",
+            )
+        c.execute(
+            "INSERT INTO library_meta (key,value,updated_at) VALUES ('moving_to',?,?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+            (str(new), utcnow()),
+        )
+    tmp = new.parent / f".{new.name}.relocating"
+    try:
+        new.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        shutil.rmtree(tmp, ignore_errors=True)
+        tmp.mkdir(mode=0o700)
+        before = verify_archive(lib)  # damage already in the source is carried over and reported
+        damaged = set(before["missing"]) | set(before["corrupt"])
+        reg.backup_to(tmp / "registry.sqlite3")
+        for sub in ("archive", "metadata"):
+            if (old / sub).is_dir():
+                shutil.copytree(old / sub, tmp / sub)
+        copied = Archive(tmp)
+        con = sqlite3.connect(tmp / "registry.sqlite3")
+        try:
+            digests = {
+                r[0] for r in con.execute("SELECT digest FROM versions WHERE digest IS NOT NULL")
+            }
+            bad = sorted(
+                d
+                for d in digests - damaged
+                if not copied.pdf_path(d).is_file() or hash_file(copied.pdf_path(d)) != d
+            )
+            if bad:
+                raise LibraryError(
+                    "copy_failed", f"{len(bad)} archived PDFs differ after copying: {bad[:3]}"
+                )
+            con.execute("DELETE FROM library_meta WHERE key IN ('moving_to','moved_to')")
+            con.execute(
+                "INSERT INTO library_meta (key,value,updated_at) VALUES ('relocated_from',?,?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value, "
+                "updated_at=excluded.updated_at",
+                (str(old), utcnow()),
+            )
+            con.commit()
+        finally:
+            con.close()
+        _repoint_paths(tmp / "registry.sqlite3", new)
+        if new.exists():
+            new.rmdir()  # empty, checked above
+        os.replace(tmp, new)
+    except BaseException:
+        shutil.rmtree(tmp, ignore_errors=True)
+        with contextlib.suppress(Exception):
+            reg.set_meta("moving_to", None, allow_moving=True)
+        raise
+    with reg.write(allow_moving=True) as c:
+        c.execute(
+            "INSERT INTO library_meta (key,value,updated_at) VALUES ('moved_to',?,?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+            (str(new), utcnow()),
+        )
+        c.execute("DELETE FROM library_meta WHERE key='moving_to'")
+    left = sorted(
+        p.name for p in old.iterdir() if p.name not in ("archive", "metadata", "registry.sqlite3")
+    )
+    cfg_file = lib.cfg.config_file
+    change = [f"library.home: {new}"]
+    if lib.cfg.library.registry_path is not None:
+        change.append(f"remove library.registry_path (the registry is now {new}/registry.sqlite3)")
+    return {
+        "moved_from": str(old),
+        "moved_to": str(new),
+        "library_id": reg.library_id(),
+        "archived_pdfs": len(digests),
+        "archive_damage_carried_over": sorted(damaged),
+        "left_in_old_home": left,
+        "config_file": str(cfg_file) if cfg_file else None,
+        "config_change": change,
+        "next": [
+            f"edit {cfg_file or 'the config file'}: " + "; ".join(change),
+            "restart the worker and every agent session (their MCP servers) with that config; "
+            "until then they can read but every write fails with library_moved",
+            f"the RAGFlow dataset {lib.cfg.ragflow.primary_dataset!r} stays as it is",
+            f"the old home {old} is kept; delete it yourself once the new one works",
+        ],
+    }
 
 
 def _known_failure(reg: Any, job: dict[str, Any] | None, version_id: str, dataset: str) -> bool:

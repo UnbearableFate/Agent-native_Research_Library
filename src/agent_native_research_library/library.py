@@ -8,6 +8,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 from collections.abc import Coroutine, Iterator
 from pathlib import Path
 from typing import Any, TypeVar
@@ -16,27 +17,35 @@ import httpx
 
 from .config import Config
 from .embedding.model import DOCUMENT_FORMAT_VERSION, INSTRUCTION_VERSION
+from .errors import DatasetNotOurs
+from .errors import LibraryError as LibraryError  # re-exported: callers import it from here
 from .identifiers import InvalidIdentifier, parse_identifier
 from .ragflow import PINNED_RAGFLOW_VERSION, RagflowClient, RagflowError
 from .registry import Registry
+from .search.base import configure_intervals
 from .security import UrlPolicy
 from .storage import Archive, ensure_dirs
 
 T = TypeVar("T")
 
 
-class LibraryError(Exception):
-    """A failure with a stable machine-readable ``code``; safe to show to agents."""
-
-    def __init__(self, code: str, message: str) -> None:
-        super().__init__(message)
-        self.code = code
-        self.message = message
-
-
 class FingerprintMismatch(LibraryError):
     def __init__(self, message: str) -> None:
         super().__init__("fingerprint_mismatch", message)
+
+
+_MARKER = re.compile(r"research-library library_id=([0-9a-f]{32})\b")
+
+
+def dataset_marker(library_id: str) -> str:
+    """The text a library writes into the description of its RAGFlow dataset (ADR 0011 D9)."""
+    return f"research-library library_id={library_id}"
+
+
+def dataset_owner(remote: dict[str, Any]) -> str | None:
+    """The library id in a RAGFlow dataset's description, or None when it carries no marker."""
+    m = _MARKER.search(str(remote.get("description") or ""))
+    return m.group(1) if m else None
 
 
 def fingerprint_digest(fp: dict[str, Any]) -> str:
@@ -47,10 +56,12 @@ def fingerprint_digest(fp: dict[str, Any]) -> str:
 class Library:
     def __init__(self, cfg: Config, *, ragflow: RagflowClient | None = None) -> None:
         self.cfg = cfg
+        configure_intervals(cfg.search.min_interval_s)
         ensure_dirs(cfg.home)
         self.registry = Registry(cfg.registry_file, cfg.library.journal_mode)
         self.archive = Archive(cfg.home)
         self._ragflow = ragflow
+        self._owned: set[str] = set()  # RAGFlow dataset ids whose marker this process checked
 
     # -- clients -----------------------------------------------------------------
     def ragflow(self) -> RagflowClient:
@@ -185,7 +196,8 @@ class Library:
             os.close(fd)  # closing releases the lock, also if the process is killed
 
     def ensure_dataset(self, name: str) -> dict[str, Any]:
-        """Registry-backed get-or-create. Verifies the stored fingerprint on every call."""
+        """Registry-backed get-or-create. Verifies the stored fingerprint on every call, and, once
+        per process, that the RAGFlow dataset is this library's (ADR 0011 D9)."""
         fp = self.current_fingerprint()
         fid = fingerprint_digest(fp)
         row = self.registry.get_dataset(name)
@@ -200,9 +212,38 @@ class Library:
                 f"current model/parser stack is {fid}. Create a new dataset (new name) and "
                 "rebuild from the archive; do not mix vector spaces."
             )
+        if row["ragflow_id"] not in self._owned:
+            self._claim_dataset(name, row["ragflow_id"])
         return row
 
+    def _claim_dataset(self, name: str, dataset_id: str) -> None:
+        """First use in this process of a dataset the registry knows: mark it as this library's
+        if it carries no marker (how a dataset created before the marker existed gets one); refuse
+        it if it carries another library's."""
+        me = self.registry.library_id()
+        rf = self.ragflow()
+        try:
+            remote = rf.get_dataset(dataset_id)
+            owner = dataset_owner(remote)
+            if owner is None:
+                old = str(remote.get("description") or "").strip()
+                mark = dataset_marker(me)
+                rf.update_dataset(dataset_id, description=f"{old}\n{mark}" if old else mark)
+                if dataset_owner(rf.get_dataset(dataset_id)) != me:
+                    raise LibraryError(
+                        "ragflow_unavailable",
+                        f"dataset {name!r}: the library marker did not read back after the update",
+                    )
+            elif owner != me:
+                raise DatasetNotOurs(name, dataset_id, owner, me)
+        except RagflowError as e:
+            raise LibraryError("ragflow_unavailable", str(e)) from e
+        self._owned.add(dataset_id)
+
     def _create_dataset(self, name: str, fp: dict[str, Any], fid: str) -> dict[str, Any]:
+        """Create the dataset with this library's marker; adopt an existing one of that name only
+        when the marker names this library (a creation interrupted before it was recorded)."""
+        me = self.registry.library_id()
         rf = self.ragflow()
         try:
             remote = rf.find_dataset(name)
@@ -211,7 +252,10 @@ class Library:
                     name,
                     self.cfg.ragflow.embedding_model_ref,
                     parser_config=self.dataset_parser_config(),
+                    description=dataset_marker(me),
                 )
+            elif dataset_owner(remote) != me:
+                raise DatasetNotOurs(name, remote["id"], dataset_owner(remote), me)
             elif remote.get("embedding_model") != self.cfg.ragflow.embedding_model_ref:
                 raise FingerprintMismatch(
                     f"remote dataset {name!r} uses {remote.get('embedding_model')!r}, expected "
@@ -220,6 +264,7 @@ class Library:
         except RagflowError as e:
             raise LibraryError("ragflow_unavailable", str(e)) from e
         self.registry.put_dataset(name, remote["id"], fid, fp)
+        self._owned.add(remote["id"])
         return self.registry.get_dataset(name) or {}
 
     # -- identity -------------------------------------------------------------------------

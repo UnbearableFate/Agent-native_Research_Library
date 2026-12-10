@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from agent_native_research_library import novelty, novelty_import, retrieval, service
+from agent_native_research_library import novelty, novelty_import, quotes, retrieval, service
 from agent_native_research_library.library import Library, LibraryError
 from agent_native_research_library.ragflow import RagflowError
 from agent_native_research_library.schemas import PaperDate
@@ -276,14 +276,14 @@ def test_the_document_is_tokenised_once_for_many_rows(
             [1 + i // 5, 50 + 260 * col, 290 + 260 * col, (i % 5) * 40, (i % 5) * 40 + 30]
         ]
     wide = {"n": 0}
-    real = novelty._streams
+    real = quotes.streams
 
     def counting(texts: list[str]) -> Any:
         if len(texts) > 10:
             wide["n"] += 1
         return real(texts)
 
-    monkeypatch.setattr(novelty, "_streams", counting)
+    monkeypatch.setattr(quotes, "streams", counting)
     novelty.verify_pending_for_version(lib, vid)
     assert wide["n"] == 2  # the two reading orders, once, for all 12 rows
     with lib.registry.read() as c:

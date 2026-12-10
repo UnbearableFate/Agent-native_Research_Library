@@ -10,10 +10,15 @@ from typing import Any
 
 import httpx
 
-from .base import USER_AGENT_BASE, MinIntervalLimiter, ProviderError, get_with_retry
+from .base import (
+    USER_AGENT_BASE,
+    ProviderError,
+    get_with_retry,
+    shared_limiter,
+)
 
 API = "https://api.unpaywall.org/v2"
-UNPAYWALL_LIMITER = MinIntervalLimiter(0.2)
+UNPAYWALL_LIMITER = shared_limiter("unpaywall", 0.2)
 
 
 async def best_oa_pdf(

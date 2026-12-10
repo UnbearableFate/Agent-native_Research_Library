@@ -1,13 +1,18 @@
-"""Search provider interface and shared HTTP plumbing (rate limit, retry, backoff)."""
+"""Search provider interface and shared HTTP plumbing (rate limit shared across processes, retry,
+backoff)."""
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import email.utils
+import fcntl
+import os
 import random
 import threading
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
+from pathlib import Path
 from typing import Any, Protocol
 
 import httpx
@@ -48,36 +53,128 @@ class SearchProvider(Protocol):
     async def resolve(self, identifier: PaperIdentifier) -> PaperRecord: ...
 
 
-class MinIntervalLimiter:
-    """Spaces request *starts* at least ``min_interval_s`` apart, process-wide.
+RATE_LIMIT_DIR: Path | None = None  # None: rate_limit_dir() below; tests point this elsewhere
+MAX_AHEAD_S = 600.0  # a stored next slot further ahead than this is clock skew: it is reset
+_PROCESS_LOCKS: dict[str, threading.Lock] = {}
+_PROCESS_LOCKS_GUARD = threading.Lock()
+_LIMITERS: dict[str, SharedIntervalLimiter] = {}
+_OVERRIDES: dict[str, float] = {}  # search.min_interval_s of this process's config
 
-    Reservation based and loop-independent (a ``threading.Lock`` guards only the slot
-    arithmetic), so one instance can be shared by short-lived event loops.
+
+def rate_limit_dir() -> Path:
+    """Per user, not per library home: a provider's limit belongs to the key (or the client), so
+    every library of this user (production, test libraries, gates) shares one state."""
+    if RATE_LIMIT_DIR is not None:
+        return RATE_LIMIT_DIR
+    base = os.environ.get("XDG_CACHE_HOME") or "~/.cache"
+    return Path(base).expanduser() / "research-library" / "rate-limits"
+
+
+class SharedIntervalLimiter:
+    """Spaces the *starts* of requests to one provider at least ``min_interval_s`` apart across
+    every process of this user (ADR 0011 D10): MCP servers of all agent sessions, the worker, CLI
+    commands and live gates.
+
+    The next free start time (wall clock) is kept in one small file per provider under
+    ``~/.cache/research-library/rate-limits/``. A process holds the file lock only to reserve its
+    slot (read the next free time, move it on by the interval) and waits outside the lock. A
+    stored time implausibly far ahead (clock skew) is reset. ``push`` moves the shared next slot
+    after a refusal (429), so the other processes wait too. With ``min_interval_s`` 0 nothing is
+    shared or waited for. The file lock is ``flock``; on NFS it is a whole-file POSIX lock, which
+    does not exclude threads of one process, so a per-file thread lock is held around it.
     """
 
     def __init__(
         self,
+        name: str,
         min_interval_s: float,
         *,
-        clock: Callable[[], float] = time.monotonic,
+        clock: Callable[[], float] = time.time,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        state_dir: Path | None = None,
     ) -> None:
+        self.name = name
         self.min_interval_s = min_interval_s
         self._clock = clock
         self._sleep = sleep
-        self._lock = threading.Lock()
-        self._next_free = float("-inf")
+        self._state_dir = state_dir
+
+    def path(self) -> Path:
+        return (self._state_dir or rate_limit_dir()) / f"{self.name}.next"
+
+    @contextlib.contextmanager
+    def _locked(self) -> Iterator[int]:
+        path = self.path()
+        with _PROCESS_LOCKS_GUARD:
+            plock = _PROCESS_LOCKS.setdefault(str(path), threading.Lock())
+        with plock:
+            path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX)
+                yield fd
+            finally:
+                os.close(fd)  # releases the lock, also when the process is killed
+
+    def _stored(self, fd: int, now: float) -> float:
+        os.lseek(fd, 0, os.SEEK_SET)
+        try:
+            value = float(os.read(fd, 64).decode("ascii").strip())
+        except (UnicodeDecodeError, ValueError):
+            return now  # empty or torn file
+        return now if value > now + MAX_AHEAD_S else value
+
+    @staticmethod
+    def _store(fd: int, value: float) -> None:
+        os.lseek(fd, 0, os.SEEK_SET)
+        os.ftruncate(fd, 0)
+        os.write(fd, f"{value:.6f}\n".encode("ascii"))
+
+    def reserve(self) -> float:
+        """Take the next free slot; returns when it starts (wall clock)."""
+        with self._locked() as fd:
+            now = self._clock()
+            start = max(now, self._stored(fd, now))
+            self._store(fd, start + self.min_interval_s)
+        return start
+
+    def push(self, delay_s: float) -> None:
+        """No request to this provider starts before ``now + delay_s`` (a 429's wait)."""
+        if self.min_interval_s <= 0 or delay_s <= 0:
+            return
+        with self._locked() as fd:
+            now = self._clock()
+            self._store(fd, max(self._stored(fd, now), now + min(delay_s, MAX_AHEAD_S)))
 
     async def __aenter__(self) -> None:
-        with self._lock:
-            now = self._clock()
-            start = max(now, self._next_free)
-            self._next_free = start + self.min_interval_s
-        if start > now:
-            await self._sleep(start - now)
+        if self.min_interval_s <= 0:
+            return
+        start = await asyncio.to_thread(self.reserve)
+        wait = start - self._clock()
+        if wait > 0:
+            await self._sleep(wait)
 
     async def __aexit__(self, *exc: object) -> None:
         return None
+
+
+def shared_limiter(name: str, default_interval_s: float) -> SharedIntervalLimiter:
+    """The process-wide limiter of a provider (one per name), sharing state with other processes."""
+    lim = _LIMITERS.get(name)
+    if lim is None:
+        lim = _LIMITERS[name] = SharedIntervalLimiter(
+            name, _OVERRIDES.get(name, default_interval_s)
+        )
+    return lim
+
+
+def configure_intervals(overrides: dict[str, float]) -> None:
+    """Apply ``search.min_interval_s``: only the providers named there change, whether their
+    module was imported before or after."""
+    for name, value in overrides.items():
+        _OVERRIDES[name] = float(value)
+        if name in _LIMITERS:
+            _LIMITERS[name].min_interval_s = float(value)
 
 
 def parse_retry_after(value: str | None) -> float | None:
@@ -99,7 +196,7 @@ async def get_with_retry(
     *,
     provider: str,
     params: dict | None = None,
-    limiter: MinIntervalLimiter | None = None,
+    limiter: SharedIntervalLimiter | None = None,
     attempts: int = 3,
     base_delay_s: float = 1.0,
     max_delay_s: float = 30.0,
@@ -108,7 +205,9 @@ async def get_with_retry(
     headers: dict[str, str] | None = None,
 ) -> httpx.Response:
     """GET with bounded retries: 429/5xx/transport errors back off with jitter and honour
-    ``Retry-After``; other 4xx fail immediately. Never retries forever."""
+    ``Retry-After``; other 4xx fail immediately. Never retries forever. Every attempt takes a slot
+    of ``limiter``; before waiting out a 429 the shared next slot is moved by that wait, so the
+    other processes using this provider wait too."""
     last: ProviderError | None = None
     for attempt in range(attempts):
         try:
@@ -144,6 +243,8 @@ async def get_with_retry(
             else:
                 delay = min(max_delay_s, base_delay_s * (2**attempt))
             delay += random.uniform(0, 0.25 * max(delay, 0.1))  # noqa: S311
+            if limiter is not None and last.status == 429:
+                await asyncio.to_thread(limiter.push, delay)
             await sleep(delay)
     assert last is not None
     raise last

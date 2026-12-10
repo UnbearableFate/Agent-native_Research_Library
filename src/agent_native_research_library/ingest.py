@@ -15,6 +15,7 @@ from typing import Any
 
 from . import novelty
 from .download import DownloadError, download_pdf
+from .errors import DatasetNotOurs, LibraryMoved
 from .identifiers import safe_filename_component
 from .library import FingerprintMismatch, Library, LibraryError, fingerprint_digest
 from .ragflow import RagflowError, RemoteDoc
@@ -374,7 +375,9 @@ def handle_index(lib: Library, job: dict[str, Any]) -> dict[str, Any]:
     if not polling or ds is None:
         try:
             ds = lib.ensure_dataset(dataset_name)
-        except FingerprintMismatch as e:
+        except LibraryMoved:
+            raise
+        except (FingerprintMismatch, DatasetNotOurs) as e:
             raise Permanent(e.code, e.message) from e
         except LibraryError as e:
             raise Outage(e.code, e.message, 60.0) from e
@@ -506,7 +509,9 @@ def _poll(
             raise Permanent("empty_parse", "parsing completed with zero chunks")
         try:
             lib.ensure_dataset(row["dataset_name"])  # fingerprint + drift check, once, at the end
-        except FingerprintMismatch as e:
+        except LibraryMoved:
+            raise
+        except (FingerprintMismatch, DatasetNotOurs) as e:
             raise Permanent(e.code, e.message) from e
         except LibraryError as e:
             raise Outage(e.code, e.message, 60.0) from e

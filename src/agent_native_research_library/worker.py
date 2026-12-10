@@ -11,6 +11,7 @@ import uuid
 from collections.abc import Callable
 from typing import Any
 
+from .errors import LibraryMoved
 from .ingest import LeaseLost, Outage, Permanent, Reschedule, Retry, handle_fetch, handle_index
 from .library import Library, LibraryError
 from .schemas import JobState
@@ -97,6 +98,8 @@ class Worker:
         jid, attempts = job["job_id"], job["attempts"]
         try:
             result = self.handlers[job["type"]](self.lib, job)
+        except LibraryMoved:
+            raise  # nothing can be recorded here any more: the worker stops (run_forever)
         except LeaseLost:
             log.warning("job %s: lease lost to another worker; abandoning this attempt", jid)
         except Reschedule as r:
@@ -196,6 +199,8 @@ class Worker:
         return {j: self.lib.registry.get_job(j) for j in watch}
 
     def run_forever(self, idle_sleep_s: float = 2.0) -> None:
+        """Process jobs until interrupted. A library that ``relocate`` marked as moving or moved
+        stops the worker (``library_moved``): start one with the new home's config."""
         log.info("worker %s started", self.owner)
         while True:
             try:
@@ -204,3 +209,6 @@ class Worker:
             except KeyboardInterrupt:
                 log.info("worker stopping")
                 return
+            except LibraryMoved as e:
+                log.error("worker %s stopping: %s", self.owner, e.message)
+                raise

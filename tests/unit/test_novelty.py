@@ -786,7 +786,12 @@ def test_a_later_failure_is_not_hidden_by_an_earlier_success(lib: Library, proje
     assert q["last_run"] == "2026-12-01" and q["last_full_run"] == "2026-10-01"
     assert q["sources_failed"] == ["openalex"]  # the October success does not cover December
     assert q["sources_ok"] == ["arxiv"]  # the latest attempt of each source decides
-    assert q["sources"]["openalex"] == {"latest": "failed", "last_ok": "2026-10-01"}
+    assert q["sources"]["openalex"] == {
+        "latest": "failed",
+        "last_ok": "2026-10-01",
+        "runs_ok": 1,
+        "runs_failed": 1,
+    }
     reg.record_search_run("gated retrieval", "online", ok, created_at="2026-12-09T10:00:00Z", **kw)
     [q] = novelty.get_novelty_state(lib, project)["queries"]
     assert q["last_full_run"] == "2026-12-09" and q["sources_failed"] == []
@@ -1029,6 +1034,7 @@ def test_migration_0007_on_a_populated_registry(tmp_path: Any) -> None:
     ).paper_id
     old = reg.record_search_run("an old query", "online", [{"source": "arxiv", "status": "ok"}])
     with reg.write() as c:  # a registry as it was at version 6, with data in it
+        _undo_0008(c)
         for t in (
             "novelty_reviews",
             "novelty_assessments",
@@ -1057,8 +1063,17 @@ def test_migration_0007_on_a_populated_registry(tmp_path: Any) -> None:
         ).fetchone()
         assert (row["query"], row["project"], row["claim_id"]) == ("an old query", None, None)
         assert c.execute("SELECT COUNT(*) FROM novelty_claims").fetchone()[0] == 0
-        assert c.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 7
+        assert c.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 8
     again.record_search_run("new", "online", [], project="p", claim_id="C1", purpose="window")
+
+
+def _undo_0008(c: Any) -> None:
+    """Remove what migration 0008 added (the novelty tables are dropped by the caller)."""
+    for t in ("dossier_citations", "dossiers", "library_meta"):
+        c.execute(f"DROP TABLE {t}")
+    c.execute("DROP INDEX search_runs_task")
+    c.execute("ALTER TABLE search_runs DROP COLUMN task_id")
+    c.execute("DELETE FROM schema_migrations WHERE version=8")
 
 
 def test_records_have_database_level_guards(lib: Library, project: str) -> None:

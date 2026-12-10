@@ -7,8 +7,8 @@ import respx
 from agent_native_research_library.schemas import Namespace, PaperIdentifier, SearchFilters
 from agent_native_research_library.search.arxiv import ArxivProvider
 from agent_native_research_library.search.base import (
-    MinIntervalLimiter,
     ProviderError,
+    SharedIntervalLimiter,
     parse_retry_after,
 )
 
@@ -84,15 +84,15 @@ def test_query_building_and_unsupported_filters_are_reported() -> None:
     assert unsup and "publication_status" in unsup[0]
 
 
-async def test_min_interval_limiter_spaces_request_starts() -> None:
-    t = [0.0]
+async def test_min_interval_limiter_spaces_request_starts(tmp_path) -> None:  # type: ignore[no-untyped-def]
+    t = [1000.0]
     slept: list[float] = []
 
     async def sleep(d: float) -> None:
         slept.append(d)
         t[0] += d
 
-    lim = MinIntervalLimiter(3.0, clock=lambda: t[0], sleep=sleep)
+    lim = SharedIntervalLimiter("arxiv", 3.0, clock=lambda: t[0], sleep=sleep, state_dir=tmp_path)
     for _ in range(3):
         async with lim:
             pass

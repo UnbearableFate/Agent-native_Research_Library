@@ -23,15 +23,18 @@ from ..schemas import (
 )
 from .base import (
     USER_AGENT_BASE,
-    MinIntervalLimiter,
     ProviderError,
+    SharedIntervalLimiter,
     convert_records,
     get_with_retry,
+    shared_limiter,
 )
 
 API = "https://api.semanticscholar.org/graph/v1"
 FIELDS = "paperId,externalIds,title,abstract,year,venue,authors,openAccessPdf,publicationTypes,publicationDate,citationCount"
-S2_LIMITER = MinIntervalLimiter(1.1)  # documented 1 request/second for the shared pool
+# 1 request/s per API key, cumulative across endpoints; 1.1 s is the margin. Shared by every
+# library process of this user (ADR 0011 D10).
+S2_LIMITER = shared_limiter("semantic_scholar", 1.1)
 
 
 def paper_to_record(p: dict[str, Any]) -> PaperRecord | None:
@@ -81,7 +84,7 @@ class SemanticScholarProvider:
         self,
         client: httpx.AsyncClient | None = None,
         *,
-        limiter: MinIntervalLimiter | None = None,
+        limiter: SharedIntervalLimiter | None = None,
         sleep: Any = None,
     ) -> None:
         headers = {"User-Agent": USER_AGENT_BASE}

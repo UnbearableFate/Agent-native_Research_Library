@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from .dates import normalise_date, pick_first_public
+from .errors import LibraryMoved
 from .schemas import (
     STRONG_NAMESPACES,
     AccessState,
@@ -135,12 +136,18 @@ class Registry:
             conn.close()
 
     @contextmanager
-    def write(self) -> Iterator[sqlite3.Connection]:
-        """Short write transaction. Never do I/O other than SQLite inside this block."""
+    def write(self, *, allow_moving: bool = False) -> Iterator[sqlite3.Connection]:
+        """Short write transaction. Never do I/O other than SQLite inside this block.
+
+        A registry that ``relocate`` marked as moving or moved takes no more writes (ADR 0011
+        D9): every process that still has it open stops writing with ``library_moved``. Only
+        ``relocate`` itself passes ``allow_moving``."""
         conn = self._connect()
         try:
             conn.execute("BEGIN IMMEDIATE")
             try:
+                if not allow_moving:
+                    _refuse_if_moved(conn)
                 yield conn
             except BaseException:
                 conn.execute("ROLLBACK")
@@ -172,6 +179,11 @@ class Registry:
                     _backfill_ident_keys(conn)
                 if version == 6:  # FTS5 is optional in some SQLite builds: never fail the registry
                     _create_annotations_fts(conn)
+                if version == 8:  # ADR 0011 D9: every registry gets its own random library id
+                    conn.execute(
+                        "INSERT OR IGNORE INTO library_meta (key,value,updated_at) VALUES (?,?,?)",
+                        ("library_id", new_id(), utcnow()),
+                    )
                 conn.execute("INSERT INTO schema_migrations VALUES (?, ?)", (version, utcnow()))
             conn.execute("COMMIT")
         except BaseException:
@@ -949,15 +961,17 @@ class Registry:
         cutoff_date: str | None = None,
         top_hits: list[dict[str, Any]] | None = None,
         created_at: str | None = None,
+        task_id: str | None = None,
     ) -> str:
-        """One search. ``project``/``claim_id``/``purpose``/window/cut-off make it part of a
-        novelty check's query ledger (ADR 0010); plain searches leave them empty."""
+        """One search. ``project``/``claim_id``/``task_id``/``purpose``/window/cut-off make it part
+        of a query ledger (ADR 0010 for claims, ADR 0011 D2 for tasks); plain searches leave them
+        empty."""
         rid = new_id()
         with self.write() as c:
             c.execute(
                 "INSERT INTO search_runs (run_id,query,mode,sources_json,created_at,project,"
-                "claim_id,purpose,window_from,window_to,cutoff_date,top_hits_json) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                "claim_id,task_id,purpose,window_from,window_to,cutoff_date,top_hits_json) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     rid,
                     query,
@@ -966,6 +980,7 @@ class Registry:
                     created_at or utcnow(),
                     project,
                     claim_id,
+                    task_id,
                     purpose,
                     window_from,
                     window_to,
@@ -1152,6 +1167,31 @@ class Registry:
                 out[t] = c.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]  # noqa: S608
         return out
 
+    # -- library identity and relocation (ADR 0011 D9) --------------------------------------
+    def library_id(self) -> str:
+        with self.read() as c:
+            r = c.execute("SELECT value FROM library_meta WHERE key='library_id'").fetchone()
+        return str(r[0])
+
+    def relocation(self) -> dict[str, str] | None:
+        """``{"state": "moving" | "moved", "target": NEW_HOME}`` once ``relocate`` marked this
+        registry, else None."""
+        with self.read() as c:
+            return _relocation(c)
+
+    def set_meta(self, key: str, value: str | None, *, allow_moving: bool = False) -> None:
+        """Set (or, with ``None``, remove) one ``library_meta`` entry."""
+        with self.write(allow_moving=allow_moving) as c:
+            if value is None:
+                c.execute("DELETE FROM library_meta WHERE key=?", (key,))
+            else:
+                c.execute(
+                    "INSERT INTO library_meta (key,value,updated_at) VALUES (?,?,?) "
+                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value, "
+                    "updated_at=excluded.updated_at",
+                    (key, value, utcnow()),
+                )
+
     def backup_to(self, dest: Path) -> None:
         """Consistent online backup via the SQLite backup API."""
         dest.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -1203,6 +1243,25 @@ def _backfill_ident_keys(conn: sqlite3.Connection) -> None:
         "WHERE i.namespace || ':' || i.value = observations.ident_key) "
         "WHERE paper_id IS NULL AND ident_key IN (SELECT namespace || ':' || value FROM identifiers)"
     )
+
+
+def _relocation(c: sqlite3.Connection) -> dict[str, str] | None:
+    rows = dict(
+        c.execute(
+            "SELECT key, value FROM library_meta WHERE key IN ('moving_to','moved_to')"
+        ).fetchall()
+    )
+    if rows.get("moved_to"):
+        return {"state": "moved", "target": rows["moved_to"]}
+    if rows.get("moving_to"):
+        return {"state": "moving", "target": rows["moving_to"]}
+    return None
+
+
+def _refuse_if_moved(c: sqlite3.Connection) -> None:
+    mark = _relocation(c)
+    if mark is not None:
+        raise LibraryMoved(mark["target"], done=mark["state"] == "moved")
 
 
 def _split_sql(script: str) -> list[str]:

@@ -18,14 +18,15 @@ from ..schemas import (
 )
 from .base import (
     USER_AGENT_BASE,
-    MinIntervalLimiter,
     ProviderError,
+    SharedIntervalLimiter,
     convert_records,
     get_with_retry,
+    shared_limiter,
 )
 
 API = "https://api.crossref.org"
-CROSSREF_LIMITER = MinIntervalLimiter(0.2)
+CROSSREF_LIMITER = shared_limiter("crossref", 0.2)
 _TAGS = re.compile(r"<[^>]+>")
 
 
@@ -105,7 +106,7 @@ class CrossrefProvider:
         client: httpx.AsyncClient | None = None,
         *,
         contact: str | None = None,
-        limiter: MinIntervalLimiter | None = None,
+        limiter: SharedIntervalLimiter | None = None,
         sleep: Any = None,
     ) -> None:
         ua = USER_AGENT_BASE + (f" (mailto:{contact})" if contact else "")

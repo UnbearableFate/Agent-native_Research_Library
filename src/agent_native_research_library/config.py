@@ -1,7 +1,10 @@
 """Configuration: YAML file + environment, secrets only from the environment.
 
 Search order for the config file: ``--config``, ``$RESEARCH_LIBRARY_CONFIG``,
-``~/.config/research-library/config.yaml`` (never the current directory). Secrets (API keys) are never read from YAML:
+``~/.config/research-library/config.yaml`` (never the current directory). A library *is* its config
+file: ``library.home`` (registry, archive, metadata, logs) and ``ragflow.primary_dataset`` (its
+index) are chosen together there, and nothing else moves the home (ADR 0011 D9). Secrets (API keys)
+are never read from YAML:
 the YAML holds the *name* of the environment variable (``api_key_env``). A secrets env-file
 (``~/.config/research-library/secrets.env``, mode 0600) is loaded into the process
 environment without overriding variables that are already set.
@@ -15,7 +18,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
 
 DEFAULT_HOME = Path("~/.local/share/research-library")
 DEFAULT_SECRETS = Path("~/.config/research-library/secrets.env")
@@ -142,6 +145,9 @@ class AgentsConfig(_Model):
         return self
 
 
+PROVIDERS = ("arxiv", "openalex", "semantic_scholar", "crossref", "openreview", "unpaywall")
+
+
 class SearchConfig(_Model):
     default_sources: list[str] = Field(
         default_factory=lambda: ["arxiv", "openalex", "semantic_scholar"]
@@ -149,6 +155,20 @@ class SearchConfig(_Model):
     max_results_per_source: int = 30
     cache_discoveries: bool = True
     per_source_timeout_s: float = 20.0
+    # Seconds between the starts of two requests to a provider, shared by every library process of
+    # this user (ADR 0011 D10). Only the providers named here change; the others keep their
+    # defaults (semantic_scholar 1.1 for its 1 request/s per key, arxiv 3.0, openalex 0.25,
+    # crossref 0.2, openreview 0.3, unpaywall 0.2).
+    min_interval_s: dict[str, float] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _known_intervals(self) -> SearchConfig:
+        for name, value in self.min_interval_s.items():
+            if name not in PROVIDERS:
+                raise ValueError(f"search.min_interval_s: unknown provider {name!r}")
+            if not 0 <= value <= 60:
+                raise ValueError(f"search.min_interval_s.{name} must be between 0 and 60 seconds")
+        return self
 
 
 def _is_loopback_host(host: str) -> bool:
@@ -168,6 +188,12 @@ class Config(_Model):
     parser: ParserConfig = Field(default_factory=ParserConfig)
     search: SearchConfig = Field(default_factory=SearchConfig)
     agents: AgentsConfig = Field(default_factory=AgentsConfig)
+    _source: Path | None = PrivateAttr(default=None)
+
+    @property
+    def config_file(self) -> Path | None:
+        """The file this configuration was read from (None: built-in defaults only)."""
+        return self._source
 
     @model_validator(mode="after")
     def _services_must_be_loopback(self) -> Config:
@@ -256,7 +282,5 @@ def load_config(path: Path | None = None) -> Config:
     if path is not None:
         data = yaml.safe_load(path.read_text()) or {}
     cfg = Config.model_validate(data)
-    home_override = os.environ.get("RESEARCH_LIBRARY_HOME")
-    if home_override:
-        cfg.library.home = Path(home_override)
+    cfg._source = path.expanduser().resolve() if path is not None else None
     return cfg

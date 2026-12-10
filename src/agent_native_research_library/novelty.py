@@ -10,19 +10,18 @@ names the project can read it. Nothing here is exported by ``passport``, ``pdfs`
 
 from __future__ import annotations
 
-import bisect
 import json
 import logging
 import re
-import unicodedata
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
 from . import retrieval
 from .dates import PUBLIC_KINDS, latest_possible
+from .ledger import qkey, query_ledger, source_names, task_label
 from .library import Library, LibraryError
-from .ragflow import RagflowError
+from .quotes import IndexCache, find_in_chunks, find_in_text
 from .registry import new_id
 from .schemas import utcnow
 
@@ -37,9 +36,6 @@ REVIEW_STATUS = ("completed", "not_completed")
 FAMILIES = ("claude", "gpt", "gemini", "other")
 LOCATOR_KEYS = ("section", "page", "equation", "table", "figure", "algorithm", "note")
 MAX_EXCERPT = 1500
-MIN_VERIFIABLE = 15  # normalised characters; a shorter excerpt cannot be told from a coincidence
-MIN_PIECE = 10  # the same, for each part of an excerpt that was elided with an ellipsis
-MAX_ELISION_TOKENS = 60  # the parts of an elided quote must lie this close together in the text
 # Reasons a pending row can only leave by asking RAGFlow again: reads re-ask at most this often.
 NETWORK_REASONS = (
     "ragflow_unavailable",
@@ -51,6 +47,7 @@ RECHECK_BACKOFF_S = 30
 
 _LABEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._\-]{0,63}$")
 _CLAIM = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._\-]{0,23}$")
+_PROPOSAL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._\-]{0,19}$")
 _CTRL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 _ISO_DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
@@ -77,7 +74,23 @@ def project_label(project: str) -> str:
     return p
 
 
-def _claim_label(claim_id: str) -> str:
+def proposal_label(proposal_id: str | None) -> str:
+    """A proposal id (ADR 0011 D1), at most 20 characters so that ``<proposal_id>.C<n>`` fits a
+    claim id; ``None`` or empty is the default proposal ``""``."""
+    p = _clean(str(proposal_id or ""))
+    if p and not _PROPOSAL.match(p):
+        raise LibraryError(
+            "invalid_argument",
+            "proposal_id must be a short label (at most 20 letters, digits, . _ -)",
+        )
+    return p
+
+
+def _proposal_name(pid: str) -> str:
+    return pid or "(default)"
+
+
+def check_claim_id(claim_id: str) -> str:
     c = _clean(claim_id or "")
     if not _CLAIM.match(c):
         raise LibraryError("invalid_argument", f"claim_id {claim_id!r} must look like C1")
@@ -150,7 +163,7 @@ def adopt_imported_evidence(
     The old label stays on the row as provenance. Rows stay ``paraphrase`` and unverified: this
     changes what they belong to, not how far they can be trusted."""
     proj = project_label(project)
-    cid = _claim_label(claim_id)
+    cid = check_claim_id(claim_id)
     if not claim_label or not claim_label.strip():
         raise LibraryError("invalid_argument", "claim_label must name the old claim label")
     with lib.registry.write() as c:
@@ -174,20 +187,23 @@ def ledger_fields(
     cutoff_date: str | None,
     year_from: int | None = None,
     year_to: int | None = None,
+    task_id: str | None = None,
 ) -> dict[str, Any]:
-    """Validate the novelty-check attribution of a search and return its ``search_runs`` fields
-    (empty for a plain search). A search labelled ``unbounded`` must not carry a start year, nor
-    an end year before the cut-off year."""
+    """Validate the attribution of a search and return its ``search_runs`` fields (empty for a
+    plain search): a novelty claim (ADR 0010) and/or a task such as a survey perspective (ADR 0011
+    D2). A search labelled ``unbounded`` must not carry a start year, nor an end year before the
+    cut-off year."""
     if project is None or not str(project).strip():
-        if claim_id or purpose or cutoff_date:
+        if claim_id or task_id or purpose or cutoff_date:
             raise LibraryError(
-                "invalid_argument", "claim_id, purpose and cutoff_date need a project"
+                "invalid_argument", "claim_id, task_id, purpose and cutoff_date need a project"
             )
         return {}
     proj = project_label(project)
+    task = task_label(task_id) if task_id is not None and str(task_id).strip() else None
     cid: str | None = None
     if claim_id:
-        cid = _claim_label(claim_id)
+        cid = check_claim_id(claim_id)
         with lib.registry.read() as c:
             if cid not in _latest_claims(c, proj):
                 raise LibraryError(
@@ -207,7 +223,13 @@ def ledger_fields(
             f"purpose=unbounded must reach the cut-off year ({cutoff[:4]}); year_to={year_to} "
             "ends earlier. Drop year_to or use purpose=window",
         )
-    return {"project": proj, "claim_id": cid, "purpose": purpose, "cutoff_date": cutoff}
+    return {
+        "project": proj,
+        "claim_id": cid,
+        "task_id": task,
+        "purpose": purpose,
+        "cutoff_date": cutoff,
+    }
 
 
 # -- claims & proposal ---------------------------------------------------------------------------
@@ -217,6 +239,7 @@ def save_claims(
     claims: list[dict[str, Any]],
     *,
     proposal: str | None = None,
+    proposal_id: str | None = None,
     agent: str | None = None,
     model: str | None = None,
 ) -> dict[str, Any]:
@@ -225,8 +248,13 @@ def save_claims(
     A claim whose text, kind, hypothesis flag and conditions are unchanged stays as it is; a
     changed claim gets the next revision. Evidence and assessments refer to a claim revision, so
     a revised claim marks them stale in ``get_novelty_state``. Claims are never deleted.
+
+    ``proposal_id`` names one proposal of the project (one hypothesis of a run, ADR 0011 D1); the
+    default is ``""``. Claim ids stay unique within the project: a claim id that belongs to another
+    proposal is refused (nothing of the call is stored), it is never silently revised.
     """
     proj = project_label(project)
+    pid = proposal_label(proposal_id)
     if not isinstance(claims, list) or len(claims) > 30:
         raise LibraryError("invalid_argument", "claims must be a list of at most 30 claims")
     parsed: list[dict[str, Any]] = []
@@ -237,7 +265,7 @@ def save_claims(
         extra = set(item) - {"claim_id", "text", "kind", "hypothesis", "conditions"}
         if extra:
             raise LibraryError("invalid_argument", f"unknown claim fields: {sorted(extra)}")
-        cid = _claim_label(item.get("claim_id", ""))
+        cid = check_claim_id(item.get("claim_id", ""))
         if cid in seen:
             raise LibraryError("invalid_argument", f"claim {cid} appears twice")
         seen.add(cid)
@@ -264,10 +292,17 @@ def save_claims(
     with lib.registry.write() as c:
         for p in parsed:
             row = c.execute(
-                "SELECT revision, kind, hypothesis, text, conditions_json FROM novelty_claims "
-                "WHERE project=? AND claim_id=? ORDER BY revision DESC LIMIT 1",
+                "SELECT revision, kind, hypothesis, text, conditions_json, proposal_id "
+                "FROM novelty_claims WHERE project=? AND claim_id=? ORDER BY revision DESC LIMIT 1",
                 (proj, p["claim_id"]),
             ).fetchone()
+            if row is not None and row["proposal_id"] != pid:
+                raise LibraryError(
+                    "claim_in_other_proposal",
+                    f"claim {p['claim_id']} belongs to proposal "
+                    f"{_proposal_name(row['proposal_id'])}; use another claim id (with a proposal: "
+                    f"<proposal_id>.C<n>)",
+                )
             same = (
                 row is not None
                 and row["kind"] == p["kind"]
@@ -283,7 +318,7 @@ def save_claims(
             rev = (row["revision"] + 1) if row else 1
             c.execute(
                 "INSERT INTO novelty_claims (project,claim_id,revision,kind,hypothesis,text,"
-                "conditions_json,agent,model,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                "conditions_json,agent,model,created_at,proposal_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     proj,
                     p["claim_id"],
@@ -295,6 +330,7 @@ def save_claims(
                     agent_l,
                     model_l,
                     now,
+                    pid,
                 ),
             )
             results.append(
@@ -307,29 +343,41 @@ def save_claims(
         proposal_rev: int | None = None
         if prop is not None:
             last = c.execute(
-                "SELECT revision, text FROM novelty_proposals WHERE project=? "
+                "SELECT revision, text FROM novelty_proposals WHERE project=? AND proposal_id=? "
                 "ORDER BY revision DESC LIMIT 1",
-                (proj,),
+                (proj, pid),
             ).fetchone()
             if last is not None and last["text"] == prop:
                 proposal_rev = last["revision"]
             else:
                 proposal_rev = (last["revision"] + 1) if last else 1
                 c.execute(
-                    "INSERT INTO novelty_proposals (project,revision,text,agent,model,created_at) "
-                    "VALUES (?,?,?,?,?,?)",
-                    (proj, proposal_rev, prop, agent_l, model_l, now),
+                    "INSERT INTO novelty_proposals (project,proposal_id,revision,text,agent,model,"
+                    "created_at) VALUES (?,?,?,?,?,?,?)",
+                    (proj, pid, proposal_rev, prop, agent_l, model_l, now),
                 )
-    return {"project": proj, "claims": results, "proposal_revision": proposal_rev}
+    return {
+        "project": proj,
+        "proposal_id": pid,
+        "claims": results,
+        "proposal_revision": proposal_rev,
+    }
 
 
-def _latest_claims(c: Any, project: str) -> dict[str, dict[str, Any]]:
-    rows = c.execute(
+def _latest_claims(
+    c: Any, project: str, proposal_id: str | None = None
+) -> dict[str, dict[str, Any]]:
+    """The latest revision of each claim of the project, or of one proposal."""
+    sql = (
         "SELECT * FROM novelty_claims WHERE project=? AND revision="
         "(SELECT MAX(revision) FROM novelty_claims x WHERE x.project=novelty_claims.project "
-        "AND x.claim_id=novelty_claims.claim_id) ORDER BY claim_id",
-        (project,),
-    ).fetchall()
+        "AND x.claim_id=novelty_claims.claim_id)"
+    )
+    args: list[Any] = [project]
+    if proposal_id is not None:
+        sql += " AND proposal_id=?"
+        args.append(proposal_id)
+    rows = c.execute(sql + " ORDER BY claim_id", args).fetchall()
     out: dict[str, dict[str, Any]] = {}
     for r in rows:
         d = dict(r)
@@ -426,7 +474,7 @@ def save_evidence(
     excerpt again for the same claim revision, paper, version and place returns the stored row.
     """
     proj = project_label(project)
-    cid = _claim_label(claim_id)
+    cid = check_claim_id(claim_id)
     if basis not in BASES:
         raise LibraryError("invalid_argument", f"basis must be one of {list(BASES)}")
     if form not in FORMS:
@@ -523,286 +571,13 @@ def _evidence_row(lib: Library, evidence_id: str) -> dict[str, Any]:
     return d
 
 
-# -- quote matching ---------------------------------------------------------------------------------
-# A quote is compared with the parsed text as a sequence of word tokens, so it must start and end
-# on token boundaries ("by 3" is not found in "by 37%"). Whitespace, case, ligatures, quote marks
-# and layout line breaks do not matter; signs and comparison symbols do ("p < 0.05" is not "p > 0.05"). A hyphen at the end of a line is tried both ways, joined
-# ("optimi-\nzation") and kept ("state-of-the-\nart"), for the text and for the quote.
-_FOLD = {0x2010: "-", 0x2011: "-", 0x2212: "-", 0x00AD: None}  # hyphens, minus sign; soft hyphen
-_CJK = "぀-ヿ㐀-䶿一-鿿豈-﫿"
-# Word runs, decimal numbers and CJK characters are tokens; so are the signs and comparison
-# symbols that change what a number says (a leading + or -, < > = ≤ ≥ ≠ ± × % ...).
-_TOKEN = re.compile(rf"\d+(?:[.,]\d+)+|(?<!\w)[+\-](?=\d)|[<>=≤≥≠≈±×÷%]|[{_CJK}]|[^\W_{_CJK}]+")
-_LINE_HYPHEN = re.compile(r"-[ \t]*\r?\n[ \t]*")
-_ELLIPSIS = re.compile(r"\s*(?:\[\s*(?:\.{3}|…)\s*\]|\(\s*(?:\.{3}|…)\s*\)|\.(?:\s*\.){2,}|…)\s*")
-
-
-def _streams(texts: list[str]) -> tuple[list[tuple[str, int, int]], list[tuple[str, int, int]]]:
-    """Token streams of ``texts`` (one per chunk, read in the given order) as
-    ``(token, first_chunk, last_chunk)``: with line-end hyphens kept, and with them joined."""
-    folded = [unicodedata.normalize("NFKC", t).translate(_FOLD).casefold() for t in texts]
-    starts: list[int] = []
-    pos = 0
-    for f in folded:
-        starts.append(pos)
-        pos += len(f) + 1
-    text = "\n".join(folded)
-    ms = list(_TOKEN.finditer(text))
-    chunk = [bisect.bisect_right(starts, m.start()) - 1 for m in ms]
-    kept = [(m.group(), chunk[i], chunk[i]) for i, m in enumerate(ms)]
-    joined: list[tuple[str, int, int]] = []
-    i = 0
-    while i < len(ms):
-        tok, first, last = ms[i].group(), chunk[i], chunk[i]
-        while i + 1 < len(ms) and _LINE_HYPHEN.fullmatch(text[ms[i].end() : ms[i + 1].start()]):
-            i += 1
-            tok += ms[i].group()
-            last = chunk[i]
-        joined.append((tok, first, last))
-        i += 1
-    return kept, joined
-
-
-def normalise_for_match(text: str) -> str:
-    """The token form of ``text`` used for matching (line-end hyphens kept), space-separated."""
-    return " ".join(t for t, _, _ in _streams([text])[0])
-
-
-class _Hay:
-    """A token stream searchable for a token sequence (matches start and end on token borders)."""
-
-    def __init__(self, stream: list[tuple[str, int, int]]) -> None:
-        self.stream = stream
-        self.s = " " + " ".join(t for t, _, _ in stream) + " "
-        self.offs: list[int] = []
-        p = 1
-        for t, _, _ in stream:
-            self.offs.append(p)
-            p += len(t) + 1
-
-    def find(self, needle: list[str], from_tok: int = 0) -> int | None:
-        if from_tok >= len(self.offs):
-            return None
-        at = self.s.find(" " + " ".join(needle) + " ", self.offs[from_tok] - 1)
-        return None if at < 0 else bisect.bisect_left(self.offs, at + 1)
-
-
-def _pieces(excerpt: str) -> list[str]:
-    """The parts of an excerpt between ellipses (``...``, ``…``, ``[...]``), in order."""
-    return [p for p in _ELLIPSIS.split(excerpt) if p.strip()]
-
-
-def _needle_pieces(excerpt: str) -> tuple[list[list[str]], list[list[str]]] | None:
-    """``(pieces_kept, pieces_joined)``, or None when the excerpt is too short to verify."""
-    parts = _pieces(excerpt)
-    kept: list[list[str]] = []
-    joined: list[list[str]] = []
-    for part in parts:
-        k, j = _streams([part])
-        kept.append([t for t, _, _ in k])
-        joined.append([t for t, _, _ in j])
-    sizes = [sum(len(t) for t in toks) for toks in kept]
-    if not sizes or sum(sizes) < MIN_VERIFIABLE or (len(parts) > 1 and min(sizes) < MIN_PIECE):
-        return None
-    return kept, joined
-
-
-def _match(haystacks: list[_Hay], excerpt: str) -> tuple[bool, set[int], int, int] | None:
-    """Look for ``excerpt`` in the token streams. Returns ``(found, chunks, occurrences, pieces)``
-    or ``None`` when the excerpt is too short."""
-    pieces = _needle_pieces(excerpt)
-    if pieces is None:
-        return None
-    kept, joined = pieces
-    for hay, needles in (
-        (haystacks[0], kept),
-        (haystacks[1], joined),
-        (haystacks[0], joined),
-        (haystacks[1], kept),
-    ):
-        chunks: set[int] = set()
-        if len(needles) == 1:  # every occurrence counts, so every page it is on is reported
-            toks = needles[0]
-            i = hay.find(toks)
-            hits = 0
-            while i is not None:
-                hits += 1
-                for _, c0, c1 in hay.stream[i : i + len(toks)]:
-                    chunks.update(range(c0, c1 + 1))
-                i = hay.find(toks, i + 1)
-            if hits:
-                return True, chunks, hits, 1
-            continue
-        spans = _chain(hay, needles)  # elided quote: every part, in order, close together
-        if spans:
-            for i, n in spans:
-                for _, c0, c1 in hay.stream[i : i + n]:
-                    chunks.update(range(c0, c1 + 1))
-            return True, chunks, 1, len(needles)
-    return False, set(), 0, len(kept)
-
-
-def _chain(hay: _Hay, needles: list[list[str]]) -> list[tuple[int, int]] | None:
-    """``(start, length)`` of each part of an elided quote, or None. Each part must start within
-    ``MAX_ELISION_TOKENS`` tokens after the end of the previous one: an ellipsis hides a few
-    words, not a distance of pages."""
-    first = needles[0]
-    i = hay.find(first)
-    while i is not None:
-        spans = [(i, len(first))]
-        end = i + len(first)
-        for toks in needles[1:]:
-            j = hay.find(toks, end)
-            if j is None or j - end > MAX_ELISION_TOKENS:
-                break
-            spans.append((j, len(toks)))
-            end = j + len(toks)
-        else:
-            return spans
-        i = hay.find(first, i + 1)
-    return None
-
-
-def _orderings(chunks: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
-    """Plausible reading orders of a document's chunks: by page then top (what RAGFlow and
-    ``read_paper`` give), and by page, then column, then top (two-column papers)."""
-    by_top = sorted(chunks, key=_chunk_order)
-    cols = sorted(chunks, key=_chunk_order_columns(chunks))
-    return [by_top] if cols == by_top else [by_top, cols]
-
-
-def _box(c: dict[str, Any]) -> tuple[int, float, float, float] | None:
-    pos = c.get("positions") or []
-    try:
-        p = pos[0]
-        return int(p[0]), float(p[1]), float(p[2]), float(p[3])
-    except (TypeError, ValueError, IndexError, KeyError):
-        return None
-
-
-def _chunk_order(c: dict[str, Any]) -> tuple[int, int, float]:
-    b = _box(c)
-    return (0, b[0], b[3]) if b else (1, 0, 0.0)
-
-
-def _chunk_order_columns(chunks: list[dict[str, Any]]) -> Any:
-    width: dict[int, float] = {}
-    left: dict[int, float] = {}
-    for c in chunks:
-        b = _box(c)
-        if b:
-            width[b[0]] = max(width.get(b[0], 0.0), b[2])
-            left[b[0]] = min(left.get(b[0], b[1]), b[1])
-
-    def key(c: dict[str, Any]) -> tuple[int, int, int, float]:
-        b = _box(c)
-        if not b:
-            return (1, 0, 0, 0.0)
-        mid = (left[b[0]] + width[b[0]]) / 2
-        return (0, b[0], 0 if b[1] < mid else 1, b[3])
-
-    return key
-
-
-def _find_in_chunks(
-    excerpt: str,
-    chunks: list[dict[str, Any]],
-    complete: bool,
-    want_page: int | None,
-    memo: dict[Any, Any] | None = None,
-) -> tuple[str, dict[str, Any]]:
-    """Look for ``excerpt`` in the parsed chunks. Returns the quote state and detail.
-
-    A quote may cross a chunk boundary, so the search runs over the chunks joined in reading
-    order (two plausible orders are tried); the pages of the chunks it overlaps are where it was
-    found. ``memo`` keeps the reading orders and their token streams of this document, so a run
-    over many rows tokenises it once."""
-    memo = {} if memo is None else memo
-    orders = memo.get("orders")
-    if orders is None:
-        orders = memo["orders"] = _orderings(chunks)
-    found: tuple[set[int], int, int, list[dict[str, Any]]] | None = None
-    for k, ordered in enumerate(orders):
-        hays = memo.get(k)
-        if hays is None:
-            hays = memo[k] = [_Hay(s) for s in _streams([c.get("content", "") for c in ordered])]
-        m = _match(hays, excerpt)
-        if m is None:
-            return "unverifiable", {"reason": "excerpt_too_short"}
-        if m[0]:
-            found = (m[1], m[2], m[3], ordered)
-            break
-    if found is None:
-        if not complete:
-            # the list RAGFlow returned is shorter than the indexed chunk count: absence proves nothing
-            return "pending", {"reason": "chunk_list_incomplete"}
-        return "not_found", {"against": "parsed text"}
-    idx, hits, pieces, ordered = found
-    pages = sorted({int(p[0]) for i in idx for p in (ordered[i].get("positions") or []) if p})
-    detail: dict[str, Any] = {
-        "against": "parsed text",
-        "occurrences": hits,
-        "pages_found": pages or None,
-        "locator_page_matches": (want_page in pages) if (want_page and pages) else None,
-    }
-    if pieces > 1:
-        detail["elided_parts"] = pieces  # verified, but an ellipsis hides words
-    return "verified", detail
-
-
-def _find_in_text(excerpt: str, text: str) -> tuple[str, dict[str, Any]]:
-    m = _match([_Hay(s) for s in _streams([text])], excerpt)
-    if m is None:
-        return "unverifiable", {"reason": "excerpt_too_short"}
-    return ("verified" if m[0] else "not_found"), {"against": "stored abstract"}
-
-
-class _IndexCache:
-    """Parsed text of versions for one verification run: each version is listed once, and after
-    the first RAGFlow failure no further listing is attempted."""
-
-    def __init__(self, lib: Library) -> None:
-        self.lib = lib
-        self.down: str | None = None
-        self._seen: dict[str, tuple[str, Any]] = {}
-        self.memo: dict[str, dict[Any, Any]] = {}  # per version: reading orders and token streams
-
-    def lookup(self, version_id: str) -> tuple[str, Any]:
-        """``("chunks", (chunks, complete))``, ``("not_indexed", None)``, ``("parse_failed",
-        None)``, ``("error", message)`` (this version cannot be read) or ``("down", message)``."""
-        if version_id in self._seen:
-            return self._seen[version_id]
-        docs = self.lib.registry.index_documents_for_version(version_id)
-        indexed = [d for d in docs if d["state"] == "indexed"]
-        out: tuple[str, Any]
-        if indexed:
-            if self.down is not None:
-                return "down", self.down
-            try:
-                out = "chunks", retrieval.fetch_chunks(self.lib, indexed[-1])
-            except RagflowError as e:
-                if getattr(e, "retryable", True):
-                    self.down = str(e)[:120]
-                    return "down", self.down
-                out = "error", str(e)[:120]  # this document only (e.g. its dataset is unknown)
-            except LibraryError as e:  # e.g. the API key is missing: nothing can be read
-                self.down = str(e)[:120]
-                return "down", self.down
-        elif docs and all(d["state"] == "parse_failed" for d in docs):
-            out = "parse_failed", None
-        else:
-            out = "not_indexed", None
-        self._seen[version_id] = out
-        return out
-
-
-def _check(lib: Library, row: dict[str, Any], cache: _IndexCache) -> tuple[str, dict[str, Any]]:
+def _check(lib: Library, row: dict[str, Any], cache: IndexCache) -> tuple[str, dict[str, Any]]:
     """The quote state and detail of one verbatim evidence row."""
     if row["basis"] == "abstract":
         abstract = (lib.registry.get_paper(row["paper_id"]) or {}).get("abstract")
         if not abstract:  # one may arrive with a later metadata update
             return "pending", {"reason": "no_stored_abstract"}
-        return _find_in_text(row["excerpt"], abstract)
+        return find_in_text(row["excerpt"], abstract)
     if not row["version_id"]:
         return "unverifiable", {"reason": "no_version"}
     kind, payload = cache.lookup(row["version_id"])
@@ -816,10 +591,10 @@ def _check(lib: Library, row: dict[str, Any], cache: _IndexCache) -> tuple[str, 
         return "pending", {"reason": "not_indexed_yet"}
     chunks, complete = payload
     memo = cache.memo.setdefault(row["version_id"], {})
-    return _find_in_chunks(row["excerpt"], chunks, complete, row["locator"].get("page"), memo)
+    return find_in_chunks(row["excerpt"], chunks, complete, row["locator"].get("page"), memo)
 
 
-def verify_evidence_row(lib: Library, evidence_id: str, *, cache: _IndexCache | None = None) -> str:
+def verify_evidence_row(lib: Library, evidence_id: str, *, cache: IndexCache | None = None) -> str:
     """Check one verbatim evidence row against the text the library holds. Returns its state.
 
     ``abstract`` evidence is checked against the stored abstract; ``fulltext`` evidence against the
@@ -833,7 +608,7 @@ def verify_evidence_row(lib: Library, evidence_id: str, *, cache: _IndexCache | 
     if row["form"] != "verbatim":
         return str(row["quote_state"])
     try:
-        state, detail = _check(lib, row, cache or _IndexCache(lib))
+        state, detail = _check(lib, row, cache or IndexCache(lib))
     except Exception as e:  # noqa: BLE001 - a check must never fail the caller or the index job
         log.warning("evidence verification failed for %s", evidence_id, exc_info=True)
         state, detail = "pending", {"reason": "verification_error", "error": type(e).__name__}
@@ -871,6 +646,7 @@ def verify_pending(
     *,
     project: str | None = None,
     version_id: str | None = None,
+    claim_ids: list[str] | None = None,
     limit: int = 200,
     backoff_s: int = 0,
 ) -> dict[str, Any]:
@@ -889,6 +665,9 @@ def verify_pending(
     if version_id:
         sql += " AND version_id=?"
         args.append(version_id)
+    if claim_ids is not None:
+        sql += f" AND claim_id IN ({','.join('?' * len(claim_ids))})" if claim_ids else " AND 0"
+        args += list(claim_ids)
     sql += " ORDER BY version_id, created_at"
     with lib.registry.read() as c:
         rows = c.execute(sql, args).fetchall()
@@ -896,7 +675,7 @@ def verify_pending(
     ids = [r["evidence_id"] for r in rows if not _backed_off(r, now, backoff_s)]
     ids = ids[: max(1, min(limit, 1000))]
     counts: dict[str, int] = {}
-    cache = _IndexCache(lib)
+    cache = IndexCache(lib)
     for eid in ids:
         st = verify_evidence_row(lib, eid, cache=cache)
         counts[st] = counts.get(st, 0) + 1
@@ -924,10 +703,10 @@ def verify_pending_for_version(lib: Library, version_id: str) -> None:
         log.warning("evidence verification after indexing failed", exc_info=True)
 
 
-def _recheck(lib: Library, project: str) -> None:
-    """Re-check this project's pending rows before they are read; best effort."""
+def _recheck(lib: Library, project: str, claim_ids: list[str] | None = None) -> None:
+    """Re-check this project's (or these claims') pending rows before they are read; best effort."""
     try:
-        verify_pending(lib, project=project, backoff_s=RECHECK_BACKOFF_S)
+        verify_pending(lib, project=project, claim_ids=claim_ids, backoff_s=RECHECK_BACKOFF_S)
     except Exception:  # noqa: BLE001
         log.warning("re-check of pending evidence failed", exc_info=True)
 
@@ -1019,9 +798,7 @@ def _assessment_warnings(
                     f"after the cut-off {cutoff}"
                 )
     if verdict == "no_equivalent_found":
-        answered = [
-            r for r in runs if _source_names(json.loads(r["sources_json"] or "[]"), ok=True)
-        ]
+        answered = [r for r in runs if source_names(json.loads(r["sources_json"] or "[]"), ok=True)]
         if not answered:
             warnings.append(
                 "no online search in which at least one source answered is recorded for this claim"
@@ -1060,7 +837,7 @@ def save_assessment(
     it with ``warnings`` for what the recorded evidence and searches do not support. The warnings
     are kept as ``warnings_at_save``; state and report recompute them from the current records."""
     proj = project_label(project)
-    cid = _claim_label(claim_id)
+    cid = check_claim_id(claim_id)
     if verdict not in VERDICTS:
         raise LibraryError("invalid_argument", f"verdict must be one of {list(VERDICTS)}")
     reg = lib.registry
@@ -1082,7 +859,9 @@ def save_assessment(
     cutoff = _day("cutoff_date", cutoff_date)
     gaps = _text("coverage_gaps", coverage_gaps, max_len=2000, required=False)
 
-    _recheck(lib, proj)  # quotes that were waiting for text are checked before they are judged
+    _recheck(
+        lib, proj, [cid]
+    )  # quotes that were waiting for text are checked before they are judged
     warnings = _assessment_warnings(lib, proj, cid, claim, verdict, closest, cutoff)
 
     aid = new_id()
@@ -1152,10 +931,22 @@ def save_review(
     reviewer_effort: str | None = None,
     reason: str | None = None,
     unresolved: list[str] | None = None,
+    proposal_id: str | None = None,
 ) -> dict[str, Any]:
-    """Record the cross-family review. A review by the session's own family cannot be
-    ``completed`` (same-family reviewers share blind spots); say ``not_completed`` and why."""
+    """Record the cross-family review of one proposal (default ``""``). A review by the session's
+    own family cannot be ``completed`` (same-family reviewers share blind spots); say
+    ``not_completed`` and why."""
     proj = project_label(project)
+    pid = proposal_label(proposal_id)
+    if pid:
+        with lib.registry.read() as c:
+            known = c.execute(
+                "SELECT 1 FROM novelty_claims WHERE project=? AND proposal_id=? UNION ALL "
+                "SELECT 1 FROM novelty_proposals WHERE project=? AND proposal_id=? LIMIT 1",
+                (proj, pid, proj, pid),
+            ).fetchone()
+        if known is None:
+            raise LibraryError("not_found", f"project {proj} has no proposal {pid}")
     if status not in REVIEW_STATUS:
         raise LibraryError("invalid_argument", f"status must be one of {list(REVIEW_STATUS)}")
     sf, rf = _family(session_family, "session_family"), _family(reviewer_family, "reviewer_family")
@@ -1181,137 +972,122 @@ def save_review(
     rid = new_id()
     with lib.registry.write() as c:
         c.execute(
-            "INSERT INTO novelty_reviews (review_id,project,session_family,reviewer_family,"
-            "reviewer_model,reviewer_effort,status,reason,unresolved_json,created_at) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?)",
-            (rid, proj, sf, rf, model, effort, status, why, _dumps(items), utcnow()),
+            "INSERT INTO novelty_reviews (review_id,project,proposal_id,session_family,"
+            "reviewer_family,reviewer_model,reviewer_effort,status,reason,unresolved_json,"
+            "created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            (rid, proj, pid, sf, rf, model, effort, status, why, _dumps(items), utcnow()),
         )
-    return {"review_id": rid, "project": proj, "status": status}
+    return {"review_id": rid, "project": proj, "proposal_id": pid, "status": status}
 
 
 # -- state ----------------------------------------------------------------------------------------------------
-def _source_names(sources: Any, *, ok: bool) -> set[str]:
-    """Sources that answered (``ok``) or that failed; imported rows are neither."""
-    if not isinstance(sources, list):
-        return set()
-    wanted = ("ok",) if ok else ("failed", "unavailable")
-    return {
-        str(s["source"])
-        for s in sources
-        if isinstance(s, dict) and s.get("source") and s.get("status") in wanted
+def _proposal_index(c: Any, project: str) -> list[dict[str, Any]]:
+    """One line per proposal of the project: latest proposal revision, claims, latest verdicts,
+    latest review status."""
+    ids = {
+        r[0]
+        for r in c.execute(
+            "SELECT proposal_id FROM novelty_claims WHERE project=? UNION "
+            "SELECT proposal_id FROM novelty_proposals WHERE project=? UNION "
+            "SELECT proposal_id FROM novelty_reviews WHERE project=?",
+            (project, project, project),
+        )
     }
-
-
-def _qkey(query: str) -> str:
-    return " ".join(query.lower().split())
-
-
-def _window_label(wf: int | None, wt: int | None) -> str:
-    if wf is None:
-        return f"unbounded (to {wt})" if wt else "unbounded"
-    return f"{wf}–{wt or 'now'}"
-
-
-def _query_ledger(c: Any, project: str) -> list[dict[str, Any]]:
-    """One entry per (claim, query text, window); never merges searches that asked different things.
-
-    For each source the entry keeps the latest attempt and the latest answered run.
-    ``sources_failed`` are the sources whose latest attempt in this window failed (that window was
-    not searched there); ``sources_ok`` those whose latest attempt answered. ``last_full_run`` is
-    the date from which every source ever asked in this window has an answered search (the oldest
-    of their latest answered runs; ``None`` while one never answered): resume from there."""
-    rows = c.execute(
-        "SELECT query, mode, purpose, claim_id, window_from, window_to, cutoff_date, "
-        "sources_json, created_at FROM search_runs WHERE project=? ORDER BY created_at, rowid",
-        (project,),
-    ).fetchall()
-    ledger: dict[tuple[str | None, str, int | None, int | None, str | None], dict[str, Any]] = {}
-    for r in rows:
-        sources = json.loads(r["sources_json"] or "[]")
-        legacy = (
-            str(sources[0].get("window") or "") if r["mode"] == "imported" and sources else None
-        )
-        key = (r["claim_id"], _qkey(r["query"]), r["window_from"], r["window_to"], legacy)
-        day = r["created_at"][:10]
-        e = ledger.setdefault(
-            key,
+    out: list[dict[str, Any]] = []
+    for pid in sorted(ids):
+        rev = c.execute(
+            "SELECT MAX(revision) FROM novelty_proposals WHERE project=? AND proposal_id=?",
+            (project, pid),
+        ).fetchone()[0]
+        claim_ids = [
+            r[0]
+            for r in c.execute(
+                "SELECT DISTINCT claim_id FROM novelty_claims WHERE project=? AND proposal_id=? "
+                "ORDER BY claim_id",
+                (project, pid),
+            )
+        ]
+        verdicts = {
+            r["claim_id"]: r["verdict"]
+            for r in c.execute(
+                "SELECT a.claim_id, a.verdict FROM novelty_assessments a WHERE a.project=? AND "
+                "a.claim_id IN (SELECT claim_id FROM novelty_claims WHERE project=? AND "
+                "proposal_id=?) AND a.revision=(SELECT MAX(revision) FROM novelty_assessments x "
+                "WHERE x.project=a.project AND x.claim_id=a.claim_id)",
+                (project, project, pid),
+            )
+        }
+        review = c.execute(
+            "SELECT status FROM novelty_reviews WHERE project=? AND proposal_id=? "
+            "ORDER BY created_at DESC, rowid DESC LIMIT 1",
+            (project, pid),
+        ).fetchone()
+        out.append(
             {
-                "claim_id": r["claim_id"],
-                "query": r["query"],
-                "window_from": r["window_from"],
-                "window_to": r["window_to"],
-                "window": (
-                    f"imported: {legacy or 'no window stated'}"
-                    if legacy is not None
-                    else _window_label(r["window_from"], r["window_to"])
-                ),
-                "runs": 0,
-                "first_run": day,
-                "purposes": set(),
-                "sources": {},
-            },
+                "proposal_id": pid,
+                "revision": rev,
+                "claims": len(claim_ids),
+                "claim_ids": claim_ids,
+                "verdicts": verdicts,
+                "review": review[0] if review else None,
+            }
         )
-        e.update(
-            runs=e["runs"] + 1,
-            last_run=day,
-            last_purpose=r["purpose"],
-            cutoff_date=r["cutoff_date"],
-            imported=r["mode"] == "imported",
-        )
-        if r["purpose"]:
-            e["purposes"].add(r["purpose"])
-        ok, failed = _source_names(sources, ok=True), _source_names(sources, ok=False)
-        for name in sorted(ok | failed):
-            st = e["sources"].setdefault(name, {"latest": None, "last_ok": None})
-            st["latest"] = "ok" if name in ok else "failed"
-            if name in ok:
-                st["last_ok"] = day
-    for e in ledger.values():
-        srcs = e["sources"]
-        e["purposes"] = sorted(e["purposes"])
-        e["sources_ok"] = sorted(n for n, st in srcs.items() if st["latest"] == "ok")
-        e["sources_failed"] = sorted(n for n, st in srcs.items() if st["latest"] == "failed")
-        oks = [st["last_ok"] for st in srcs.values()]
-        e["last_full_run"] = min(oks) if oks and None not in oks else None
-    return list(ledger.values())
+    return out
 
 
-def get_novelty_state(lib: Library, project: str) -> dict[str, Any]:
+def get_novelty_state(lib: Library, project: str, proposal_id: str | None = None) -> dict[str, Any]:
     """Everything a new run needs before it starts: claims, evidence with staleness, queries
-    already run (with last execution date), judgements, reviews, and the configured subagent."""
+    already run (with last execution date), judgements, reviews, and the configured subagent.
+
+    The records are those of one proposal (default ``""``, ADR 0011 D1); ``proposals`` indexes
+    every proposal of the project. The query ledger holds the entries of this proposal's claims
+    (and, for the default proposal, the project's searches that name no claim and no task);
+    task-attributed searches are read with ``get_search_ledger``."""
     proj = project_label(project)
+    pid = proposal_label(proposal_id)
     reg = lib.registry
-    _recheck(lib, proj)  # evidence that was waiting for text is checked now, if the text is there
     with reg.read() as c:
-        claims = _latest_claims(c, proj)
+        own_ids = list(_latest_claims(c, proj, pid))
+    _recheck(
+        lib, proj, own_ids
+    )  # evidence that was waiting for text is checked now, if it is there
+    with reg.read() as c:
+        claims = _latest_claims(c, proj, pid)
+        ids = sorted(claims)
+        marks = ",".join("?" * len(ids))
+        in_claims = f"claim_id IN ({marks})" if ids else "0"
         prop = c.execute(
             "SELECT revision, text, created_at FROM novelty_proposals WHERE project=? "
-            "ORDER BY revision DESC LIMIT 1",
-            (proj,),
+            "AND proposal_id=? ORDER BY revision DESC LIMIT 1",
+            (proj, pid),
         ).fetchone()
         ev_rows = [
             dict(r)
             for r in c.execute(
-                "SELECT * FROM novelty_evidence WHERE project=? ORDER BY created_at, rowid", (proj,)
+                f"SELECT * FROM novelty_evidence WHERE project=? AND ({in_claims} OR "  # noqa: S608
+                "(claim_id IS NULL AND ?='')) ORDER BY created_at, rowid",
+                (proj, *ids, pid),
             )
         ]
         ass = [
             dict(r)
             for r in c.execute(
-                "SELECT * FROM novelty_assessments WHERE project=? AND revision=("
+                f"SELECT * FROM novelty_assessments WHERE project=? AND {in_claims} AND revision=("  # noqa: S608
                 "SELECT MAX(revision) FROM novelty_assessments x WHERE x.project=novelty_assessments.project "
                 "AND x.claim_id=novelty_assessments.claim_id) ORDER BY claim_id",
-                (proj,),
+                (proj, *ids),
             )
         ]
         reviews = [
             dict(r)
             for r in c.execute(
-                "SELECT * FROM novelty_reviews WHERE project=? ORDER BY created_at DESC, rowid DESC LIMIT 3",
-                (proj,),
+                "SELECT * FROM novelty_reviews WHERE project=? AND proposal_id=? "
+                "ORDER BY created_at DESC, rowid DESC LIMIT 3",
+                (proj, pid),
             )
         ]
-        queries = _query_ledger(c, proj)
+        queries = query_ledger(c, proj, claim_ids=set(ids), include_unattributed=pid == "")
+        index = _proposal_index(c, proj)
     evidence: list[dict[str, Any]] = []
     unattached: dict[str, dict[str, Any]] = {}
     papers: dict[str, dict[str, Any]] = {}
@@ -1398,14 +1174,16 @@ def get_novelty_state(lib: Library, project: str) -> dict[str, Any]:
                 "conditions": cl["conditions"],
                 "evidence_count": len(mine),
                 "evidence_flagged": sum(1 for e in mine if e["flags"]),
-                "queries_run": len({_qkey(q["query"]) for q in qs}),
+                "queries_run": len({qkey(q["query"]) for q in qs}),
                 "last_query_date": max((q["last_run"] for q in qs), default=None),
             }
         )
     agents = lib.cfg.agents
     return {
         "project": proj,
+        "proposal_id": pid,
         "today": today(),
+        "proposals": index,
         "proposal": dict(prop) if prop else None,
         "claims": per_claim,
         "evidence": evidence,
@@ -1461,6 +1239,7 @@ def get_novelty_state(lib: Library, project: str) -> dict[str, Any]:
             "max_parallel": agents.max_parallel_search,
         },
         "notes": [
+            'records are those of proposal_id ("" = the default proposal); proposals indexes every proposal of the project (latest revision, claims, latest verdicts, review status). Pass proposal_id to read another one.',
             "queries has one entry per (claim, query, window). To continue an entry, search it again with the same window (same year filters); last_full_run is the date from which every source asked in that window has an answered search (null = redo it), not last_run; sources_failed = not searched there in that window. Add at least one unseen phrasing per claim. assessments[].warnings are recomputed from the current records; warnings_at_save are the ones given when it was saved.",
             "imported_unattached = rows imported from a legacy .novelty directory that belong to no claim yet (paraphrases, not machine-verified); re-record what you rely on with save_evidence. "
             "Evidence flags: claim_revised, abstract_only, newer_version_archived, quote_not_found, quote_pending, quote_elided (verified as separate parts of an elided quote), imported_unverified.",
@@ -1504,20 +1283,26 @@ def export_review_packet(
     claim_ids: list[str] | None = None,
     *,
     include_proposal: bool = True,
+    proposal_id: str | None = None,
 ) -> dict[str, Any]:
-    """The independent reviewer's material: proposal, numbered claims with their necessary
-    conditions, candidate links and evidence excerpts. No verdicts, no generated notes.
+    """The independent reviewer's material for one proposal (default ``""``): proposal, numbered
+    claims with their necessary conditions, candidate links and evidence excerpts. No verdicts, no
+    generated notes.
 
     The packet is what leaves this machine when the review is run by another provider's model;
     ``include_proposal=False`` leaves the proposal text out (the claims and excerpts remain)."""
     proj = project_label(project)
+    pid = proposal_label(proposal_id)
     reg = lib.registry
-    _recheck(lib, proj)
     with reg.read() as c:
-        claims = _latest_claims(c, proj)
+        own_ids = list(_latest_claims(c, proj, pid))
+    _recheck(lib, proj, own_ids)
+    with reg.read() as c:
+        claims = _latest_claims(c, proj, pid)
         prop = c.execute(
-            "SELECT text FROM novelty_proposals WHERE project=? ORDER BY revision DESC LIMIT 1",
-            (proj,),
+            "SELECT text FROM novelty_proposals WHERE project=? AND proposal_id=? "
+            "ORDER BY revision DESC LIMIT 1",
+            (proj, pid),
         ).fetchone()
         ev = [
             dict(r)
@@ -1527,13 +1312,20 @@ def export_review_packet(
             )
         ]
     if claim_ids:
-        want = {_claim_label(x) for x in claim_ids}
+        want = {check_claim_id(x) for x in claim_ids}
         missing = want - set(claims)
         if missing:
-            raise LibraryError("not_found", f"unknown claims {sorted(missing)}")
+            raise LibraryError(
+                "not_found",
+                f"unknown claims {sorted(missing)} in proposal {_proposal_name(pid)} of {proj}",
+            )
         claims = {k: v for k, v in claims.items() if k in want}
     if not claims:
-        raise LibraryError("not_found", f"project {proj} has no claims")
+        raise LibraryError(
+            "not_found",
+            f"project {proj} has no claims"
+            + (f" in proposal {pid}" if pid else " in its default proposal"),
+        )
     lines = ["# Novelty review packet", ""]
     if prop and include_proposal:
         lines += ["## Proposal", prop["text"], ""]
@@ -1584,6 +1376,7 @@ def export_review_packet(
     text = "\n".join(lines) + "\n"
     return {
         "project": proj,
+        "proposal_id": pid,
         "claims": len(claims),
         "papers": len(papers),
         "evidence": sum(1 for e in ev if e["claim_id"] in claims),
@@ -1594,32 +1387,28 @@ def export_review_packet(
     }
 
 
-def export_novelty_report(lib: Library, project: str) -> dict[str, Any]:
-    """A draft of the conclusion table and the coverage block, built only from the records."""
-    proj = project_label(project)
-    state = get_novelty_state(lib, proj)
+def _report_part(lib: Library, proj: str, pid: str) -> dict[str, Any]:
+    """Table rows, coverage lines and warnings of one proposal, from the records only."""
+    state = get_novelty_state(lib, proj, pid)
     reg = lib.registry
+    ids = [cl["claim_id"] for cl in state["claims"]]
     with reg.read() as c:
         ass = {
             a["claim_id"]: dict(a)
             for a in c.execute(
-                "SELECT * FROM novelty_assessments WHERE project=? AND revision=(SELECT MAX(revision) "
+                f"SELECT * FROM novelty_assessments WHERE project=? AND claim_id IN "  # noqa: S608
+                f"({','.join('?' * len(ids))}) AND revision=(SELECT MAX(revision) "
                 "FROM novelty_assessments x WHERE x.project=novelty_assessments.project AND "
                 "x.claim_id=novelty_assessments.claim_id)",
-                (proj,),
+                (proj, *ids),
             )
         }
-    lines = [
-        f"# Novelty report draft — {proj}",
-        "",
-        "| Claim | Verdict | Closest paper | Location | Covered | Remaining / unknown |",
-        "| --- | --- | --- | --- | --- | --- |",
-    ]
+    rows: list[list[str]] = []
     warnings: list[str] = []
     for cl in state["claims"]:
         a = ass.get(cl["claim_id"])
         if a is None:
-            lines.append(f"| {cl['claim_id']} | (not assessed) | | | | |")
+            rows.append([cl["claim_id"], "(not assessed)", "", "", "", ""])
             continue
         paper = reg.get_paper(a["closest_paper_id"]) if a["closest_paper_id"] else None
         loc = ", ".join(f"{k} {v}" for k, v in json.loads(a["locator_json"] or "{}").items())
@@ -1630,8 +1419,8 @@ def export_novelty_report(lib: Library, project: str) -> dict[str, Any]:
                 *[f"unknown: {u}" for u in json.loads(a["unknown_json"])],
             ]
         )
-        lines.append(
-            f"| {cl['claim_id']} | {a['verdict']} | {_paper_line(paper) if paper else ''} | {loc} | {cov} | {rem} |"
+        rows.append(
+            [cl["claim_id"], a["verdict"], _paper_line(paper) if paper else "", loc, cov, rem]
         )
         current = next((x for x in state["assessments"] if x["claim_id"] == cl["claim_id"]), None)
         for w in current["warnings"] if current else json.loads(a["warnings_json"]):
@@ -1640,7 +1429,7 @@ def export_novelty_report(lib: Library, project: str) -> dict[str, Any]:
             warnings.append(
                 f"{cl['claim_id']}: the assessment is for claim revision {a['claim_revision']}, now {cl['revision']}"
             )
-    lines += ["", "## Coverage"]
+    lines: list[str] = []
     cutoffs = sorted({a["cutoff_date"] for a in ass.values()})
     lines.append(f"- Cut-off date(s): {', '.join(cutoffs) or 'none recorded'}")
     by_claim: dict[Any, list[dict[str, Any]]] = {}
@@ -1649,7 +1438,7 @@ def export_novelty_report(lib: Library, project: str) -> dict[str, Any]:
     failed: list[str] = []
     for cl in state["claims"]:
         qs = by_claim.get(cl["claim_id"], [])
-        distinct = len({_qkey(q["query"]) for q in qs})
+        distinct = len({qkey(q["query"]) for q in qs})
         lines.append(f"- {cl['claim_id']}: {distinct} distinct queries")
         for wlabel in sorted({q["window"] for q in qs}):
             wq = [q for q in qs if q["window"] == wlabel]
@@ -1666,6 +1455,11 @@ def export_novelty_report(lib: Library, project: str) -> dict[str, Any]:
                 )
                 failed += [f"{cl['claim_id']} {wlabel} {src}: {q['query']}" for q in bad]
             lines.append(f"  - {wlabel}: {len(wq)} queries; " + "; ".join(parts))
+        rephrased = sorted({q["query"] for q in qs if "rephrase" in q["purposes"]})
+        if rephrased:  # the caller's extra phrasings (e.g. the target domain's canonical form)
+            lines.append(
+                f"  - rephrasings ({len(rephrased)}): " + "; ".join(f'"{x}"' for x in rephrased)
+            )
     if failed:
         lines.append(
             "- Searches where a source failed (those windows were NOT searched there): "
@@ -1688,11 +1482,48 @@ def export_novelty_report(lib: Library, project: str) -> dict[str, Any]:
             + ", ".join(sorted({f for e in flagged for f in e["flags"]}))
             + ")"
         )
-    if failed:
-        warnings += [f"search failed, not searched there: {f}" for f in failed]
+    warnings += [f"search failed, not searched there: {f}" for f in failed]
+    return {"rows": rows, "coverage": lines, "warnings": warnings, "index": state["proposals"]}
+
+
+def export_novelty_report(
+    lib: Library, project: str, proposal_id: str | None = None
+) -> dict[str, Any]:
+    """A draft of the conclusion table and the coverage block, built only from the records.
+
+    Without ``proposal_id`` it covers every proposal of the project (the run-level overview: one
+    summary table, then the coverage of each proposal); with one, that proposal only."""
+    proj = project_label(project)
+    if proposal_id is not None:
+        pids = [proposal_label(proposal_id)]
+    else:
+        with lib.registry.read() as c:
+            pids = [p["proposal_id"] for p in _proposal_index(c, proj)] or [""]
+    parts = {pid: _report_part(lib, proj, pid) for pid in pids}
+    many = len(pids) > 1
+    title = f"# Novelty report draft — {proj}" + (
+        f" / proposal {pids[0]}" if not many and pids[0] else ""
+    )
+    head = ["Claim", "Verdict", "Closest paper", "Location", "Covered", "Remaining / unknown"]
+    if many:
+        head = ["Proposal", *head]
+    lines = [title, "", "| " + " | ".join(head) + " |", "|" + " --- |" * len(head)]
+    for pid, part in parts.items():
+        for row in part["rows"]:
+            lines.append("| " + " | ".join([_proposal_name(pid), *row] if many else row) + " |")
+    warnings: list[str] = []
+    for pid, part in parts.items():
+        lines += ["", f"## Proposal {_proposal_name(pid)}" if many else "## Coverage"]
+        lines += part["coverage"]
+        warnings += [f"{_proposal_name(pid)}: {w}" if many else w for w in part["warnings"]]
     if warnings:
         lines += ["", "## Warnings"] + [f"- {w}" for w in warnings]
-    return {"project": proj, "warnings": warnings, "text": "\n".join(lines) + "\n"}
+    return {
+        "project": proj,
+        "proposals": pids,
+        "warnings": warnings,
+        "text": "\n".join(lines) + "\n",
+    }
 
 
 __all__ = [
@@ -1707,5 +1538,6 @@ __all__ = [
     "verify_pending",
     "verify_pending_for_version",
     "project_label",
+    "proposal_label",
     "ledger_fields",
 ]

@@ -22,10 +22,11 @@ from ..schemas import (
 )
 from .base import (
     USER_AGENT_BASE,
-    MinIntervalLimiter,
     ProviderError,
+    SharedIntervalLimiter,
     convert_records,
     get_with_retry,
+    shared_limiter,
 )
 
 API = "https://api.openalex.org"
@@ -33,7 +34,7 @@ SELECT = (
     "id,doi,title,publication_year,publication_date,authorships,abstract_inverted_index,"
     "primary_location,best_oa_location,open_access,type,cited_by_count,referenced_works_count"
 )
-OPENALEX_LIMITER = MinIntervalLimiter(0.25)
+OPENALEX_LIMITER = shared_limiter("openalex", 0.25)
 
 
 def abstract_from_inverted(inv: dict[str, list[int]] | None) -> str | None:
@@ -103,7 +104,7 @@ class OpenAlexProvider:
         client: httpx.AsyncClient | None = None,
         *,
         contact: str | None = None,
-        limiter: MinIntervalLimiter | None = None,
+        limiter: SharedIntervalLimiter | None = None,
         sleep: Any = None,
     ) -> None:
         self._client = client or httpx.AsyncClient(
