@@ -197,3 +197,14 @@ Differences from, and additions to, the text above:
   and import queries but no evidence; a claim cannot be retired; the review step can be skipped by an
   agent (only text forbids it); notes, evidence, verdicts and review identity are self-declared.
   Live results: `reports/m2_live*.json` and the review reports under `reports/DOING/code_review/`.
+- **Live gate and reviews.** Two review rounds (`be587ec`, `9de8b2e`); the round-2 fixes (`e5162fc`)
+  are covered by tests (942 offline) and a mutation script, but were not re-reviewed (two rounds per
+  cycle). Live gate, frozen worktree at `e5162fc`: run 1 on the earlier skill text
+  (`reports/m2_live_run1.json`) failed three checks because the agent skipped the review and report
+  steps; run 2 (`reports/m2_live.json`, 36/36 checks) is one real Claude Code session (main
+  `claude-sonnet-5-5`, subagents `claude-haiku-5-5`) on a public example idea: 7 attributed
+  searches, 5 verified verbatim quotes and 1 paraphrase (none pending or not found), a completed
+  cross-family review by `codex` / `gpt-6.2-sol` (high), assessments with no warnings, and a report
+  draft. Semantic Scholar answered none of the 7 searches (HTTP 429, no API key); the ledger and the
+  report show it ("NOT searched there", 7 warnings). One run on one idea is a functional check, not
+  a measure of how reliably an agent follows the skill.

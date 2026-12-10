@@ -110,6 +110,18 @@ Qwen3 fallback embedding model; a real RAGFlow/MinerU upgrade-and-rollback drill
 adapter; arXiv source (LaTeX) retrieval; a research-note dataset. Evidence-locator accuracy is 0.80
 on the strict measure (1.0 within ±1 page), below the 0.90 target.
 
+### Notes, dates and the novelty-check skill (M1 / M2, branches `m1-dev` / `m2-dev`, not merged)
+
+Offline: 942 tests, ruff + mypy clean. Live: [`reports/m1_live.json`](reports/m1_live.json) and
+[`reports/m2_live.json`](reports/m2_live.json) (M2: 36/36 checks in one real Claude Code session on a
+public example idea, with a cross-family review by `codex`; an earlier run that failed three checks
+is kept as `reports/m2_live_run1.json`). Two review rounds per feature set are in
+`reports/DOING/code_review/`; the last round's fixes were tested but not re-reviewed. Not done:
+merging (it would migrate the production registry, which is still at migration 3), running
+`refresh-dates` or `novelty import --apply` on the production library, quality measurement of the
+cheap model's notes, and importing two of the six sample `.novelty/` directories (free-form prose,
+no evidence rows).
+
 ## Getting started with the MCP server
 
 The MCP server (`research-library-mcp`) is a stdio process started by the agent host on demand; it

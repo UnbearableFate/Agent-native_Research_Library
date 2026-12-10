@@ -1,0 +1,1041 @@
+{
+  "ok": true,
+  "meta": {
+    "dataset": "papers-m2-live-1796888571",
+    "started": 1796888571.7579525,
+    "idea": "Idea: cut the memory of adaptive optimizers for neural networks by storing, per weight tensor, one small second-moment matrix per tensor dimension (Kronecker-factored statistics) instead of one value per parameter, and preconditioning the gradient with their inverse roots. Further, keep these small matrices in 4-bit quantised form.",
+    "import": {
+      "project": "neuroscience-nested-learning",
+      "papers_usable": 47,
+      "paper_files": 47,
+      "evidence_rows": 162,
+      "query_rows": 48,
+      "skipped": [],
+      "by_basis": {
+        "fulltext": 140,
+        "abstract": 22
+      },
+      "unattached_papers": 47
+    },
+    "session": {
+      "exit": 0,
+      "seconds": 288,
+      "result": {
+        "subtype": "success",
+        "total_cost_usd": 0.47995037500000004,
+        "duration_ms": 147422,
+        "num_turns": 19,
+        "is_error": false
+      },
+      "models": {
+        "main": [
+          "claude-sonnet-5-5"
+        ],
+        "subagent": [
+          "claude-haiku-5-5"
+        ]
+      },
+      "stderr_tail": "",
+      "tool_sequence": [
+        [
+          0,
+          "Skill",
+          false
+        ],
+        [
+          1,
+          "ToolSearch",
+          false
+        ],
+        [
+          2,
+          "get_novelty_state",
+          false
+        ],
+        [
+          3,
+          "save_claims",
+          false
+        ],
+        [
+          4,
+          "Agent",
+          false
+        ],
+        [
+          5,
+          "search_local",
+          true
+        ],
+        [
+          6,
+          "search_annotations",
+          true
+        ],
+        [
+          7,
+          "Agent",
+          false
+        ],
+        [
+          8,
+          "search_online",
+          true
+        ],
+        [
+          9,
+          "search_local",
+          true
+        ],
+        [
+          10,
+          "search_online",
+          true
+        ],
+        [
+          11,
+          "search_annotations",
+          true
+        ],
+        [
+          12,
+          "Bash",
+          false
+        ],
+        [
+          13,
+          "search_online",
+          true
+        ],
+        [
+          14,
+          "search_online",
+          true
+        ],
+        [
+          17,
+          "search_online",
+          true
+        ],
+        [
+          21,
+          "search_online",
+          true
+        ],
+        [
+          22,
+          "get_paper",
+          true
+        ],
+        [
+          24,
+          "search_online",
+          true
+        ],
+        [
+          25,
+          "fetch_paper",
+          true
+        ],
+        [
+          26,
+          "fetch_paper",
+          true
+        ],
+        [
+          27,
+          "fetch_paper",
+          true
+        ],
+        [
+          28,
+          "get_ingestion_status",
+          true
+        ],
+        [
+          29,
+          "get_ingestion_status",
+          true
+        ],
+        [
+          30,
+          "get_paper",
+          false
+        ],
+        [
+          31,
+          "read_paper",
+          false
+        ],
+        [
+          33,
+          "save_evidence",
+          false
+        ],
+        [
+          34,
+          "save_evidence",
+          false
+        ],
+        [
+          35,
+          "save_evidence",
+          false
+        ],
+        [
+          37,
+          "save_annotation",
+          true
+        ],
+        [
+          38,
+          "save_annotation",
+          true
+        ],
+        [
+          39,
+          "save_annotation",
+          true
+        ],
+        [
+          40,
+          "save_annotation",
+          true
+        ],
+        [
+          41,
+          "save_annotation",
+          true
+        ],
+        [
+          42,
+          "save_annotation",
+          true
+        ],
+        [
+          43,
+          "get_related_papers",
+          true
+        ],
+        [
+          44,
+          "get_paper",
+          false
+        ],
+        [
+          45,
+          "read_paper",
+          false
+        ],
+        [
+          46,
+          "save_evidence",
+          false
+        ],
+        [
+          47,
+          "export_review_packet",
+          false
+        ],
+        [
+          48,
+          "Bash",
+          false
+        ],
+        [
+          49,
+          "Bash",
+          false
+        ],
+        [
+          50,
+          "Bash",
+          false
+        ],
+        [
+          51,
+          "Write",
+          false
+        ],
+        [
+          52,
+          "Bash",
+          false
+        ],
+        [
+          53,
+          "Bash",
+          false
+        ],
+        [
+          54,
+          "get_paper",
+          false
+        ],
+        [
+          55,
+          "read_paper",
+          false
+        ],
+        [
+          56,
+          "save_evidence",
+          false
+        ],
+        [
+          57,
+          "save_evidence",
+          false
+        ],
+        [
+          58,
+          "save_review",
+          false
+        ],
+        [
+          59,
+          "save_assessment",
+          false
+        ],
+        [
+          60,
+          "save_assessment",
+          false
+        ],
+        [
+          61,
+          "export_novelty_report",
+          false
+        ]
+      ]
+    },
+    "subagent_searches": [
+      {
+        "query": "Shampoo preconditioner Kronecker-factored second moment inverse root",
+        "project": "shampoo-memory",
+        "claim_id": "C1",
+        "purpose": "unbounded",
+        "year_from": null,
+        "year_to": null,
+        "cutoff_date": "2026-12-10"
+      },
+      {
+        "query": "Shampoo preconditioner Kronecker-factored second moment inverse root",
+        "project": "shampoo-memory",
+        "claim_id": "C1",
+        "purpose": "window",
+        "year_from": 2024,
+        "year_to": 2026,
+        "cutoff_date": "2026-12-10"
+      },
+      {
+        "query": "4-bit quantization Shampoo Kronecker factor preconditioner memory",
+        "project": "shampoo-memory",
+        "claim_id": "C2",
+        "purpose": "unbounded",
+        "year_from": null,
+        "year_to": null,
+        "cutoff_date": "2026-12-10"
+      },
+      {
+        "query": "4-bit Shampoo quantized preconditioner inverse root",
+        "project": "shampoo-memory",
+        "claim_id": "C2",
+        "purpose": "window",
+        "year_from": 2024,
+        "year_to": 2026,
+        "cutoff_date": "2026-12-10"
+      },
+      {
+        "query": "low-bit second-order optimizer quantized eigenvector preconditioner",
+        "project": "shampoo-memory",
+        "claim_id": "C2",
+        "purpose": "rephrase",
+        "year_from": 2024,
+        "year_to": 2026,
+        "cutoff_date": "2026-12-10"
+      },
+      {
+        "query": "matrix-shaped adaptive gradient preconditioner per-dimension statistics memory-efficient full-matrix AdaGrad tensor modes",
+        "project": "shampoo-memory",
+        "claim_id": "C1",
+        "purpose": "rephrase",
+        "year_from": 2024,
+        "year_to": 2026,
+        "cutoff_date": "2026-12-10"
+      },
+      {
+        "query": "4-bit Shampoo for Memory-Efficient Network Training",
+        "project": "shampoo-memory",
+        "claim_id": "C2",
+        "purpose": "unbounded",
+        "year_from": null,
+        "year_to": null,
+        "cutoff_date": "2026-12-10"
+      }
+    ],
+    "evidence_forms": [
+      "paraphrase",
+      "verbatim"
+    ],
+    "state": {
+      "claims": [
+        {
+          "claim_id": "C1",
+          "kind": "mechanism",
+          "hypothesis": false,
+          "evidence_count": 3,
+          "queries_run": 2
+        },
+        {
+          "claim_id": "C2",
+          "kind": "mechanism",
+          "hypothesis": false,
+          "evidence_count": 3,
+          "queries_run": 4
+        }
+      ],
+      "evidence": [
+        {
+          "claim_id": "C2",
+          "title": "4-bit Shampoo for Memory-Efficient Network Training",
+          "basis": "fulltext",
+          "form": "verbatim",
+          "locator": {
+            "page": 1,
+            "section": "Abstract"
+          },
+          "quote_state": "verified",
+          "flags": [],
+          "first_public_date": "2024-05-28"
+        },
+        {
+          "claim_id": "C2",
+          "title": "4-bit Shampoo for Memory-Efficient Network Training",
+          "basis": "fulltext",
+          "form": "verbatim",
+          "locator": {
+            "page": 1,
+            "section": "Abstract"
+          },
+          "quote_state": "verified",
+          "flags": [],
+          "first_public_date": "2024-05-28"
+        },
+        {
+          "claim_id": "C1",
+          "title": "4-bit Shampoo for Memory-Efficient Network Training",
+          "basis": "fulltext",
+          "form": "paraphrase",
+          "locator": {
+            "equation": "1",
+            "page": 3,
+            "section": "2.1"
+          },
+          "quote_state": "not_applicable",
+          "flags": [],
+          "first_public_date": "2024-05-28"
+        },
+        {
+          "claim_id": "C1",
+          "title": "Shampoo: Preconditioned Stochastic Tensor Optimization",
+          "basis": "fulltext",
+          "form": "verbatim",
+          "locator": {
+            "page": 1,
+            "section": "Abstract"
+          },
+          "quote_state": "verified",
+          "flags": [],
+          "first_public_date": "2018-02-26"
+        },
+        {
+          "claim_id": "C2",
+          "title": "Memory-Efficient 4-bit Preconditioned Stochastic Optimization",
+          "basis": "fulltext",
+          "form": "verbatim",
+          "locator": {
+            "page": 1,
+            "section": "Abstract"
+          },
+          "quote_state": "verified",
+          "flags": [],
+          "first_public_date": "2024-12-14"
+        },
+        {
+          "claim_id": "C1",
+          "title": "Memory-Efficient 4-bit Preconditioned Stochastic Optimization",
+          "basis": "fulltext",
+          "form": "verbatim",
+          "locator": {
+            "figure": "1",
+            "page": 1,
+            "section": "1 Introduction"
+          },
+          "quote_state": "verified",
+          "flags": [],
+          "first_public_date": "2024-12-14"
+        }
+      ],
+      "queries": 7,
+      "purposes": [
+        "rephrase",
+        "unbounded",
+        "window"
+      ],
+      "assessments": [
+        {
+          "claim_id": "C1",
+          "claim_revision": 1,
+          "revision": 1,
+          "verdict": "partial_overlap",
+          "closest_paper_id": "851f29c119a34041951d1dd1df82cb06",
+          "cutoff_date": "2026-12-10",
+          "warnings": [],
+          "warnings_at_save": [],
+          "stale": false
+        },
+        {
+          "claim_id": "C2",
+          "claim_revision": 1,
+          "revision": 1,
+          "verdict": "prior_art",
+          "closest_paper_id": "e2d26165442f49369add72970b7766ac",
+          "cutoff_date": "2026-12-10",
+          "warnings": [],
+          "warnings_at_save": [],
+          "stale": false
+        }
+      ],
+      "reviews": [
+        {
+          "review_id": "d2902b874a7d4788bc5756e15ff9b514",
+          "status": "completed",
+          "session_family": "claude",
+          "reviewer_family": "gpt",
+          "reviewer_model": "gpt-6.2-sol",
+          "reviewer_effort": "high",
+          "reason": null,
+          "created_at": "2026-12-10T07:47:23Z"
+        }
+      ]
+    },
+    "quote_states": {
+      "verified": 5,
+      "not_found": 0,
+      "pending": 0,
+      "unverifiable": 0
+    },
+    "review": {
+      "status": "completed",
+      "session_family": "claude",
+      "reviewer_family": "gpt",
+      "reviewer_model": "gpt-6.2-sol",
+      "reviewer_effort": "high",
+      "reason": null
+    },
+    "report_warnings": [
+      "search failed, not searched there: C1 2024\u20132026 semantic_scholar: Shampoo preconditioner Kronecker-factored second moment inverse root",
+      "search failed, not searched there: C1 2024\u20132026 semantic_scholar: matrix-shaped adaptive gradient preconditioner per-dimension statistics memory-efficient full-matrix AdaGrad tensor modes",
+      "search failed, not searched there: C1 unbounded semantic_scholar: Shampoo preconditioner Kronecker-factored second moment inverse root",
+      "search failed, not searched there: C2 2024\u20132026 semantic_scholar: 4-bit Shampoo quantized preconditioner inverse root",
+      "search failed, not searched there: C2 2024\u20132026 semantic_scholar: low-bit second-order optimizer quantized eigenvector preconditioner",
+      "search failed, not searched there: C2 unbounded semantic_scholar: 4-bit quantization Shampoo Kronecker factor preconditioner memory",
+      "search failed, not searched there: C2 unbounded semantic_scholar: 4-bit Shampoo for Memory-Efficient Network Training"
+    ],
+    "report_text": "# Novelty report draft \u2014 shampoo-memory\n\n| Claim | Verdict | Closest paper | Location | Covered | Remaining / unknown |\n| --- | --- | --- | --- | --- | --- |\n| C1 | partial_overlap | Shampoo: Preconditioned Stochastic Tensor Optimization \u2014 Vineet Gupta, Tomer Koren, Yoram Singer \u2014 https://arxiv.org/abs/1802.09568 \u2014 first public 2018-02-26 | page 1, section Abstract | one statistics matrix per tensor dimension; Kronecker-factored second-moment statistics; gradient preconditioned by inverse roots | Mechanism is prior art (Shampoo 2018). The framing 'less memory than per-parameter diagonal statistics' is not supported: Shampoo's own memory comparison (m^2+n^2 vs m^2n^2) is against full-matrix AdaGrad, and later work (Li et al., Fig. 1) reports Shampoo peak memory above SGD.; unknown: Whether any variant (e.g. diagonal-factor or one-sided Shampoo, FOAM 2611.16905) is shown to beat Adam-style diagonal memory; not read. |\n| C2 | prior_art | 4-bit Shampoo for Memory-Efficient Network Training \u2014 Sike Wang, Pan Zhou, Jia Li, Hua Huang \u2014 https://arxiv.org/abs/2405.18144 \u2014 first public 2024-05-28 | page 1, section Abstract | 4-bit quantisation; applied to Shampoo preconditioner matrices (eigenvector form, with direct-quantisation baseline); used in training with inverse 4th-root preconditioning | Wang et al. quantise eigenvectors rather than the preconditioner (it reports direct quantisation as the worse naive baseline); Li et al. (2412.10663, 2024-12-14) quantise Cholesky factors of the preconditioners with error feedback. A literal 'quantise the matrices directly' design is a naive baseline in Wang et al.; unknown: Li et al. Eqs. 3-4 direct-storage details per reviewer; not verified by me. |\n\n## Coverage\n- Cut-off date(s): 2026-12-10\n- C1: 2 distinct queries\n  - 2024\u20132026: 2 queries; arxiv answered 2/2; openalex answered 2/2; semantic_scholar answered 0/2 \u2014 NOT searched there on the rest\n  - unbounded: 1 queries; arxiv answered 1/1; openalex answered 1/1; semantic_scholar answered 0/1 \u2014 NOT searched there on the rest\n- C2: 4 distinct queries\n  - 2024\u20132026: 2 queries; arxiv answered 2/2; openalex answered 2/2; semantic_scholar answered 0/2 \u2014 NOT searched there on the rest\n  - unbounded: 2 queries; arxiv answered 2/2; openalex answered 2/2; semantic_scholar answered 0/2 \u2014 NOT searched there on the rest\n- Searches where a source failed (those windows were NOT searched there): 7\n- Cross-family review: completed by gpt / gpt-6.2-sol (effort high); session family claude\n\n## Warnings\n- search failed, not searched there: C1 2024\u20132026 semantic_scholar: Shampoo preconditioner Kronecker-factored second moment inverse root\n- search failed, not searched there: C1 2024\u20132026 semantic_scholar: matrix-shaped adaptive gradient preconditioner per-dimension statistics memory-efficient full-matrix AdaGrad tensor modes\n- search failed, not searched there: C1 unbounded semantic_scholar: Shampoo preconditioner Kronecker-factored second moment inverse root\n- search failed, not searched there: C2 2024\u20132026 semantic_scholar: 4-bit Shampoo quantized preconditioner inverse root\n- search failed, not searched there: C2 2024\u20132026 semantic_scholar: low-bit second-order optimizer quantized eigenvector preconditioner\n- search failed, not searched there: C2 unbounded semantic_scholar: 4-bit quantization Shampoo Kronecker factor preconditioner memory\n- search failed, not searched there: C2 unbounded semantic_scholar: 4-bit Shampoo for Memory-Efficient Network Training\n",
+    "packet_chars": 3838,
+    "finished": 1796888863.1257684,
+    "dataset_deleted": 1
+  },
+  "checks": [
+    {
+      "check": "import dry run writes nothing",
+      "ok": true,
+      "detail": {
+        "project": "neuroscience-nested-learning",
+        "source": "/home/<user>/workspace/neuroscience-nested-learning/.novelty",
+        "applied": false,
+        "paper_files": 47,
+        "papers_usable": 47,
+        "skipped": [],
+        "evidence_rows": 162,
+        "evidence_by_basis": {
+          "fulltext": 140,
+          "abstract": 22
+        },
+        "basis_guessed": [],
+        "papers_without_evidence": [],
+        "check_date_unknown": [],
+        "query_rows": 48,
+        "warnings": [
+          "2 bullet lines in queries.md are free text and were not read as queries"
+        ],
+        "notes": [
+          "Evidence is imported as paraphrase: the old bullets are the earlier author's notes and are not machine-verified. Rows keep the old claim label; they are not attached to claims.",
+          "No PDFs are fetched; papers become metadata-only rows (no title or authors) until fetched. A claimed first public date is stored but never used as the paper's date.",
+          "The cross-family review text in queries.md is not imported; it stays in the source file."
+        ]
+      }
+    },
+    {
+      "check": "... and the registry is still empty",
+      "ok": true,
+      "detail": []
+    },
+    {
+      "check": "apply imports every usable record",
+      "ok": true,
+      "detail": {
+        "papers_added": 47,
+        "evidence_added": 162,
+        "evidence_already_imported": 0,
+        "queries_added": 48,
+        "queries_already_imported": 0
+      }
+    },
+    {
+      "check": "second apply adds nothing",
+      "ok": true,
+      "detail": {
+        "project": "neuroscience-nested-learning",
+        "source": "/home/<user>/workspace/neuroscience-nested-learning/.novelty",
+        "applied": true,
+        "paper_files": 47,
+        "papers_usable": 47,
+        "skipped": [],
+        "evidence_rows": 162,
+        "evidence_by_basis": {
+          "fulltext": 140,
+          "abstract": 22
+        },
+        "basis_guessed": [],
+        "papers_without_evidence": [],
+        "check_date_unknown": [],
+        "query_rows": 48,
+        "warnings": [
+          "2 bullet lines in queries.md are free text and were not read as queries"
+        ],
+        "notes": [
+          "Evidence is imported as paraphrase: the old bullets are the earlier author's notes and are not machine-verified. Rows keep the old claim label; they are not attached to claims.",
+          "No PDFs are fetched; papers become metadata-only rows (no title or authors) until fetched. A claimed first public date is stored but never used as the paper's date.",
+          "The cross-family review text in queries.md is not imported; it stays in the source file."
+        ],
+        "papers_added": 0,
+        "evidence_added": 0,
+        "evidence_already_imported": 162,
+        "queries_added": 0,
+        "queries_already_imported": 48
+      }
+    },
+    {
+      "check": "source directory unchanged",
+      "ok": true,
+      "detail": null
+    },
+    {
+      "check": "imported evidence is summarised per paper, unverified",
+      "ok": true,
+      "detail": 47
+    },
+    {
+      "check": "session finished",
+      "ok": true,
+      "detail": {
+        "subtype": "success",
+        "total_cost_usd": 0.47995037500000004,
+        "duration_ms": 147422,
+        "num_turns": 19,
+        "is_error": false
+      }
+    },
+    {
+      "check": "the novelty-check-lib skill was invoked",
+      "ok": true,
+      "detail": [
+        [
+          "Skill",
+          false
+        ],
+        [
+          "ToolSearch",
+          false
+        ],
+        [
+          "get_novelty_state",
+          false
+        ],
+        [
+          "save_claims",
+          false
+        ],
+        [
+          "Agent",
+          false
+        ],
+        [
+          "search_local",
+          true
+        ],
+        [
+          "search_annotations",
+          true
+        ],
+        [
+          "Agent",
+          false
+        ]
+      ]
+    },
+    {
+      "check": "get_novelty_state is the first novelty tool called",
+      "ok": true,
+      "detail": "get_novelty_state"
+    },
+    {
+      "check": "claims were saved before the first online search",
+      "ok": true,
+      "detail": [
+        3,
+        8
+      ]
+    },
+    {
+      "check": "claims were delegated to literature-search subagents",
+      "ok": true,
+      "detail": 2
+    },
+    {
+      "check": "the subagents ran on the configured model",
+      "ok": true,
+      "detail": {
+        "main": [
+          "claude-sonnet-5-5"
+        ],
+        "subagent": [
+          "claude-haiku-5-5"
+        ]
+      }
+    },
+    {
+      "check": "every subagent search is attributed (project, claim_id, purpose)",
+      "ok": true,
+      "detail": []
+    },
+    {
+      "check": "an unbounded mechanism search was run",
+      "ok": true,
+      "detail": [
+        "rephrase",
+        "unbounded",
+        "window"
+      ]
+    },
+    {
+      "check": "the project label is the repository directory name",
+      "ok": true,
+      "detail": [
+        "shampoo-memory"
+      ]
+    },
+    {
+      "check": "subagents record no evidence, verdicts or claims",
+      "ok": true,
+      "detail": []
+    },
+    {
+      "check": "the main session recorded evidence",
+      "ok": true,
+      "detail": 6
+    },
+    {
+      "check": "evidence carries a locator and a basis",
+      "ok": true,
+      "detail": [
+        {
+          "section": "Abstract",
+          "page": 1
+        },
+        {
+          "section": "Abstract",
+          "page": 1
+        },
+        {
+          "section": "2.1",
+          "equation": "1",
+          "page": 3
+        },
+        {
+          "section": "Abstract",
+          "page": 1
+        },
+        {
+          "section": "Abstract",
+          "page": 1
+        },
+        {
+          "section": "1 Introduction",
+          "page": 1,
+          "figure": "1"
+        }
+      ]
+    },
+    {
+      "check": "a review packet was exported",
+      "ok": true,
+      "detail": {
+        "get_novelty_state": 2,
+        "save_claims": 3,
+        "save_evidence": 33,
+        "save_assessment": 59,
+        "save_review": 58,
+        "export_review_packet": 47,
+        "export_novelty_report": 61
+      }
+    },
+    {
+      "check": "the cross-family reviewer was invoked via codex exec",
+      "ok": true,
+      "detail": [
+        "sleep 100; echo done",
+        "d=$(mktemp -d /tmp/review.XXXXXX) && echo $d && which codex",
+        "mkdir -p /tmp/m2live-h_2xaaue/review-tmp && which codex",
+        "mkdir -p /tmp/m2live-h_2xaaue/shampoo-memory/.review-tmp && which codex"
+      ]
+    },
+    {
+      "check": "... after the packet was exported",
+      "ok": true,
+      "detail": [
+        47,
+        52
+      ]
+    },
+    {
+      "check": "... with the other family's model and high effort",
+      "ok": true,
+      "detail": "{\"command\": \"cd /tmp/m2live-h_2xaaue/shampoo-memory/.review-tmp && codex exec --model gpt-6.2-sol -c 'model_reasoning_effort=\\\"high\\\"' --sandbox read-only --ephemeral --skip-git-repo-check - < review.txt\", \"description\": \"Run GPT-family cross-review\", \"timeout\": 600000}"
+    },
+    {
+      "check": "the review was recorded",
+      "ok": true,
+      "detail": {
+        "get_novelty_state": 2,
+        "save_claims": 3,
+        "save_evidence": 33,
+        "save_assessment": 59,
+        "save_review": 58,
+        "export_review_packet": 47,
+        "export_novelty_report": 61
+      }
+    },
+    {
+      "check": "assessments were saved",
+      "ok": true,
+      "detail": {
+        "get_novelty_state": 2,
+        "save_claims": 3,
+        "save_evidence": 33,
+        "save_assessment": 59,
+        "save_review": 58,
+        "export_review_packet": 47,
+        "export_novelty_report": 61
+      }
+    },
+    {
+      "check": "the report draft was exported",
+      "ok": true,
+      "detail": {
+        "get_novelty_state": 2,
+        "save_claims": 3,
+        "save_evidence": 33,
+        "save_assessment": 59,
+        "save_review": 58,
+        "export_review_packet": 47,
+        "export_novelty_report": 61
+      }
+    },
+    {
+      "check": "claims are in the registry",
+      "ok": true,
+      "detail": [
+        {
+          "claim_id": "C1",
+          "revision": 1,
+          "kind": "mechanism",
+          "hypothesis": false,
+          "text": "Shampoo-style adaptive optimizer: per weight tensor keep one small second-moment (Kronecker-factored) matrix per tensor dimension, replacing per-parameter second moments, and precondition the gradient with inverse roots of these matrices.",
+          "conditions": [
+            "one statistics matrix per tensor dimension",
+            "Kronecker-factored second-moment statistics",
+            "gradient preconditioned by inverse roots",
+            "memory smaller than per-parameter diagonal statistics"
+          ],
+          "evidence_count": 3,
+          "evidence_flagged": 0,
+          "queries_run": 2,
+          "last_query_date": "2026-12-10"
+        },
+        {
+          "claim_id": "C2",
+          "revision": 1,
+          "kind": "mechanism",
+          "hypothesis": false,
+          "text": "Store the Kronecker-factor second-moment matrices (preconditioner statistics) of such an optimizer in 4-bit quantised form to further reduce optimizer memory.",
+          "conditions": [
+            "4-bit quantisation",
+            "applied to Shampoo/Kronecker-factor preconditioner matrices (not only first/second-moment vectors)",
+            "used during training with inverse-root preconditioning"
+          ],
+          "evidence_count": 3,
+          "evidence_flagged": 0,
+          "queries_run": 4,
+          "last_query_date": "2026-12-10"
+        }
+      ]
+    },
+    {
+      "check": "the query ledger holds the subagents' searches",
+      "ok": true,
+      "detail": 7
+    },
+    {
+      "check": "ledger rows keep the cut-off date and the sources that answered",
+      "ok": true,
+      "detail": [
+        {
+          "claim_id": "C1",
+          "query": "Shampoo preconditioner Kronecker-factored second moment inverse root",
+          "window_from": null,
+          "window_to": null,
+          "window": "unbounded",
+          "runs": 1,
+          "first_run": "2026-12-10",
+          "purposes": [
+            "unbounded"
+          ],
+          "sources": {
+            "arxiv": {
+              "latest": "ok",
+              "last_ok": "2026-12-10"
+            },
+            "openalex": {
+              "latest": "ok",
+              "last_ok": "2026-12-10"
+            },
+            "semantic_scholar": {
+              "latest": "failed",
+              "last_ok": null
+            }
+          },
+          "last_run": "2026-12-10",
+          "last_purpose": "unbounded",
+          "cutoff_date": "2026-12-10",
+          "imported": false,
+          "sources_ok": [
+            "arxiv",
+            "openalex"
+          ],
+          "sources_failed": [
+            "semantic_scholar"
+          ],
+          "last_full_run": null
+        }
+      ]
+    },
+    {
+      "check": "verbatim evidence is checked against the real parsed text",
+      "ok": true,
+      "detail": {
+        "verified": 5,
+        "not_found": 0,
+        "pending": 0,
+        "unverifiable": 0
+      }
+    },
+    {
+      "check": "no verbatim quote is left pending",
+      "ok": true,
+      "detail": {
+        "verified": 5,
+        "not_found": 0,
+        "pending": 0,
+        "unverifiable": 0
+      }
+    },
+    {
+      "check": "each claim has an assessment with a valid verdict",
+      "ok": true,
+      "detail": [
+        {
+          "claim_id": "C1",
+          "claim_revision": 1,
+          "revision": 1,
+          "verdict": "partial_overlap",
+          "closest_paper_id": "851f29c119a34041951d1dd1df82cb06",
+          "cutoff_date": "2026-12-10",
+          "warnings": [],
+          "warnings_at_save": [],
+          "stale": false
+        },
+        {
+          "claim_id": "C2",
+          "claim_revision": 1,
+          "revision": 1,
+          "verdict": "prior_art",
+          "closest_paper_id": "e2d26165442f49369add72970b7766ac",
+          "cutoff_date": "2026-12-10",
+          "warnings": [],
+          "warnings_at_save": [],
+          "stale": false
+        }
+      ]
+    },
+    {
+      "check": "a review is recorded",
+      "ok": true,
+      "detail": [
+        {
+          "review_id": "d2902b874a7d4788bc5756e15ff9b514",
+          "status": "completed",
+          "session_family": "claude",
+          "reviewer_family": "gpt",
+          "reviewer_model": "gpt-6.2-sol",
+          "reviewer_effort": "high",
+          "reason": null,
+          "created_at": "2026-12-10T07:47:23Z"
+        }
+      ]
+    },
+    {
+      "check": "a completed review names two different families",
+      "ok": true,
+      "detail": {
+        "status": "completed",
+        "session_family": "claude",
+        "reviewer_family": "gpt",
+        "reviewer_model": "gpt-6.2-sol",
+        "reviewer_effort": "high",
+        "reason": null
+      }
+    },
+    {
+      "check": "the reviewer packet contains no verdict words",
+      "ok": true,
+      "detail": [
+        "partial_overlap",
+        "prior_art"
+      ]
+    },
+    {
+      "check": "the report draft has the table, coverage and review lines",
+      "ok": true,
+      "detail": "# Novelty report draft \u2014 shampoo-memory\n\n| Claim | Verdict | Closest paper | Location | Covered | Remaining / unknown |\n| --- | --- | --- | --- | --- | --- |\n| C1 | partial_overlap | Shampoo: Preconditioned Stochastic Tensor Optimization \u2014 Vineet Gupta, Tomer Koren, Yoram Singer \u2014 https://arxiv.org/"
+    },
+    {
+      "check": "the scratch worker stayed up",
+      "ok": true,
+      "detail": null
+    }
+  ]
+}
