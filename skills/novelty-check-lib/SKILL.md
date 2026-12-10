@@ -76,7 +76,7 @@ claude -p --model "$REVIEWER_MODEL" --effort high --no-session-persistence \
   --tools "" --strict-mcp-config --output-format json < review.txt
 ```
 
-读取成功返回的审稿意见（Claude CLI 的 JSON 正文在 `result` 字段）。逐项核查新出现的论文，用原文裁定异议。用 `save_review` 记录：`session_family` 与 `reviewer_family`（claude | gpt | gemini | other）、`reviewer_model`、`reviewer_effort`、`status`（`completed` / `not_completed`）和仍影响结论的分歧（`unresolved`）。库不接受两个家族相同的 `completed`。对方家族的 CLI 或精确模型不可用、effort 无法设定、调用失败或返回了其他模型时，不得改用同家族模型代替；记为 `not_completed` 并写明 `reason`，交付已有的文献判断。
+读取成功返回的审稿意见（Claude CLI 的 JSON 正文在 `result` 字段）。逐项核查新出现的论文，用原文裁定异议。用 `save_review` 记录：`session_family` 与 `reviewer_family`（claude | gpt | gemini | other）、`reviewer_model`、`reviewer_effort`、`status`（`completed` / `not_completed`）和仍影响结论的分歧（`unresolved`）。库不接受两个家族相同的 `completed`。对方家族的 CLI 或精确模型不可用、effort 无法设定、调用失败或返回了其他模型时，不得改用同家族模型代替；记为 `not_completed` 并写明 `reason`，交付已有的文献判断。**`not_completed` 只用于这些无法完成的情形**：不要因为想缩小检查范围、省时间或省费用而跳过复核；用户要求缩小范围时缩小的是检索，不是复核。
 
 ## 写出能据以决策的结论
 
@@ -91,7 +91,7 @@ claude -p --model "$REVIEWER_MODEL" --effort high --no-session-persistence \
 
 判定由你下，库不替你判断；它在 `warnings` 里提示记录撑不住判定的地方（最接近的论文没有证据、只有摘要、引文没找到、没有记录的在线检索或不限年份的检索）。逐条处理 `warnings`：补证据、补检索，或改判。
 
-最后给出有依据的研究建议，例如继续、收窄主张、转向或先补证据。写出当前证据支持的一句贡献表述，以及最能区分提案与先例的基线、实验或补检项。`export_novelty_report(project)` 给出判定表和覆盖信息（检索截止日、来源、代表性查询与窗口、失败的来源、跨家族复核状态与审稿模型）的草稿，据此成文。复用了已有记录时，注明哪些证据来自记录及其核实日期，以及本次补检的窗口。
+最后给出有依据的研究建议，例如继续、收窄主张、转向或先补证据。写出当前证据支持的一句贡献表述，以及最能区分提案与先例的基线、实验或补检项。写最终答复前先调用 `export_novelty_report(project)`：它给出判定表和覆盖信息（检索截止日、来源、代表性查询与窗口、失败的来源、跨家族复核状态与审稿模型）的草稿，据此成文，并把其中的失败来源和未完成的复核如实写进“检索覆盖与限制”。复用了已有记录时，注明哪些证据来自记录及其核实日期，以及本次补检的窗口。
 
 ## 规则
 

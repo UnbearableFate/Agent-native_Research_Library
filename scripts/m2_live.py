@@ -54,7 +54,8 @@ PROMPT = (
     "Use the novelty-check-lib skill to check the novelty of this research idea. Keep the check "
     "small so that it finishes in reasonable time: at most two claims, at most two "
     "literature-search subagents at once, fetch at most three papers in total, and use today's "
-    "date as the search cut-off.\n\n" + IDEA
+    "date as the search cut-off. Follow the whole skill, including the independent "
+    "cross-family review.\n\n" + IDEA
 )
 results: list[dict[str, Any]] = []
 
