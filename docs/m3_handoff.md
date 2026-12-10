@@ -22,7 +22,7 @@ The gates are the ADR's "Phases and gates" table. Record the pilot's measurement
 
 ## 2. Decisions already made by the owner
 
-All of them are in the ADR's "Decisions of the owner" (items 1–11; later ones 12–16). In short:
+All of them are in the ADR's "Decisions of the owner" (items 1–11; later ones 12–17). In short:
 
 - the five-layer content model;
 - domain dossiers live in the library, rules stay in the skill's profiles;
@@ -49,6 +49,8 @@ Decided after the ADR's last commit (909964f):
   (ADR D7.10). Because nothing is run, the single L4 no longer constrains the domain-B profile;
   the screening's feasibility judgements still assume the brief's `RESOURCES` (this host's CPU and
   GPU), unless the owner says otherwise.
+- **Profile confirmed** (2026-12-10). The domain-B profile is confirmed, with base families Muon
+  and Shampoo/SOAP; AdamW is neither a base nor a comparison (ADR decision 17).
 - **No team or horizon** (2026-12-10). The skill drops `TEAM` and `HORIZON`; people and deadlines
   limit neither the screening nor the plans (ADR D7.11). The pilot's models and cut-off are in
   section 3 (ADR decisions 14–16).

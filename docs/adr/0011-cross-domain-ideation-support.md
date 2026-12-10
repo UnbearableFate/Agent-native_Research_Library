@@ -623,6 +623,10 @@ Added later (recorded in [the M3 handoff](../m3_handoff.md), section 2):
 16. The pilot's `CUTOFF` is 2026-11-30 and it runs with `AUTONOMY`, so its problem inventory is
     saved as an unconfirmed dossier revision; after the owner has read it, the same text is saved
     with `--confirmed`; the refresh run then uses its own day as the cut-off.
+17. The domain-B profile `video-world-models` is confirmed with one change: the base families are
+    Muon and Shampoo/SOAP, and AdamW is neither a base nor a comparison. The minimum meaningful
+    effect, endpoints, fairness rules and the way caps are derived (from the P1 run matrix) are
+    confirmed as proposed; the caps are recomputed with the new bases.
 
 ## Open questions for the owner
 
