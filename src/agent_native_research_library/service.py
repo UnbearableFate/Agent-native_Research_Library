@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from . import annotations as notes
-from . import retrieval
+from . import novelty, retrieval
 from .identifiers import InvalidIdentifier, parse_identifier
 from .library import Library, LibraryError
 from .registry import dates_of_record, filesystem_type
@@ -636,8 +636,16 @@ async def search_online(
     limit: int = 20,
     filters: dict[str, Any] | None = None,
     cursor: str | None = None,
+    project: str | None = None,
+    claim_id: str | None = None,
+    purpose: str | None = None,
+    cutoff_date: str | None = None,
 ) -> dict[str, Any]:
-    """Federated literature search. A source that fails is reported as failed, never as searched."""
+    """Federated literature search. A source that fails is reported as failed, never as searched.
+
+    With ``project`` the query joins that novelty check's ledger (see ``novelty``): the query, its
+    purpose (window | unbounded | rephrase | citation | local), the year window, the cut-off date
+    and the per-source status are recorded so a later run knows what was already searched."""
     import asyncio
 
     from .schemas import SearchFilters
@@ -650,6 +658,9 @@ async def search_online(
 
     if not query.strip():
         raise LibraryError("invalid_query", "query is empty")
+    ledger = novelty.ledger_fields(
+        lib, project=project, claim_id=claim_id, purpose=purpose, cutoff_date=cutoff_date
+    )
     cfg = lib.cfg.search
     names = sources or cfg.default_sources
     limit = max(1, min(limit, cfg.max_results_per_source))
@@ -741,7 +752,15 @@ async def search_online(
         results.append(r)
 
     def persist() -> tuple[str, int]:
-        rid = lib.registry.record_search_run(query, "online", status)
+        rid = lib.registry.record_search_run(
+            query,
+            "online",
+            status,
+            window_from=flt.year_from if ledger else None,
+            window_to=flt.year_to if ledger else None,
+            top_hits=[_hit_brief(r) for r in results[:10]] if ledger else None,
+            **ledger,
+        )
         return rid, _annotate_and_cache(lib, results, rid)
 
     run_id, local_known = await asyncio.to_thread(persist)
@@ -755,6 +774,15 @@ async def search_online(
         "searched_at": utcnow(),
         "note": "RRF fusion across sources; scores are not comparable across providers. "
         "Only sources with status 'ok' were searched.",
+    }
+
+
+def _hit_brief(r: dict[str, Any]) -> dict[str, Any]:
+    ident = r["identifiers"][0] if r.get("identifiers") else {}
+    return {
+        "id": f"{ident.get('namespace')}:{ident.get('value')}" if ident else None,
+        "title": (r.get("title") or "")[:160],
+        "year": r.get("year"),
     }
 
 

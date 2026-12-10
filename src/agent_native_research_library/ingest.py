@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
+from . import novelty
 from .download import DownloadError, download_pdf
 from .identifiers import safe_filename_component
 from .library import FingerprintMismatch, Library, LibraryError, fingerprint_digest
@@ -519,6 +520,7 @@ def _poll(
             parse_finished_at=utcnow(),
         )
         vstate(VersionState.INDEXED)
+        novelty.verify_pending_for_version(lib, row["version_id"])  # never raises
         return {
             "state": "indexed",
             "ragflow_doc_id": remote.id,

@@ -297,7 +297,9 @@ def test_version_dates_can_be_switched_off(lib: Library) -> None:
     from tests.unit.test_ingest import mock_arxiv
 
     mock_arxiv(respx.mock, {"2": make_pdf("v2")})
-    oai = respx.get("https://oaipmh.arxiv.org/oai").mock(return_value=httpx.Response(200, content=OAI))
+    oai = respx.get("https://oaipmh.arxiv.org/oai").mock(
+        return_value=httpx.Response(200, content=OAI)
+    )
     lib.cfg.library.arxiv_version_dates = False
     service.fetch_paper(lib, "arXiv:2402.12345", wait=True, wait_timeout_s=30)
     assert not oai.called

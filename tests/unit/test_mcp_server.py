@@ -17,6 +17,13 @@ EXPECTED = {
     "record_access",
     "save_annotation",
     "search_annotations",
+    "get_novelty_state",
+    "save_claims",
+    "save_evidence",
+    "save_assessment",
+    "save_review",
+    "export_review_packet",
+    "export_novelty_report",
 }
 
 

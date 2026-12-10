@@ -32,6 +32,10 @@ annotation_app = typer.Typer(
     no_args_is_help=True, help="Model-written paper notes (generated, not evidence)."
 )
 app.add_typer(annotation_app, name="annotation")
+novelty_app = typer.Typer(
+    no_args_is_help=True, help="Records of a novelty check: state, exports, verification, import."
+)
+app.add_typer(novelty_app, name="novelty")
 JsonOpt = Annotated[bool, typer.Option("--json", help="Machine-readable JSON output.")]
 
 
@@ -113,7 +117,15 @@ def search(
     limit: int = 20,
     year_from: int | None = None,
     year_to: int | None = None,
-    project: Annotated[str | None, typer.Option(help="restrict local search")] = None,
+    project: Annotated[
+        str | None,
+        typer.Option(help="restrict local search; with --online: record in this novelty project"),
+    ] = None,
+    claim: Annotated[str | None, typer.Option(help="novelty claim id, e.g. C1")] = None,
+    purpose: Annotated[
+        str | None, typer.Option(help="local | window | unbounded | citation | rephrase")
+    ] = None,
+    cutoff: Annotated[str | None, typer.Option(help="novelty cut-off date YYYY-MM-DD")] = None,
     cursor: str | None = None,
     json_out: JsonOpt = False,
 ) -> None:
@@ -133,6 +145,10 @@ def search(
                 limit=limit,
                 filters={"year_from": year_from, "year_to": year_to},
                 cursor=cursor,
+                project=project if (claim or purpose or cutoff) else None,
+                claim_id=claim,
+                purpose=purpose,
+                cutoff_date=cutoff,
             )
         )
     lines: list[str] = []
@@ -537,6 +553,110 @@ def annotation_search(
             _lib(), query, kind=kind, basis=basis, project=project, limit=limit
         ),
         json_out,
+    )
+
+
+def _novelty_project(project: str | None) -> str:
+    from . import novelty
+
+    return project or novelty.default_project()
+
+
+@novelty_app.command("state")
+@_guard
+def novelty_state(
+    project: Annotated[str | None, typer.Option(help="default: repository directory name")] = None,
+    json_out: JsonOpt = False,
+) -> None:
+    """Claims, evidence flags, queries run and judgements of a project."""
+    from . import novelty
+
+    st = novelty.get_novelty_state(_lib(), _novelty_project(project))
+    human = (
+        f"project {st['project']}: {len(st['claims'])} claims, {len(st['evidence'])} evidence rows, "
+        f"{len(st['queries'])} queries, {len(st['assessments'])} assessments, "
+        f"{len(st['reviews'])} reviews"
+    )
+    _emit(st, json_out, human)
+
+
+@novelty_app.command("packet")
+@_guard
+def novelty_packet(
+    project: Annotated[str | None, typer.Option()] = None,
+    claim: Annotated[list[str] | None, typer.Option(help="limit to these claims")] = None,
+    json_out: JsonOpt = False,
+) -> None:
+    """The independent reviewer's material (no verdicts, no model-written notes)."""
+    from . import novelty
+
+    out = novelty.export_review_packet(_lib(), _novelty_project(project), claim)
+    _emit(out, json_out, out["text"])
+
+
+@novelty_app.command("report")
+@_guard
+def novelty_report(
+    project: Annotated[str | None, typer.Option()] = None, json_out: JsonOpt = False
+) -> None:
+    """Draft of the verdict table and the coverage block."""
+    from . import novelty
+
+    out = novelty.export_novelty_report(_lib(), _novelty_project(project))
+    _emit(out, json_out, out["text"])
+
+
+@novelty_app.command("verify")
+@_guard
+def novelty_verify(
+    project: Annotated[str | None, typer.Option(help="default: all projects")] = None,
+    json_out: JsonOpt = False,
+) -> None:
+    """Re-check evidence quotes that are still pending against the parsed text."""
+    from . import novelty
+
+    _emit(novelty.verify_pending(_lib(), project=project), json_out)
+
+
+@novelty_app.command("import")
+@_guard
+def novelty_import(
+    path: Annotated[Path, typer.Argument(help="a legacy .novelty directory")],
+    project: Annotated[str | None, typer.Option(help="default: its repository's name")] = None,
+    apply: Annotated[
+        bool, typer.Option(help="write to the registry (default: describe only)")
+    ] = False,
+    json_out: JsonOpt = False,
+) -> None:
+    """Import the file records of the old novelty-check skill. Read-only on the source."""
+    from . import novelty
+    from . import novelty_import as legacy
+
+    src = path.expanduser().resolve()
+    name = project or novelty.default_project(src.parent)
+    out = legacy.import_legacy(_lib(), src, project=name, apply=apply)
+    human = (
+        f"{'imported' if apply else 'would import'} into project {out['project']}: "
+        f"{out['papers_usable']}/{out['paper_files']} paper records, {out['evidence_rows']} evidence "
+        f"rows, {out['query_rows']} queries; skipped {len(out['skipped'])}"
+        + ("" if apply else "  (dry run; add --apply to write)")
+    )
+    _emit(out, json_out, human)
+
+
+@novelty_app.command("adopt")
+@_guard
+def novelty_adopt(
+    label: Annotated[str, typer.Argument(help="exact claim label of the imported rows")],
+    claim: Annotated[str, typer.Argument(help="claim id to attach them to, e.g. C1")],
+    project: Annotated[str | None, typer.Option()] = None,
+    json_out: JsonOpt = False,
+) -> None:
+    """Attach imported evidence rows (by their old claim label) to a claim of the project."""
+    from . import novelty
+
+    _emit(
+        novelty.adopt_imported_evidence(_lib(), _novelty_project(project), label, claim), json_out
     )
 
 

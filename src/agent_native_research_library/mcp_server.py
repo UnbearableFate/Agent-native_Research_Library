@@ -13,7 +13,7 @@ from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
 
 from . import annotations as notes
-from . import service
+from . import novelty, service
 from .config import load_config
 from .library import Library, LibraryError
 from .ragflow import RagflowError
@@ -105,8 +105,16 @@ async def search_online(
     year_from: int | None = None,
     year_to: int | None = None,
     cursor: str | None = None,
+    project: str | None = None,
+    claim_id: str | None = None,
+    purpose: str | None = None,
+    cutoff_date: str | None = None,
 ) -> dict[str, Any]:
-    """Search online literature sources. Reports per-source status; failures are not 'searched'."""
+    """Search online literature sources. Reports per-source status; failures are not 'searched'.
+
+    In a novelty check pass project (and claim_id, purpose = window | unbounded | rephrase |
+    citation | local, cutoff_date YYYY-MM-DD): the library then records the query, window and
+    per-source status, so you do not keep a query log yourself."""
     return await service.search_online(
         lib(),
         query,
@@ -114,6 +122,10 @@ async def search_online(
         limit=limit,
         filters={"year_from": year_from, "year_to": year_to},
         cursor=cursor,
+        project=project,
+        claim_id=claim_id,
+        purpose=purpose,
+        cutoff_date=cutoff_date,
     )
 
 
@@ -246,6 +258,150 @@ def search_annotations(
     return notes.search_annotations(
         lib(), query, kind=kind, basis=basis, project=project, limit=limit
     )
+
+
+@mcp.tool
+@_wrap
+def get_novelty_state(project: str) -> dict[str, Any]:
+    """Call first in a novelty check: the project's claims, evidence (with stale/abstract-only/
+    unverified flags), queries already run with their last date, judgements, reviews, and the
+    configured search-subagent model. It saves re-reading papers; it does not replace searching."""
+    return novelty.get_novelty_state(lib(), project)
+
+
+@mcp.tool
+@_wrap
+def save_claims(
+    project: str,
+    claims: list[dict[str, Any]],
+    proposal: str | None = None,
+    agent: str | None = None,
+    model: str | None = None,
+) -> dict[str, Any]:
+    """Store the research proposal and its numbered claims. Each claim: claim_id (C1..), kind
+    (mechanism | setup | finding), text, conditions[] (necessary conditions of an equivalent prior
+    work), hypothesis (bool). A changed claim becomes a new revision; old evidence is flagged stale.
+    Stays on this machine."""
+    return novelty.save_claims(lib(), project, claims, proposal=proposal, agent=agent, model=model)
+
+
+@mcp.tool
+@_wrap
+def save_evidence(
+    project: str,
+    claim_id: str,
+    paper_id: str,
+    excerpt: str,
+    locator: dict[str, Any],
+    basis: str,
+    form: str = "verbatim",
+    version_id: str | None = None,
+    verified_on: str | None = None,
+    agent: str | None = None,
+    model: str | None = None,
+) -> dict[str, Any]:
+    """Record what a paper says about a claim, and where. No judgements here.
+
+    basis = "fulltext" (you read the original; needs an archived PDF and a locator: section | page |
+    equation | table | figure | algorithm) or "abstract" (abstract only). form = "verbatim" (copied
+    text; the library checks it against the parsed text or abstract: quote_state verified |
+    not_found | pending | unverifiable) or "paraphrase" (your statement of what is there; not
+    machine-checked). Keep excerpts short. Do not store model-written notes as evidence."""
+    return novelty.save_evidence(
+        lib(),
+        project=project,
+        claim_id=claim_id,
+        paper_id=paper_id,
+        excerpt=excerpt,
+        locator=locator,
+        basis=basis,
+        form=form,
+        version_id=version_id,
+        verified_on=verified_on,
+        agent=agent,
+        model=model,
+    )
+
+
+@mcp.tool
+@_wrap
+def export_review_packet(project: str, claim_ids: list[str] | None = None) -> dict[str, Any]:
+    """The text to give an independent reviewer: proposal, claims with necessary conditions,
+    candidate links and evidence. Contains no verdicts and no model-written notes."""
+    return novelty.export_review_packet(lib(), project, claim_ids)
+
+
+@mcp.tool
+@_wrap
+def save_review(
+    project: str,
+    status: str,
+    session_family: str | None = None,
+    reviewer_family: str | None = None,
+    reviewer_model: str | None = None,
+    reviewer_effort: str | None = None,
+    reason: str | None = None,
+    unresolved: list[str] | None = None,
+) -> dict[str, Any]:
+    """Record the cross-family review. status = "completed" needs both families (claude | gpt |
+    gemini | other), the reviewer model and effort, and the families must differ; otherwise record
+    "not_completed" with the reason. Include the disagreements that still affect the conclusion."""
+    return novelty.save_review(
+        lib(),
+        project=project,
+        status=status,
+        session_family=session_family,
+        reviewer_family=reviewer_family,
+        reviewer_model=reviewer_model,
+        reviewer_effort=reviewer_effort,
+        reason=reason,
+        unresolved=unresolved,
+    )
+
+
+@mcp.tool
+@_wrap
+def save_assessment(
+    project: str,
+    claim_id: str,
+    verdict: str,
+    closest_paper_id: str | None = None,
+    locator: dict[str, Any] | None = None,
+    covered: list[str] | None = None,
+    remaining: list[str] | None = None,
+    unknown: list[str] | None = None,
+    cutoff_date: str | None = None,
+    coverage_gaps: str | None = None,
+    agent: str | None = None,
+    model: str | None = None,
+) -> dict[str, Any]:
+    """Store your conclusion for one claim: verdict = prior_art | partial_overlap |
+    no_equivalent_found | insufficient_evidence, the closest paper and place, the conditions it
+    covers, what remains, what is unknown. The library does not decide; it returns warnings when
+    the recorded evidence or searches do not support the verdict."""
+    return novelty.save_assessment(
+        lib(),
+        project=project,
+        claim_id=claim_id,
+        verdict=verdict,
+        closest_paper_id=closest_paper_id,
+        locator=locator,
+        covered=covered,
+        remaining=remaining,
+        unknown=unknown,
+        cutoff_date=cutoff_date,
+        coverage_gaps=coverage_gaps,
+        agent=agent,
+        model=model,
+    )
+
+
+@mcp.tool
+@_wrap
+def export_novelty_report(project: str) -> dict[str, Any]:
+    """Draft of the verdict table and the coverage block (cut-off, windows, sources answered and
+    failed, review status, warnings) built from the stored records."""
+    return novelty.export_novelty_report(lib(), project)
 
 
 @mcp.tool

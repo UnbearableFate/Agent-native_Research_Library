@@ -894,13 +894,43 @@ class Registry:
         return [dict(r) for r in rows]
 
     # -- search runs ---------------------------------------------------------------------
-    def record_search_run(self, query: str, mode: str, sources: list[dict[str, Any]]) -> str:
+    def record_search_run(
+        self,
+        query: str,
+        mode: str,
+        sources: list[dict[str, Any]],
+        *,
+        project: str | None = None,
+        claim_id: str | None = None,
+        purpose: str | None = None,
+        window_from: int | None = None,
+        window_to: int | None = None,
+        cutoff_date: str | None = None,
+        top_hits: list[dict[str, Any]] | None = None,
+        created_at: str | None = None,
+    ) -> str:
+        """One search. ``project``/``claim_id``/``purpose``/window/cut-off make it part of a
+        novelty check's query ledger (ADR 0010); plain searches leave them empty."""
         rid = new_id()
         with self.write() as c:
             c.execute(
-                "INSERT INTO search_runs (run_id,query,mode,sources_json,created_at) "
-                "VALUES (?,?,?,?,?)",
-                (rid, query, mode, json.dumps(sources, default=str), utcnow()),
+                "INSERT INTO search_runs (run_id,query,mode,sources_json,created_at,project,"
+                "claim_id,purpose,window_from,window_to,cutoff_date,top_hits_json) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    rid,
+                    query,
+                    mode,
+                    json.dumps(sources, default=str),
+                    created_at or utcnow(),
+                    project,
+                    claim_id,
+                    purpose,
+                    window_from,
+                    window_to,
+                    cutoff_date,
+                    json.dumps(top_hits, default=str) if top_hits is not None else None,
+                ),
             )
         return rid
 

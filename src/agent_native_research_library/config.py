@@ -130,6 +130,7 @@ class AgentsConfig(_Model):
     search_model: str = "haiku"
     search_effort: str = "medium"  # low | medium | high | xhigh | max, where the model supports it
     notes_enabled: bool = True  # False: fetch receipts carry no note_request
+    max_parallel_search: int = Field(3, ge=1, le=8)  # novelty-check search subagents at once
 
     @model_validator(mode="after")
     def _plain_values(self) -> AgentsConfig:
