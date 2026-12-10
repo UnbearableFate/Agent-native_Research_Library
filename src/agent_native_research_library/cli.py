@@ -661,7 +661,12 @@ def audit(
                     f"{r.get('title')} author={r.get('first_author')} year_diff={r.get('year_diff')}"
                 )
             for q in f["quotes"]:
-                lines.append(f"  quote line {q['line']} {q['ref']} p.{q['page']}: {q['state']}")
+                d = q.get("detail") or {}
+                why = d.get("against") or d.get("reason")  # e.g. stored abstract, parse_failed
+                lines.append(
+                    f"  quote line {q['line']} {q['ref']} p.{q['page']}: {q['state']}"
+                    + (f" ({why})" if why else "")
+                )
             for u in f["web_links"]:
                 lines.append(f"  web (not verifiable): {u}")
     _emit(out, json_out, "\n".join(lines))

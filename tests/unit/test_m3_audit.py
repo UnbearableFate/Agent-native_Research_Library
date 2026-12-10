@@ -84,6 +84,22 @@ def test_a_quote_of_a_paper_without_full_text_is_checked_against_its_abstract(
     assert out["summary"]["strict_problems"] == 0  # "fetch it", not "the quote is wrong"
 
 
+def test_the_listing_says_when_a_quote_was_checked_only_against_the_abstract(
+    lib: Library, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A page citation verified in the abstract is not page-verified: the skill grades it MINOR,
+    so the human-readable listing must say which text the quote was checked against."""
+    make_paper(lib, "2401.00002", archived=False)
+    f = tmp_path / "s.md"
+    f.write_text(
+        '"The gate reads the retriever score and stops retrieval once it is high" '
+        "[arxiv:2401.00002, p. 3]\n"
+    )
+    monkeypatch.setattr(cli, "_lib", lambda: lib)
+    res = runner.invoke(cli.app, ["audit", "--all", str(f)])
+    assert res.exit_code == 0 and "p.3: verified (stored abstract)" in res.output
+
+
 def test_an_archived_paper_waiting_for_its_index_is_pending_not_wrong(lib: Library) -> None:
     make_paper(lib, "2401.00003")  # archived, not indexed
     out = audit.audit_text(
