@@ -25,13 +25,13 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import signal
 import sqlite3
 import subprocess
 import sys
 import time
 from collections import Counter, defaultdict
-from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -42,6 +42,17 @@ PROD_REGISTRY = Path("~/.local/share/research-library/registry.sqlite3").expandu
 TESTS = Path("~/.local/share/rl-m3-tests").expanduser()
 PROJECT = "m3-pilot"  # the test repository's directory name: the skill's default PROJECT
 DOMAIN_LABELS = ("domain-a.modern-optimizers", "domain-b.video-world-models")
+
+
+def audit_label(name: str) -> str:
+    """The label a deliverable is audited under, as the skill's library.md maps it."""
+    if name in ("survey_b.md", "problem_inventory.md"):
+        return DOMAIN_LABELS[1]
+    if name in ("survey_a.md", "survey_a_rq1.md"):
+        return DOMAIN_LABELS[0]
+    return PROJECT
+
+
 SKILLS = {
     "cross-domain-ideation": SKILL_REPO / "cross-domain-ideation",
     "deep-research": SKILL_REPO / "vendor/supervisor-skills/deep-research",
@@ -93,9 +104,9 @@ PROMPT = """用 cross-domain-ideation 技能完成一次运行。这是无人值
 
 {brief}
 
-为了记录试跑数据（这不是技能的一部分，不写进交付文件）：每一步开始和结束时各运行一次
-`echo "$(date -Is) start 2" >> {run_dir}/pilot_steps.log`（把 start 换成 end、2 换成当前步骤号；
-步骤号 1–8，第 5 步的子步骤记为 5a–5e）。"""
+为了记录试跑数据（这不是技能的一部分，不写进任何文件）：每一步开始和结束时各用 Bash 运行一次
+`echo PILOT-STEP start 2`（把 start 换成 end、2 换成当前步骤号；步骤号 1–8，第 5 步的子步骤记为
+5a–5e），原样照写，不加别的命令，也不重定向到文件。"""
 
 
 def base_of(tag: str) -> Path:
@@ -305,6 +316,7 @@ def parse_stream(path: Path) -> dict[str, Any]:
     result: dict[str, Any] = {}
     init: dict[str, Any] = {}
     models: dict[str, set[str]] = {"main": set(), "subagent": set()}
+    marks: list[tuple[float, str, str]] = []
     for raw in path.read_text().splitlines():
         t_s, _, line = raw.partition("\t")
         if not line.startswith("{"):
@@ -327,7 +339,11 @@ def parse_stream(path: Path) -> dict[str, Any]:
             if isinstance(b, dict) and b.get("type") == "tool_use":
                 (sub_calls if sub else calls)[b["name"]] += 1
                 if b["name"] == "Bash":
-                    bash.append(str((b.get("input") or {}).get("command", ""))[:300])
+                    cmd = str((b.get("input") or {}).get("command", ""))
+                    bash.append(cmd[:300])
+                    m = _MARK.match(cmd)
+                    if m and not sub:
+                        marks.append((float(t_s), m[1], m[2]))
     return {
         "init": init,
         "result": result,
@@ -336,6 +352,7 @@ def parse_stream(path: Path) -> dict[str, Any]:
         "tool_calls_subagents": dict(sub_calls.most_common()),
         "bash": bash,
         "usage": usage,
+        "marks": marks,
     }
 
 
@@ -347,16 +364,19 @@ _WEIGHTS = {  # relative price of each token kind, to spread a model's cost over
 }
 
 
-def per_step(stream: dict[str, Any], steps_log: Path) -> list[dict[str, Any]]:
-    """Wall clock per step from the session's step marks, and an estimated cost: each model's
-    reported cost spread over its messages by weighted tokens."""
-    if not steps_log.is_file():
-        return []
+_MARK = re.compile(r"^\s*echo\s+PILOT-STEP\s+(start|end)\s+(\S+)\s*$")
+
+
+def per_step(stream: dict[str, Any]) -> list[dict[str, Any]]:
+    """Wall clock per step from the session's step marks (``echo PILOT-STEP start 2`` calls, timed
+    by the stream), and an estimated cost: each model's reported cost spread over its messages by
+    weighted tokens. A step marked twice keeps its first start and its last end."""
     marks: dict[str, dict[str, float]] = defaultdict(dict)
-    for line in steps_log.read_text().splitlines():
-        parts = line.split()
-        if len(parts) >= 3 and parts[1] in ("start", "end"):
-            marks[parts[2]][parts[1]] = datetime.fromisoformat(parts[0]).timestamp()
+    for t, kind, step in stream["marks"]:
+        if kind == "start":
+            marks[step].setdefault("start", t)
+        else:
+            marks[step]["end"] = t
 
     def weight(u: dict[str, int]) -> float:
         return sum(u.get(k, 0) * w for k, w in _WEIGHTS.items())
@@ -402,15 +422,21 @@ def collect(tag: str, out_path: Path) -> int:
         files = sorted(
             p for p in run_dir.glob("*.md") if not p.name.startswith("problem_inventory.r")
         )
-        res = cli(st, "audit", *map(str, files), "--project", PROJECT, "--json")
-        audit: dict[str, Any] = (
-            json.loads(res.stdout) if res.stdout.strip() else {"error": res.stderr[-500:]}
-        )
+        audit: dict[str, Any] = {"strict_problems": 0, "files": [], "error": None}
+        for label in sorted({audit_label(p.name) for p in files}):
+            group = [str(p) for p in files if audit_label(p.name) == label]
+            res = cli(st, "audit", *group, "--project", label, "--json")
+            if not res.stdout.strip():
+                audit["error"] = (audit["error"] or "") + res.stderr[-500:]
+                continue
+            part = json.loads(res.stdout)
+            audit["strict_problems"] += part.get("strict_problems") or 0
+            audit["files"] += part.get("files", [])
         runs[name] = {
             **rec,
             "session": {k: v for k, v in stream.items() if k not in ("usage", "bash")},
             "bash_commands": stream["bash"],
-            "steps": per_step(stream, run_dir / "pilot_steps.log"),
+            "steps": per_step(stream),
             "deliverables": [p.name for p in files],
             "audit": {
                 "strict_problems": audit.get("strict_problems"),
