@@ -62,7 +62,23 @@ def main() -> int:
     base.mkdir(parents=True)
     names = {k: f"papers-m3-gateb-{TAG}-{STAMP % 100000}-{k}" for k in ("a", "raw", "old")}
     created: list[str] = []
-    meta: dict[str, Any] = {"base": str(base), "datasets": names, "started": time.time()}
+    git = ["git", "-C", str(ROOT)]
+    meta: dict[str, Any] = {
+        "commit": subprocess.run(  # noqa: S603
+            [*git, "rev-parse", "--short", "HEAD"], capture_output=True, text=True, check=True
+        ).stdout.strip(),
+        "code_changed_since_commit": bool(
+            subprocess.run(  # noqa: S603
+                [*git, "status", "--porcelain", "src", "scripts"],
+                capture_output=True,
+                text=True,
+                check=True,
+            ).stdout.strip()
+        ),
+        "base": str(base),
+        "datasets": names,
+        "started": time.time(),
+    }
     try:
         con = sqlite3.connect(f"file:{PROD_REGISTRY}?mode=ro", uri=True)
         try:
