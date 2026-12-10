@@ -1,6 +1,8 @@
 # ADR 0009: paper annotations (agent-authored notes next to the evidence)
 
-Status: **proposed, for owner review** (nothing below is implemented yet). Revised 2026-12-10 after
+Status: **M1 implemented 2026-12-10** (branch `m1-dev`; live check `reports/m1_live.json`; the
+text below records the decisions, and "As built" in item 8 lists where the code differs from the
+original draft). Revised 2026-12-10 after
 the owner decided that `/novelty-check` becomes a library-owned skill: the idea-side records moved
 to [ADR 0010](0010-library-owned-novelty-check.md); this ADR keeps the generated notes, the paper
 dates and the model setting (milestone M1).
@@ -68,15 +70,26 @@ Facts that shape the design:
    shipped by this repository; until the owner switches, the hook example and the snippets are the
    way to wire notes into the old one.
 8. **Papers get a first public date and version dates** (needed by novelty-check, which judges
-   priority by the first public version). Migration 0006 adds `papers.first_public_date` (ISO date,
-   the earliest date any provider reports) with `papers.first_public_source`, and
-   `versions.version_date`. arXiv gives `published` (version 1) and `updated` (latest version) in
-   the API the library already calls; dates of intermediate versions need the arXiv OAI-PMH
-   `arXivRaw` record, which is to be checked before it is relied on. OpenReview, Semantic Scholar
-   and Crossref supply their own dates; the earliest wins and the source is stored. `get_paper`
-   returns them. Papers already in the library have no date: a `research-library refresh-dates`
-   command fills them from the providers (network, writes the registry), and running it on the
-   production library needs the owner's go-ahead, like the migration itself.
+   priority by the first public version). arXiv gives `published` (version 1) and `updated` (latest
+   version) in the API the library already calls; the dates of intermediate versions come from the
+   arXiv OAI-PMH `arXivRaw` record (host `oaipmh.arxiv.org/oai`; checked live). OpenReview, Semantic
+   Scholar, OpenAlex and Crossref supply their own dates. `get_paper` returns them. Papers already
+   in the library have no date: `research-library refresh-dates` fills them from the providers
+   (network, writes the registry); running it on the production library needs the owner's go-ahead,
+   like the migration itself.
+
+   **As built** (differs from the first draft, which said "the earliest date any provider reports"
+   and a `versions.version_date` column):
+   - Every reported date is stored in `paper_dates(paper_id, source, kind, detail, date,
+     precision, observed_at)`; `papers.first_public_date/_source/_precision` is derived from it and
+     the per-version date is computed on read (arXiv `arxiv_version` rows, label `vN`).
+   - Only dates of *public* kinds count (`preprint_v1`, `publication`). OpenReview's `cdate`
+     (submission, often private for months) and arXiv later-version dates do **not** make a paper
+     "first public".
+   - The pick is the date with the **earliest latest-possible day** (a partial date `2021` means "by
+     2021-12-31"); on a tie the more precise date wins. So `2021-03-05` beats `2021`, and `2020`
+     beats `2021-03-05`. Placeholder dates (`0001-01-01`) are rejected.
+   - Dates are partial-date aware (`year`, `month`, `day` precision) and the precision is returned.
 
 ## Schema draft (migration 0006, forward-only)
 
@@ -98,13 +111,18 @@ CREATE TABLE annotations (
     created_at      TEXT NOT NULL
 );
 CREATE INDEX annotations_paper ON annotations(paper_id, kind, created_at);
-ALTER TABLE papers ADD COLUMN first_public_date TEXT;
+ALTER TABLE papers ADD COLUMN first_public_date TEXT;       -- derived from paper_dates
 ALTER TABLE papers ADD COLUMN first_public_source TEXT;
-ALTER TABLE versions ADD COLUMN version_date TEXT;
+ALTER TABLE papers ADD COLUMN first_public_precision TEXT;
+CREATE TABLE paper_dates (                                  -- every reported date, with its meaning
+    paper_id TEXT NOT NULL REFERENCES papers(paper_id), source TEXT NOT NULL, kind TEXT NOT NULL,
+    detail TEXT NOT NULL DEFAULT '', date TEXT NOT NULL, precision TEXT NOT NULL,
+    observed_at TEXT NOT NULL, PRIMARY KEY (paper_id, source, kind, detail)
+);
 CREATE INDEX annotations_project ON annotations(project);
 -- Keyword search (kind + flattened text); rebuilt from annotations, so it is derived data.
 CREATE VIRTUAL TABLE annotations_fts USING fts5(
-    text, kind UNINDEXED, annotation_id UNINDEXED, tokenize = 'trigram'
+    text, annotation_id UNINDEXED, kind UNINDEXED, tokenize = 'trigram'
 );
 ```
 

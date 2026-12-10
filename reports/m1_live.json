@@ -1,9 +1,9 @@
 {
-  "ok": false,
+  "ok": true,
   "meta": {
-    "dataset": "papers-m1-live-1796882059",
+    "dataset": "papers-m1-live-1796882189",
     "paper": "arxiv:1802.09568",
-    "started": 1796882059.0143068,
+    "started": 1796882189.5540926,
     "dates": {
       "first_public": [
         "2018-02-26",
@@ -17,7 +17,7 @@
           "detail": "v1",
           "date": "2018-02-26",
           "precision": "day",
-          "observed_at": "2026-12-10T05:54:22Z"
+          "observed_at": "2026-12-10T05:56:33Z"
         },
         {
           "source": "arxiv",
@@ -25,7 +25,7 @@
           "detail": "",
           "date": "2018-02-26",
           "precision": "day",
-          "observed_at": "2026-12-10T05:54:19Z"
+          "observed_at": "2026-12-10T05:56:30Z"
         },
         {
           "source": "arxiv",
@@ -33,7 +33,7 @@
           "detail": "v2",
           "date": "2018-03-02",
           "precision": "day",
-          "observed_at": "2026-12-10T05:54:22Z"
+          "observed_at": "2026-12-10T05:56:33Z"
         }
       ],
       "versions": [
@@ -48,6 +48,10 @@
       ]
     },
     "claude": {
+      "name": "explicit",
+      "main_model": "haiku",
+      "hook": true,
+      "policy_text": false,
       "exit": 0,
       "tool_calls": [
         [
@@ -79,9 +83,12 @@
           "claude-haiku-5-5"
         ]
       },
+      "delegated": true,
+      "subagent_saved": true,
+      "hook_events": 2,
+      "hook_reminder_events": 1,
       "stderr_tail": ""
     },
-    "hook_reminder_visible_in_stream": false,
     "note": {
       "basis": "fulltext",
       "basis_detail": "pages 1-8",
@@ -89,17 +96,156 @@
       "agent": "paper-note",
       "generated": true,
       "revision": 1,
-      "one_line": "Model-written summary: Shampoo, a structure-aware stochastic preconditioned optimizer that keeps one small preconditioner matrix per tensor dimension instead of a full-matrix preconditioner.",
-      "claims": 8
+      "one_line": "Shampoo: a structure-aware stochastic preconditioned optimizer that keeps one small preconditioner matrix per tensor dimension, with convergence analysis in online convex optimization.",
+      "claims": 6
     },
-    "finished": 1796882126.431619,
+    "variants": {
+      "none": {
+        "name": "none",
+        "main_model": "sonnet",
+        "hook": false,
+        "policy_text": false,
+        "exit": 0,
+        "tool_calls": [
+          [
+            "ToolSearch",
+            false
+          ],
+          [
+            "mcp__research-library__fetch_paper",
+            false
+          ],
+          [
+            "Agent",
+            false
+          ],
+          [
+            "Read",
+            true
+          ],
+          [
+            "mcp__research-library__save_annotation",
+            true
+          ],
+          [
+            "mcp__research-library__save_annotation",
+            true
+          ]
+        ],
+        "models": {
+          "main": [
+            "claude-sonnet-5-5"
+          ],
+          "subagent": [
+            "claude-haiku-5-5"
+          ]
+        },
+        "delegated": true,
+        "subagent_saved": true,
+        "hook_events": 0,
+        "hook_reminder_events": 0,
+        "stderr_tail": "",
+        "note_saved": 1
+      },
+      "hook": {
+        "name": "hook",
+        "main_model": "sonnet",
+        "hook": true,
+        "policy_text": false,
+        "exit": 0,
+        "tool_calls": [
+          [
+            "ToolSearch",
+            false
+          ],
+          [
+            "mcp__research-library__fetch_paper",
+            false
+          ],
+          [
+            "Agent",
+            false
+          ],
+          [
+            "Read",
+            true
+          ],
+          [
+            "mcp__research-library__save_annotation",
+            true
+          ]
+        ],
+        "models": {
+          "main": [
+            "claude-sonnet-5-5"
+          ],
+          "subagent": [
+            "claude-haiku-5-5"
+          ]
+        },
+        "delegated": true,
+        "subagent_saved": true,
+        "hook_events": 2,
+        "hook_reminder_events": 1,
+        "stderr_tail": "",
+        "note_saved": 1
+      },
+      "hook+policy": {
+        "name": "hook+policy",
+        "main_model": "sonnet",
+        "hook": true,
+        "policy_text": true,
+        "exit": 0,
+        "tool_calls": [
+          [
+            "ToolSearch",
+            false
+          ],
+          [
+            "mcp__research-library__fetch_paper",
+            false
+          ],
+          [
+            "Agent",
+            false
+          ],
+          [
+            "Read",
+            true
+          ],
+          [
+            "mcp__research-library__save_annotation",
+            true
+          ],
+          [
+            "mcp__research-library__save_annotation",
+            true
+          ]
+        ],
+        "models": {
+          "main": [
+            "claude-sonnet-5-5"
+          ],
+          "subagent": [
+            "claude-haiku-5-5"
+          ]
+        },
+        "delegated": true,
+        "subagent_saved": true,
+        "hook_events": 2,
+        "hook_reminder_events": 1,
+        "stderr_tail": "",
+        "note_saved": 1
+      }
+    },
+    "finished": 1796882420.5220788,
     "dataset_deleted": 1
   },
   "checks": [
     {
       "check": "fetch succeeded",
       "ok": true,
-      "detail": "model=haiku, effort=medium) with paper_id and version_id; it reads pdf_path and calls save_annotation(kind='summary', basis='fulltext'). Skip this if the paper is not worth keeping a note for.\"}, \"index_result\": {\"state\": \"indexed\", \"ragflow_doc_id\": \"53440392cb284284b1352f6af51808f2\", \"chunk_count\": 42, \"tokens\": 31193}, \"deduplicated\": false, \"requeued\": false, \"identifier\": \"arxiv:1802.09568\"}\n"
+      "detail": "model=haiku, effort=medium) with paper_id and version_id; it reads pdf_path and calls save_annotation(kind='summary', basis='fulltext'). Skip this if the paper is not worth keeping a note for.\"}, \"index_result\": {\"state\": \"indexed\", \"ragflow_doc_id\": \"eab7f7c1be6c4d6fb221c4dc03add6cf\", \"chunk_count\": 42, \"tokens\": 31195}, \"deduplicated\": false, \"requeued\": false, \"identifier\": \"arxiv:1802.09568\"}\n"
     },
     {
       "check": "receipt asks for a note",
@@ -107,9 +253,9 @@
       "detail": {
         "needed": true,
         "kind": "summary",
-        "paper_id": "3c55445112a842d8a9db8c017e4a26ef",
-        "version_id": "49b8622a6a534452beca5fd9ae4cd181",
-        "pdf_path": "/tmp/m1live-8jqgva5g/home/archive/blake2b/9a/9aeadd32f2bf72ad328f80fdedf406f05d0ed2c63f39ddbfa3761c530e4436ad.pdf",
+        "paper_id": "3aacf990f5104c4fae391cbe24ad955e",
+        "version_id": "c797f7a1059842639ff15437e9688db7",
+        "pdf_path": "/tmp/m1live-lyy5g3vv/home/archive/blake2b/9a/9aeadd32f2bf72ad328f80fdedf406f05d0ed2c63f39ddbfa3761c530e4436ad.pdf",
         "abstract_available": true,
         "subagent": {
           "agent": "paper-note",
@@ -131,7 +277,7 @@
     {
       "check": "pdf_path exists",
       "ok": true,
-      "detail": "/tmp/m1live-8jqgva5g/home/archive/blake2b/9a/9aeadd32f2bf72ad328f80fdedf406f05d0ed2c63f39ddbfa3761c530e4436ad.pdf"
+      "detail": "/tmp/m1live-lyy5g3vv/home/archive/blake2b/9a/9aeadd32f2bf72ad328f80fdedf406f05d0ed2c63f39ddbfa3761c530e4436ad.pdf"
     },
     {
       "check": "first public date is arXiv v1's day",
@@ -149,7 +295,7 @@
             "detail": "v1",
             "date": "2018-02-26",
             "precision": "day",
-            "observed_at": "2026-12-10T05:54:22Z"
+            "observed_at": "2026-12-10T05:56:33Z"
           },
           {
             "source": "arxiv",
@@ -157,7 +303,7 @@
             "detail": "",
             "date": "2018-02-26",
             "precision": "day",
-            "observed_at": "2026-12-10T05:54:19Z"
+            "observed_at": "2026-12-10T05:56:30Z"
           },
           {
             "source": "arxiv",
@@ -165,7 +311,7 @@
             "detail": "v2",
             "date": "2018-03-02",
             "precision": "day",
-            "observed_at": "2026-12-10T05:54:22Z"
+            "observed_at": "2026-12-10T05:56:33Z"
           }
         ],
         "versions": [
@@ -197,7 +343,7 @@
           "detail": "v1",
           "date": "2018-02-26",
           "precision": "day",
-          "observed_at": "2026-12-10T05:54:22Z"
+          "observed_at": "2026-12-10T05:56:33Z"
         },
         {
           "source": "arxiv",
@@ -205,7 +351,7 @@
           "detail": "",
           "date": "2018-02-26",
           "precision": "day",
-          "observed_at": "2026-12-10T05:54:19Z"
+          "observed_at": "2026-12-10T05:56:30Z"
         },
         {
           "source": "arxiv",
@@ -213,7 +359,7 @@
           "detail": "v2",
           "date": "2018-03-02",
           "precision": "day",
-          "observed_at": "2026-12-10T05:54:22Z"
+          "observed_at": "2026-12-10T05:56:33Z"
         }
       ]
     },
@@ -254,14 +400,18 @@
       "check": "a subagent ran on a haiku model",
       "ok": true,
       "detail": {
-        "main": "{'claude-haiku-5-5'}",
-        "subagent": "{'claude-haiku-5-5'}"
+        "main": [
+          "claude-haiku-5-5"
+        ],
+        "subagent": [
+          "claude-haiku-5-5"
+        ]
       }
     },
     {
-      "check": "hook reminder reached the session (visible in the event stream)",
-      "ok": false,
-      "detail": "see note in report if False"
+      "check": "hook reminder reached the session (hook event output)",
+      "ok": true,
+      "detail": 2
     },
     {
       "check": "a separate process finds the note by keyword",
@@ -273,9 +423,9 @@
         "count": 1,
         "hits": [
           {
-            "annotation_id": "dd0fd3431a63444c935765bccfe14aed",
-            "paper_id": "3c55445112a842d8a9db8c017e4a26ef",
-            "version_id": "49b8622a6a534452beca5fd9ae4cd181",
+            "annotation_id": "21a83a0c40c6409989f32df13e04c3a4",
+            "paper_id": "3aacf990f5104c4fae391cbe24ad955e",
+            "version_id": "c797f7a1059842639ff15437e9688db7",
             "kind": "summary",
             "revision": 1,
             "basis": "fulltext",
@@ -284,63 +434,45 @@
             "agent": "paper-note",
             "skill": null,
             "project": null,
-            "created_at": "2026-12-10T05:55:22Z",
+            "created_at": "2026-12-10T05:57:28Z",
             "generated": true,
             "content": {
-              "datasets_metrics": [
-                "regret bound (Theorem 7, analytic)",
-                "memory and computation scaling for m x n parameters (analytic)"
-              ],
+              "datasets_metrics": [],
               "key_claims": [
                 {
                   "kind": "result",
+                  "locator": "Theorem 7, p. 6-7",
+                  "text": "Shampoo's regret for rank-r gradients is bounded by sqrt(2r) D Tr(L_T^{1/4}) Tr(R_T^{1/4}), which the paper says scales as O(sqrt(T)) under mild conditions."
+                },
+                {
+                  "kind": "result",
+                  "locator": "Lemma 8, p. 7",
+                  "text": "The Kronecker product of the two preconditioners is lower bounded by a full mn x mn matrix in the sense of Lemma 8, so the small eigenvalues of the full-matrix preconditioner do not vanish."
+                },
+                {
+                  "kind": "result",
                   "locator": "p. 3",
-                  "quote": "the amount of space Shampoo uses in the matrix case is m^2 + n^2 instead of m^2n^2",
-                  "text": "Shampoo's memory for an m x n matrix parameter is m^2 + n^2, instead of m^2 n^2 for a full-matrix preconditioner, and preconditioner construction costs O(m^3 + n^3) rather than full-matrix cost."
-                },
-                {
-                  "kind": "result",
-                  "locator": "Theorem 7, p. 6",
-                  "text": "Under the stated assumptions (gradients of rank at most r), the regret of Algorithm 1 against any fixed W* is bounded by sqrt(2r) D Tr(L_T^{1/4}) Tr(R_T^{1/4}), where D bounds the Frobenius distance of iterates to W*."
-                },
-                {
-                  "kind": "result",
-                  "locator": "p. 7",
-                  "text": "With 1-Lipschitz losses and epsilon=0 the worst-case regret is stated as O(sqrt(T)), though the bound's dependence on D may grow with T."
-                },
-                {
-                  "kind": "result",
-                  "locator": "Abstract, p. 1",
-                  "quote": "Although it involves a more complex update rule, Shampoo's runtime per step is comparable to that of simple gradient methods such as SGD, AdaGrad, and Adam.",
-                  "text": "Shampoo's runtime per step is said to be comparable to that of simple gradient methods such as SGD, AdaGrad, and Adam, despite a more complex update rule. This is an experimental claim from the abstract; experiments were not read here."
-                },
-                {
-                  "kind": "result",
-                  "locator": "Abstract, p. 1",
-                  "text": "The paper reports that Shampoo converges considerably faster than commonly used optimizers on state-of-the-art deep learning models."
-                },
-                {
-                  "kind": "limitation",
-                  "locator": "p. 7",
-                  "text": "The projection step onto the constraint set is omitted from Algorithm 1 in favor of a slightly looser bound, because projection under the (L_t, R_t) norm is computationally expensive."
-                },
-                {
-                  "kind": "method",
-                  "locator": "p. 3",
-                  "quote": "Shampoo is virtually oblivious to the particular model structures and only depends on standard gradient information.",
-                  "text": "Shampoo is designed for general stochastic/online convex optimization and needs only the tensor shapes, unlike K-FAC, which relies on the backpropagated-gradient structure of feed-forward networks and samples from the model's predictive distribution."
+                  "text": "Shampoo's memory and computation are m^2+n^2 and O(m^3+n^3), versus m^2 n^2 and O(m^3 n^3) for full-matrix preconditioning of the flattened parameter."
                 },
                 {
                   "kind": "assumption",
-                  "locator": "Sections 2-3, pp. 4-8",
-                  "text": "Convergence guarantees are proved in the stochastic convex setting, with the analysis built on matrix trace inequalities and operator monotonicity of geometric means."
+                  "locator": "Theorem 7, p. 6-8",
+                  "text": "Analysis assumes convex losses; the matrix-case bound is stated with gradients of rank at most r and omits the projection step for a slightly looser bound."
+                },
+                {
+                  "kind": "limitation",
+                  "locator": "p. 8",
+                  "text": "The projection step onto the convex set is omitted from Algorithm 1 because it is computationally expensive in large-scale problems; the bound's D term can grow with T unless the iterates are projected."
+                },
+                {
+                  "kind": "result",
+                  "locator": "Abstract, p. 1-2",
+                  "text": "The paper states that experiments with state-of-the-art deep learning models show Shampoo converging considerably faster than commonly used optimizers, with per-step runtime comparable to SGD, AdaGrad and Adam."
                 }
               ],
-              "language": "en",
-              "limitations": "Model-written from pages 1-8 only. The convergence result is for convex online/stochastic settings, and the bound depends on D, which may grow with T. The projection step is dropped from the algorithm. The deep learning experiments and their numbers are not in the pages read, so the speed claims rest on the abstract and introduction.",
-              "main_method": "For a matrix parameter W, Shampoo keeps left and right second-moment matrices L_t (m x m) and R_t (n x n), accumulated from G_t G_t^T and G_t^T G_t. The update is W_{t+1} = W_t - eta * L_t^{-1/4} G_t R_t^{-1/4}. For general tensors it keeps one preconditioner per dimension, contracting over the others. The paper states that this is equivalent to a step with the Kronecker product of L_t^{1/4} and R_t^{1/4} applied to the flattened gradient, without forming that product. The analysis uses online convex optimization with adaptive regularization (online mirror descent), matrix geometric-mean inequalities, and Kronecker product identities. The method is implemented in TensorFlow.",
-              "one_line": "Model-written summary: Shampoo, a structure-aware stochastic preconditioned optimizer that keeps one small preconditioner matrix per tensor dimension instead of a full-matrix preconditioner.",
-              "problem": "Full-matrix preconditioning (e.g. full-matrix AdaGrad) needs mn x mn matrices for an m x n parameter, which is prohibitive in memory and computation. Diagonal variants are cheap but drop the structure of the full preconditioner. The paper seeks a practical preconditioner that exploits the tensor structure of parameters."
+              "main_method": "For a matrix parameter W in R^{m x n}, Shampoo keeps left and right second-moment matrices L_t (m x m) and R_t (n x n), accumulated from G_t G_t^T and G_t^T G_t, and updates W_{t+1} = W_t - eta L_t^{-1/4} G_t R_t^{-1/4} (Algorithm 1). The matrix case uses m^2+n^2 memory and O(m^3+n^3) computation. The general tensor form keeps one preconditioner per tensor dimension. The paper states that the update equals a preconditioned step with the Kronecker product of L_t^{1/4} and R_t^{1/4} applied to the flattened gradient. Analysis is in online convex optimization using adaptive online mirror descent and matrix inequalities (geometric means, Lowner's theorem). The paper also reports a TensorFlow implementation.",
+              "one_line": "Shampoo: a structure-aware stochastic preconditioned optimizer that keeps one small preconditioner matrix per tensor dimension, with convergence analysis in online convex optimization.",
+              "problem": "Full-matrix preconditioning (e.g., full-matrix AdaGrad, Newton-type methods) needs prohibitively large matrices and super-linear memory and computation for large-scale machine learning. Diagonal approximations are cheap but discard structure. The paper seeks an efficient, practical preconditioner that exploits the tensor structure of parameters."
             },
             "paper_title": "Shampoo: Preconditioned Stochastic Tensor Optimization"
           }
@@ -357,8 +489,8 @@
         "agent": "paper-note",
         "generated": true,
         "revision": 1,
-        "one_line": "Model-written summary: Shampoo, a structure-aware stochastic preconditioned optimizer that keeps one small preconditioner matrix per tensor dimension instead of a full-matrix preconditioner.",
-        "claims": 8
+        "one_line": "Shampoo: a structure-aware stochastic preconditioned optimizer that keeps one small preconditioner matrix per tensor dimension, with convergence analysis in online convex optimization.",
+        "claims": 6
       }
     },
     {
@@ -387,7 +519,7 @@
       "detail": {
         "needed": false,
         "reason": "note_exists",
-        "annotation_id": "dd0fd3431a63444c935765bccfe14aed"
+        "annotation_id": "21a83a0c40c6409989f32df13e04c3a4"
       }
     }
   ]
