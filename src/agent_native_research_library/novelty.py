@@ -19,7 +19,7 @@ from typing import Any
 
 from . import retrieval
 from .dates import PUBLIC_KINDS, latest_possible
-from .ledger import optional_task_label, qkey, query_ledger, source_names
+from .ledger import qkey, query_ledger, source_names
 from .library import Library, LibraryError
 from .quotes import IndexCache, check_in_version, find_in_text
 from .registry import new_id
@@ -31,7 +31,6 @@ CLAIM_KINDS = ("mechanism", "setup", "finding")
 VERDICTS = ("prior_art", "partial_overlap", "no_equivalent_found", "insufficient_evidence")
 BASES = ("fulltext", "abstract")
 FORMS = ("verbatim", "paraphrase")
-PURPOSES = ("window", "unbounded", "citation", "rephrase")
 REVIEW_STATUS = ("completed", "not_completed")
 FAMILIES = ("claude", "gpt", "gemini", "other")
 LOCATOR_KEYS = ("section", "page", "equation", "table", "figure", "algorithm", "note")
@@ -176,60 +175,6 @@ def adopt_imported_evidence(
             (cid, claim["revision"], proj, claim_label[:200]),
         )
     return {"project": proj, "claim_id": cid, "claim_label": claim_label, "attached": cur.rowcount}
-
-
-def ledger_fields(
-    lib: Library,
-    *,
-    project: str | None,
-    claim_id: str | None,
-    purpose: str | None,
-    cutoff_date: str | None,
-    year_from: int | None = None,
-    year_to: int | None = None,
-    task_id: str | None = None,
-) -> dict[str, Any]:
-    """Validate the attribution of a search and return its ``search_runs`` fields (empty for a
-    plain search): a novelty claim (ADR 0010) and/or a task such as a survey perspective (ADR 0011
-    D2). A search labelled ``unbounded`` must not carry a start year, nor an end year before the
-    cut-off year."""
-    if project is None or not str(project).strip():
-        if claim_id or task_id or purpose or cutoff_date:
-            raise LibraryError(
-                "invalid_argument", "claim_id, task_id, purpose and cutoff_date need a project"
-            )
-        return {}
-    proj = project_label(project)
-    task = optional_task_label(task_id)
-    cid: str | None = None
-    if claim_id:
-        cid = check_claim_id(claim_id)
-        with lib.registry.read() as c:
-            if cid not in _latest_claims(c, proj):
-                raise LibraryError(
-                    "not_found", f"project {proj} has no claim {cid}; save_claims first"
-                )
-    if purpose is not None and purpose not in PURPOSES:
-        raise LibraryError("invalid_argument", f"purpose must be one of {list(PURPOSES)}")
-    if purpose == "unbounded" and year_from is not None:
-        raise LibraryError(
-            "invalid_argument",
-            "purpose=unbounded means no start-year filter; drop year_from or use purpose=window",
-        )
-    cutoff = _day("cutoff_date", cutoff_date)
-    if purpose == "unbounded" and year_to is not None and year_to < int(cutoff[:4]):
-        raise LibraryError(
-            "invalid_argument",
-            f"purpose=unbounded must reach the cut-off year ({cutoff[:4]}); year_to={year_to} "
-            "ends earlier. Drop year_to or use purpose=window",
-        )
-    return {
-        "project": proj,
-        "claim_id": cid,
-        "task_id": task,
-        "purpose": purpose,
-        "cutoff_date": cutoff,
-    }
 
 
 # -- claims & proposal ---------------------------------------------------------------------------
@@ -443,11 +388,11 @@ def _fulltext_version(lib: Library, paper: dict[str, Any], version_id: str | Non
     if not archived:
         raise LibraryError(
             "basis_unsupported",
-            "basis=fulltext needs an archived PDF of this paper (fetch_paper first); "
+            "basis=fulltext needs an archived PDF of this paper (submit the source file first); "
             "use basis=abstract for 'abstract only' evidence",
         )
-    indexed = retrieval.indexed_documents(lib, archived)
-    return str((indexed[-1][0] if indexed else archived[-1])["version_id"])
+    selected, _ = retrieval.readable_version(lib, archived)
+    return str(selected["version_id"])
 
 
 def save_evidence(
@@ -1026,12 +971,11 @@ def _proposal_index(c: Any, project: str) -> list[dict[str, Any]]:
 
 def get_novelty_state(lib: Library, project: str, proposal_id: str | None = None) -> dict[str, Any]:
     """Everything a new run needs before it starts: claims, evidence with staleness, queries
-    already run (with last execution date), judgements, reviews, and the configured subagent.
+    already run (with last execution date), judgements and reviews.
 
     The records are those of one proposal (default ``""``, ADR 0011 D1); ``proposals`` indexes
     every proposal of the project. The query ledger holds the entries of this proposal's claims
-    (and, for the default proposal, the project's searches that name no claim and no task);
-    task-attributed searches are read with ``get_search_ledger``."""
+    (and, for the default proposal, the project's searches that name no claim and no task)."""
     proj = project_label(project)
     pid = proposal_label(proposal_id)
     reg = lib.registry
@@ -1167,7 +1111,6 @@ def get_novelty_state(lib: Library, project: str, proposal_id: str | None = None
                 "last_query_date": max((q["last_run"] for q in qs), default=None),
             }
         )
-    agents = lib.cfg.agents
     return {
         "project": proj,
         "proposal_id": pid,
@@ -1221,15 +1164,9 @@ def get_novelty_state(lib: Library, project: str, proposal_id: str | None = None
             }
             for r in reviews
         ],
-        "subagent": {
-            "agent": "literature-search",
-            "model": agents.search_model,
-            "effort": agents.search_effort,
-            "max_parallel": agents.max_parallel_search,
-        },
         "notes": [
             'records are those of proposal_id ("" = the default proposal); proposals indexes every proposal of the project (latest revision, claims, latest verdicts, review status). Pass proposal_id to read another one.',
-            "queries has one entry per (claim, query, window). To continue an entry, search it again with the same window (same year filters); last_full_run is the date from which every source asked in that window has an answered search (null = redo it), not last_run; sources_failed = not searched there in that window. Add at least one unseen phrasing per claim. assessments[].warnings are recomputed from the current records; warnings_at_save are the ones given when it was saved.",
+            "queries contains historical searches recorded for this proposal.",
             "imported_unattached = rows imported from a legacy .novelty directory that belong to no claim yet (paraphrases, not machine-verified); re-record what you rely on with save_evidence. "
             "Evidence flags: claim_revised, abstract_only, newer_version_archived, quote_not_found, quote_pending, quote_elided (verified as separate parts of an elided quote), imported_unverified.",
         ],
@@ -1528,5 +1465,4 @@ __all__ = [
     "verify_pending_for_version",
     "project_label",
     "proposal_label",
-    "ledger_fields",
 ]

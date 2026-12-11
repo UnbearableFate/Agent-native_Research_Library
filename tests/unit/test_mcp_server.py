@@ -9,8 +9,10 @@ from agent_native_research_library.library import Library
 
 EXPECTED = {
     "search_local",
-    "search_online",
-    "fetch_paper",
+    "submit_survey",
+    "get_survey_status",
+    "get_dossier",
+    "list_dossiers",
     "read_paper",
     "get_paper",
     "get_ingestion_status",
@@ -36,7 +38,7 @@ def server(lib: Library, monkeypatch: pytest.MonkeyPatch):
 async def test_tool_discovery_matches_contract(server) -> None:
     async with Client(server) as c:
         names = {t.name for t in await c.list_tools()}
-    assert names >= EXPECTED
+    assert names == EXPECTED
     # destructive / maintenance operations are deliberately not exposed to agents
     assert not {n for n in names if "retry" in n or "delete" in n or "backup" in n}
 

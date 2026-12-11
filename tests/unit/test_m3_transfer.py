@@ -11,9 +11,8 @@ from types import ModuleType
 from typing import Any
 
 import pytest
-import respx
 
-from agent_native_research_library import annotations, dossiers, novelty, service
+from agent_native_research_library import annotations, dossiers, novelty
 from agent_native_research_library.config import Config
 from agent_native_research_library.library import Library
 from agent_native_research_library.schemas import (
@@ -22,9 +21,9 @@ from agent_native_research_library.schemas import (
     PaperIdentifier,
     PaperRecord,
 )
-from tests.conftest import FakeRagflow, make_pdf
+from tests.conftest import FakeRagflow, submit_pdf
 from tests.unit.test_annotations import note
-from tests.unit.test_ingest import drain, mock_arxiv
+from tests.unit.test_ingest import drain
 
 LABEL = "domain-b.video-world-models"
 SENTENCE = "the optimizer state is preconditioned per block"
@@ -56,12 +55,11 @@ T = load_script()
 def source(lib: Library, fake_rf: FakeRagflow) -> Library:
     """A pilot library: one archived arXiv version, a read, a note, a ledger search, a claim with
     verified evidence, and a confirmed dossier citing the paper."""
-    with respx.mock:
-        mock_arxiv(respx.mock, {"2": make_pdf("v2")})
-        r = service.fetch_paper(lib, "arxiv:2402.12345v2", wait=True, wait_timeout_s=30)
+    r = submit_pdf(lib, "arxiv:2402.12345v2", wait=True, timeout=30)
     parsed_text(fake_rf)
     pid, vid = r["paper_id"], r["version_id"]
     reg = lib.registry
+    reg.record_dates(pid, "arxiv", [PaperDate(kind="publication", value="2024-02-19")])
     reg.record_observation(
         "read:1", action="read", read_scope="full_text", paper_id=pid, version_id=vid,
         project=LABEL, agent="cross-domain-ideation", task_id="R261210/survey-b",
@@ -112,7 +110,11 @@ def source(lib: Library, fake_rf: FakeRagflow) -> Library:
 def dest(tmp_path: Path, fake_rf: FakeRagflow) -> Library:
     cfg = Config.model_validate(
         {
-            "library": {"home": str(tmp_path / "prod"), "journal_mode": "WAL"},
+            "library": {
+                "home": str(tmp_path / "prod"),
+                "journal_mode": "WAL",
+                "import_dirs": [str(tmp_path / "dest-inbox")],
+            },
             "ragflow": {"primary_dataset": "prod-papers", "poll_interval_s": 0},
         }
     )
@@ -133,12 +135,10 @@ def src_conn(lib: Library) -> sqlite3.Connection:
     return T.snapshot(lib.cfg.registry_file)  # type: ignore[no-any-return]
 
 
-def run_all(src: sqlite3.Connection, dest: Library) -> dict[str, Any]:
+def run_all(src: sqlite3.Connection, dest: Library, source: Library) -> dict[str, Any]:
     T.transfer_papers(src, dest, "transfer:test")
-    with respx.mock:
-        mock_arxiv(respx.mock, {"2": make_pdf("v2")})
-        T.transfer_fetch(src, dest, 0)
-        drain(dest)
+    T.transfer_versions(src, dest, 0, source_home=source.cfg.home)
+    drain(dest)
     parsed_text(dest.ragflow())  # type: ignore[arg-type]
     return T.copy_rows(src, dest)  # type: ignore[no-any-return]
 
@@ -147,7 +147,7 @@ def test_everything_moves_with_ids_mapped_and_quotes_checked_again(
     source: Library, dest: Library
 ) -> None:
     src = src_conn(source)
-    report = run_all(src, dest)
+    report = run_all(src, dest, source)
     reg = dest.registry
     pid = reg.resolve_paper("arxiv", "2402.12345")
     assert pid is not None and reg.get_paper(pid)["title"] == "Production's own title"
@@ -173,7 +173,7 @@ def test_everything_moves_with_ids_mapped_and_quotes_checked_again(
 
 def test_a_second_run_copies_nothing(source: Library, dest: Library) -> None:
     src = src_conn(source)
-    run_all(src, dest)
+    run_all(src, dest, source)
     again = T.transfer_papers(src, dest, "transfer:test")
     assert again["existing"] == again["source_papers"] and again["created"] == 0
     assert again["dates_added"] == 0
@@ -185,10 +185,8 @@ def test_a_second_run_copies_nothing(source: Library, dest: Library) -> None:
 def test_a_clash_stops_the_copy_before_anything_is_written(source: Library, dest: Library) -> None:
     src = src_conn(source)
     T.transfer_papers(src, dest, "transfer:test")
-    with respx.mock:
-        mock_arxiv(respx.mock, {"2": make_pdf("v2")})
-        T.transfer_fetch(src, dest, 0)
-        drain(dest)
+    T.transfer_versions(src, dest, 0, source_home=source.cfg.home)
+    drain(dest)
     parsed_text(dest.ragflow())  # type: ignore[arg-type]
     dossiers.save_dossier(dest, LABEL, "problem_inventory", "# Other\n", cutoff_date="2026-12-01")
     with dest.registry.read() as c:
@@ -203,10 +201,8 @@ def test_a_clash_stops_the_copy_before_anything_is_written(source: Library, dest
 def test_a_row_with_other_content_rolls_the_whole_copy_back(source: Library, dest: Library) -> None:
     src = src_conn(source)
     T.transfer_papers(src, dest, "transfer:test")
-    with respx.mock:
-        mock_arxiv(respx.mock, {"2": make_pdf("v2")})
-        T.transfer_fetch(src, dest, 0)
-        drain(dest)
+    T.transfer_versions(src, dest, 0, source_home=source.cfg.home)
+    drain(dest)
     parsed_text(dest.ragflow())  # type: ignore[arg-type]
     run_id = src.execute("SELECT run_id FROM search_runs").fetchone()[0]
     with dest.registry.write() as c:
@@ -229,10 +225,8 @@ def test_the_copy_waits_for_every_version_to_be_indexed(source: Library, dest: L
     T.transfer_papers(src, dest, "transfer:test")
     with pytest.raises(T.TransferError, match="not indexed"):  # not fetched at all
         T.copy_rows(src, dest)
-    with respx.mock:
-        mock_arxiv(respx.mock, {"2": make_pdf("v2")})
-        T.transfer_fetch(src, dest, 0)
-        drain(dest)
+    T.transfer_versions(src, dest, 0, source_home=source.cfg.home)
+    drain(dest)
     with dest.registry.write() as c:  # archived, still parsing
         c.execute("UPDATE versions SET state='parsing'")
     with pytest.raises(T.TransferError, match="not indexed"):
@@ -244,30 +238,28 @@ def test_quotes_are_checked_against_the_destination_s_own_text(
 ) -> None:
     src = src_conn(source)
     T.transfer_papers(src, dest, "transfer:test")
-    with respx.mock:
-        mock_arxiv(respx.mock, {"2": make_pdf("v2")})
-        T.transfer_fetch(src, dest, 0)
-        drain(dest)  # its parse lacks the sentence the source verified
+    T.transfer_versions(src, dest, 0, source_home=source.cfg.home)
+    drain(dest)  # its parse lacks the sentence the source verified
     report = T.copy_rows(src, dest)
     [changed] = report["evidence"]["changed"]
     assert (changed["source"], changed["destination"]) == ("verified", "not_found")
     assert report["dossiers"][0]["now_in_destination"]["quotes"] == {"not_found": 1}
 
 
-def fetch_v3(dest: Library) -> None:
-    with respx.mock:
-        mock_arxiv(respx.mock, {"2": make_pdf("v2"), "3": make_pdf("v3")}, latest="3")
-        service.fetch_paper(dest, "arxiv:2402.12345v3", wait=True, wait_timeout_s=30)
+def import_v3(dest: Library) -> None:
+    submit_pdf(dest, "arxiv:2402.12345v3", wait=True, timeout=30)
 
 
-def test_a_newer_version_in_the_destination_stops_the_fetch(source: Library, dest: Library) -> None:
+def test_a_newer_version_in_the_destination_stops_the_import(
+    source: Library, dest: Library
+) -> None:
     src = src_conn(source)
-    fetch_v3(dest)  # production already reads v3; the pilot read v2
+    import_v3(dest)  # production already reads v3; the pilot read v2
     T.transfer_papers(src, dest, "transfer:test")
-    behind = [{"fetch_id": "arxiv:2402.12345v2", "destination_has": ["v3"]}]
+    behind = [{"identifier": "arxiv:2402.12345v2", "destination_has": ["v3"]}]
     assert T.plan(src, dest.cfg.registry_file)["versions_behind_the_destination"] == behind
     with pytest.raises(T.TransferError, match="newer arXiv version"):
-        T.transfer_fetch(src, dest, 0)
+        T.transfer_versions(src, dest, 0, source_home=source.cfg.home)
     pid = dest.registry.resolve_paper("arxiv", "2402.12345")
     assert [v["version_label"] for v in dest.registry.versions_of(pid)] == ["v3"]
 
@@ -285,7 +277,7 @@ def test_the_source_is_read_at_one_point_in_time(source: Library, dest: Library)
         source, project="m3-pilot", claim_id="R261210-H01.C9", paper_id=pid, excerpt=SENTENCE,
         locator={"page": 2}, basis="fulltext", form="verbatim", agent="main", model="m",
     )  # fmt: skip
-    run_all(src, dest)
+    run_all(src, dest, source)
     with dest.registry.read() as c:
         q = "SELECT COUNT(*) FROM {} WHERE claim_id='R261210-H01.C9'"
         assert [
@@ -359,7 +351,7 @@ def test_two_source_papers_that_are_one_destination_paper(source: Library, dest:
         ),
         "search:crossref",
     )
-    report = run_all(src_conn(source), dest)
+    report = run_all(src_conn(source), dest, source)
     with dest.registry.read() as c:
         hits = c.execute("SELECT rank FROM search_run_papers WHERE run_id=?", (run,)).fetchall()
     assert [h[0] for h in hits] == [1]
@@ -369,16 +361,15 @@ def test_two_source_papers_that_are_one_destination_paper(source: Library, dest:
 def test_a_paper_read_in_two_versions_moves_with_its_highest_label_as_the_default(
     source: Library, dest: Library
 ) -> None:
-    with respx.mock:  # the pilot read v2 first, then v1: its own default is v1
-        mock_arxiv(respx.mock, {"1": make_pdf("v1")})
-        service.fetch_paper(source, "arxiv:2402.12345v1", wait=True, wait_timeout_s=30)
+    # The pilot read v2 first, then v1; its own default is v1.
+    submit_pdf(source, "arxiv:2402.12345v1", wait=True, timeout=30)
     src = src_conn(source)
     T.transfer_papers(src, dest, "transfer:test")
-    with respx.mock:
-        mock_arxiv(respx.mock, {"1": make_pdf("v1"), "2": make_pdf("v2")})
-        first = T.transfer_fetch(src, dest, 0)
-        drain(dest)
-        again = T.transfer_fetch(src, dest, 0)  # nothing left to ask, and no false "behind"
+    first = T.transfer_versions(src, dest, 0, source_home=source.cfg.home)
+    drain(dest)
+    again = T.transfer_versions(
+        src, dest, 0, source_home=source.cfg.home
+    )  # nothing left to ask, and no false "behind"
     assert first["asked"] == 2 and again["asked"] == 0
     assert again["default_version_not_newest"] == []
     assert T.plan(src, dest.cfg.registry_file)["versions_behind_the_destination"] == []
@@ -394,7 +385,7 @@ def test_a_note_production_revised_does_not_stop_a_later_copy(
     source: Library, dest: Library
 ) -> None:
     src = src_conn(source)
-    run_all(src, dest)
+    run_all(src, dest, source)
     with dest.registry.read() as c:
         copied = dict(c.execute("SELECT * FROM annotations").fetchone())
     annotations.save_annotation(  # the same author revises it in production
@@ -403,3 +394,39 @@ def test_a_note_production_revised_does_not_stop_a_later_copy(
     )  # fmt: skip
     report = T.copy_rows(src, dest)
     assert report["rows"]["annotations"] == {"source": 1, "inserted": 0, "present": 1}
+
+
+def test_a_same_label_copy_with_other_bytes_cannot_satisfy_the_transfer(
+    source: Library, dest: Library
+) -> None:
+    from tests.conftest import make_pdf
+
+    different = submit_pdf(dest, data=make_pdf("different bytes"), wait=True)
+    src = src_conn(source)
+    T.transfer_papers(src, dest, "transfer:test")
+    with pytest.raises(T.TransferError, match="not indexed"):
+        T.copy_rows(src, dest)
+    submitted = T.transfer_versions(src, dest, 0, source_home=source.cfg.home)
+    assert submitted["asked"] == 1
+    assert submitted["other_bytes"][0]["version_id"] == different["version_id"]
+    drain(dest)
+    T.copy_rows(src, dest)
+    with dest.registry.read() as c:
+        mapped = c.execute(
+            "SELECT v.digest FROM versions v JOIN annotations a USING(version_id)"
+        ).fetchone()[0]
+    assert mapped == src.execute("SELECT digest FROM versions").fetchone()[0]
+
+
+def test_corrupt_source_pdf_is_never_submitted(source: Library, dest: Library) -> None:
+    src = src_conn(source)
+    digest = src.execute("SELECT digest FROM versions").fetchone()[0]
+    path = source.archive.pdf_path(digest)
+    path.chmod(0o600)
+    path.write_bytes(b"%PDF-corrupt")
+    T.transfer_papers(src, dest, "transfer:test")
+    with pytest.raises(T.TransferError, match="disagree with registry digest"):
+        T.transfer_versions(src, dest, 0, source_home=source.cfg.home)
+    with dest.registry.read() as c:
+        assert c.execute("SELECT count(*) FROM survey_items").fetchone()[0] == 0
+    assert list(dest.cfg.library.import_dirs[0].iterdir()) == []

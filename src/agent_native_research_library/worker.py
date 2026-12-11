@@ -12,15 +12,16 @@ from collections.abc import Callable
 from typing import Any
 
 from .errors import LibraryMoved
-from .ingest import LeaseLost, Outage, Permanent, Reschedule, Retry, handle_fetch, handle_index
+from .ingest import LeaseLost, Outage, Permanent, Reschedule, Retry, handle_index
 from .library import Library, LibraryError
 from .schemas import JobState
 from .security import redact
+from .survey_intake import handle_survey_import
 
 log = logging.getLogger("research_library.worker")
 
 Handler = Callable[[Library, dict[str, Any]], dict[str, Any]]
-HANDLERS: dict[str, Handler] = {"fetch": handle_fetch, "index": handle_index}
+HANDLERS: dict[str, Handler] = {"index": handle_index, "survey_import": handle_survey_import}
 
 
 def backoff(attempt: int) -> float:
@@ -188,7 +189,7 @@ class Worker:
         while time.monotonic() < deadline:
             progressed = self.run_once(job_ids=sorted(watch))
             rows = {j: self.lib.registry.get_job(j) for j in watch}
-            for row in list(rows.values()):  # follow follow-up jobs (fetch -> index)
+            for row in list(rows.values()):  # follow follow-up jobs (survey import -> index)
                 child = (row or {}).get("result") or {}
                 if row and row["state"] == JobState.SUCCEEDED and child.get("index_job_id"):
                     watch.add(child["index_job_id"])

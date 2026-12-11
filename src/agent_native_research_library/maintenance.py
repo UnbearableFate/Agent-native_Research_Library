@@ -17,33 +17,30 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from . import text_index
 from .library import MOVED_TO_FILE, Library, LibraryError
 from .ragflow import RagflowError
-from .registry import _relocation, dates_of_record
-from .schemas import Namespace, PaperDate, PaperIdentifier, VersionState, utcnow
-from .search.arxiv import ArxivProvider
-from .search.base import ProviderError
-from .search.crossref import CrossrefProvider
-from .search.openalex import OpenAlexProvider
-from .search.semantic_scholar import SemanticScholarProvider
+from .registry import _relocation
+from .schemas import VersionState, utcnow
 from .service import PARSE_VERDICT_ERRORS, TRANSIENT_INDEX_ERRORS
 from .storage import Archive, hash_file
+from .survey_intake import _inbox
 
 MANIFEST = "manifest.json"
 
 
 def verify_archive(lib: Library, only: set[str] | None = None) -> dict[str, Any]:
-    """Re-hash archived PDFs (all, or just the digests in ``only``) and compare with the registry.
+    """Re-hash archived files (all, or just the digests in ``only``) and compare with the registry.
     Read-only."""
     with lib.registry.read() as c:
         rows = c.execute(
-            "SELECT version_id, digest FROM versions WHERE digest IS NOT NULL"
+            "SELECT version_id, digest, media_type FROM versions WHERE digest IS NOT NULL"
         ).fetchall()
     missing: list[str] = []
     corrupt: list[str] = []
-    digests = {r["digest"] for r in rows if only is None or r["digest"] in only}
-    for d in sorted(digests):
-        p = lib.archive.pdf_path(d)
+    digests = {(r["digest"], r["media_type"]) for r in rows if only is None or r["digest"] in only}
+    for d, media_type in sorted(digests):
+        p = lib.archive.artifact_path(d, media_type)
         if not p.is_file():
             missing.append(d)
         elif hash_file(p) != d:
@@ -71,7 +68,7 @@ def prune_backups(dest_root: Path, keep: int, *, protect: Path | None = None) ->
     """Delete the oldest backups in ``dest_root`` beyond ``keep`` (newest kept), per kind.
 
     Full backups (with the archive) and registry-only backups rotate separately, so a run of small
-    nightly backups can never push out the only copy of the PDFs. Only directories this tool
+    nightly backups can never push out the only copy of the archived files. Only directories this tool
     created are eligible: a timestamp name *and* a manifest *and* a registry snapshot. Anything
     else in the folder is left alone, as is ``protect``.
     """
@@ -113,15 +110,27 @@ def backup(
     shutil.rmtree(tmp, ignore_errors=True)
     tmp.mkdir(mode=0o700)
     try:
-        lib.registry.backup_to(tmp / "registry.sqlite3")
+        if include_archive:
+            # A worker moves received bytes from the inbox to their immutable archive name.
+            # Pin the inbox at the SQLite snapshot. The larger permanent archive can then be
+            # copied while workers and new submissions continue.
+            with _inbox(lib) as inbox:
+                lib.registry.backup_to(tmp / "registry.sqlite3")
+                shutil.copytree(
+                    inbox, tmp / "archive" / inbox.name, ignore=shutil.ignore_patterns(".*")
+                )
+            shutil.copytree(
+                lib.cfg.archive_dir,
+                tmp / "archive",
+                dirs_exist_ok=True,
+                ignore=shutil.ignore_patterns(inbox.name),
+            )
+        else:
+            lib.registry.backup_to(tmp / "registry.sqlite3")
         meta = lib.cfg.metadata_dir
         if meta.is_dir():
             shutil.copytree(meta, tmp / "metadata")
         ver = verify_archive(lib)
-        if include_archive:
-            src = lib.cfg.archive_dir
-            if src.is_dir():
-                shutil.copytree(src, tmp / "archive")
         manifest = {
             "created_at": stamp,
             "format": 1,
@@ -166,10 +175,13 @@ def _repoint_paths(registry_file: Path, home: Path) -> None:
     """Absolute artifact paths in the registry are informational; point them at ``home``."""
     con = sqlite3.connect(registry_file)
     try:
-        for vid, digest in con.execute(
-            "SELECT version_id, digest FROM versions WHERE digest IS NOT NULL"
+        # Older backups can be restored before their registry runs migrations.
+        has_type = any(row[1] == "media_type" for row in con.execute("PRAGMA table_info(versions)"))
+        type_column = "media_type" if has_type else "'application/pdf'"
+        for vid, digest, media_type in con.execute(
+            f"SELECT version_id, digest, {type_column} FROM versions WHERE digest IS NOT NULL"  # noqa: S608 -- fixed schema fragment
         ).fetchall():
-            new = Archive(home).pdf_path(digest)
+            new = Archive(home).artifact_path(digest, media_type)
             con.execute("UPDATE versions SET path=? WHERE version_id=?", (str(new), vid))
         con.commit()
     finally:
@@ -251,21 +263,25 @@ def relocate(lib: Library, new_home: Path, *, cancel: bool = False) -> dict[str,
         reg.backup_to(tmp / "registry.sqlite3")
         for sub in ("archive", "metadata"):
             if (old / sub).is_dir():
-                shutil.copytree(old / sub, tmp / sub)
+                shutil.copytree(
+                    old / sub,
+                    tmp / sub,
+                    ignore=shutil.ignore_patterns(".capture-*", ".publish.lock"),
+                )
         copied = Archive(tmp)
         con = sqlite3.connect(tmp / "registry.sqlite3")
         try:
-            digests = {
-                r[0] for r in con.execute("SELECT digest FROM versions WHERE digest IS NOT NULL")
-            }
-            bad = sorted(
-                d
-                for d in digests - damaged
-                if not copied.pdf_path(d).is_file() or hash_file(copied.pdf_path(d)) != d
+            artifacts = con.execute(
+                "SELECT DISTINCT digest, media_type FROM versions WHERE digest IS NOT NULL"
             )
+            bad = []
+            for digest, media_type in artifacts:
+                path = copied.artifact_path(digest, media_type)
+                if digest not in damaged and (not path.is_file() or hash_file(path) != digest):
+                    bad.append(digest)
             if bad:
                 raise LibraryError(
-                    "copy_failed", f"{len(bad)} archived PDFs differ after copying: {bad[:3]}"
+                    "copy_failed", f"{len(bad)} archived files differ after copying: {bad[:3]}"
                 )
             con.execute("DELETE FROM library_meta WHERE key IN ('moving_to','moved_to')")
             con.execute(
@@ -429,6 +445,18 @@ def reindex(
         )
     reg = lib.registry
     report: dict[str, Any] = {"dataset": dataset, "remote_verified": False}
+    snapshots = text_index.missing_versions(lib)
+    text_check = verify_archive(lib, {r["digest"] for r in snapshots}) if snapshots else {}
+    damaged = set(text_check.get("corrupt", [])) | set(text_check.get("missing", []))
+    rebuilt = 0
+    for snapshot in snapshots:
+        if limit is not None and rebuilt >= limit:
+            break
+        if snapshot["digest"] not in damaged:
+            text_index.index_version(lib, snapshot["version_id"])
+            rebuilt += 1
+    report["text_rebuilt"] = rebuilt
+    report["text_missing_or_corrupt"] = len(damaged)
     if verify_remote:
         ds = reg.get_dataset(dataset)
         if ds is not None:
@@ -463,7 +491,7 @@ def reindex(
     with reg.read() as c:
         cands = c.execute(
             "SELECT v.version_id, v.digest FROM versions v WHERE v.digest IS NOT NULL "
-            "AND v.integrity = 'ok' AND NOT EXISTS (SELECT 1 FROM index_documents d "
+            "AND v.media_type='application/pdf' AND v.integrity = 'ok' AND NOT EXISTS (SELECT 1 FROM index_documents d "
             "WHERE d.version_id = v.version_id AND d.dataset_name = ? AND d.state = 'indexed') "
             "ORDER BY v.created_at, v.version_id",
             (dataset,),
@@ -483,7 +511,7 @@ def reindex(
         window.append((r, existing))
     candidates = len(window)
     if limit is not None:
-        window = window[: max(limit, 0)]
+        window = window[: max(limit - rebuilt, 0)]
     queued = requeued = active = in_flight = 0
     for r, existing in window:
         vid = r["version_id"]
@@ -532,86 +560,3 @@ def reindex(
 
 
 __all__ = ["backup", "restore", "reindex", "verify_archive"]
-
-
-def refresh_dates(
-    lib: Library, *, limit: int | None = None, all_papers: bool = False, dry_run: bool = False
-) -> dict[str, Any]:
-    """Fill first-public / version dates for papers that predate them (network, writes the registry).
-
-    Per paper: arXiv ids use the arXiv API (+ OAI-PMH version dates); otherwise the DOI via OpenAlex
-    then Crossref, or the Semantic Scholar id. Papers with none of these (OpenReview, URLs, local
-    imports) are reported as skipped, never guessed. ``dry_run`` still asks the providers but
-    writes nothing.
-    """
-    papers = lib.registry.papers_for_date_refresh(limit, all_papers=all_papers)
-    contact = lib.cfg.library.contact
-    items: list[dict[str, Any]] = []
-    for p in papers:
-        pid = p["paper_id"]
-        idents = p["identifiers"]
-        item: dict[str, Any] = {"paper_id": pid, "title": p.get("title")}
-        try:
-            stored = lib.run(_collect_dates(idents, contact, lib, pid, dry_run))
-        except ProviderError as e:
-            item.update(status="failed", code=e.code)
-        else:
-            if stored is None:
-                item.update(status="skipped", reason="no arXiv/DOI/S2 identifier to ask a provider")
-            else:
-                item.update(status="updated" if stored else "no_dates", dates=stored)
-                fresh = lib.registry.get_paper(pid) or {}
-                item["first_public_date"] = fresh.get("first_public_date")
-        items.append(item)
-    counts: dict[str, int] = {}
-    for i in items:
-        counts[i["status"]] = counts.get(i["status"], 0) + 1
-    return {"dry_run": dry_run, "papers": len(items), "counts": counts, "items": items}
-
-
-async def _collect_dates(
-    idents: dict[str, list[str]], contact: str | None, lib: Library, paper_id: str, dry_run: bool
-) -> int | None:
-    """Number of usable dates stored, or ``None`` when no provider can be asked."""
-    gathered: list[tuple[str, list[PaperDate]]] = []
-    if idents.get("arxiv"):
-        ident = PaperIdentifier(namespace=Namespace.ARXIV, value=idents["arxiv"][0])
-        arxiv = ArxivProvider(contact=contact)
-        try:
-            rec = await arxiv.resolve(ident)
-            gathered.append(("arxiv", dates_of_record(rec)))
-            if lib.cfg.library.arxiv_version_dates:
-                with contextlib.suppress(ProviderError):  # a bonus; the entry dates still count
-                    gathered.append(("arxiv", await arxiv.version_dates(ident)))
-        finally:
-            await arxiv.aclose()
-    elif idents.get("doi") or idents.get("s2"):
-        if idents.get("s2") and not idents.get("doi"):
-            ident = PaperIdentifier(namespace=Namespace.S2, value=idents["s2"][0])
-            providers: list[Any] = [SemanticScholarProvider()]
-        else:
-            ident = PaperIdentifier(namespace=Namespace.DOI, value=idents["doi"][0])
-            providers = [OpenAlexProvider(contact=contact), CrossrefProvider(contact=contact)]
-        last: ProviderError | None = None
-        for prov in providers:
-            try:
-                rec = await prov.resolve(ident)
-            except ProviderError as e:
-                last = e
-                continue
-            finally:
-                await prov.aclose()
-            gathered.append((rec.source, dates_of_record(rec)))
-            last = None
-            break
-        if last is not None:
-            raise last
-    else:
-        return None
-    total = 0
-    for source, dates in gathered:
-        if dry_run:
-            total += len(dates)
-        else:
-            total += lib.registry.record_dates(paper_id, source, dates)
-    return total

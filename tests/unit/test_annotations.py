@@ -11,11 +11,10 @@ from fastmcp import Client
 from fastmcp.exceptions import ToolError
 from typer.testing import CliRunner
 
-from agent_native_research_library import agents_install, annotations, hints, mcp_server, service
+from agent_native_research_library import annotations, mcp_server, service
 from agent_native_research_library.cli import app
-from agent_native_research_library.config import AgentsConfig, Config
 from agent_native_research_library.library import Library, LibraryError
-from agent_native_research_library.schemas import JobState, Namespace, PaperIdentifier, PaperRecord
+from agent_native_research_library.schemas import Namespace, PaperIdentifier, PaperRecord
 
 runner = CliRunner()
 
@@ -128,6 +127,21 @@ def test_explicit_idempotency_key(lib: Library) -> None:
     assert save(lib, pid, idempotency_key="k1")["annotation_id"] == a["annotation_id"]
     with pytest.raises(LibraryError) as e:
         save(lib, pid, idempotency_key="k1", content=note(one_line="changed"))
+    assert code_of(e) == "idempotency_conflict"
+
+
+def test_revising_claim_sources_preserves_the_old_attribution(lib: Library) -> None:
+    pid, _ = make_paper(lib)
+    first = [{"source_url": "https://example.org/a", "locator": "Table 1"}]
+    second = [{"source_url": "https://example.org/b", "locator": "Fig 2"}]
+    save(lib, pid, evidence_origins=first)
+    assert save(lib, pid, evidence_origins=second)["revision"] == 2
+    assert save(lib, pid, evidence_origins=first)["revision"] == 3
+    revisions = lib.registry.annotations_for_paper(pid, include_history=True)
+    assert [r["evidence_origins"] for r in revisions] == [first, second, first]
+    save(lib, pid, evidence_origins=first, idempotency_key="fixed")
+    with pytest.raises(LibraryError) as e:
+        save(lib, pid, evidence_origins=second, idempotency_key="fixed")
     assert code_of(e) == "idempotency_conflict"
 
 
@@ -294,160 +308,10 @@ def test_get_paper_returns_labelled_notes_and_dates(lib: Library) -> None:
     assert "first_public_date" in p and "dates" in p
 
 
-def test_note_request_lifecycle(lib: Library) -> None:
-    pid, vid = make_paper(lib)
-    req = annotations.note_request(lib, pid, vid)
-    assert req is not None and req["needed"] is True
-    assert req["subagent"] == {"agent": "paper-note", "model": "haiku", "effort": "medium"}
-    assert req["pdf_path"].endswith(".pdf") and req["version_id"] == vid
-    assert req["abstract_available"] is True
-    saved = save(lib, pid)
-    again = annotations.note_request(lib, pid, vid)
-    assert again == {
-        "needed": False,
-        "reason": "note_exists",
-        "annotation_id": saved["annotation_id"],
-    }
-
-
-def test_note_request_follows_configuration(lib: Library) -> None:
-    pid, vid = make_paper(lib)
-    lib.cfg.agents.search_model = "claude-sonnet-5-5"
-    lib.cfg.agents.search_effort = "high"
-    req = annotations.note_request(lib, pid, vid)
-    assert req is not None
-    assert (req["subagent"]["model"], req["subagent"]["effort"]) == ("claude-sonnet-5-5", "high")
-    assert "claude-sonnet-5-5" in req["how"]
-    lib.cfg.agents.notes_enabled = False
-    assert annotations.note_request(lib, pid, vid) is None
-
-
-def test_no_request_for_private_or_pdfless_papers(lib: Library) -> None:
-    pid, vid = make_paper(lib, "private-1", source="local", label="unversioned")
-    assert annotations.note_request(lib, pid, vid) == {
-        "needed": False,
-        "reason": "imported_private",
-    }
-    pid2, vid2 = make_paper(lib, "1706.03762", archived=False)
-    assert annotations.note_request(lib, pid2, vid2) == {
-        "needed": False,
-        "reason": "no_archived_pdf",
-    }
-    assert annotations.note_request(lib, pid2, None) == {
-        "needed": False,
-        "reason": "no_archived_pdf",
-    }
-
-
-def test_receipt_carries_the_request_and_capture_report_the_gap(lib: Library) -> None:
-    from agent_native_research_library import capture
-
-    pid, vid = make_paper(lib)
-    job, _ = lib.registry.enqueue_job(
-        "fetch", "key-1", {"identifier": {"namespace": "arxiv", "value": "1802.09568"}}
-    )
-    assert lib.registry.lease_job("w", 60) is not None
-    lib.registry.finish_job(
-        job["job_id"], "w", JobState.SUCCEEDED, result={"paper_id": pid, "version_id": vid}
-    )
-    receipt = service.status(lib, job["job_id"])
-    assert receipt["note_request"]["needed"] is True
-    gap = capture.coverage_report(lib)["papers_without_summary_note"]
-    assert gap["enabled"] is True and gap["count"] == 1 and gap["examples"][0]["paper_id"] == pid
-    save(lib, pid)
-    assert capture.coverage_report(lib)["papers_without_summary_note"]["count"] == 0
-    assert service.status(lib, job["job_id"])["note_request"]["needed"] is False
-
-
 # -- hook -----------------------------------------------------------------------------------------
-def _event(response: Any, tool: str = "mcp__research-library__fetch_paper") -> dict[str, Any]:
-    return {"tool_name": tool, "tool_response": response}
-
-
-REQ = {
-    "needed": True,
-    "paper_id": "P1",
-    "version_id": "V1",
-    "pdf_path": "/archive/x.pdf",
-    "subagent": {"agent": "paper-note", "model": "haiku", "effort": "medium"},
-}
-
-
-def test_reminder_reads_text_blocks_and_structured_responses() -> None:
-    as_text = [{"type": "text", "text": json.dumps({"state": "succeeded", "note_request": REQ})}]
-    for response in (as_text, {"structuredContent": {"note_request": REQ}}, {"note_request": REQ}):
-        out = hints.reminder_for(_event(response))
-        assert out is not None
-        spec = out["hookSpecificOutput"]
-        assert spec["hookEventName"] == "PostToolUse"
-        assert (
-            "paper_id=P1" in spec["additionalContext"]
-            and "model=haiku" in spec["additionalContext"]
-        )
-    assert hints.reminder_for(_event(as_text, "mcp__lib__get_ingestion_status")) is not None
-
-
-def test_reminder_is_silent_when_not_needed_or_unrelated() -> None:
-    off = {"note_request": {"needed": False, "reason": "note_exists"}}
-    assert hints.reminder_for(_event(off)) is None
-    assert hints.reminder_for(_event({"state": "queued"})) is None
-    assert (
-        hints.reminder_for(_event({"note_request": REQ}, "mcp__research-library__search_local"))
-        is None
-    )
-    assert hints.reminder_for({"tool_name": "Bash", "tool_response": "{}"}) is None
-    assert hints.reminder_for({"tool_name": "mcp__x__fetch_paper"}) is None
-
-
-def test_note_hint_command_is_fail_open() -> None:
-    ok = runner.invoke(app, ["note-hint"], input=json.dumps(_event({"note_request": REQ})))
-    assert ok.exit_code == 0 and "additionalContext" in ok.stdout
-    for junk in ("", "not json", "[]", "null", '{"tool_name": 3}'):
-        res = runner.invoke(app, ["note-hint"], input=junk)
-        assert res.exit_code == 0 and res.stdout.strip() == ""
 
 
 # -- install-agents -------------------------------------------------------------------------------
-def test_install_agents_renders_the_configured_model(tmp_path: Path) -> None:
-    agents = AgentsConfig(search_model="claude-haiku-5-5", search_effort="high")
-    out = agents_install.install(agents, tmp_path / "agents")
-    assert out[0]["action"] == "written"
-    text = (tmp_path / "agents" / "paper-note.md").read_text()
-    assert "model: claude-haiku-5-5\neffort: high\n" in text
-    assert "mcp__research-library__save_annotation" in text
-    assert "Bash" not in text.split("---")[1]  # least privilege: no shell, no web in `tools`
-    assert agents_install.install(agents, tmp_path / "agents")[0]["action"] == "unchanged"
-    changed = AgentsConfig(search_model="sonnet")
-    assert agents_install.install(changed, tmp_path / "agents")[0]["action"] == "written"
-    assert "model: sonnet\n" in (tmp_path / "agents" / "paper-note.md").read_text()
-
-
-def test_install_agents_never_overwrites_a_foreign_file(tmp_path: Path) -> None:
-    target = tmp_path / "agents"
-    target.mkdir()
-    mine = target / "paper-note.md"
-    mine.write_text("my own agent")
-    cfg = AgentsConfig()
-    assert agents_install.install(cfg, target)[0]["action"].startswith("skipped")
-    assert mine.read_text() == "my own agent"
-    assert (
-        agents_install.install(cfg, target, dry_run=True, force=True)[0]["action"] == "would write"
-    )
-    assert mine.read_text() == "my own agent"
-    assert agents_install.install(cfg, target, force=True)[0]["action"] == "written"
-
-
-def test_shipped_example_matches_the_renderer() -> None:
-    shipped = Path(__file__).resolve().parents[2] / "integrations/claude/agents/paper-note.md"
-    assert shipped.read_text() == agents_install.render_paper_note(Config().agents)
-
-
-@pytest.mark.parametrize("bad", ["haiku; rm -rf /", "", "a b", "../x", "x" * 80])
-def test_agents_config_rejects_odd_values(bad: str) -> None:
-    with pytest.raises(ValueError):
-        AgentsConfig(search_model=bad)
-    with pytest.raises(ValueError):
-        AgentsConfig(search_effort=bad)
 
 
 # -- MCP ------------------------------------------------------------------------------------------
@@ -562,6 +426,6 @@ def test_migration_0006_on_a_populated_registry(tmp_path: Path) -> None:
     assert again.annotations_for_paper(pid) == []
     with again.read() as c:
         assert (
-            c.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 9
+            c.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 13
         )  # 0001..0009: 0007 to 0009 were already there
         assert c.execute("SELECT 1 FROM sqlite_master WHERE name='annotations_fts'").fetchone()

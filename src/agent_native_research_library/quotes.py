@@ -13,7 +13,7 @@ import re
 import unicodedata
 from typing import Any
 
-from . import retrieval
+from . import retrieval, text_index
 from .errors import LibraryError
 from .library import Library
 from .ragflow import RagflowError
@@ -225,19 +225,22 @@ def find_in_chunks(
         if m[0]:
             found = (m[1], m[2], m[3], ordered)
             break
+    against = "archived text snapshot" if chunks and "line" in chunks[0] else "parsed text"
     if found is None:
         if not complete:
             # the list RAGFlow returned is shorter than the indexed chunk count: absence proves nothing
             return "pending", {"reason": "chunk_list_incomplete"}
-        return "not_found", {"against": "parsed text"}
+        return "not_found", {"against": against}
     idx, hits, pieces, ordered = found
     pages = sorted({int(p[0]) for i in idx for p in (ordered[i].get("positions") or []) if p})
     detail: dict[str, Any] = {
-        "against": "parsed text",
+        "against": against,
         "occurrences": hits,
         "pages_found": pages or None,
         "locator_page_matches": (want_page in pages) if (want_page and pages) else None,
     }
+    if chunks and "line" in chunks[0]:
+        detail["lines_found"] = sorted({ordered[i]["line"] for i in idx})
     if pieces > 1:
         detail["elided_parts"] = pieces  # verified, but an ellipsis hides words
     return "verified", detail
@@ -264,6 +267,15 @@ class IndexCache:
         """``("chunks", (chunks, complete))``, ``("not_indexed", None)``, ``("parse_failed",
         None)``, ``("error", message)`` (this version cannot be read) or ``("down", message)``."""
         if version_id in self._seen:
+            return self._seen[version_id]
+        version = self.lib.registry.get_version(version_id)
+        if version and version["digest"] and version["media_type"] in text_index.TEXT_TYPES:
+            try:
+                lines = text_index.body(self.lib, version).split("\n")
+                chunks = [{"content": line, "line": i} for i, line in enumerate(lines, 1)]
+                self._seen[version_id] = "chunks", (chunks, True)
+            except LibraryError as e:
+                self._seen[version_id] = "error", e.message
             return self._seen[version_id]
         docs = self.lib.registry.index_documents_for_version(version_id)
         indexed = [d for d in docs if d["state"] == "indexed"]

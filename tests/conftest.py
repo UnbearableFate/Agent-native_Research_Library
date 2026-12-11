@@ -1,17 +1,20 @@
 from __future__ import annotations
 
+import hashlib
 import itertools
 import time
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Any
 
 import pytest
 
+from agent_native_research_library import survey_intake
 from agent_native_research_library.config import Config
+from agent_native_research_library.identifiers import parse_identifier
 from agent_native_research_library.library import Library
 from agent_native_research_library.ragflow import RagflowError, RemoteDoc
-from agent_native_research_library.search import arxiv as arxiv_mod
-from agent_native_research_library.security import UrlPolicy
+from agent_native_research_library.worker import Worker
 
 PINNED = {
     "model_id": "allenai/specter3-base",
@@ -179,17 +182,6 @@ class FakeRagflow:
         return {"chunks": list(self.retrieve_results)}
 
 
-async def _instant(_: float) -> None:
-    return None
-
-
-@pytest.fixture(autouse=True)
-def _no_arxiv_delay(monkeypatch: pytest.MonkeyPatch) -> Any:
-    monkeypatch.setattr(arxiv_mod.ARXIV_LIMITER, "min_interval_s", 0.0)
-    monkeypatch.setattr(arxiv_mod, "DEFAULT_SLEEP", _instant)
-    yield
-
-
 @pytest.fixture
 def fake_rf() -> FakeRagflow:
     return FakeRagflow()
@@ -199,7 +191,11 @@ def fake_rf() -> FakeRagflow:
 def lib(tmp_path: Path, fake_rf: FakeRagflow, monkeypatch: pytest.MonkeyPatch) -> Library:
     cfg = Config.model_validate(
         {
-            "library": {"home": str(tmp_path / "home"), "journal_mode": "WAL"},
+            "library": {
+                "home": str(tmp_path / "home"),
+                "journal_mode": "WAL",
+                "import_dirs": [str(tmp_path / "inbox")],
+            },
             "ragflow": {"poll_interval_s": 0},
         }
     )
@@ -208,15 +204,6 @@ def lib(tmp_path: Path, fake_rf: FakeRagflow, monkeypatch: pytest.MonkeyPatch) -
         Library,
         "embedding_health",
         lambda self, **kw: {"status": "ok", "fingerprint": dict(PINNED)},
-    )
-    # offline DNS: every host resolves to a public address
-    pol = UrlPolicy(
-        allowed_hosts=frozenset(cfg.library.approved_hosts),
-        resolver=lambda host, port: ["93.184.216.34"],
-    )
-    trusted = UrlPolicy(allowed_hosts=None, resolver=lambda host, port: ["93.184.216.34"])
-    monkeypatch.setattr(
-        Library, "url_policy", lambda self, trusted_source=False: trusted if trusted_source else pol
     )
     return library
 
@@ -245,32 +232,60 @@ def _no_real_network(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(socket.socket, "connect", guarded)
 
 
-@pytest.fixture(autouse=True)
-def _private_rate_limits(
-    tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The shared provider limiter keeps its state per user (~/.cache); tests never touch it."""
-    from agent_native_research_library.search import base
-
-    monkeypatch.setattr(base, "RATE_LIMIT_DIR", tmp_path_factory.mktemp("rate-limits"))
-
-
-@pytest.fixture(autouse=True)
-def _providers_fast(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Provider politeness delays/backoff are real in production, instant in unit tests."""
-    from agent_native_research_library.search import (
-        base,
-        crossref,
-        openalex,
-        semantic_scholar,
-        unpaywall,
-    )
-
-    for lim in (
-        openalex.OPENALEX_LIMITER,
-        crossref.CROSSREF_LIMITER,
-        semantic_scholar.S2_LIMITER,
-        unpaywall.UNPAYWALL_LIMITER,
-    ):
-        monkeypatch.setattr(lim, "min_interval_s", 0.0)
-    monkeypatch.setitem(base.get_with_retry.__kwdefaults__, "sleep", _instant)
+def submit_pdf(
+    lib: Library,
+    identifier: str = "arxiv:2402.12345v2",
+    *,
+    project: str = "fixture",
+    agent: str = "fixture",
+    data: bytes | None = None,
+    wait: bool = False,
+    timeout: float = 6.0,
+) -> dict[str, Any]:
+    """Feed an actual survey PDF to the same durable intake used by MCP."""
+    ident = parse_identifier(identifier)
+    label = ident.version or "v2"
+    body = data if data is not None else make_pdf(label)
+    digest = hashlib.blake2b(body, digest_size=16).hexdigest()
+    inbox = lib.cfg.library.import_dirs[0]
+    inbox.mkdir(parents=True, exist_ok=True)
+    path = inbox / f"{digest}.pdf"
+    with NamedTemporaryFile(dir=inbox, delete=False) as tmp:
+        tmp.write(body)
+    Path(tmp.name).replace(path)
+    item = {
+        "item_id": "pdf",
+        "source_kind": "paper",
+        "media_type": "application/pdf",
+        "source_url": f"https://arxiv.org/abs/{ident.value}{label}",
+        "identifiers": [str(ident)],
+        "title": "A Test Paper",
+        "authors": ["Ada Lovelace"],
+        "version_label": label,
+        "path": str(path),
+        "agent": agent,
+    }
+    sid = f"test-{ident.value}-{label}-{digest}"
+    receipt = survey_intake.submit_survey(lib, sid, project, [item])["items"][0]
+    assert receipt["status"] == "accepted", receipt
+    jid = receipt["job_id"]
+    if wait:
+        Worker(lib).run_until([jid], timeout, poll_s=0.01)
+    job = lib.registry.get_job(jid)
+    result = job.get("result") or {}
+    out = dict(receipt, **result, state=job["state"])
+    if index_id := result.get("index_job_id"):
+        index = lib.registry.get_job(index_id)
+        out.update(
+            index_state=index["state"],
+            index_error=index["error"],
+            index_error_code=index["error_code"],
+        )
+    if vid := result.get("version_id"):
+        version = lib.registry.get_version(vid)
+        out.update(
+            version_state=version["state"],
+            integrity=version["integrity"],
+            local_path=version["path"],
+        )
+    return out

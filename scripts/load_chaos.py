@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Load + crash test against the real stack: several worker processes race on one queue while a chaos
-loop SIGKILLs random workers and fires duplicate reindex / fetch requests. Afterwards: exactly N
+loop SIGKILLs random workers and fires duplicate reindex requests. Afterwards: exactly N
 indexed documents, no duplicate remote documents, every job succeeded, nothing lost.
 
     RESEARCH_LIBRARY_CONFIG=<cfg with a FRESH primary_dataset> \

@@ -2,16 +2,15 @@
 
 from __future__ import annotations
 
-import asyncio
 import contextlib
 import fcntl
 import hashlib
 import json
 import os
 import re
-from collections.abc import Coroutine, Iterator
+from collections.abc import Iterator
 from pathlib import Path
-from typing import Any, TypeVar
+from typing import Any
 
 import httpx
 
@@ -22,11 +21,7 @@ from .errors import LibraryError as LibraryError  # re-exported: callers import 
 from .identifiers import InvalidIdentifier, parse_identifier
 from .ragflow import PINNED_RAGFLOW_VERSION, RagflowClient, RagflowError
 from .registry import Registry
-from .search.base import configure_intervals
-from .security import UrlPolicy
 from .storage import Archive, ensure_dirs
-
-T = TypeVar("T")
 
 
 class FingerprintMismatch(LibraryError):
@@ -64,7 +59,6 @@ class Library:
         tomb = cfg.home.expanduser() / MOVED_TO_FILE
         if tomb.is_file() and not cfg.registry_file.exists():
             raise LibraryMoved(tomb.read_text(encoding="utf-8").strip() or "?", done=True)
-        configure_intervals(cfg.search.min_interval_s)
         ensure_dirs(cfg.home)
         self.registry = Registry(cfg.registry_file, cfg.library.journal_mode)
         self.archive = Archive(cfg.home)
@@ -84,19 +78,6 @@ class Library:
                 self.cfg.ragflow.base_url, key, self.cfg.ragflow.request_timeout_s
             )
         return self._ragflow
-
-    def url_policy(self, *, trusted_source: bool = False) -> UrlPolicy:
-        """Download policy. URLs typed by an agent/user must be on the approved host list;
-        URLs reported by a metadata provider (OpenAlex/Unpaywall...) may point at any *public*
-        host but keep every other check (HTTPS, public IPs, size cap, PDF validation)."""
-        if trusted_source:
-            return UrlPolicy(allowed_hosts=None)
-        return UrlPolicy(allowed_hosts=frozenset(self.cfg.library.approved_hosts))
-
-    # -- async bridge for sync callers (worker, CLI) --------------------------------
-    @staticmethod
-    def run(coro: Coroutine[Any, Any, T]) -> T:
-        return asyncio.run(coro)
 
     # -- fingerprint --------------------------------------------------------------------
     def embedding_health(self, *, deep: bool = False) -> dict[str, Any]:

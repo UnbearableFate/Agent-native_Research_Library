@@ -4,13 +4,12 @@ back-off, one tokenisation per document, unbounded searches that end early."""
 
 from __future__ import annotations
 
-import asyncio
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from agent_native_research_library import novelty, novelty_import, quotes, retrieval, service
+from agent_native_research_library import novelty, novelty_import, quotes, retrieval
 from agent_native_research_library.library import Library, LibraryError
 from agent_native_research_library.ragflow import RagflowError
 from agent_native_research_library.schemas import PaperDate
@@ -292,14 +291,6 @@ def test_the_document_is_tokenised_once_for_many_rows(
 
 
 # -- R2-L4: an unbounded search must reach the cut-off year -------------------------------------------
-def test_unbounded_search_that_ends_before_the_cutoff_year_is_rejected(
-    lib: Library, proj: str
-) -> None:
-    kw: dict[str, Any] = {"project": "p", "claim_id": "C1", "purpose": "unbounded"}
-    with pytest.raises(LibraryError):
-        novelty.ledger_fields(lib, cutoff_date="2026-12-10", year_to=2015, **kw)
-    ok = novelty.ledger_fields(lib, cutoff_date="2026-12-10", year_to=2026, **kw)
-    assert ok["purpose"] == "unbounded"
 
 
 def test_a_recorded_unbounded_run_that_ended_early_does_not_support_no_equivalent_found(
@@ -326,21 +317,6 @@ def test_a_recorded_unbounded_run_that_ended_early_does_not_support_no_equivalen
         lib, project="p", claim_id="C1", verdict="no_equivalent_found", cutoff_date="2026-12-10"
     )
     assert not any("no unbounded search" in w for w in r2["warnings"])
-
-
-def test_search_online_passes_the_end_year_to_the_ledger_check(lib: Library, proj: str) -> None:
-    with pytest.raises(LibraryError):  # refused before any provider is asked
-        asyncio.run(
-            service.search_online(
-                lib,
-                "gated retrieval",
-                filters={"year_to": 2010},
-                project="p",
-                claim_id="C1",
-                purpose="unbounded",
-                cutoff_date="2026-12-10",
-            )
-        )
 
 
 # -- R2-M3: the query logs of the latent-* projects --------------------------------------------------

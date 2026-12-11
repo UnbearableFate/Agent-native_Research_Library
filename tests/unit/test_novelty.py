@@ -3,27 +3,24 @@ assessments, reviews, the query ledger, state and exports."""
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from typing import Any
 
 import pytest
-import respx
 from fastmcp import Client
 from fastmcp.exceptions import ToolError
 
-from agent_native_research_library import annotations, mcp_server, novelty, service
+from agent_native_research_library import annotations, mcp_server, novelty
 from agent_native_research_library.library import Library, LibraryError
 from agent_native_research_library.ragflow import RagflowError
 from agent_native_research_library.schemas import (
     Namespace,
     PaperIdentifier,
     PaperRecord,
-    SearchPage,
 )
 from agent_native_research_library.worker import Worker
-from tests.conftest import PINNED, FakeRagflow, make_pdf
-from tests.unit.test_ingest import drain, mock_arxiv
+from tests.conftest import PINNED, FakeRagflow, submit_pdf
+from tests.unit.test_ingest import drain
 
 ABSTRACT = (
     "We introduce a confidence-gated early exit for retrieval-augmented decoding. "
@@ -471,12 +468,10 @@ def test_verify_pending_is_limited_to_its_project(
     assert novelty.verify_pending(lib) == {"checked": 1, "states": {"verified": 1}}
 
 
-@respx.mock
 def test_finishing_an_index_job_verifies_pending_quotes(lib: Library, fake_rf: FakeRagflow) -> None:
     """The real worker path: fetch, archive, quote recorded while indexing is still pending, then
     the index job finishes and the quote is checked against the parsed chunks."""
-    mock_arxiv(respx.mock, {"2": make_pdf("v2")})
-    service.fetch_paper(lib, "arxiv:2402.12345", wait=False)
+    submit_pdf(lib, "arxiv:2402.12345", wait=False)
     w = Worker(lib)
     assert w.run_once()  # the fetch job: the PDF is archived, the index job is queued
     pid = lib.resolve_paper_id("arxiv:2402.12345")
@@ -659,118 +654,6 @@ def test_review_states_and_unresolved(lib: Library, project: str) -> None:
 
 
 # -- query ledger ------------------------------------------------------------------------------------------
-def test_ledger_fields_validation(lib: Library, project: str) -> None:
-    f = novelty.ledger_fields(lib, project=None, claim_id=None, purpose=None, cutoff_date=None)
-    assert f == {}
-    for kw in ({"claim_id": "C1"}, {"purpose": "window"}, {"cutoff_date": "2026-01-01"}):
-        with pytest.raises(LibraryError):  # attribution needs a project
-            novelty.ledger_fields(
-                lib,
-                **{"project": None, "claim_id": None, "purpose": None, "cutoff_date": None, **kw},
-            )
-    with pytest.raises(LibraryError) as e:
-        novelty.ledger_fields(lib, project=project, claim_id="C9", purpose=None, cutoff_date=None)
-    assert code_of(e) == "not_found"
-    with pytest.raises(LibraryError):
-        novelty.ledger_fields(lib, project=project, claim_id="C1", purpose="whim", cutoff_date=None)
-    ok = novelty.ledger_fields(
-        lib, project=project, claim_id="C1", purpose="window", cutoff_date=None
-    )
-    assert ok["project"] == "demo" and ok["cutoff_date"] == novelty.today()
-
-
-def _arxiv_page(*ids: str) -> SearchPage:
-    recs = [
-        PaperRecord(
-            identifiers=[PaperIdentifier(namespace=Namespace.ARXIV, value=i)],
-            source="arxiv",
-            title=f"Paper {i}",
-            year=2025,
-        )
-        for i in ids
-    ]
-    return SearchPage(provider="arxiv", query="q", records=recs)
-
-
-@pytest.fixture
-def fake_arxiv(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    from agent_native_research_library.search import arxiv
-
-    state: dict[str, Any] = {"fail": False, "page": _arxiv_page("2501.00001", "2501.00002")}
-
-    async def search(self: Any, query: str, flt: Any, limit: int, cursor: Any) -> SearchPage:
-        from agent_native_research_library.search.base import ProviderError
-
-        if state["fail"]:
-            raise ProviderError("arxiv down", retryable=True)
-        return state["page"]
-
-    async def aclose(self: Any) -> None:
-        return None
-
-    monkeypatch.setattr(arxiv.ArxivProvider, "search", search)
-    monkeypatch.setattr(arxiv.ArxivProvider, "aclose", aclose)
-    return state
-
-
-@pytest.mark.asyncio
-async def test_search_online_joins_the_ledger_only_with_a_project(
-    lib: Library, project: str, fake_arxiv: dict[str, Any]
-) -> None:
-    await service.search_online(lib, "plain query", sources=["arxiv"])
-    assert novelty.get_novelty_state(lib, project)["queries"] == []
-    out = await service.search_online(
-        lib,
-        "confidence gated retrieval",
-        sources=["arxiv"],
-        filters={"year_from": 2024, "year_to": 2026},
-        project=project,
-        claim_id="C1",
-        purpose="window",
-        cutoff_date="2026-12-10",
-    )
-    assert out["sources"][0]["status"] == "ok"
-    [q] = novelty.get_novelty_state(lib, project)["queries"]
-    assert (
-        q["claim_id"],
-        q["last_purpose"],
-        q["window_from"],
-        q["window_to"],
-        q["cutoff_date"],
-    ) == (
-        "C1",
-        "window",
-        2024,
-        2026,
-        "2026-12-10",
-    )
-    assert q["sources_ok"] == ["arxiv"] and q["sources_failed"] == [] and q["runs"] == 1
-    with lib.registry.read() as c:
-        top = json.loads(
-            c.execute("SELECT top_hits_json FROM search_runs WHERE project='demo'").fetchone()[0]
-        )
-    assert [h["id"] for h in top] == ["arxiv:2501.00001", "arxiv:2501.00002"]
-
-
-@pytest.mark.asyncio
-async def test_failed_source_is_recorded_as_not_searched(
-    lib: Library, project: str, fake_arxiv: dict[str, Any]
-) -> None:
-    fake_arxiv["fail"] = True
-    await service.search_online(
-        lib, "gated retrieval", sources=["arxiv"], project=project, claim_id="C1", purpose="window"
-    )
-    [q] = novelty.get_novelty_state(lib, project)["queries"]
-    assert q["sources_ok"] == [] and q["sources_failed"] == ["arxiv"]
-    assert "NOT searched there" in novelty.export_novelty_report(lib, project)["text"]
-    assert q["last_full_run"] is None  # nothing was ever searched completely
-    fake_arxiv["fail"] = False  # the same query, later, succeeds: no longer reported as failed
-    await service.search_online(
-        lib, "Gated Retrieval ", sources=["arxiv"], project=project, claim_id="C1", purpose="window"
-    )
-    [q] = novelty.get_novelty_state(lib, project)["queries"]
-    assert q["runs"] == 2 and q["sources_ok"] == ["arxiv"] and q["sources_failed"] == []
-    assert q["last_full_run"] == q["last_run"]
 
 
 def test_a_later_failure_is_not_hidden_by_an_earlier_success(lib: Library, project: str) -> None:
@@ -797,29 +680,11 @@ def test_a_later_failure_is_not_hidden_by_an_earlier_success(lib: Library, proje
     assert q["last_full_run"] == "2026-12-09" and q["sources_failed"] == []
 
 
-@pytest.mark.asyncio
-async def test_search_online_rejects_bad_attribution_before_searching(
-    lib: Library, project: str, fake_arxiv: dict[str, Any]
-) -> None:
-    with pytest.raises(LibraryError):
-        await service.search_online(lib, "q", sources=["arxiv"], claim_id="C1")  # no project
-    with pytest.raises(LibraryError):
-        await service.search_online(lib, "q", sources=["arxiv"], project=project, claim_id="C7")
-    assert novelty.get_novelty_state(lib, project)["queries"] == []
-
-
 # -- state ----------------------------------------------------------------------------------------------------
 def test_state_tells_a_new_run_what_exists(lib: Library, project: str) -> None:
-    lib.cfg.agents.search_model = "sonnet"
     pid, vid = make_paper(lib, first_public="2024-01-05")
     ev(lib, pid, form="paraphrase", excerpt="The gate stops retrieval early.")
     st = novelty.get_novelty_state(lib, project)
-    assert st["subagent"] == {
-        "agent": "literature-search",
-        "model": "sonnet",
-        "effort": "medium",
-        "max_parallel": 3,
-    }
     c1 = next(c for c in st["claims"] if c["claim_id"] == "C1")
     assert c1["evidence_count"] == 1 and c1["queries_run"] == 0
     assert st["evidence"][0]["first_public_date"] == "2024-01-05"
@@ -1063,7 +928,7 @@ def test_migration_0007_on_a_populated_registry(tmp_path: Any) -> None:
         ).fetchone()
         assert (row["query"], row["project"], row["claim_id"]) == ("an old query", None, None)
         assert c.execute("SELECT COUNT(*) FROM novelty_claims").fetchone()[0] == 0
-        assert c.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 9
+        assert c.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 13
     again.record_search_run("new", "online", [], project="p", claim_id="C1", purpose="window")
 
 
@@ -1112,70 +977,10 @@ def test_records_have_database_level_guards(lib: Library, project: str) -> None:
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def test_literature_search_subagent_is_least_privilege_and_follows_the_config(
-    tmp_path: Path,
-) -> None:
-    from agent_native_research_library import agents_install
-    from agent_native_research_library.config import AgentsConfig, Config
-
-    text = agents_install.render_literature_search(
-        AgentsConfig(search_model="sonnet", search_effort="high")
-    )
-    front = text.split("---")[1]
-    assert "model: sonnet\neffort: high\n" in front
-    tools = next(line for line in front.splitlines() if line.startswith("tools:"))
-    for forbidden in (
-        "Bash",
-        "Write",
-        "Edit",
-        "WebFetch",
-        "WebSearch",
-        "Agent",
-        "save_evidence",
-        "save_claims",
-        "save_assessment",
-        "save_review",
-        "export_",
-    ):
-        assert forbidden not in tools, forbidden
-    assert "mcp__research-library__search_online" in tools
-    assert (ROOT / "integrations/claude/agents/literature-search.md").read_text() == (
-        agents_install.render_literature_search(Config().agents)
-    )
-    out = agents_install.install(AgentsConfig(), tmp_path / "agents")
-    assert [Path(o["file"]).name for o in out] == [
-        "paper-note.md",
-        "literature-search.md",
-        "literature-scout.md",
-    ]
-    assert {o["action"] for o in out} == {"written"}
-
-
-async def test_skill_is_named_apart_from_the_owners_novelty_check_and_matches_the_tools(
-    mcp_lib: Library,
-) -> None:
-    import re
-
-    skill_dir = ROOT / "skills" / "novelty-check-lib"
-    text = (skill_dir / "SKILL.md").read_text()
-    assert re.search(r"^name: novelty-check-lib$", text, re.M)  # never shadows novelty-check
-    assert (skill_dir / "LICENSE").read_text().startswith("MIT License")
-    async with Client(mcp_server.mcp) as c:
-        registered = {t.name for t in await c.list_tools()}
-    called = set(re.findall(r"`([a-z_]+)\(", text))
-    assert {"get_novelty_state", "save_claims", "save_evidence", "save_assessment"} <= called
-    assert called <= registered, sorted(called - registered)  # no tool the server lacks
-    for name in ("export_review_packet", "export_novelty_report", "save_review"):
-        assert name in text
-    # the subagent definition only uses tools that exist
-    sub = (ROOT / "integrations/claude/agents/literature-search.md").read_text()
-    used = set(re.findall(r"mcp__research-library__([a-z_]+)", sub))
-    assert used <= registered, sorted(used - registered)
-
-
-def test_default_config_has_a_positive_parallel_limit() -> None:
-    from agent_native_research_library.config import AgentsConfig
-
-    assert AgentsConfig().max_parallel_search == 3
-    with pytest.raises(ValueError):
-        AgentsConfig(max_parallel_search=0)
+def test_retired_skills_are_not_discoverable() -> None:
+    skills = ROOT / "skills"
+    for name in ("research-library", "novelty-check-lib"):
+        assert not (skills / name / "SKILL.md").exists()
+        assert (skills / name / "DISABLED.md").is_file()
+    assert (skills / "novelty-check-lib" / "LICENSE").read_text().startswith("MIT License")
+    assert (skills / "ordinary-research-survey" / "SKILL.md").is_file()

@@ -19,7 +19,8 @@ from typing import Any
 
 from . import audit
 from .errors import LibraryError
-from .ledger import optional_task_label, query_ledger, summarise
+from .labels import optional_task_label
+from .ledger import query_ledger, summarise
 from .library import Library
 from .novelty import _label as _plain_label
 from .novelty import project_label, today
@@ -32,8 +33,7 @@ _ISO_DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
 def _label(label: str) -> str:
-    """A domain label is a project label (the same rule as ``search_online(project=…)`` and the
-    ledger), so a dossier's label can also carry its searches and reads."""
+    """Dossier labels and observations use the same project identifiers."""
     try:
         return project_label(str(label or ""))
     except LibraryError:

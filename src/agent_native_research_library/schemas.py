@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import enum
 from datetime import UTC, datetime
-from typing import Any, Literal
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -77,12 +77,6 @@ class JobState(enum.StrEnum):
     PERMANENT_FAILURE = "permanent_failure"
 
 
-class SearchMode(enum.StrEnum):
-    LOCAL_ONLY = "local_only"
-    ONLINE_ONLY = "online_only"
-    HYBRID = "hybrid"
-
-
 class PaperIdentifier(BaseModel):
     """A normalised identifier. ``version`` is kept separately from ``value``."""
 
@@ -129,24 +123,3 @@ class PaperRecord(BaseModel):
     source: str  # provider name, e.g. "arxiv"
     version: str | None = None  # source version label, e.g. "v2"
     extra: dict[str, Any] = Field(default_factory=dict)
-
-
-class SearchFilters(BaseModel):
-    year_from: int | None = None
-    year_to: int | None = None
-    sources: list[str] | None = None
-    publication_status: Literal["preprint", "published", "any"] = "any"
-    project: str | None = None
-
-
-class SearchPage(BaseModel):
-    provider: str
-    query: str
-    records: list[PaperRecord]
-    next_cursor: str | None = None
-    total: int | None = None
-    # Filters the provider could not apply exactly (reported, never silently dropped).
-    unsupported_filters: list[str] = Field(default_factory=list)
-    # Records the provider returned that could not be normalised (schema drift, odd data):
-    # skipped and counted instead of failing the whole page.
-    skipped_records: int = 0

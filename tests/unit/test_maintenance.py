@@ -5,22 +5,18 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-import respx
 
 from agent_native_research_library import maintenance, service
 from agent_native_research_library.config import Config
 from agent_native_research_library.library import Library, LibraryError
 from agent_native_research_library.schemas import VersionState
 from agent_native_research_library.worker import Worker
-from tests.conftest import FakeRagflow, make_pdf
-from tests.unit.test_ingest import mock_arxiv
+from tests.conftest import FakeRagflow, submit_pdf
 
 
 @pytest.fixture
 def indexed(lib: Library, fake_rf: FakeRagflow) -> tuple[Library, str]:
-    with respx.mock:
-        mock_arxiv(respx.mock, {"2": make_pdf("v2")})
-        r = service.fetch_paper(lib, "arxiv:2402.12345", wait=True, wait_timeout_s=30)
+    r = submit_pdf(lib, "arxiv:2402.12345", wait=True, timeout=30)
     assert r["version_state"] == "indexed"
     return lib, r["paper_id"]
 
@@ -111,11 +107,9 @@ def test_reindex_rebuilds_after_whole_dataset_loss(
     assert new != old and service.get_paper(lib, pid)["versions"][0]["state"] == "indexed"
 
 
-def _fetch_with_parse_outcome(lib: Library, fake_rf: FakeRagflow, outcome: str) -> dict[str, Any]:
+def _import_with_parse_outcome(lib: Library, fake_rf: FakeRagflow, outcome: str) -> dict[str, Any]:
     fake_rf.parse_outcome = outcome
-    with respx.mock:
-        mock_arxiv(respx.mock, {"2": make_pdf("v2")})
-        return service.fetch_paper(lib, "arxiv:2402.12345", wait=True, wait_timeout_s=30)
+    return submit_pdf(lib, "arxiv:2402.12345", wait=True, timeout=30)
 
 
 def test_reindex_retries_a_first_parse_failure_and_sidelines_the_second(
@@ -123,7 +117,7 @@ def test_reindex_retries_a_first_parse_failure_and_sidelines_the_second(
 ) -> None:
     """A first parse failure may be the parser being down (outage victims were sidelined for good
     in an earlier version: review round 2). A second one is the PDF. ``--retry-failed`` overrides."""
-    r = _fetch_with_parse_outcome(lib, fake_rf, "FAILED")
+    r = _import_with_parse_outcome(lib, fake_rf, "FAILED")
     assert r["index_state"] == "permanent_failure"
     vid = lib.registry.get_job(r["index_job_id"])["payload"]["version_id"]  # type: ignore[index]
     assert lib.registry.index_documents_for_version(vid)[0]["parse_failures"] == 1
@@ -144,7 +138,6 @@ def test_reindex_retries_a_first_parse_failure_and_sidelines_the_second(
     assert service.get_paper(lib, r["paper_id"])["versions"][0]["state"] == "indexed"
 
 
-@respx.mock
 def test_reindex_requeues_a_queue_verdict_failure_at_once(
     lib: Library, fake_rf: FakeRagflow
 ) -> None:
@@ -165,7 +158,7 @@ def test_reindex_resets_the_row_before_it_requeues_the_job(
     lib: Library, fake_rf: FakeRagflow, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Requeueing first would let a worker lease the job and see the old ``parse_failed`` row."""
-    r = _fetch_with_parse_outcome(lib, fake_rf, "FAILED")
+    r = _import_with_parse_outcome(lib, fake_rf, "FAILED")
     vid = lib.registry.get_job(r["index_job_id"])["payload"]["version_id"]  # type: ignore[index]
     fake_rf.parse_outcome = "COMPLETED"
     seen: list[list[str]] = []
@@ -183,7 +176,7 @@ def test_reindex_resets_the_row_before_it_requeues_the_job(
 def test_reindex_leaves_the_version_state_of_in_flight_work_alone(
     lib: Library, fake_rf: FakeRagflow
 ) -> None:
-    r = _fetch_with_parse_outcome(lib, fake_rf, "FAILED")
+    r = _import_with_parse_outcome(lib, fake_rf, "FAILED")
     vid = lib.registry.get_job(r["index_job_id"])["payload"]["version_id"]  # type: ignore[index]
     fake_rf.parse_outcome = "COMPLETED"
     assert maintenance.reindex(lib)["requeued"] == 1  # the job is queued now

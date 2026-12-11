@@ -1,7 +1,6 @@
----
-name: research-library
-description: Search the shared local paper library, fetch and archive papers by arXiv ID/DOI/URL, read bounded evidence with honest read-scope, and record citations. Use for literature lookups, prior-work checks, and whenever a paper's full text is needed. Not for routine code questions.
----
+# research-library 已停用
+
+以下为旧技能的存档，供迁移时查阅。普通文献调查请使用 [ordinary-research-survey](../ordinary-research-survey/SKILL.md)。
 
 # Research library
 
@@ -10,6 +9,11 @@ papers used by every agent on this machine. Fetching through it archives the PDF
 searchable for all agents; the archive happens inside the service, not by agent compliance.
 
 ## Workflow
+
+For an ordinary survey of a topic or its recent developments, use the project's
+`ordinary-research-survey` skill when available. It uses the local lookup and reading tools
+below, delegates online discovery and downloads to the host, and hands off a survey manifest.
+The online search, fetch and external-download rules below apply to the library-managed workflow.
 
 1. **Search the library first**: `search_local(query, level="paper"|"passage")`. Results carry
    `paper_id`, `chunk_id`, `page` (when known), `legs` (which retrieval legs matched) and the

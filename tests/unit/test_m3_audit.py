@@ -10,8 +10,6 @@ from typer.testing import CliRunner
 
 from agent_native_research_library import audit, cli, service
 from agent_native_research_library.library import Library
-from agent_native_research_library.schemas import Namespace, PaperIdentifier, PaperRecord
-from agent_native_research_library.search.arxiv import ArxivProvider
 from tests.conftest import FakeRagflow
 from tests.unit.test_novelty import index_version, make_paper
 
@@ -147,33 +145,6 @@ def test_the_read_scope_counts_only_reads_through_read_paper(lib: Library, paper
     )
     assert out["papers"][paper]["read_scope"] == "sections"
     assert out["summary"]["read_scopes"]["sections"] == 1
-
-
-def test_online_resolution_uses_metadata_and_caches_it(
-    lib: Library, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    calls: list[str] = []
-
-    async def resolve(self: Any, ident: PaperIdentifier) -> PaperRecord:
-        calls.append(ident.value)
-        return PaperRecord(
-            identifiers=[PaperIdentifier(namespace=Namespace.ARXIV, value=ident.value)],
-            source="arxiv",
-            title="Not in the library",
-            authors=["Dana Person"],
-            year=2024,
-        )
-
-    monkeypatch.setattr(ArxivProvider, "resolve", resolve)
-    line = '[1] D. Person, "Not in the library," 2024. arXiv:2412.99999'
-    assert audit.audit_text(lib, line)["summary"]["unresolved"] == 1  # offline: unresolved
-    out = audit.audit_text(lib, line, online=True)
-    [ref] = out["references"]
-    assert (ref["title"], ref["first_author"]) == ("exact", "match")
-    assert out["summary"]["strict_problems"] == 0 and calls == ["2412.99999"]
-    assert lib.registry.resolve_paper("arxiv", "2412.99999") is not None  # discovery cache
-    audit.audit_text(lib, line, online=True)
-    assert calls == ["2412.99999"]  # known now: no second request
 
 
 def test_reference_parsing() -> None:

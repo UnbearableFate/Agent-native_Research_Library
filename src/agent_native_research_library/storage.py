@@ -1,8 +1,9 @@
-"""Immutable content-addressed archive for PDFs (and metadata snapshots).
+"""Immutable content-addressed archive for PDFs and UTF-8 text snapshots (and metadata snapshots).
 
 Layout (under ``<home>``)::
 
     archive/blake2b/ab/<digest>.pdf      # never overwritten, never deleted automatically
+    archive/blake2b/ab/<digest>.txt      # plain text and Markdown share stored bytes
     metadata/<paper_uuid>/<version_uuid>.json
 
 Digests are BLAKE2b-256 (project rule: no SHA-256). Writes go through a temp file in the
@@ -52,15 +53,25 @@ class Archive:
 
     # -- paths ---------------------------------------------------------------
     def pdf_path(self, digest: str) -> Path:
-        if not DIGEST_RE.match(digest):
+        return self.artifact_path(digest, "application/pdf")
+
+    def artifact_path(self, digest: str, media_type: str) -> Path:
+        if not DIGEST_RE.fullmatch(digest):
             raise ValueError("invalid digest")
-        return self.root / "archive" / HASH_NAME / digest[:2] / f"{digest}.pdf"
+        suffix = {"application/pdf": ".pdf", "text/markdown": ".txt", "text/plain": ".txt"}.get(
+            media_type
+        )
+        if suffix is None:
+            raise ValueError("unsupported archive media type")
+        return self.root / "archive" / HASH_NAME / digest[:2] / f"{digest}{suffix}"
 
     def exists(self, digest: str) -> bool:
         return self.pdf_path(digest).is_file()
 
     # -- writes --------------------------------------------------------------
-    def adopt(self, tmp_file: Path, digest: str) -> tuple[Path, bool]:
+    def adopt(
+        self, tmp_file: Path, digest: str, *, media_type: str = "application/pdf"
+    ) -> tuple[Path, bool]:
         """Move a verified temp file into the archive. Returns ``(path, created)``.
 
         The caller supplies the digest it computed while streaming; we re-hash from disk
@@ -72,7 +83,7 @@ class Archive:
         actual = hash_file(tmp_file)
         if actual != digest:
             raise ValueError("digest mismatch between stream hash and file hash")
-        dest = self.pdf_path(digest)
+        dest = self.artifact_path(digest, media_type)
         if dest.is_file():
             if hash_file(dest) == digest:
                 tmp_file.unlink(missing_ok=True)

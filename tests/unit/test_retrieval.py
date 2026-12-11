@@ -1,16 +1,13 @@
 from __future__ import annotations
 
-import httpx
 import pytest
-import respx
 
 from agent_native_research_library import service
 from agent_native_research_library.embedding.model import PASSAGE_INSTRUCTION
 from agent_native_research_library.library import Library, LibraryError
 from agent_native_research_library.ragflow import RagflowError
 from agent_native_research_library.retrieval import dense_question, read_paper, rrf, search_local
-from tests.conftest import FakeRagflow, make_pdf
-from tests.unit.test_ingest import mock_arxiv
+from tests.conftest import FakeRagflow, submit_pdf
 
 
 def test_rrf_fuses_ranks_not_scores() -> None:
@@ -27,9 +24,7 @@ def test_dense_question_prefixes_exactly_once() -> None:
 
 
 def _indexed_paper(lib: Library, fake_rf: FakeRagflow) -> tuple[str, str]:
-    with respx.mock:
-        mock_arxiv(respx.mock, {"2": make_pdf("v2")})
-        r = service.fetch_paper(lib, "arxiv:2402.12345", wait=True, wait_timeout_s=30)
+    r = submit_pdf(lib, "arxiv:2402.12345", wait=True, timeout=30)
     assert r["version_state"] == "indexed"
     doc_id = next(iter(fake_rf.docs))
     return r["paper_id"], doc_id
@@ -84,6 +79,14 @@ def test_one_failed_leg_is_reported_not_hidden(lib: Library, fake_rf: FakeRagflo
     out = search_local(lib, "q")
     assert out["legs"]["lexical"]["status"] == "error" and out["legs"]["dense"]["status"] == "ok"
     assert out["results"] and out["results"][0]["page"] is None  # no invented page number
+
+
+def test_empty_library_reports_why_no_pdf_search_ran(lib: Library, fake_rf: FakeRagflow) -> None:
+    result = search_local(lib, "8-bit Adam")
+    assert result["results"] == []
+    assert result["legs"]["pdf"]["status"] == "skipped"
+    assert result["legs"]["text"]["status"] == "ok"
+    assert not fake_rf.datasets
 
 
 def test_both_legs_failing_is_an_error(lib: Library, fake_rf: FakeRagflow) -> None:
@@ -148,9 +151,7 @@ def test_unindexed_paper_returns_pdf_path_and_no_fake_text(
     lib: Library, fake_rf: FakeRagflow
 ) -> None:
     fake_rf.parse_outcome = "FAILED"
-    with respx.mock:
-        mock_arxiv(respx.mock, {"2": make_pdf("v2")})
-        r = service.fetch_paper(lib, "arxiv:2402.12345", wait=True, wait_timeout_s=30)
+    r = submit_pdf(lib, "arxiv:2402.12345", wait=True, timeout=30)
     out = read_paper(lib, r["paper_id"])
     assert out["text"] is None and out["pdf_path"] and out["read_scope"] == "unknown"
     assert "pending or unavailable" in out["note"]
@@ -159,74 +160,13 @@ def test_unindexed_paper_returns_pdf_path_and_no_fake_text(
     ]  # nothing was read
 
 
-@respx.mock
 def test_metadata_only_paper_cannot_be_read(lib: Library) -> None:
-    work = {
-        "id": "https://openalex.org/W1",
-        "doi": "https://doi.org/10.1234/abcd",
-        "title": "Closed paper",
-        "open_access": {"is_oa": False},
-        "primary_location": {"landing_page_url": "https://pub.example/closed"},
-    }
-    respx.get("https://api.openalex.org/works/doi:10.1234/abcd").mock(
-        return_value=httpx.Response(200, json=work)
-    )
-    r = service.fetch_paper(lib, "doi:10.1234/abcd", wait=True, wait_timeout_s=30)
-    assert r["state"] == "succeeded"
-    out = read_paper(lib, r["paper_id"])
+    from tests.unit.test_novelty import make_paper
+
+    pid, _ = make_paper(lib, archived=False, title="Closed paper")
+    out = read_paper(lib, pid)
     assert out["text"] is None and "metadata only" in out["note"]
-    assert service.get_paper(lib, r["paper_id"])["title"] == "Closed paper"
-
-
-@respx.mock
-def test_doi_with_open_access_pdf_is_archived_from_provider_url(lib: Library) -> None:
-    work = {
-        "id": "https://openalex.org/W2",
-        "doi": "https://doi.org/10.1234/open",
-        "title": "Open paper",
-        "open_access": {"is_oa": True},
-        "best_oa_location": {"pdf_url": "https://repo.example/open.pdf", "license": "cc-by"},
-        "primary_location": {"landing_page_url": "https://repo.example/open"},
-    }
-    respx.get("https://api.openalex.org/works/doi:10.1234/open").mock(
-        return_value=httpx.Response(200, json=work)
-    )
-    respx.get("https://repo.example/open.pdf").mock(
-        return_value=httpx.Response(
-            200, content=make_pdf("open"), headers={"content-type": "application/pdf"}
-        )
-    )
-    r = service.fetch_paper(lib, "doi:10.1234/open", wait=True, wait_timeout_s=30)
-    assert (
-        r["version_state"] == "indexed"
-    )  # repo.example is not on approved_hosts, provider-trusted
-    assert service.get_paper(lib, r["paper_id"])["versions"][0]["license"] == "cc-by"
-
-
-@respx.mock
-def test_doi_unknown_to_all_providers_is_not_found(lib: Library) -> None:
-    respx.get("https://api.openalex.org/works/doi:10.9999/none").mock(
-        return_value=httpx.Response(404)
-    )
-    respx.get("https://api.crossref.org/works/10.9999/none").mock(return_value=httpx.Response(404))
-    r = service.fetch_paper(lib, "doi:10.9999/none", wait=True, wait_timeout_s=30)
-    assert r["state"] == "permanent_failure" and r["error_code"] == "not_found"
-
-
-@respx.mock
-def test_doi_for_arxiv_deposit_redirects_to_canonical_arxiv(lib: Library) -> None:
-    work = {
-        "id": "https://openalex.org/W3",
-        "doi": "https://doi.org/10.48550/arxiv.2402.12345",
-        "title": "t",
-    }
-    respx.get("https://api.openalex.org/works/doi:10.48550/arxiv.2402.12345").mock(
-        return_value=httpx.Response(200, json=work)
-    )
-    mock_arxiv(respx.mock, {"2": make_pdf("v2")})
-    r = service.fetch_paper(lib, "doi:10.48550/arXiv.2402.12345", wait=True, wait_timeout_s=30)
-    p = service.get_paper(lib, r["paper_id"])
-    assert "2402.12345" in p["identifiers"]["arxiv"] and p["versions"][-1]["source"] == "arxiv"
+    assert service.get_paper(lib, pid)["title"] == "Closed paper"
 
 
 def test_record_access_is_idempotent_and_never_upgrades_scope(lib: Library) -> None:
@@ -240,25 +180,6 @@ def test_record_access_is_idempotent_and_never_upgrades_scope(lib: Library) -> N
         service.record_access(lib, event_id="e3", identifier="x", action="skimmed")
     with pytest.raises(LibraryError):
         service.record_access(lib, event_id=" ", identifier="x", action="read")
-
-
-@respx.mock
-async def test_online_search_partial_failure_and_dedup(lib: Library) -> None:
-    mock_arxiv(respx.mock, {"2": make_pdf("v2")})
-    respx.get("https://api.openalex.org/works").mock(return_value=httpx.Response(402))
-    out = await service.search_online(
-        lib, "test paper", sources=["arxiv", "openalex", "nosuch"], limit=5
-    )
-    st = {s["source"]: s for s in out["sources"]}
-    assert st["arxiv"]["status"] == "ok" and st["openalex"]["status"] == "failed"
-    assert st["nosuch"]["status"] == "unavailable"
-    assert out["results"][0]["identifiers"][0]["value"] == "2402.12345"
-    assert out["results"][0]["in_library"] is False
-    assert out["results"][0]["paper_id"]  # discovery cached as metadata
-    # failing provider is reported as failed, never as searched
-    respx.mock.get("https://export.arxiv.org/api/query").mock(return_value=httpx.Response(500))
-    out2 = await service.search_online(lib, "other", sources=["arxiv"], limit=5)
-    assert out2["sources"][0]["status"] == "failed" and out2["results"] == []
 
 
 def test_deep_requests_raise_ragflows_rerank_window_to_the_depth_they_ask_for(

@@ -13,7 +13,6 @@ from agent_native_research_library import cli, dossiers, service
 from agent_native_research_library.library import Library, LibraryError
 from tests.conftest import FakeRagflow
 from tests.unit.test_novelty import (
-    fake_arxiv,  # noqa: F401 - fixture
     index_version,
     make_paper,
 )
@@ -104,24 +103,12 @@ def test_staleness_facts(lib: Library, cited: tuple[str, str]) -> None:
     assert nv["ref"] == "arxiv:2401.00001" and nv["latest_label"] == "v2"
 
 
-@pytest.mark.asyncio
-async def test_staleness_counts_every_hit_of_the_labels_searches_whoever_found_it_first(
-    lib: Library,
-    cited: tuple[str, str],
-    fake_arxiv: dict[str, Any],  # noqa: F811
-) -> None:
-    """A paper first discovered by an unrelated search is still new for the label when the
-    label's refresh search returns it."""
-    from tests.unit.test_novelty import _arxiv_page
-
+def test_staleness_counts_every_historical_search_hit(lib: Library) -> None:
     save(lib)
-    fake_arxiv["page"] = _arxiv_page("2612.00005")
-    await service.search_online(lib, "elsewhere", sources=["arxiv"])  # no project: discovers X
-    fake_arxiv["page"] = _arxiv_page("2612.00005", "2612.00006")
-    out = await service.search_online(
-        lib, "refresh", sources=["arxiv"], project=LABEL, task_id="R261220/survey-b/critics"
-    )
-    x, y = (r["paper_id"] for r in out["results"])
+    x, _ = make_paper(lib, "2612.00005", archived=False)
+    y, _ = make_paper(lib, "2612.00006", archived=False)
+    run = lib.registry.record_search_run("refresh", "online", [], project=LABEL)
+    lib.registry.record_search_papers(run, [x, y])
     with lib.registry.write() as c:  # both first public after the cut-off
         c.execute(
             "UPDATE papers SET first_public_date='2026-12-05' WHERE paper_id IN (?,?)", (x, y)
@@ -208,7 +195,8 @@ def test_every_cli_command_exists_under_python_dash_m(tmp_path: Path) -> None:
     root = typer.main.get_command(cli.app)
     subs: dict[str, Any] = getattr(root, "commands", {})
     groups = {"": root} | {n: c for n, c in subs.items() if hasattr(c, "commands")}
-    assert "dossier" in groups and len(subs) > 20
+    assert {"dossier", "annotation", "novelty", "export"} <= groups.keys()
+    assert {"fetch", "fetch-many", "ledger", "capture", "note-hint"}.isdisjoint(subs)
     for name, group in groups.items():
         out = subprocess.run(  # noqa: S603
             [

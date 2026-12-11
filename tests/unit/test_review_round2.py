@@ -13,10 +13,8 @@ import numpy as np
 import pytest
 import respx
 from fastapi.testclient import TestClient
-from fastmcp import Client
-from fastmcp.exceptions import ToolError
 
-from agent_native_research_library import capture, ingest, maintenance, mcp_server, service
+from agent_native_research_library import ingest, maintenance, service
 from agent_native_research_library.config import Config
 from agent_native_research_library.embedding.model import EncodeResult, Role, golden_record
 from agent_native_research_library.embedding.server import create_app
@@ -27,14 +25,11 @@ from agent_native_research_library.retrieval import read_paper, search_local
 from agent_native_research_library.schemas import Namespace, PaperIdentifier
 from agent_native_research_library.storage import Archive, hash_file
 from agent_native_research_library.worker import Worker
-from tests.conftest import PINNED, FakeRagflow, make_pdf
-from tests.unit.test_ingest import mock_arxiv
+from tests.conftest import PINNED, FakeRagflow, make_pdf, submit_pdf
 
 
-def fetch_indexed(lib: Library) -> dict[str, Any]:
-    with respx.mock:
-        mock_arxiv(respx.mock, {"2": make_pdf("v2")})
-        r = service.fetch_paper(lib, "arxiv:2402.12345", wait=True, wait_timeout_s=30)
+def import_indexed(lib: Library) -> dict[str, Any]:
+    r = submit_pdf(lib, "arxiv:2402.12345", wait=True, timeout=30)
     assert r["version_state"] == "indexed", r
     return r
 
@@ -94,7 +89,7 @@ def test_other_102_errors_and_server_errors_are_not_swallowed() -> None:
 def test_reindex_detects_doc_store_loss_when_metadata_survives(
     lib: Library, fake_rf: FakeRagflow
 ) -> None:
-    r = fetch_indexed(lib)
+    r = import_indexed(lib)
     fake_rf.es_lost = True  # MySQL still says COMPLETED with chunks; Elasticsearch is empty
     out = maintenance.reindex(lib)
     assert out["stale_index_rows"] == 1 and out["requeued"] == 1
@@ -104,7 +99,7 @@ def test_reindex_detects_doc_store_loss_when_metadata_survives(
 
 
 def test_reindex_does_not_pull_rows_from_under_a_running_index_job(lib: Library) -> None:
-    r = fetch_indexed(lib)
+    r = import_indexed(lib)
     with lib.registry.write() as c:  # a worker holds the index job right now
         c.execute(
             "UPDATE jobs SET state='leased', lease_owner='w', lease_expires='2999-01-01T00:00:00Z'"
@@ -125,9 +120,7 @@ def test_index_job_restarts_cleanly_when_reindex_deleted_its_rows_between_runs(
     lib: Library, fake_rf: FakeRagflow
 ) -> None:
     fake_rf.polls_until_done = 10**9  # parse never finishes during the first phase
-    with respx.mock:
-        mock_arxiv(respx.mock, {"2": make_pdf("v2")})
-        r = service.fetch_paper(lib, "arxiv:2402.12345", wait=True, wait_timeout_s=3)
+    r = submit_pdf(lib, "arxiv:2402.12345", wait=True, timeout=3)
     job = lib.registry.get_job(r["index_job_id"])
     assert job is not None and job["state"] == "retry_wait"  # parsing
     ds = lib.cfg.ragflow.primary_dataset
@@ -162,7 +155,7 @@ def test_a_row_deleted_while_the_job_runs_becomes_a_retry_not_a_crash(
 def test_read_paper_degrades_to_the_pdf_when_the_index_is_gone(
     lib: Library, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    r = fetch_indexed(lib)
+    r = import_indexed(lib)
 
     def gone(*a: Any, **k: Any) -> Any:
         raise RagflowError("GET /chunks: code=102 you don't own the document", code=102)
@@ -245,9 +238,7 @@ def test_library_reads_the_503_drift_body(lib: Library, monkeypatch: pytest.Monk
 # ---- #3 dependency outages never park an index job --------------------------------------------
 def start_index(lib: Library, monkeypatch: pytest.MonkeyPatch, health: str) -> str:
     set_embedding(monkeypatch, health)
-    with respx.mock:
-        mock_arxiv(respx.mock, {"2": make_pdf("v2")})
-        r = service.fetch_paper(lib, "arxiv:2402.12345", wait=True, wait_timeout_s=2)
+    r = submit_pdf(lib, "arxiv:2402.12345", wait=True, timeout=2)
     assert r["index_job_id"]
     return r["index_job_id"]
 
@@ -276,40 +267,6 @@ def test_outage_backoff_grows_but_is_capped(lib: Library, monkeypatch: pytest.Mo
         nxt = time.mktime(time.strptime(job["next_run"], "%Y-%m-%dT%H:%M:%SZ")) - time.timezone
         delays.append(nxt - before)
     assert delays[1] > delays[0] and max(delays) <= 600 + 5
-
-
-def test_a_parked_index_job_is_revived_by_asking_again(
-    lib: Library, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    lib.cfg.library.outage_max_attempts = 2
-    jid = start_index(lib, monkeypatch, "loading")
-    job = run_job(lib, jid, times=4)
-    assert job["state"] == "permanent_failure" and job["error_code"] == "embedding_unavailable"
-    set_embedding(monkeypatch, "ok")
-    lib.cfg.library.refetch_failed_after_s = 0.0
-    with respx.mock:
-        mock_arxiv(respx.mock, {"2": make_pdf("v2")})
-        again = service.fetch_paper(lib, "arxiv:2402.12345")
-    assert again["requeued"] is True and again["index_state"] == "queued"
-    revived = lib.registry.get_job(jid)
-    assert revived is not None and (revived["attempts"], revived["outages"]) == (0, 0)
-    job = run_job(lib, jid, times=3)
-    assert job["state"] == "succeeded"
-
-
-def test_a_genuine_parse_failure_is_never_auto_revived(lib: Library, fake_rf: FakeRagflow) -> None:
-    fake_rf.parse_outcome = "FAILED"
-    r = fetch_indexed_or_failed(lib)
-    lib.cfg.library.refetch_failed_after_s = 0.0
-    again = service.fetch_paper(lib, "arxiv:2402.12345")
-    assert again["requeued"] is False and again["index_state"] == "permanent_failure"
-    assert r["index_state"] == "permanent_failure"
-
-
-def fetch_indexed_or_failed(lib: Library) -> dict[str, Any]:
-    with respx.mock:
-        mock_arxiv(respx.mock, {"2": make_pdf("v2")})
-        return service.fetch_paper(lib, "arxiv:2402.12345", wait=True, wait_timeout_s=30)
 
 
 def test_embedding_restart_in_the_middle_of_a_parse_does_not_fail_polls(
@@ -343,36 +300,13 @@ def test_drift_detected_after_parse_completion_blocks_indexed(
     assert service.get_paper(lib, "arxiv:2402.12345")["versions"][0]["state"] != "indexed"
 
 
-def test_receipt_shows_index_state_without_waiting(lib: Library) -> None:
-    fetch_indexed(lib)
-    again = service.fetch_paper(lib, "arxiv:2402.12345")
-    assert again["index_state"] == "succeeded" and again["deduplicated"] is True
-
-
 # ---- #4 stronger versions of the weak round-1 tests --------------------------------------------
-def test_handle_fetch_stops_before_any_download_when_the_lease_is_lost(lib: Library) -> None:
-    job, _ = lib.registry.enqueue_job(
-        "fetch",
-        "k",
-        {"identifier": parse_identifier("arxiv:2402.12345").model_dump(mode="json"), "url": "x"},
-    )
-    leased = lib.registry.lease_job("w", 60, types=["fetch"])
-    assert leased is not None
-    leased["_lease"] = SimpleNamespace(
-        lost=True, check=lambda: (_ for _ in ()).throw(ingest.LeaseLost(job["job_id"]))
-    )
-    with respx.mock(assert_all_called=False) as m:
-        mock_arxiv(m, {"2": make_pdf("v2")})
-        with pytest.raises(ingest.LeaseLost):
-            ingest.handle_fetch(lib, leased)
-        assert not any("/pdf/" in str(c.request.url) for c in m.calls)  # nothing downloaded
-    assert not list((lib.cfg.library.home / "archive").rglob("*.pdf"))  # nothing archived
 
 
 def test_handle_index_stops_before_upload_and_parse_when_the_lease_is_lost(
     lib: Library, fake_rf: FakeRagflow
 ) -> None:
-    r = fetch_indexed(lib)
+    r = import_indexed(lib)
     vid = service.get_paper(lib, r["paper_id"])["versions"][0]["version_id"]
     fake_rf.docs.clear()
     lib.registry.drop_index_documents(
@@ -393,9 +327,9 @@ def test_handle_index_stops_before_upload_and_parse_when_the_lease_is_lost(
 
 
 def test_wait_only_drives_the_jobs_it_waits_for_even_if_others_are_older(lib: Library) -> None:
-    other, _ = lib.registry.enqueue_job("fetch", "OLDER", {})  # enqueued (and due) first
-    mine, _ = lib.registry.enqueue_job("fetch", "MINE", {})
-    Worker(lib, handlers={"fetch": lambda _l, _j: {}}).run_until([mine["job_id"]], 2, poll_s=0.01)
+    other, _ = lib.registry.enqueue_job("index", "OLDER", {})  # enqueued (and due) first
+    mine, _ = lib.registry.enqueue_job("index", "MINE", {})
+    Worker(lib, handlers={"index": lambda _l, _j: {}}).run_until([mine["job_id"]], 2, poll_s=0.01)
     assert lib.registry.get_job(mine["job_id"])["state"] == "succeeded"
     assert lib.registry.get_job(other["job_id"])["state"] == "queued"
 
@@ -406,9 +340,7 @@ def test_transient_ragflow_errors_never_spend_the_ordinary_retry_budget(
     lib.cfg.library.max_attempts = 2
     err = RagflowError("code=500 doc engine timeout", code=500, retryable=True)
     fake_rf.fail_next = [err] * 6
-    with respx.mock:
-        mock_arxiv(respx.mock, {"2": make_pdf("v2")})
-        r = service.fetch_paper(lib, "arxiv:2402.12345", wait=True, wait_timeout_s=1)
+    r = submit_pdf(lib, "arxiv:2402.12345", wait=True, timeout=1)
     job = run_job(lib, r["index_job_id"], times=4)
     assert job["outages"] > lib.cfg.library.max_attempts  # more failures than the ordinary budget
     assert job["attempts"] == 0  # none of them spent it
@@ -421,37 +353,6 @@ def test_search_local_never_creates_a_dataset_by_name(lib: Library, fake_rf: Fak
     assert e.value.code == "not_found"
     assert lib.registry.get_dataset("attacker-chosen-name") is None
     assert fake_rf.find_dataset("attacker-chosen-name") is None
-
-
-def test_wait_timeout_is_capped_even_under_rate_limiting(lib: Library) -> None:
-    lib.cfg.library.max_wait_seconds = 0.2
-    t = time.monotonic()
-    with respx.mock:
-        respx.get("https://api.openalex.org/works/doi:10.1234/capped").mock(
-            return_value=httpx.Response(429)
-        )
-        respx.get("https://api.crossref.org/works/10.1234/capped").mock(
-            return_value=httpx.Response(429)
-        )
-        r = service.fetch_paper(lib, "doi:10.1234/capped", wait=True, wait_timeout_s=3600)
-    assert time.monotonic() - t < 10 and r["state"] == "retry_wait"
-    assert r["error_code"] == "rate_limited"  # the 429 path really ran
-
-
-def test_openreview_capture_records_a_parseable_canonical_identifier(lib: Library) -> None:
-    ev = {
-        "session_id": "s",
-        "tool_use_id": "u9",
-        "tool_name": "WebFetch",
-        "tool_input": {"url": "https://openreview.net/forum?id=TVP7TOz7yI&rev=AbCdEf123"},
-        "tool_response": None,
-    }
-    out = capture.capture_event(lib, ev, agent="claude-code")
-    assert out["status"] == "captured" and out["enqueued"] == 1
-    with lib.registry.read() as c:
-        idents = [r["identifier"] for r in c.execute("SELECT identifier FROM observations")]
-    assert "openreview:TVP7TOz7yI@AbCdEf123" in idents
-    assert lib.registry.find_job_by_key("fetch:openreview:TVP7TOz7yI@AbCdEf123") is not None
 
 
 # ---- #5 identifiers ----------------------------------------------------------------------------
@@ -535,54 +436,4 @@ def test_adopt_syncs_file_and_directory(tmp_path: Path, monkeypatch: pytest.Monk
     assert tmp_path / "s.tmp" in synced and dest.parent in synced
 
 
-def test_refresh_repairs_a_corrupt_archived_pdf(lib: Library) -> None:
-    r = fetch_indexed(lib)
-    path = Path(r["local_path"])
-    os.chmod(path, 0o600)
-    path.write_bytes(b"%PDF-1.4 truncated")
-    assert maintenance.verify_archive(lib)["corrupt"]
-    with respx.mock:
-        mock_arxiv(respx.mock, {"2": make_pdf("v2")})
-        service.fetch_paper(lib, "arxiv:2402.12345", refresh=True, wait=True, wait_timeout_s=30)
-    assert not maintenance.verify_archive(lib)["corrupt"]
-    assert path.read_bytes() == make_pdf("v2")
-
-
 # ---- #8 MCP hardening --------------------------------------------------------------------------
-@pytest.fixture
-def server(lib: Library, monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr(mcp_server, "_lib", lib)
-    return mcp_server.mcp
-
-
-async def test_async_tools_mask_internal_errors(
-    server: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    async def boom(*a: Any, **k: Any) -> Any:
-        raise RuntimeError("sqlite3.OperationalError: /home/yu/secret/registry.sqlite3 locked")
-
-    monkeypatch.setattr(service, "search_online", boom)
-    monkeypatch.setattr(service, "get_related_papers", boom)
-    async with Client(server) as c:
-        for tool, args in (
-            ("search_online", {"query": "x"}),
-            ("get_related_papers", {"id_or_alias": "arxiv:2402.12345"}),
-        ):
-            with pytest.raises(ToolError) as e:
-                await c.call_tool(tool, args)
-            msg = str(e.value)
-            assert "internal_error" in msg and "RuntimeError" in msg
-            assert "secret" not in msg and "sqlite" not in msg
-
-
-async def test_async_tools_keep_structured_library_errors(server: Any) -> None:
-    async with Client(server) as c:
-        with pytest.raises(ToolError, match="invalid_query"):
-            await c.call_tool("search_online", {"query": "  "})
-
-
-def test_refresh_is_deduplicated_within_its_window(lib: Library) -> None:
-    fetch_indexed(lib)
-    a = service.fetch_paper(lib, "arxiv:2402.12345", refresh=True)
-    b = service.fetch_paper(lib, "arxiv:2402.12345", refresh=True)
-    assert a["job_id"] == b["job_id"] and b["deduplicated"] is True

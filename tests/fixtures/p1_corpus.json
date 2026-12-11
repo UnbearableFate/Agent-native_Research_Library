@@ -1,5 +1,5 @@
 {
-  "note": "arXiv IDs only; PDFs are fetched at test time and never committed. Titles verified via the arXiv API on 2026-12-09.",
+  "note": "arXiv IDs for the caller-supplied P1_GATE_PDF_DIR corpus. Titles verified via the arXiv API on 2026-12-09.",
   "papers": {
     "1802.09568": "Shampoo: Preconditioned Stochastic Tensor Optimization",
     "2409.11321": "SOAP: Improving and Stabilizing Shampoo using Adam",

@@ -34,7 +34,9 @@ def test_migrations_idempotent(tmp_path: Path) -> None:
     Registry(p)
     r = Registry(p)
     with r.read() as c:
-        assert c.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 9  # 0001..0009
+        assert (
+            c.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 13
+        )  # migrations 0001..0012
 
 
 def test_upsert_dedupes_on_strong_id(reg: Registry) -> None:
@@ -74,7 +76,7 @@ def test_concurrent_enqueue_same_key_creates_one_job(reg: Registry) -> None:
     ids: set[str] = set()
 
     def go() -> None:
-        job, created = reg.enqueue_job("fetch", "fetch:arxiv:2402.12345", {"x": 1})
+        job, created = reg.enqueue_job("index", "index:arxiv:2402.12345", {"x": 1})
         results.append(created)
         ids.add(job["job_id"])
 
@@ -85,7 +87,7 @@ def test_concurrent_enqueue_same_key_creates_one_job(reg: Registry) -> None:
 
 
 def test_lease_expiry_and_stale_worker(reg: Registry) -> None:
-    reg.enqueue_job("fetch", "k", {})
+    reg.enqueue_job("index", "k", {})
     j = reg.lease_job("w1", lease_s=0.0)  # lease expires immediately
     assert j and j["attempts"] == 1
     time.sleep(1.1)  # timestamps have 1 s resolution
@@ -99,14 +101,14 @@ def test_lease_expiry_and_stale_worker(reg: Registry) -> None:
 
 
 def test_retry_wait_respects_next_run(reg: Registry) -> None:
-    reg.enqueue_job("fetch", "k", {})
+    reg.enqueue_job("index", "k", {})
     j = reg.lease_job("w", 60)
     reg.finish_job(j["job_id"], "w", JobState.RETRY_WAIT, delay_s=3600, error_code="x")
     assert reg.lease_job("w", 60) is None
 
 
 def test_requeue_only_permanent_failures(reg: Registry) -> None:
-    j, _ = reg.enqueue_job("fetch", "k", {})
+    j, _ = reg.enqueue_job("index", "k", {})
     leased = reg.lease_job("w", 60)
     reg.finish_job(leased["job_id"], "w", JobState.PERMANENT_FAILURE, error_code="bad")
     assert reg.requeue_job(j["job_id"]) is True

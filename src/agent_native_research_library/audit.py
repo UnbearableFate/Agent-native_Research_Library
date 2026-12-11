@@ -2,18 +2,17 @@
 agent-written document (ADR 0011 D3). It assigns no grades.
 
 - **Identifiers** anywhere in the text (arXiv, DOI and OpenReview URLs, ``arXiv:`` and
-  ``openreview:`` ids, bare DOIs) are resolved from the registry or, with ``online``, through the
-  providers (metadata only; a found record is cached as ``search_online`` does).
+  ``openreview:`` ids, bare DOIs) are resolved from the registry.
 - **Reference lines** (``[n] …`` lines, or list items under a References / Bibliography / 参考文献
   heading) are compared with the resolved record: the first quoted title (``exact | close |
   different``), the first author's surname, the year. A reference line with no paper identifier is
   reported, unless it carries a web link, which is listed as not verifiable.
 - **Quotes** written as ``"…" [arxiv:2509.02046, p. 7]`` (or ``“…”``) are checked with the novelty
   matcher against the parsed full text, else the stored abstract; a quote absent from the abstract
-  of a paper without full text is ``not_in_abstract`` ("fetch it", not "wrong").
+  of a paper without full text is ``not_in_abstract`` ("submit its source", not "wrong").
 
 With ``project`` the widest read scope recorded through ``read_paper`` for that project is
-reported per paper. Nothing is written except the discovery cache (``online``).
+reported per paper. The audit is read-only.
 """
 
 from __future__ import annotations
@@ -28,12 +27,7 @@ from . import retrieval
 from .identifiers import TEXT_ID_RE, paper_identifier
 from .library import Library, LibraryError
 from .quotes import IndexCache, check_in_version, find_in_text
-from .schemas import Action, Namespace, PaperIdentifier, PaperRecord
-from .search.arxiv import ArxivProvider
-from .search.base import ProviderError
-from .search.crossref import CrossrefProvider
-from .search.openalex import OpenAlexProvider
-from .search.openreview import OpenReviewProvider
+from .schemas import PaperIdentifier
 
 CLOSE_TITLE = 0.85  # similarity ratio of normalised titles from which a title counts as close
 MAX_BYTES = 4_000_000
@@ -191,9 +185,8 @@ def _surname(author: str) -> str | None:
 
 # -- resolution ---------------------------------------------------------------------------------
 class _Resolver:
-    def __init__(self, lib: Library, *, online: bool) -> None:
+    def __init__(self, lib: Library) -> None:
         self.lib = lib
-        self.online = online
         self.memo: dict[str, dict[str, Any]] = {}
 
     def __call__(self, ident: PaperIdentifier) -> dict[str, Any]:
@@ -207,55 +200,8 @@ class _Resolver:
             "paper_id": pid,
             "resolved_by": "registry" if pid else None,
         }
-        if pid is None and self.online:
-            out.update(self._online(ident))
         self.memo[key] = out
         return out
-
-    def _online(self, ident: PaperIdentifier) -> dict[str, Any]:
-        contact = self.lib.cfg.library.contact
-        if ident.namespace is Namespace.ARXIV:
-            provs: list[Any] = [ArxivProvider(contact=contact)]
-        elif ident.namespace is Namespace.OPENREVIEW:
-            provs = [OpenReviewProvider()]
-        else:
-            provs = [OpenAlexProvider(contact=contact), CrossrefProvider(contact=contact)]
-        errors: list[str] = []
-        for prov in provs:
-            try:
-                rec: PaperRecord = self.lib.run(_resolve(prov, ident))
-            except ProviderError as e:
-                errors.append(f"{type(prov).__name__}: {e.code}")
-                continue
-            pid = None
-            if self.lib.cfg.search.cache_discoveries and rec.identifiers:
-                pid = self.lib.registry.upsert_paper(rec, f"search:{rec.source}").paper_id
-                self.lib.registry.record_observation(
-                    f"discovered:audit:{_key(ident)}",
-                    action=Action.DISCOVERED.value,
-                    paper_id=pid,
-                    source_url=rec.source_url,
-                )
-            if pid is not None:
-                return {"paper_id": pid, "resolved_by": rec.source}
-            return {  # caching is off: compare with the record, archive nothing
-                "paper_id": None,
-                "resolved_by": rec.source,
-                "record": {
-                    "title": rec.title,
-                    "authors": list(rec.authors or []),
-                    "year": rec.year,
-                    "abstract": rec.abstract,
-                },
-            }
-        return {"online_errors": errors}
-
-
-async def _resolve(provider: Any, ident: PaperIdentifier) -> PaperRecord:
-    try:
-        return await provider.resolve(ident)
-    finally:
-        await provider.aclose()
 
 
 # -- per-paper facts ----------------------------------------------------------------------------
@@ -263,7 +209,8 @@ def _paper_facts(lib: Library, pid: str, project: str | None) -> dict[str, Any]:
     reg = lib.registry
     p = reg.get_paper(pid) or {}
     archived = [v for v in p.get("versions", []) if v.get("digest")]
-    indexed = retrieval.indexed_documents(lib, archived)
+    selected, doc = retrieval.readable_version(lib, archived) if archived else ({}, None)
+    readable = doc is not None or selected.get("media_type") in ("text/plain", "text/markdown")
     out: dict[str, Any] = {
         "paper_id": pid,
         "title": p.get("title"),
@@ -271,9 +218,9 @@ def _paper_facts(lib: Library, pid: str, project: str | None) -> dict[str, Any]:
         "year": p.get("year"),
         "first_public_date": p.get("first_public_date"),
         "archived_versions": len(archived),
-        "indexed": bool(indexed),
+        "indexed": doc is not None or selected.get("state") == "indexed",
         "latest_version_id": archived[-1]["version_id"] if archived else None,
-        "read_version_id": indexed[-1][0]["version_id"] if indexed else None,
+        "read_version_id": selected["version_id"] if readable else None,
         "has_abstract": bool(p.get("abstract")),
     }
     if project is not None:
@@ -323,7 +270,7 @@ def _check_quote(
                 "reason": _unindexed(paper, cache),
                 "abstract": "not in the abstract",
             }
-        return "not_in_abstract", {"against": "stored abstract", "hint": "fetch the paper"}
+        return "not_in_abstract", {"against": "stored abstract", "hint": "submit the source file"}
     return state, detail
 
 
@@ -334,12 +281,11 @@ def audit_text(
     *,
     name: str = "<text>",
     project: str | None = None,
-    online: bool = False,
     resolver: _Resolver | None = None,
     cache: IndexCache | None = None,
 ) -> dict[str, Any]:
     """Facts about one document: identifiers, reference lines, quotes, web links, problems."""
-    resolve = resolver or _Resolver(lib, online=online)
+    resolve = resolver or _Resolver(lib)
     cache = cache or IndexCache(lib)
     problems: list[dict[str, Any]] = []
 
@@ -356,8 +302,8 @@ def audit_text(
         if key not in idents:
             r = resolve(ident)
             idents[key] = {**r, "first_line": line}
-            if r["paper_id"] is None and "record" not in r:
-                problem("unresolved_identifier", line, ref=key, **_errs(r))
+            if r["paper_id"] is None:
+                problem("unresolved_identifier", line, ref=key)
     papers = {
         r["paper_id"]: _paper_facts(lib, r["paper_id"], project)
         for r in idents.values()
@@ -368,14 +314,6 @@ def audit_text(
         r = idents.get(ref) or {}
         if r.get("paper_id"):
             return papers[r["paper_id"]]
-        if r.get("record"):
-            rec = r["record"]
-            return {
-                "title": rec["title"],
-                "first_author": (rec["authors"] or [None])[0],
-                "year": rec["year"],
-                "first_public_date": None,
-            }
         return None
 
     # reference lines
@@ -456,15 +394,11 @@ def audit_text(
         line = _line_of(text, m.start())
         r = idents.get(ref) or {}
         q: dict[str, Any] = {"line": line, "ref": ref, "page": page, "excerpt": excerpt[:200]}
-        if not r.get("paper_id") and not r.get("record"):
+        if not r.get("paper_id"):
             q["state"], q["detail"] = "unresolved", {}
         else:
-            paper = papers.get(r["paper_id"]) if r.get("paper_id") else None
-            abstract = (
-                (lib.registry.get_paper(r["paper_id"]) or {}).get("abstract")
-                if r.get("paper_id")
-                else r["record"].get("abstract")
-            )
+            paper = papers[r["paper_id"]]
+            abstract = (lib.registry.get_paper(r["paper_id"]) or {}).get("abstract")
             q["state"], q["detail"] = _check_quote(lib, excerpt, page, paper, abstract, cache)
         quotes.append(q)
         if q["state"] == "not_found":
@@ -496,10 +430,6 @@ def audit_text(
     }
 
 
-def _errs(r: dict[str, Any]) -> dict[str, Any]:
-    return {"online_errors": r["online_errors"]} if r.get("online_errors") else {}
-
-
 def _count(items: list[dict[str, Any]], field: str) -> dict[str, int]:
     out: dict[str, int] = {}
     for i in items:
@@ -521,7 +451,7 @@ def _summary(
     paper_refs = [r for r in refs if r["kind"] == "paper"]
     out: dict[str, Any] = {
         "identifiers": len(idents),
-        "unresolved": sum(1 for r in idents.values() if not r["paper_id"] and "record" not in r),
+        "unresolved": sum(1 for r in idents.values() if not r["paper_id"]),
         "papers_archived": sum(1 for p in papers.values() if p["archived_versions"]),
         "papers_indexed": sum(1 for p in papers.values() if p["indexed"]),
         "reference_lines": len(refs),
@@ -541,10 +471,8 @@ def _summary(
     return out
 
 
-def audit_files(
-    lib: Library, paths: list[Path], *, project: str | None = None, online: bool = False
-) -> dict[str, Any]:
-    resolver = _Resolver(lib, online=online)
+def audit_files(lib: Library, paths: list[Path], *, project: str | None = None) -> dict[str, Any]:
+    resolver = _Resolver(lib)
     cache = IndexCache(lib)
     files = []
     for path in paths:
@@ -557,13 +485,12 @@ def audit_files(
                 raw.decode("utf-8", errors="replace"),
                 name=str(path),
                 project=project,
-                online=online,
                 resolver=resolver,
                 cache=cache,
             )
         )
     strict = sum(f["summary"]["strict_problems"] for f in files)
-    return {"files": files, "strict_problems": strict, "online": online, "project": project}
+    return {"files": files, "strict_problems": strict, "project": project}
 
 
 __all__ = ["audit_files", "audit_text", "parse_reference", "reference_lines", "title_match"]

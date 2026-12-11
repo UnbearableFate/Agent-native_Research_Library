@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Register the research-library MCP server + skill for Claude Code and/or Codex.
+# Register the research-library MCP server for Claude Code and/or Codex.
 #   integrations/install.sh [--claude] [--codex] [--dry-run]
 # Idempotent. Never edits CLAUDE.md / AGENTS.md / settings.json / hooks (prints what to merge).
 set -euo pipefail
@@ -13,23 +13,28 @@ for a in "$@"; do case "$a" in
 [ $((do_claude + do_codex)) -gt 0 ] || { do_claude=1; do_codex=1; }
 [ -x "$bin" ] || { echo "missing $bin (run: uv sync)" >&2; exit 2; }
 run() { if [ "$dry" = 1 ]; then echo "DRY: $*"; else "$@"; fi; }
-link_skill() {  # $1 = skills root
-  mkdir -p "$1"
-  if [ -e "$1/research-library" ] && [ ! -L "$1/research-library" ]; then
-    echo "skip: $1/research-library exists and is not a symlink"; return; fi
-  run ln -sfn "$repo/skills/research-library" "$1/research-library"; echo "skill -> $1/research-library"
+link_skill() {
+  local dir="$1" skill=ordinary-research-survey
+  if [ -e "$dir/$skill" ] || [ -L "$dir/$skill" ]; then
+    if [ "$(realpath -m "$dir/$skill")" != "$repo/skills/$skill" ]; then
+      echo "Keeping existing $dir/$skill; this checkout's skill is $repo/skills/$skill" >&2
+    fi
+    return
+  fi
+  run mkdir -p "$dir"
+  run ln -s "$repo/skills/$skill" "$dir/$skill"
 }
 if [ "$do_claude" = 1 ]; then
   if claude mcp get research-library >/dev/null 2>&1; then echo "claude: MCP already registered"
   elif [ -f "$cfg" ]; then run claude mcp add --scope user --env "RESEARCH_LIBRARY_CONFIG=$cfg" research-library -- "$bin"
   else run claude mcp add --scope user research-library -- "$bin"; fi
   link_skill "$HOME/.claude/skills"
-  echo "claude: merge integrations/claude/CLAUDE.example.md and hooks.example.json manually"
+  echo "claude: optional policy in integrations/claude/CLAUDE.example.md"
 fi
 if [ "$do_codex" = 1 ]; then
   if codex mcp get research-library >/dev/null 2>&1; then echo "codex: MCP already registered"
   elif [ -f "$cfg" ]; then run codex mcp add --env "RESEARCH_LIBRARY_CONFIG=$cfg" research-library -- "$bin"
   else run codex mcp add research-library -- "$bin"; fi
   link_skill "$HOME/.agents/skills"
-  echo "codex: merge integrations/codex/AGENTS.example.md manually (hosted web search is not hookable)"
+  echo "codex: optional policy in integrations/codex/AGENTS.example.md"
 fi

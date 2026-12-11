@@ -11,15 +11,13 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
-import respx
 
 from agent_native_research_library import service
 from agent_native_research_library.ingest import Reschedule, handle_index
 from agent_native_research_library.library import Library, LibraryError
 from agent_native_research_library.ragflow import RagflowError
 from agent_native_research_library.worker import Worker
-from tests.conftest import FakeRagflow, make_pdf
-from tests.unit.test_ingest import mock_arxiv
+from tests.conftest import FakeRagflow, submit_pdf
 
 
 def ago(seconds: int) -> str:
@@ -31,14 +29,15 @@ def row_of(lib: Library, job: dict[str, Any]) -> dict[str, Any]:
 
 
 def park(lib: Library, fake_rf: FakeRagflow, status: str) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Fetch one paper and leave its index document in ``parsing`` with the remote at ``status``."""
-    mock_arxiv(respx.mock, {"2": make_pdf("v2")})
+    """Import one PDF and leave its index document in ``parsing`` with the remote at ``status``."""
     fake_rf.polls_until_done = 10**9  # the fake parser never finishes on its own
-    service.fetch_paper(lib, "arxiv:2402.12345")
+    receipt = submit_pdf(lib, "arxiv:2402.12345")
     w = Worker(lib)
     for _ in range(6):
         w.run_once()
-    job = lib.registry.get_job(service.fetch_paper(lib, "arxiv:2402.12345")["index_job_id"])
+    imported = lib.registry.get_job(receipt["job_id"])
+    assert imported is not None and imported["state"] == "succeeded"
+    job = lib.registry.get_job(imported["result"]["index_job_id"])
     assert job is not None
     row = lib.registry.index_documents_for_version(job["payload"]["version_id"])[0]
     assert row["state"] == "parsing"
@@ -48,7 +47,6 @@ def park(lib: Library, fake_rf: FakeRagflow, status: str) -> tuple[dict[str, Any
     return job, row_of(lib, job)
 
 
-@respx.mock
 def test_a_document_waiting_in_line_is_not_timed_out_by_the_wait(
     lib: Library, fake_rf: FakeRagflow
 ) -> None:
@@ -60,7 +58,6 @@ def test_a_document_waiting_in_line_is_not_timed_out_by_the_wait(
     assert row_of(lib, job)["state"] == "parsing"
 
 
-@respx.mock
 def test_a_queue_that_makes_no_progress_does_fail(lib: Library, fake_rf: FakeRagflow) -> None:
     job, row = park(lib, fake_rf, "SCHEDULED")
     lib.registry.update_index_document(row["id"], parse_started_at=ago(6000))
@@ -77,7 +74,6 @@ def test_a_queue_that_makes_no_progress_does_fail(lib: Library, fake_rf: FakeRag
     assert after["state"] == "uploaded" and after["parse_failures"] == 0
 
 
-@respx.mock
 def test_other_documents_finishing_keeps_a_long_wait_alive(
     lib: Library, fake_rf: FakeRagflow
 ) -> None:
@@ -96,7 +92,6 @@ def test_other_documents_finishing_keeps_a_long_wait_alive(
         handle_index(lib, job)
 
 
-@respx.mock
 def test_our_own_timeout_verdicts_do_not_count_as_parser_progress(
     lib: Library, fake_rf: FakeRagflow
 ) -> None:
@@ -109,7 +104,6 @@ def test_our_own_timeout_verdicts_do_not_count_as_parser_progress(
     assert lib.registry.parse_activity_since() is None  # the verdict is not a parser event
 
 
-@respx.mock
 def test_a_lost_task_fails_at_the_absolute_bound_even_in_a_busy_queue(
     lib: Library, fake_rf: FakeRagflow
 ) -> None:
@@ -134,7 +128,6 @@ def test_a_lost_task_fails_at_the_absolute_bound_even_in_a_busy_queue(
     assert "retry --force" in j["error"]
 
 
-@respx.mock
 def test_a_busy_parser_elsewhere_keeps_a_waiting_document_alive(
     lib: Library, fake_rf: FakeRagflow
 ) -> None:
@@ -153,7 +146,6 @@ def test_a_busy_parser_elsewhere_keeps_a_waiting_document_alive(
     assert j is not None and j["error_code"] == "parse_queue_stalled"
 
 
-@respx.mock
 def test_a_task_hand_over_in_a_busy_parser_does_not_look_idle(
     lib: Library, fake_rf: FakeRagflow
 ) -> None:
@@ -173,7 +165,6 @@ def test_a_task_hand_over_in_a_busy_parser_does_not_look_idle(
     assert row_of(lib, job)["state"] == "uploaded"
 
 
-@respx.mock
 def test_an_unreachable_ragflow_is_not_evidence_of_an_idle_parser(
     lib: Library, fake_rf: FakeRagflow, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -189,7 +180,6 @@ def test_an_unreachable_ragflow_is_not_evidence_of_an_idle_parser(
     assert row_of(lib, job)["state"] == "parsing"
 
 
-@respx.mock
 def test_a_hung_task_we_already_timed_out_does_not_keep_the_queue_alive(
     lib: Library, fake_rf: FakeRagflow
 ) -> None:
@@ -216,7 +206,6 @@ def test_a_hung_task_we_already_timed_out_does_not_keep_the_queue_alive(
     assert j is not None and j["error_code"] == "parse_queue_stalled"
 
 
-@respx.mock
 def test_running_since_restarts_when_the_document_goes_back_in_line(
     lib: Library, fake_rf: FakeRagflow
 ) -> None:
@@ -227,7 +216,6 @@ def test_running_since_restarts_when_the_document_goes_back_in_line(
     assert row_of(lib, job)["running_since"] is None
 
 
-@respx.mock
 def test_retry_force_unsticks_a_waiting_index_job(lib: Library, fake_rf: FakeRagflow) -> None:
     job, row = park(lib, fake_rf, "SCHEDULED")
     with pytest.raises(Reschedule):
@@ -245,7 +233,6 @@ def test_retry_force_unsticks_a_waiting_index_job(lib: Library, fake_rf: FakeRag
     assert after["state"] == "uploaded" and after["parse_started_at"] is None
 
 
-@respx.mock
 def test_retry_force_stays_in_its_dataset_and_a_refusal_resets_nothing(
     lib: Library, fake_rf: FakeRagflow
 ) -> None:
@@ -271,7 +258,6 @@ def test_retry_force_stays_in_its_dataset_and_a_refusal_resets_nothing(
     assert row_of(lib, job)["state"] == "parsing"
 
 
-@respx.mock
 def test_the_parse_clock_starts_when_the_parser_takes_the_document(
     lib: Library, fake_rf: FakeRagflow
 ) -> None:
@@ -284,7 +270,6 @@ def test_the_parse_clock_starts_when_the_parser_takes_the_document(
     assert after["running_since"] is not None and after["state"] == "parsing"
 
 
-@respx.mock
 def test_a_document_that_runs_too_long_fails_and_retry_resets_the_clock(
     lib: Library, fake_rf: FakeRagflow
 ) -> None:
@@ -301,12 +286,10 @@ def test_a_document_that_runs_too_long_fails_and_retry_resets_the_clock(
     assert after["parse_failures"] == 1  # a parse that ran too long counts as a failure
 
 
-@respx.mock
 def test_no_parse_activity_before_anything_was_parsed(lib: Library, fake_rf: FakeRagflow) -> None:
     assert lib.registry.parse_activity_since() is None
 
 
-@respx.mock
 def test_retry_never_touches_a_job_a_worker_holds(lib: Library, fake_rf: FakeRagflow) -> None:
     job, row = park(lib, fake_rf, "SCHEDULED")
     with lib.registry.write() as c:
@@ -317,15 +300,13 @@ def test_retry_never_touches_a_job_a_worker_holds(lib: Library, fake_rf: FakeRag
     assert row_of(lib, job)["state"] == "parsing"  # nothing was reset under the worker's feet
 
 
-@respx.mock
 @pytest.mark.parametrize("outcome", ["COMPLETED", "FAILED", "EMPTY"])
 def test_every_finished_parse_is_a_parser_event(
     lib: Library, fake_rf: FakeRagflow, outcome: str
 ) -> None:
     """Completion and failure are the main evidence that the parser is alive (stall detection)."""
     fake_rf.parse_outcome = outcome
-    mock_arxiv(respx.mock, {"2": make_pdf("v2")})
-    r = service.fetch_paper(lib, "arxiv:2402.12345", wait=True, wait_timeout_s=30)
+    r = submit_pdf(lib, "arxiv:2402.12345", wait=True, timeout=30)
     assert r["index_job_id"]
     assert lib.registry.parse_activity_since() is not None
     job = lib.registry.get_job(r["index_job_id"])

@@ -50,7 +50,9 @@ def _pick_version(paper: dict[str, Any]) -> dict[str, Any] | None:
     ok = [
         v
         for v in paper.get("versions", [])
-        if v.get("digest") and v.get("integrity") == "ok"  # the file is found by its digest
+        if v.get("media_type", "application/pdf") == "application/pdf"
+        and v.get("digest")
+        and v.get("integrity") == "ok"  # the file is found by its digest
     ]
     if not ok:
         return None

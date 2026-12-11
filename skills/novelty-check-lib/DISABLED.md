@@ -1,7 +1,6 @@
----
-name: novelty-check-lib
-description: 对研究想法、方法或实验发现做文献查新，记录存入 research-library 数据库，找出最接近的先例和仍可主张的贡献。适用于“有没有人做过”“这个创新点成立吗”、novelty check 或 closest prior work 等请求。需要 research-library MCP。
----
+# novelty-check-lib 已停用
+
+以下为旧技能的存档，供迁移时查阅。该目录已撤下技能入口。
 
 # 研究想法查新（research-library 版）
 

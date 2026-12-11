@@ -31,51 +31,17 @@ class _Model(BaseModel):
 class LibraryConfig(_Model):
     home: Path = DEFAULT_HOME
     max_pdf_bytes: int = 64 * 1024 * 1024
-    # Quotas protect the owner's disk and the upstream providers from a runaway agent. 0 disables.
-    # Archive: no new PDF is stored once the archive (distinct files) would exceed this size.
+    # The archive quota counts distinct staged and archived survey bytes. Zero disables it.
     max_archive_bytes: int = 20 * 1024**3
-    # Fetch rate: at most this many *new* fetch jobs may be created per rolling hour (repeats of
-    # an existing request are free: they map to the existing job).
-    max_new_fetches_per_hour: int = 200
     max_attempts: int = 5
     # How long a worker owns a job before another worker may take it over (crash recovery).
     lease_seconds: float = 120.0
-    # Hosts that may be fetched when an agent supplies a URL (plus *.suffix entries).
-    approved_hosts: list[str] = Field(
-        default_factory=lambda: [
-            "arxiv.org",
-            "export.arxiv.org",
-            "openreview.net",
-            "aclanthology.org",
-            "proceedings.mlr.press",
-            "papers.nips.cc",
-            "proceedings.neurips.cc",
-            "*.biorxiv.org",
-            "*.medrxiv.org",
-        ]
-    )
-    # Directories from which explicit local PDF imports are allowed.
+    # Source directories for survey submissions and explicit PDF imports.
     import_dirs: list[Path] = Field(default_factory=list)
-    # Identifying contact for provider User-Agents. Public identifiers only.
-    contact: str | None = None
     # Credentials and paper text go to ragflow.base_url / embedding.base_url. Refuse anything
     # but loopback unless the owner explicitly opts in (e.g. a reviewed internal host).
     allow_remote_services: bool = False
-    # A finished-but-failed fetch is retried when someone asks again after this long (so one
-    # throttled provider cannot freeze a paper forever); metadata-only results are re-checked
-    # for a newly available open-access copy after the second interval.
-    refetch_failed_after_s: float = 600.0
-    refetch_metadata_only_after_s: float = 86400.0
-    # Dependency outages (embedding/RAGFlow down or restarting, a paused OpenAlex during a DOI
-    # fetch) do not count as the paper's fault: they are counted apart from `max_attempts` and
-    # retried with capped exponential backoff (<= 10 min) for this many outages (~6 h at the cap)
-    # before the job is parked as permanent_failure.
     outage_max_attempts: int = 40
-    # Upper bound for --wait / MCP wait_timeout_s.
-    max_wait_seconds: float = 300.0
-    # Ask arXiv (OAI-PMH, one extra request) for the date of every version of a fetched paper.
-    # Failure is never fatal: the version dates stay unknown.
-    arxiv_version_dates: bool = True
     # Registry journal mode. "auto": WAL on local filesystems, DELETE on network ones (NFS).
     journal_mode: str = "auto"
     # Where registry.sqlite3 lives; default <home>/registry.sqlite3.
@@ -123,57 +89,6 @@ class ParserConfig(_Model):
     mineru_tier: str = "basic"  # declared; MinerU is not reachable from the host to verify
 
 
-class AgentsConfig(_Model):
-    """Models of the *subagents the host runs for the library* (the library itself calls no LLM).
-
-    ``search_model`` drives the novelty-check search subagents and the paper-note subagent alike.
-    An alias (``haiku``, ``sonnet``, ``opus``, ``fable``) works per invocation in Claude Code; a
-    full model id works only through the rendered subagent definition (``install-agents``).
-    """
-
-    search_model: str = "haiku"
-    search_effort: str = "medium"  # low | medium | high | xhigh | max, where the model supports it
-    notes_enabled: bool = True  # False: fetch receipts carry no note_request
-    max_parallel_search: int = Field(3, ge=1, le=8)  # novelty-check search subagents at once
-
-    @model_validator(mode="after")
-    def _plain_values(self) -> AgentsConfig:
-        import re
-
-        for name in ("search_model", "search_effort"):
-            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:\-]{0,63}", getattr(self, name)):
-                raise ValueError(f"agents.{name} must be a plain model alias/id or effort word")
-        return self
-
-
-PROVIDERS = ("arxiv", "openalex", "semantic_scholar", "crossref", "openreview", "unpaywall")
-
-
-class SearchConfig(_Model):
-    default_sources: list[str] = Field(
-        default_factory=lambda: ["arxiv", "openalex", "semantic_scholar"]
-    )
-    max_results_per_source: int = 30
-    cache_discoveries: bool = True
-    # httpx timeout (per phase) of each request an agent-facing provider call makes; with
-    # service.SEARCH_WAIT_S it also sets when such a call is cut off
-    per_source_timeout_s: float = 20.0
-    # Seconds between the starts of two requests to a provider, shared by every library process of
-    # this user (ADR 0011 D10). Only the providers named here change; the others keep their
-    # defaults (semantic_scholar 1.1 for its 1 request/s per key, arxiv 3.0, openalex 0.25,
-    # crossref 0.2, openreview 0.3, unpaywall 0.2).
-    min_interval_s: dict[str, float] = Field(default_factory=dict)
-
-    @model_validator(mode="after")
-    def _known_intervals(self) -> SearchConfig:
-        for name, value in self.min_interval_s.items():
-            if name not in PROVIDERS:
-                raise ValueError(f"search.min_interval_s: unknown provider {name!r}")
-            if not 0 <= value <= 60:
-                raise ValueError(f"search.min_interval_s.{name} must be between 0 and 60 seconds")
-        return self
-
-
 def _is_loopback_host(host: str) -> bool:
     """``localhost`` or a literal loopback IP; DNS names (even ``127.evil.example``) never count."""
     if host == "localhost":
@@ -189,8 +104,6 @@ class Config(_Model):
     ragflow: RagflowConfig = Field(default_factory=RagflowConfig)
     embedding: EmbeddingServiceConfig = Field(default_factory=EmbeddingServiceConfig)
     parser: ParserConfig = Field(default_factory=ParserConfig)
-    search: SearchConfig = Field(default_factory=SearchConfig)
-    agents: AgentsConfig = Field(default_factory=AgentsConfig)
     _source: Path | None = PrivateAttr(default=None)
 
     @property
@@ -284,6 +197,23 @@ def load_config(path: Path | None = None) -> Config:
     data: dict = {}
     if path is not None:
         data = yaml.safe_load(path.read_text()) or {}
+    # Accept configuration files written before discovery moved to the host.
+    # All remaining options still pass the ordinary strict schema validation.
+    if isinstance(data, dict):
+        data.pop("search", None)
+        data.pop("agents", None)
+        library = data.get("library")
+        if isinstance(library, dict):
+            for key in (
+                "approved_hosts",
+                "contact",
+                "max_new_fetches_per_hour",
+                "arxiv_version_dates",
+                "refetch_failed_after_s",
+                "refetch_metadata_only_after_s",
+                "max_wait_seconds",
+            ):
+                library.pop(key, None)
     cfg = Config.model_validate(data)
     cfg._source = path.expanduser().resolve() if path is not None else None
     return cfg

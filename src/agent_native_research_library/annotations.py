@@ -145,6 +145,7 @@ def save_annotation(
     project: str | None = None,
     task_id: str | None = None,
     idempotency_key: str | None = None,
+    evidence_origins: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     if basis not in BASES:
         raise LibraryError("invalid_argument", f"basis must be one of {list(BASES)}")
@@ -169,22 +170,31 @@ def save_annotation(
             if not archived:
                 raise LibraryError(
                     "basis_unsupported",
-                    "basis=fulltext needs an archived PDF of this paper; none exists "
+                    "basis=fulltext needs an archived artifact for this source; none exists "
                     "(use basis=abstract or metadata_only)",
                 )
             vid = archived[-1]["version_id"]
         elif not versions[vid].get("digest"):
             raise LibraryError(
                 "basis_unsupported",
-                f"version {vid} has no archived PDF; basis=fulltext is not possible",
+                f"version {vid} has no archived artifact; basis=fulltext is not possible",
             )
     elif basis == "metadata_only":
         vid = None
 
     schema_version = KINDS[kind]
     body = _dumps(clean)
+    origins = _dumps(evidence_origins or [])
     default_key = _blake(
-        pid, vid or "", kind, str(schema_version), basis, agent_label or "", model_label or "", body
+        pid,
+        vid or "",
+        kind,
+        str(schema_version),
+        basis,
+        agent_label or "",
+        model_label or "",
+        body,
+        *([origins] if evidence_origins else []),
     )
     key = _blake("ext", agent_label or "", idempotency_key) if idempotency_key else default_key
     fts_text = "\n".join([paper.get("title") or "", *_flatten(clean)])
@@ -199,6 +209,7 @@ def save_annotation(
                 "basis": basis,
                 "basis_detail": detail,
                 "content_json": body,
+                "evidence_origins_json": origins,
                 "generated": 1,
                 "agent": agent_label,
                 "model": model_label,
@@ -222,7 +233,7 @@ def save_annotation(
         "kind": kind,
         "revision": row["revision"],
         "basis": basis,
-        "basis_checked": "declared; the library only checks that an archived PDF exists for fulltext",
+        "basis_checked": "declared; the library only checks that an archived artifact exists for fulltext",
         "duplicate": not created,
         "generated": True,
     }
@@ -245,6 +256,7 @@ def public_view(row: dict[str, Any], *, title: str | None = None) -> dict[str, A
         "created_at": row["created_at"],
         "generated": True,
         "content": row["content"],
+        "evidence_origins": row["evidence_origins"],
     }
     if title is not None or "paper_title" in row:
         out["paper_title"] = title if title is not None else row.get("paper_title")
@@ -284,54 +296,4 @@ def search_annotations(
         "notice": GENERATED_NOTICE,
         "count": len(rows),
         "hits": [public_view(r) for r in rows],
-    }
-
-
-# -- fetch-time hint ---------------------------------------------------------------------------
-NOTE_SUBAGENT = "paper-note"
-
-
-def note_request(lib: Library, paper_id: str, version_id: str | None) -> dict[str, Any] | None:
-    """What the main agent should do after a fetch, so a cheap model writes the summary note.
-
-    ``None`` when notes are switched off (``agents.notes_enabled: false``). The hint is advisory:
-    nothing can force the agent to follow it, and ``capture-report`` shows the papers without a
-    note. Papers imported from a local file are private and never get a request.
-    """
-    agents = lib.cfg.agents
-    if not agents.notes_enabled:
-        return None
-    reg = lib.registry
-    version = reg.get_version(version_id) if version_id else None
-    if version is None or not version.get("digest"):
-        return {"needed": False, "reason": "no_archived_pdf"}
-    if version.get("source") == "local":
-        return {"needed": False, "reason": "imported_private"}
-    existing = reg.annotations_for_paper(paper_id, kind="summary", version_id=version_id)
-    if existing:
-        return {
-            "needed": False,
-            "reason": "note_exists",
-            "annotation_id": existing[-1]["annotation_id"],
-        }
-    paper = reg.get_paper(paper_id) or {}
-    pdf = lib.archive.pdf_path(version["digest"])
-    return {
-        "needed": True,
-        "kind": "summary",
-        "paper_id": paper_id,
-        "version_id": version_id,
-        "pdf_path": str(pdf),
-        "abstract_available": bool(paper.get("abstract")),
-        "subagent": {
-            "agent": NOTE_SUBAGENT,
-            "model": agents.search_model,
-            "effort": agents.search_effort,
-        },
-        "how": (
-            f"Delegate to the `{NOTE_SUBAGENT}` subagent (model={agents.search_model}, "
-            f"effort={agents.search_effort}) with paper_id and version_id; it reads pdf_path and "
-            "calls save_annotation(kind='summary', basis='fulltext'). Skip this if the paper is "
-            "not worth keeping a note for."
-        ),
     }

@@ -17,9 +17,10 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
+from . import text_index
 from .embedding.model import MODEL_ID, Role, prompt_for
 from .errors import LibraryMoved
-from .ledger import optional_task_label
+from .labels import optional_task_label
 from .library import Library, LibraryError
 from .ragflow import RagflowError
 from .schemas import ReadScope
@@ -81,17 +82,82 @@ def search_local(
     if name != lib.cfg.ragflow.primary_dataset and reg.get_dataset(name) is None:
         # a read-only tool must not create datasets (or adopt a foreign one by name)
         raise LibraryError("not_found", f"unknown dataset {name!r}")
-    ds = lib.ensure_dataset(name)  # verifies model/parser fingerprint: no silent mismatch
     filters = filters or {}
+    category = filters.get("source_kind")
+    if category and category not in text_index.SOURCE_KINDS:
+        raise LibraryError("invalid_argument", f"unknown source_kind {category!r}")
+    # Explicit secondary datasets have no local snapshot index.
+    hits, text_method = (
+        text_index.matches(lib, query, filters, max(30, top_k * 4))
+        if name == lib.cfg.ragflow.primary_dataset
+        else ([], "unavailable")
+    )
+    ds = reg.get_dataset(name) or {}
+    legs: dict[str, Any] = (
+        {"text": {"status": "ok", "method": text_method, "count": len(hits)}}
+        if text_method != "unavailable"
+        else {}
+    )
+    pdf_hits: list[dict[str, Any]] = []
+    note = None
+    with reg.read() as c:
+        has_docs = c.execute(
+            "SELECT 1 FROM index_documents WHERE dataset_name=? AND state='indexed' LIMIT 1",
+            (name,),
+        ).fetchone()
+        has_text = (
+            c.execute("SELECT 1 FROM text_passages LIMIT 1").fetchone()
+            if text_method != "unavailable"
+            else None
+        )
+    restricted = any(filters.get(k) for k in ("paper_ids", "project", "source_kind"))
+    doc_ids = _doc_ids_for(lib, name, filters) if restricted and has_docs else None
+    if has_docs and doc_ids != []:
+        try:
+            ds = lib.ensure_dataset(name)
+            pdf_hits, pdf_legs = _pdf_matches(lib, query, name, top_k, ds, doc_ids)
+            legs.update(pdf_legs)
+        except (LibraryError, RagflowError) as exc:
+            if (
+                not has_text
+                or isinstance(exc, LibraryError)
+                and exc.code
+                not in ("ragflow_unavailable", "embedding_unavailable", "missing_secret")
+            ):
+                raise
+            legs["pdf"] = {"status": "error", "error": redact(str(exc))}
+            note = "PDF index unavailable; returning local text matches."
+    else:
+        legs["pdf"] = {"status": "skipped", "reason": "no indexed PDF documents match filters"}
+        if not hits:
+            note = "no indexed documents match filters"
 
-    doc_ids: list[str] | None = None
-    if filters.get("paper_ids") or filters.get("project"):
-        doc_ids = _doc_ids_for(lib, name, filters)
-        if not doc_ids:
-            return _envelope(
-                lib, name, ds, query, level, [], {}, note="no indexed documents match filters"
-            )
+    # Preserve the rank of each independently scored corpus. Two RAGFlow legs per PDF must
+    # not automatically outweigh every text match from the single local FTS index.
+    for rank, hit in enumerate(hits, 1):
+        hit["score"] = round(1 / (RRF_K + rank), 5)
+    if hits and pdf_hits:
+        for rank, hit in enumerate(pdf_hits, 1):
+            hit["score"] = round(1 / (RRF_K + rank), 5)
+    matches = sorted([*hits, *pdf_hits], key=lambda m: -m["score"])
+    return _envelope(
+        lib,
+        name,
+        ds,
+        query,
+        level,
+        matches,
+        legs,
+        top_k=top_k,
+        per_paper_cap=per_paper_cap,
+        note=note,
+    )
 
+
+def _pdf_matches(
+    lib: Library, query: str, name: str, top_k: int, ds: dict[str, Any], doc_ids: list[str] | None
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    reg = lib.registry
     # RAGFlow rejects page * page_size above the request's rerank_candidates_count (default 64)
     # with code 102, so a deeper request (top_k > 16) used to fail BOTH legs. Ask for the depth we
     # need and raise the window to match; the API caps page_size at 100.
@@ -151,23 +217,30 @@ def search_local(
                 "model": MODEL_ID,
             }
         )
-    return _envelope(
-        lib, name, ds, query, level, matches, legs, top_k=top_k, per_paper_cap=per_paper_cap
-    )
+    return matches, legs
 
 
 def _doc_ids_for(lib: Library, dataset: str, filters: dict[str, Any]) -> list[str]:
     reg = lib.registry
     paper_ids = set(filters.get("paper_ids") or [])
-    if filters.get("project"):
-        with reg.read() as c:
+    with reg.read() as c:
+        if filters.get("project"):
             rows = c.execute(
-                "SELECT DISTINCT paper_id FROM observations WHERE project=? AND "
-                "paper_id IS NOT NULL",
+                "SELECT DISTINCT paper_id FROM observations WHERE project=? AND paper_id IS NOT NULL",
                 (filters["project"],),
-            ).fetchall()
-        proj = {r["paper_id"] for r in rows}
-        paper_ids = proj if not paper_ids else paper_ids & proj
+            )
+            project_ids = {r["paper_id"] for r in rows}
+            paper_ids = paper_ids & project_ids if filters.get("paper_ids") else project_ids
+        if filters.get("source_kind"):
+            rows = c.execute(
+                "SELECT paper_id FROM papers WHERE source_kind=?", (filters["source_kind"],)
+            )
+            kind_ids = {r["paper_id"] for r in rows}
+            paper_ids = (
+                paper_ids & kind_ids
+                if filters.get("paper_ids") or filters.get("project")
+                else kind_ids
+            )
     out: list[str] = []
     for pid in paper_ids:
         for v in reg.versions_of(pid):
@@ -214,19 +287,37 @@ def _envelope(
             if len(g["matches"]) < per_paper_cap:
                 g["matches"].append(m)
         results = sorted(grouped.values(), key=lambda g: -g["score"])[:top_k]
+    papers: dict[str, dict[str, Any]] = {}
     for r in results:
         pid = r["paper_id"]
-        paper = reg.get_paper(pid) or {}
+        if pid not in papers:
+            papers[pid] = reg.get_paper(pid) or {}
+        paper = papers[pid]
+        for m in r.get("matches", [r]):
+            if m.get("media_type") is None:
+                version: dict[str, Any] = next(
+                    (v for v in paper.get("versions", []) if v["version_id"] == m["version_id"]), {}
+                )
+                m.update(
+                    media_type="application/pdf",
+                    source_kind=paper.get("source_kind", "paper"),
+                    source_url=version.get("source_url"),
+                    version_label=version.get("version_label"),
+                    locator=f"p. {m['page']}" if m["page"] else None,
+                )
         r.update(
-            title=paper.get("title"), identifiers=paper.get("identifiers"), year=paper.get("year")
+            source_kind=paper.get("source_kind", "paper"),
+            title=paper.get("title"),
+            identifiers=paper.get("identifiers"),
+            year=paper.get("year"),
         )
     return {
         "query": query,
         "level": level,
         "dataset": name,
         "model": MODEL_ID,
-        "fingerprint_id": ds["fingerprint_id"],
-        "method": "dense(prompted query, lexical_weight=0) + lexical(raw query, weight=1) via RRF(k=60)",
+        "fingerprint_id": ds.get("fingerprint_id"),
+        "method": "local full-text rank and PDF hybrid rank (dense + lexical RRF)",
         "legs": legs,
         "results": results,
         "note": note,
@@ -244,19 +335,20 @@ def _chunk_sort_key(c: dict[str, Any]) -> tuple[int, int, int]:
     return (1, 0, 0)
 
 
-def indexed_documents(
+def readable_version(
     lib: Library, versions: list[dict[str, Any]]
-) -> list[tuple[dict[str, Any], dict[str, Any]]]:
-    """``(version, index document)`` pairs whose document is fully indexed, in version order.
-
-    The last pair is what ``read_paper`` reads by default; anything that must quote the same text
-    (novelty evidence) picks its version the same way."""
-    return [
-        (v, d)
-        for v in versions
-        for d in lib.registry.index_documents_for_version(v["version_id"])
-        if d["state"] == "indexed"
-    ]
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    """Select one archived revision for reading and quote verification. Text snapshots are
+    readable immediately; PDFs with a good index take precedence over an unreadable revision.
+    Fall back to the latest archived file when every PDF is still waiting for its index."""
+    for version in reversed(versions):
+        if version["media_type"] in text_index.TEXT_TYPES:
+            return version, None
+        docs = lib.registry.index_documents_for_version(version["version_id"])
+        for doc in reversed(docs):
+            if doc["state"] == "indexed":
+                return version, doc
+    return versions[-1], None
 
 
 def fetch_chunks(lib: Library, doc: dict[str, Any]) -> tuple[list[dict[str, Any]], bool]:
@@ -291,6 +383,8 @@ def read_paper(
     max_chars: int = 8000,
     offset: int = 0,
     section: str | None = None,
+    line_start: int | None = None,
+    line_end: int | None = None,
     agent: str | None = None,
     project: str | None = None,
     task_id: str | None = None,
@@ -327,15 +421,30 @@ def read_paper(
             "read_scope": ReadScope.UNKNOWN.value,
             "note": "no archived full text for this paper (metadata only)",
         }
-    indexed = indexed_documents(lib, versions)
-    out: dict[str, Any] = {"paper_id": paper_id}
+    v, d = readable_version(lib, versions)
+    if v["media_type"] in text_index.TEXT_TYPES:
+        if page is not None or section:
+            raise LibraryError(
+                "invalid_argument", "use line_start/line_end or offset for a text snapshot"
+            )
+        out = text_index.read_snapshot(lib, v, line_start, line_end, offset, max_chars)
+        out["source_kind"] = paper["source_kind"]
+        if record and out["text"]:
+            _record_read(lib, out, project, agent, task_id)
+        return out
+    if line_start is not None or line_end is not None:
+        raise LibraryError("invalid_argument", "line ranges apply to text snapshots")
+    out = {
+        "paper_id": paper_id,
+        "media_type": "application/pdf",
+        "source_kind": paper["source_kind"],
+    }
     if section:
         out["section_note"] = (
             "section selection is not available: the parser does not provide "
             "a reliable section mapping; use page= or offset="
         )
-    if not indexed:
-        v = versions[-1]
+    if d is None:
         out.update(
             version_id=v["version_id"],
             text=None,
@@ -345,7 +454,6 @@ def read_paper(
             note="semantic index is pending or unavailable; read the archived PDF directly",
         )
         return out
-    v, d = indexed[-1]
     try:
         all_chunks, complete = fetch_chunks(lib, d)
     except RagflowError as e:
@@ -394,18 +502,24 @@ def read_paper(
         locator=(f"page={page}" if page is not None else f"chars={offset}-{offset + len(window)}"),
     )
     if record and window:
-        try:
-            reg.record_observation(
-                f"read:{uuid.uuid4().hex}",
-                action="read",
-                read_scope=scope.value,
-                paper_id=paper_id,
-                version_id=v["version_id"],
-                project=project,
-                agent=agent,
-                task_id=task_id,
-                locator=out["locator"],
-            )
-        except LibraryMoved as e:  # a moved library still reads; the read is not recorded
-            out["read_not_recorded"] = e.message
+        _record_read(lib, out, project, agent, task_id)
     return out
+
+
+def _record_read(
+    lib: Library, out: dict[str, Any], project: str | None, agent: str | None, task_id: str | None
+) -> None:
+    try:
+        lib.registry.record_observation(
+            f"read:{uuid.uuid4().hex}",
+            action="read",
+            read_scope=out["read_scope"],
+            paper_id=out["paper_id"],
+            version_id=out["version_id"],
+            project=project,
+            agent=agent,
+            task_id=task_id,
+            locator=out["locator"],
+        )
+    except LibraryMoved as e:
+        out["read_not_recorded"] = e.message

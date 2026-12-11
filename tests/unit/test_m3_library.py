@@ -1,33 +1,17 @@
-"""ADR 0011 D9 (a home and its dataset belong together; relocate) and D10 (provider limits shared
-across processes)."""
+"""Library identity, dataset ownership, relocation and worker retry budgets."""
 
 from __future__ import annotations
 
-import asyncio
-import json
-import subprocess
-import sys
-import textwrap
-import time
 from pathlib import Path
 
-import httpx
 import pytest
-import respx
 
 from agent_native_research_library import maintenance, retrieval, service
 from agent_native_research_library.config import Config
 from agent_native_research_library.errors import DatasetNotOurs, LibraryMoved
 from agent_native_research_library.library import Library, LibraryError, dataset_marker
-from agent_native_research_library.search import base
-from agent_native_research_library.search.base import (
-    ProviderError,
-    SharedIntervalLimiter,
-    get_with_retry,
-)
 from agent_native_research_library.worker import Worker
-from tests.conftest import FakeRagflow, make_pdf
-from tests.unit.test_ingest import mock_arxiv
+from tests.conftest import FakeRagflow, submit_pdf
 
 REF = Config().ragflow.embedding_model_ref
 
@@ -95,13 +79,11 @@ def test_a_known_dataset_with_another_marker_is_refused(lib: Library, fake_rf: F
         again.ensure_dataset("papers-taken")
 
 
-@respx.mock
 def test_an_index_job_into_a_foreign_dataset_fails_for_good(
     lib: Library, fake_rf: FakeRagflow
 ) -> None:
     fake_rf.create_dataset(lib.cfg.ragflow.primary_dataset, REF)  # someone else's, unmarked
-    mock_arxiv(respx.mock, {"2": make_pdf("v2")})
-    r = service.fetch_paper(lib, "arxiv:2402.12345", wait=True, wait_timeout_s=30)
+    r = submit_pdf(lib, "arxiv:2402.12345", wait=True, timeout=30)
     assert r["index_state"] == "permanent_failure"  # not retried as an outage
     assert r["index_error_code"] == "dataset_not_ours"
     assert fake_rf.upload_calls == 0
@@ -110,9 +92,7 @@ def test_an_index_job_into_a_foreign_dataset_fails_for_good(
 # -- D9: relocate -------------------------------------------------------------------------------
 @pytest.fixture
 def indexed(lib: Library, fake_rf: FakeRagflow) -> tuple[Library, str]:
-    with respx.mock:
-        mock_arxiv(respx.mock, {"2": make_pdf("v2")})
-        r = service.fetch_paper(lib, "arxiv:2402.12345", wait=True, wait_timeout_s=30)
+    r = submit_pdf(lib, "arxiv:2402.12345", wait=True, timeout=30)
     assert r["version_state"] == "indexed"
     return lib, r["paper_id"]
 
@@ -347,253 +327,15 @@ def test_the_home_override_variable_is_gone(
     assert cfg.home == tmp_path / "h" and cfg.config_file == f.resolve()
 
 
-# -- D10: one limiter per provider, shared by processes -------------------------------------
-_CHILD = textwrap.dedent(
-    """
-    import asyncio, json, sys, time
-    from pathlib import Path
-    from agent_native_research_library.search.base import SharedIntervalLimiter
-
-    lim = SharedIntervalLimiter("probe", float(sys.argv[2]), state_dir=Path(sys.argv[1]))
-
-    async def main():
-        starts = []
-        for _ in range(int(sys.argv[3])):
-            async with lim:
-                starts.append(time.time())
-        print(json.dumps(starts))
-
-    asyncio.run(main())
-    """
-)
-
-
-def test_processes_share_the_spacing(tmp_path: Path) -> None:
-    interval, n = 0.25, 4
-    procs = [
-        subprocess.Popen(
-            [sys.executable, "-c", _CHILD, str(tmp_path), str(interval), str(n)],
-            stdout=subprocess.PIPE,
-            text=True,
-        )
-        for _ in range(3)
-    ]
-    starts = sorted(t for p in procs for t in json.loads(p.communicate(timeout=60)[0]))
-    assert len(starts) == 3 * n
-    gaps = [b - a for a, b in zip(starts, starts[1:], strict=False)]
-    assert min(gaps) >= interval - 0.02, gaps  # scheduling jitter only, never a shared slot
-
-
-def test_a_refusal_holds_back_every_process(tmp_path: Path) -> None:
-    a = SharedIntervalLimiter("s2", 1.1, state_dir=tmp_path)
-    b = SharedIntervalLimiter("s2", 1.1, state_dir=tmp_path)  # another process: only the file
-    a.push(30.0)
-    assert b.reserve() >= time.time() + 29
-
-
-def test_each_process_keeps_its_own_interval_and_zero_still_honours_a_push(tmp_path: Path) -> None:
-    """Libraries may configure different intervals for one key: a process never starts within its
-    own interval of anyone's latest request, and an interval of 0 still waits out a 429 push."""
-    now = [1000.0]
-
-    def clock() -> float:
-        return now[0]
-
-    fast = SharedIntervalLimiter("s2", 0.2, clock=clock, state_dir=tmp_path)
-    slow = SharedIntervalLimiter("s2", 1.1, clock=clock, state_dir=tmp_path)
-    a = fast.reserve()
-    b = slow.reserve()
-    assert b - a >= 1.1  # the slow process's spacing holds after the fast one's request
-    assert fast.reserve() - b >= 0.2
-    waited: list[float] = []
-
-    async def sleep(d: float) -> None:
-        waited.append(d)
-
-    async def one_request() -> None:
-        async with SharedIntervalLimiter("s2", 0.0, clock=clock, sleep=sleep, state_dir=tmp_path):
-            pass
-
-    slow.push(30.0)
-    asyncio.run(one_request())
-    assert waited and waited[0] >= 30 - 1e-6
-
-
-def test_a_stored_time_far_ahead_is_reset(tmp_path: Path) -> None:
-    lim = SharedIntervalLimiter("skew", 1.0, state_dir=tmp_path)
-    lim.path().parent.mkdir(parents=True, exist_ok=True)
-    lim.path().write_text(f"{time.time() + 10 * base.MAX_AHEAD_S}\n")
-    assert lim.reserve() <= time.time() + 1
-
-
-@respx.mock
-async def test_a_429_pushes_the_shared_slot(tmp_path: Path) -> None:
-    respx.get("https://api.example.org/x").mock(
-        side_effect=[httpx.Response(429, headers={"Retry-After": "7"}), httpx.Response(200)]
-    )
-    waited: list[float] = []
-
-    async def sleep(d: float) -> None:
-        waited.append(d)
-
-    lim = SharedIntervalLimiter("s2", 0.0001, state_dir=tmp_path, sleep=sleep)
-
-    async with httpx.AsyncClient() as client:
-        r = await get_with_retry(
-            client, "https://api.example.org/x", limiter=lim, sleep=sleep, provider="t"
-        )
-    assert r.status_code == 200 and any(7.0 <= w < 9.0 for w in waited)  # Retry-After + jitter
-    other = SharedIntervalLimiter("s2", 0.0001, state_dir=tmp_path)
-    assert other.reserve() >= time.time() + 6
-
-
-@respx.mock
-async def test_a_long_retry_after_is_reported_and_still_pauses_every_process(
-    tmp_path: Path,
-) -> None:
-    respx.get("https://api.example.org/x").mock(
-        return_value=httpx.Response(429, headers={"Retry-After": "300"})
-    )
-
-    async def sleep(d: float) -> None:
-        pass
-
-    lim = SharedIntervalLimiter("s2", 0.0001, state_dir=tmp_path, sleep=sleep)
-    async with httpx.AsyncClient() as client:
-        with pytest.raises(ProviderError) as e:
-            await get_with_retry(
-                client, "https://api.example.org/x", limiter=lim, sleep=sleep, provider="t"
-            )
-    assert e.value.retry_after == 300.0
-    other = SharedIntervalLimiter("s2", 0.0001, state_dir=tmp_path)
-    assert other.reserve() >= time.time() + 290
-
-
-@respx.mock
-async def test_a_search_does_not_wait_out_another_process_s_long_pause(tmp_path: Path) -> None:
-    """The pilot's failure: one 429 with a long Retry-After pushed OpenAlex's shared slot ten
-    minutes ahead, and every later search waited for it until its 80 s cap cut it off, with an
-    empty error. Inside a deadline the request fails at once, says why, and takes no slot."""
-    route = respx.get("https://api.example.org/x").mock(return_value=httpx.Response(200))
-    slept: list[float] = []
-
-    async def sleep(d: float) -> None:
-        slept.append(d)
-
-    SharedIntervalLimiter("oa", 0.25, state_dir=tmp_path).push(300.0)  # another process's 429
-    lim = SharedIntervalLimiter("oa", 0.25, state_dir=tmp_path, sleep=sleep)
-    stored = lim.path().read_text()
-    async with httpx.AsyncClient() as client:
-        with base.wait_deadline(60), pytest.raises(ProviderError) as e:
-            await get_with_retry(
-                client, "https://api.example.org/x", limiter=lim, sleep=sleep, provider="t"
-            )
-    assert e.value.code == "rate_limited" and e.value.retry_after is not None
-    assert e.value.retry_after > 290 and "queue" in str(e.value)
-    assert not route.called and not slept
-    assert lim.path().read_text() == stored  # the slot it would not reach in time stays free
-
-
-@respx.mock
-async def test_a_retry_after_past_the_deadline_is_not_waited_but_still_shared(
-    tmp_path: Path,
-) -> None:
-    respx.get("https://api.example.org/x").mock(
-        return_value=httpx.Response(429, headers={"Retry-After": "90"})
-    )
-    slept: list[float] = []
-
-    async def sleep(d: float) -> None:
-        slept.append(d)
-
-    lim = SharedIntervalLimiter("s2", 0.0001, state_dir=tmp_path, sleep=sleep)
-    async with httpx.AsyncClient() as client:
-        with base.wait_deadline(60), pytest.raises(ProviderError) as e:
-            await get_with_retry(
-                client, "https://api.example.org/x", limiter=lim, sleep=sleep, provider="t"
-            )
-    assert "Retry-After 90 s" in str(e.value) and "not retried" in str(e.value)
-    assert not slept
-    assert SharedIntervalLimiter("s2", 0.0001, state_dir=tmp_path).reserve() >= time.time() + 85
-
-
-async def test_search_online_reports_why_a_source_failed(
-    lib: Library, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A source paused by an earlier refusal fails at once with the reason; a source that does not
-    answer is cut off with a timeout that says so (it used to be an empty error)."""
-    from agent_native_research_library.search import openalex
-    from agent_native_research_library.search.semantic_scholar import SemanticScholarProvider
-
-    openalex.OPENALEX_LIMITER.push(300.0)
-
-    async def hang(*_: object) -> None:
-        await asyncio.sleep(30)
-
-    monkeypatch.setattr(SemanticScholarProvider, "search", hang)
-    monkeypatch.setattr(lib.cfg.search, "per_source_timeout_s", 0.1)
-    monkeypatch.setattr(service, "SEARCH_WAIT_S", 0.1)
-    out = await asyncio.wait_for(
-        service.search_online(lib, "q", sources=["openalex", "semantic_scholar"]), timeout=10
-    )
-    st = {s["source"]: s for s in out["sources"]}
-    assert st["openalex"]["status"] == "failed" and "queue" in st["openalex"]["error"]
-    assert st["semantic_scholar"]["error"] == "semantic_scholar: timeout: no answer within 0.2 s"
-
-
-async def test_related_papers_does_not_wait_out_a_pause_either(lib: Library) -> None:
-    """get_related_papers is an agent's tool too (the literature-search agent asks it for the
-    closest papers' references): a paused OpenAlex fails it at once, with the reason."""
-    from agent_native_research_library.search import openalex
-
-    openalex.OPENALEX_LIMITER.push(500.0)
-    with pytest.raises(LibraryError) as e:
-        await asyncio.wait_for(service.get_related_papers(lib, "10.1234/abc"), timeout=10)
-    assert e.value.code == "provider_error" and "queue" in str(e.value)
-
-
-@pytest.mark.parametrize("stored_pause", [True, False])
-@respx.mock
-def test_the_worker_waits_for_a_paused_openalex_as_an_outage(
-    lib: Library, monkeypatch: pytest.MonkeyPatch, stored_pause: bool
-) -> None:
-    """A DOI fetch while OpenAlex is paused (by an earlier refusal, or refused now) is put back in
-    the queue as an outage: no 600 s hold of the worker, and no fall-over to Crossref, which would
-    archive metadata only without OpenAlex's arXiv alias and open-access link."""
-    from agent_native_research_library import ingest
-    from agent_native_research_library.ingest import Outage
-    from agent_native_research_library.schemas import Namespace, PaperIdentifier
-    from agent_native_research_library.search import openalex
-
-    slept: list[float] = []
-
-    async def sleep(d: float) -> None:
-        slept.append(d)
-
-    monkeypatch.setattr(openalex.OPENALEX_LIMITER, "_sleep", sleep)
-    if stored_pause:
-        openalex.OPENALEX_LIMITER.push(500.0)
-    oa = respx.get(url__regex=r"https://api\.openalex\.org/works/doi:.*").mock(
-        return_value=httpx.Response(429, headers={"Retry-After": "3600"})
-    )
-    cr = respx.get(url__regex=r"https://api\.crossref\.org/works/.*").mock(
-        return_value=httpx.Response(200, json={"message": {"DOI": "10.1234/abc", "title": ["t"]}})
-    )
-    ident = PaperIdentifier(namespace=Namespace.DOI, value="10.1234/abc")
-    with pytest.raises(Outage) as e:
-        ingest._resolve_via_metadata(lib, ident)
-    assert e.value.code == "rate_limited" and e.value.delay_s >= 60
-    assert not cr.called and not slept
-    assert oa.called is not stored_pause  # a stored pause is not even probed
+# -- dependency outages and job retries ------------------------------------------------------
 
 
 def test_outages_do_not_spend_the_retries_of_the_job_s_own_failures(lib: Library) -> None:
-    """A fetch that waited out a long OpenAlex pause keeps its retry budget for its own next
-    failure: outages and attempts are counted apart (migration 0009)."""
+    """An index job that waited out a parser outage keeps its own retry budget."""
     from agent_native_research_library.ingest import Outage, Retry
 
-    script: list[Exception] = [Outage("rate_limited", "openalex paused", 60.0)] * 5
-    script.append(Retry("download_timeout", "publisher slow", 30.0))
+    script: list[Exception] = [Outage("ragflow_error", "RAGFlow unavailable", 60.0)] * 5
+    script.append(Retry("index_row_missing", "index row removed during reindex", 30.0))
 
     def handler(lib: Library, job: dict[str, object]) -> dict[str, object]:
         raise script.pop(0)
@@ -609,128 +351,5 @@ def test_outages_do_not_spend_the_retries_of_the_job_s_own_failures(lib: Library
         assert worker.run_once([job["job_id"]])
     done = lib.registry.get_job(job["job_id"])
     assert done is not None
-    assert (done["state"], done["error_code"]) == ("retry_wait", "download_timeout")
+    assert (done["state"], done["error_code"]) == ("retry_wait", "index_row_missing")
     assert (done["attempts"], done["outages"]) == (1, 5)
-
-
-@respx.mock
-def test_an_openalex_out_of_budget_is_an_outage_too(lib: Library) -> None:
-    """OpenAlex's 402 ("budget exhausted") is waited for like its 429, not answered from
-    Crossref as metadata only."""
-    from agent_native_research_library import ingest
-    from agent_native_research_library.ingest import Outage
-    from agent_native_research_library.schemas import Namespace, PaperIdentifier
-
-    respx.get(url__regex=r"https://api\.openalex\.org/works/doi:.*").mock(
-        return_value=httpx.Response(402)
-    )
-    cr = respx.get(url__regex=r"https://api\.crossref\.org/works/.*").mock(
-        return_value=httpx.Response(200, json={"message": {"DOI": "10.1234/abc", "title": ["t"]}})
-    )
-    with pytest.raises(Outage) as e:
-        ingest._resolve_via_metadata(
-            lib, PaperIdentifier(namespace=Namespace.DOI, value="10.1234/abc")
-        )
-    assert e.value.code == "budget_exhausted" and e.value.delay_s >= 600 and not cr.called
-
-
-@respx.mock
-async def test_a_time_limit_spent_by_earlier_requests_is_a_timeout_not_a_queue(
-    lib: Library, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """OpenAlex's references take two requests under one limit; when the first one uses it up,
-    the second is not sent and the reason is the time, not a rate limit."""
-
-    def slow(request: httpx.Request) -> httpx.Response:
-        time.sleep(0.3)
-        return httpx.Response(200, json={"id": "https://openalex.org/W1", "title": "t"})
-
-    respx.get(url__regex=r"https://api\.openalex\.org/works/doi:.*").mock(side_effect=slow)
-    listing = respx.get("https://api.openalex.org/works").mock(
-        return_value=httpx.Response(200, json={"results": [], "meta": {"count": 0}})
-    )
-    monkeypatch.setattr(service, "SEARCH_WAIT_S", 0.2)
-    with pytest.raises(LibraryError) as e:
-        await service.get_related_papers(lib, "10.1234/abc")
-    assert "timeout" in str(e.value) and "earlier requests" in str(e.value)
-    assert not listing.called
-
-
-def test_agent_calls_build_providers_with_the_contact_and_the_request_timeout(
-    tmp_path: Path, fake_rf: FakeRagflow
-) -> None:
-    cfg = Config.model_validate(
-        {
-            "library": {"home": str(tmp_path / "h"), "contact": "owner@example.org"},
-            "search": {"per_source_timeout_s": 7.5},
-        }
-    )
-    lib = Library(cfg, ragflow=fake_rf)  # type: ignore[arg-type]
-    for name in ("arxiv", "openalex", "semantic_scholar", "crossref", "openreview"):
-        prov = service._agent_provider(lib, name)
-        assert prov._client.timeout.read == 7.5, name
-    assert service._agent_provider(lib, "openalex")._contact == "owner@example.org"
-    assert service._agent_provider(lib, "nonesuch") is None
-
-
-def test_a_queue_behind_a_full_length_pause_is_not_read_as_clock_skew(tmp_path: Path) -> None:
-    now = [1000.0]
-
-    def clock() -> float:
-        return now[0]
-
-    def lim() -> SharedIntervalLimiter:
-        return SharedIntervalLimiter("oa", 0.25, clock=clock, state_dir=tmp_path)
-
-    lim().push(3600.0)  # capped: next free start 1600
-    now[0] = 1000.05
-    assert lim().reserve() == 1600.0  # a waiter without a deadline queues behind the pause
-    now[0] = 1000.10
-    with pytest.raises(base.SlotTooLate):  # the pause still holds for everyone else
-        lim().reserve(latest=1060.10)
-    assert lim().reserve() == 1600.25
-
-
-@pytest.mark.parametrize(
-    "responses",
-    [
-        [("1", 429), ("1", 429), ("3600", 429)],  # a long Retry-After on the last attempt
-        [(None, 429)] * 3,  # bare refusals: the last back-off is shared too
-    ],
-)
-@respx.mock
-async def test_the_refusal_that_ends_a_request_is_shared(
-    tmp_path: Path, responses: list[tuple[str | None, int]]
-) -> None:
-    respx.get("https://api.example.org/x").mock(
-        side_effect=[
-            httpx.Response(code, headers={"Retry-After": ra} if ra else {})
-            for ra, code in responses
-        ]
-    )
-
-    async def sleep(d: float) -> None:
-        pass
-
-    lim = SharedIntervalLimiter("s2", 0.0001, state_dir=tmp_path, sleep=sleep)
-    async with httpx.AsyncClient() as client:
-        with pytest.raises(ProviderError):
-            await get_with_retry(
-                client, "https://api.example.org/x", limiter=lim, sleep=sleep, provider="t"
-            )
-    ahead = SharedIntervalLimiter("s2", 0.0001, state_dir=tmp_path).reserve() - time.time()
-    assert ahead >= (590 if responses[-1][0] == "3600" else 3.9)  # the third back-off: 4-5 s
-
-
-def test_configured_intervals_reach_providers_imported_later(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(base, "_LIMITERS", {})
-    monkeypatch.setattr(base, "_OVERRIDES", {})
-    base.configure_intervals({"semantic_scholar": 2.5})
-    assert base.shared_limiter("semantic_scholar", 1.1).min_interval_s == 2.5
-    assert base.shared_limiter("arxiv", 3.0).min_interval_s == 3.0
-    with pytest.raises(ValueError):
-        Config.model_validate({"search": {"min_interval_s": {"nope": 1}}})
-    with pytest.raises(ValueError):
-        Config.model_validate({"search": {"min_interval_s": {"arxiv": -1}}})

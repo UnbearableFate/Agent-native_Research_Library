@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
-import re
 import sys
 from pathlib import Path
 from typing import Annotated, Any
@@ -114,53 +112,22 @@ def doctor(json_out: JsonOpt = False) -> None:
 @_guard
 def search(
     query: str,
-    local: Annotated[bool, typer.Option("--local")] = False,
-    online: Annotated[bool, typer.Option("--online")] = False,
-    sources: Annotated[str | None, typer.Option(help="comma separated, e.g. arxiv")] = None,
+    local: Annotated[
+        bool, typer.Option("--local", help="Search the local archive (default).")
+    ] = True,
     top_k: int = 10,
     level: str = "passage",
-    limit: int = 20,
-    year_from: int | None = None,
-    year_to: int | None = None,
-    project: Annotated[
-        str | None,
-        typer.Option(help="restrict local search; with --online: record in this project's ledger"),
+    project: Annotated[str | None, typer.Option(help="restrict search to a project")] = None,
+    source_kind: Annotated[
+        str | None, typer.Option(help="paper | blog | repo_doc | web_doc")
     ] = None,
-    claim: Annotated[str | None, typer.Option(help="novelty claim id, e.g. C1")] = None,
-    task: Annotated[
-        str | None, typer.Option(help="task id for the ledger, e.g. R261210/survey-b/critics")
-    ] = None,
-    purpose: Annotated[
-        str | None,
-        typer.Option(help="window | unbounded (no --year-from) | citation | rephrase"),
-    ] = None,
-    cutoff: Annotated[str | None, typer.Option(help="novelty cut-off date YYYY-MM-DD")] = None,
-    cursor: str | None = None,
     json_out: JsonOpt = False,
 ) -> None:
-    """Search the local library (default) and/or online literature sources."""
-    lib = _lib()
-    out: dict[str, Any] = {}
-    if local or not online:
-        out["local"] = search_local(
-            lib, query, top_k=top_k, level=level, filters={"project": project} if project else None
-        )
-    if online:
-        out["online"] = asyncio.run(
-            service.search_online(
-                lib,
-                query,
-                sources=sources.split(",") if sources else None,
-                limit=limit,
-                filters={"year_from": year_from, "year_to": year_to},
-                cursor=cursor,
-                project=project,
-                claim_id=claim,
-                purpose=purpose,
-                cutoff_date=cutoff,
-                task_id=task,
-            )
-        )
+    """Search material in the local library."""
+    filters = {
+        key: value for key, value in (("project", project), ("source_kind", source_kind)) if value
+    }
+    out = {"local": search_local(_lib(), query, top_k=top_k, level=level, filters=filters)}
     lines: list[str] = []
     for r in (out.get("local") or {}).get("results", []):
         loc = f"p.{r['page']}" if r.get("page") else "p.?"
@@ -170,74 +137,7 @@ def search(
         lines.append(
             f"{r['score']:.4f} [{r.get('title') or r['paper_id'][:8]}] {loc}: {r['text'][:110]!r}"
         )
-    for r in (out.get("online") or {}).get("results", []):
-        mark = "*" if r.get("in_library") else " "
-        lines.append(
-            f"{mark} {r['score']:.4f} {','.join(f'{i["namespace"]}:{i["value"]}' for i in r['identifiers'][:1])}"
-            f" {r.get('title')} ({r.get('year')})"
-        )
-    for s in (out.get("online") or {}).get("sources", []):
-        if s["status"] != "ok":
-            lines.append(f"! source {s['source']}: {s['status']} {s.get('error')}")
     _emit(out, json_out, "\n".join(lines) or "(no results)")
-
-
-@app.command()
-@_guard
-def fetch(
-    identifier: str,
-    project: str | None = None,
-    task_id: str | None = None,
-    agent: str | None = None,
-    wait: bool = False,
-    timeout: float = 300.0,
-    refresh: bool = False,
-    json_out: JsonOpt = False,
-) -> None:
-    """Archive + index a paper by arXiv ID/DOI/URL. Idempotent; returns a durable receipt."""
-    r = service.fetch_paper(
-        _lib(),
-        identifier,
-        project=project,
-        task_id=task_id,
-        agent=agent,
-        wait=wait,
-        wait_timeout_s=timeout,
-        refresh=refresh,
-    )
-    _emit(r, json_out)
-
-
-def _identifier_lines(text: str) -> list[str]:
-    """One identifier per line. ``#`` starts a comment only at the start of a line or after
-    whitespace: a DOI may legitimately contain ``#``."""
-    out = [re.split(r"(?:^|\s)#", ln, maxsplit=1)[0].strip() for ln in text.splitlines()]
-    return [ln for ln in out if ln]
-
-
-@app.command("fetch-many")
-@_guard
-def fetch_many(
-    file: Annotated[
-        Path, typer.Argument(help="text file: one identifier or URL per line; # comments")
-    ],
-    project: str | None = None,
-    task_id: str | None = None,
-    agent: str | None = None,
-    json_out: JsonOpt = False,
-) -> None:
-    """Queue many papers at once (no waiting). Pair with `worker`; check with `status`/`doctor`."""
-    if not file.is_file():
-        raise LibraryError("not_found", f"{file} is not a file")
-    lines = _identifier_lines(file.read_text())
-    ids = list(dict.fromkeys(lines))  # de-duplicated, order kept
-    r = service.fetch_many(_lib(), ids, project=project, task_id=task_id, agent=agent)
-    problems = [
-        f"  {x['identifier']}: {x.get('code') or x['status']} {x.get('message', '')}".rstrip()
-        for x in r["receipts"]
-        if x["status"] != "queued"
-    ]
-    _emit(r, json_out, human="\n".join([f"{r['count']} identifiers: {r['tally']}", *problems]))
 
 
 @app.command("import")
@@ -334,37 +234,6 @@ def record_access(
         ),
         json_out,
     )
-
-
-@app.command("capture")
-def capture_cmd(
-    agent: Annotated[str, typer.Option(help="claude-code | codex | other")] = "claude-code",
-    project: str | None = None,
-) -> None:
-    """Hook entry point: read ONE hook event (JSON) on stdin, record + enqueue, never block.
-
-    Always exits 0 for ignorable events; exits 1 (non-blocking for the host) if capture failed.
-    """
-    from . import capture
-
-    try:
-        event = capture.read_stdin_event(sys.stdin.read())
-        out = capture.capture_event(_lib(), event, agent=agent, project=project)
-    except Exception as e:  # noqa: BLE001 - fail open with an explicit warning
-        typer.echo(f"research-library capture unavailable: {type(e).__name__}", err=True)
-        raise typer.Exit(1) from None
-    if out["status"] == "failed":
-        typer.echo(f"research-library capture failed: {out.get('error')}", err=True)
-        raise typer.Exit(1)
-
-
-@app.command("capture-report")
-@_guard
-def capture_report(json_out: JsonOpt = False) -> None:
-    """Coverage of automatic capture: observed / queued / deduped / failed / unobservable."""
-    from . import capture
-
-    _emit(capture.coverage_report(_lib()), json_out)
 
 
 @app.command("reconcile")
@@ -480,58 +349,6 @@ def reindex(
     _emit(maintenance.reindex(_lib(), dataset, limit=limit, retry_failed=retry_failed), json_out)
 
 
-@app.command("refresh-dates")
-@_guard
-def refresh_dates_cmd(
-    limit: Annotated[int | None, typer.Option(help="at most N papers (oldest first)")] = None,
-    all_papers: Annotated[
-        bool, typer.Option("--all", help="also papers that already have a first public date")
-    ] = False,
-    dry_run: Annotated[bool, typer.Option(help="ask the providers, write nothing")] = False,
-    json_out: JsonOpt = False,
-) -> None:
-    """Fill first-public / version dates for papers that predate them (network; writes the registry)."""
-    from . import maintenance
-
-    _emit(
-        maintenance.refresh_dates(_lib(), limit=limit, all_papers=all_papers, dry_run=dry_run),
-        json_out,
-    )
-
-
-@app.command("install-agents")
-@_guard
-def install_agents(
-    target: Annotated[Path, typer.Option(help="agents directory")] = Path("~/.claude/agents"),
-    force: Annotated[bool, typer.Option(help="overwrite files this command did not write")] = False,
-    dry_run: Annotated[bool, typer.Option(help="show what would be written")] = False,
-    json_out: JsonOpt = False,
-) -> None:
-    """Write the subagent definitions (paper-note, literature-search, literature-scout) with the
-    model from config `agents.*`."""
-    from . import agents_install
-
-    cfg = load_config(_state["config"])
-    _emit(agents_install.install(cfg.agents, target, force=force, dry_run=dry_run), json_out)
-
-
-@app.command("note-hint")
-def note_hint_cmd() -> None:
-    """PostToolUse hook: read one event on stdin; print a reminder only if a note is still needed.
-
-    Fail-open: any problem produces no output and exit code 0.
-    """
-    from . import hints
-
-    try:
-        event = json.loads(sys.stdin.read(2_000_000))
-        out = hints.reminder_for(event) if isinstance(event, dict) else None
-    except Exception:  # noqa: BLE001
-        return
-    if out is not None:
-        typer.echo(json.dumps(out, ensure_ascii=False))
-
-
 @annotation_app.command("save")
 @_guard
 def annotation_save(
@@ -618,9 +435,6 @@ def audit(
     project: Annotated[
         str | None, typer.Option(help="report the read scope recorded for this project")
     ] = None,
-    online: Annotated[
-        bool, typer.Option(help="resolve unknown identifiers through the providers")
-    ] = False,
     strict: Annotated[
         bool,
         typer.Option(
@@ -632,10 +446,10 @@ def audit(
     json_out: JsonOpt = False,
 ) -> None:
     """Check the citations and quotes of agent-written documents against the library: facts,
-    no grades. Writes nothing except the discovery cache (--online)."""
+    no grades."""
     from . import audit as audit_mod
 
-    out = audit_mod.audit_files(_lib(), files, project=project, online=online)
+    out = audit_mod.audit_files(_lib(), files, project=project)
     lines: list[str] = []
     for f in out["files"]:
         s = f["summary"]
@@ -672,44 +486,6 @@ def audit(
     _emit(out, json_out, "\n".join(lines))
     if strict and out["strict_problems"]:
         raise typer.Exit(1)
-
-
-@app.command()
-@_guard
-def ledger(
-    project: Annotated[str, typer.Argument(help="the project whose searches to list")],
-    task_prefix: Annotated[
-        str | None, typer.Option("--task-prefix", help="e.g. R261210/survey-b/")
-    ] = None,
-    claim: Annotated[str | None, typer.Option(help="one novelty claim")] = None,
-    summary: Annotated[bool, typer.Option(help="counts per task and source")] = False,
-    json_out: JsonOpt = False,
-) -> None:
-    """What was already searched under a project (the search ledger)."""
-    out = service.get_search_ledger(
-        _lib(), project, task_prefix=task_prefix, claim_id=claim, summary=summary
-    )
-    lines: list[str] = []
-    if summary:
-        for g in out["summary"]["tasks"]:
-            lines.append(
-                f"{g['task']}: {g['entries']} entries, {g['runs']} runs, "
-                f"{g['first_run']}..{g['last_run']}, full run from {g['last_full_run'] or 'never'}"
-            )
-        for src, n in sorted(out["summary"]["sources"].items()):
-            lines.append(
-                f"  {src}: answered {n['runs_ok']}, failed {n['runs_failed']} runs; "
-                f"{n['entries_failed']} entries whose latest attempt failed"
-            )
-    else:
-        for e in out["entries"]:
-            who = e["task_id"] or (f"claim {e['claim_id']}" if e["claim_id"] else "-")
-            bad = f" FAILED: {','.join(e['sources_failed'])}" if e["sources_failed"] else ""
-            lines.append(
-                f"{who} | {e['window']} | {e['query']!r} | runs {e['runs']}, last {e['last_run']},"
-                f" full {e['last_full_run'] or 'never'}{bad}"
-            )
-    _emit(out, json_out, "\n".join(lines) or "(no searches recorded)")
 
 
 @novelty_app.command("state")

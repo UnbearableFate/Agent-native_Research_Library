@@ -2,23 +2,18 @@
 
 from __future__ import annotations
 
-import asyncio
-import json
 import os
 import shutil
 import tempfile
-import time
-from collections.abc import Awaitable, Callable
-from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 from . import annotations as notes
-from . import dossiers, novelty, retrieval
+from . import dossiers
 from .identifiers import InvalidIdentifier, parse_identifier
-from .ledger import optional_task_label
+from .labels import optional_task_label
 from .library import Library, LibraryError, dataset_owner
-from .registry import dates_of_record, filesystem_type
+from .registry import filesystem_type
 from .schemas import (
     Action,
     JobState,
@@ -31,52 +26,6 @@ from .schemas import (
 )
 from .security import UnsafePath, contain_path, redact
 from .storage import hash_file
-from .worker import Worker
-
-DEFAULT_WAIT_TIMEOUT_S = 300.0
-# Longest a provider call made for an agent (one source of search_online, get_related_papers)
-# waits for its turn: the shared queue, a 429's Retry-After, a back-off. A call that would wait
-# longer fails at once and says why. Its requests have their own timeout
-# (search.per_source_timeout_s, per httpx phase); `_bounded` cuts the call off after both.
-SEARCH_WAIT_S = 60.0
-
-
-def _agent_provider(lib: Library, name: str) -> Any | None:
-    """The provider an agent-facing call uses (``None`` if this library has no such provider):
-    the owner's contact where the provider takes one, and the configured request timeout."""
-    from .search.arxiv import ArxivProvider
-    from .search.crossref import CrossrefProvider
-    from .search.openalex import OpenAlexProvider
-    from .search.openreview import OpenReviewProvider
-    from .search.semantic_scholar import SemanticScholarProvider
-
-    contact = lib.cfg.library.contact
-    timeout = lib.cfg.search.per_source_timeout_s
-    build: dict[str, Callable[[], Any]] = {
-        "arxiv": lambda: ArxivProvider(contact=contact, timeout=timeout),
-        "openalex": lambda: OpenAlexProvider(contact=contact, timeout=timeout),
-        "semantic_scholar": lambda: SemanticScholarProvider(timeout=timeout),
-        "crossref": lambda: CrossrefProvider(contact=contact, timeout=timeout),
-        "openreview": lambda: OpenReviewProvider(timeout=timeout),
-    }
-    return build[name]() if name in build else None
-
-
-async def _bounded[T](lib: Library, name: str, call: Callable[[], Awaitable[T]]) -> T:
-    """Run one provider call for an agent: no wait past ``SEARCH_WAIT_S`` (ADR 0011 D10), and a
-    backstop that reports a call still running after the waits and its request timeout. Which
-    other calls wait, and how long: ``search.base.wait_deadline``."""
-    from .search.base import ProviderError, wait_deadline
-
-    cap = lib.cfg.search.per_source_timeout_s + SEARCH_WAIT_S
-    with wait_deadline(SEARCH_WAIT_S):
-        try:
-            return await asyncio.wait_for(call(), timeout=cap)
-        except TimeoutError:
-            raise ProviderError(
-                name, "timeout", f"no answer within {cap:g} s", retryable=True
-            ) from None
-
 
 # index-job failures caused by a dependency being unavailable, not by the document itself
 TRANSIENT_INDEX_ERRORS = frozenset(
@@ -99,198 +48,6 @@ TRANSIENT_INDEX_ERRORS = frozenset(
 # verdicts of the parser about one document. A first one may still be the parser being down, so
 # `reindex` retries it once (index_documents.parse_failures) before sidelining the document.
 PARSE_VERDICT_ERRORS = frozenset({"parse_failed", "empty_parse", "parse_timeout"})
-
-
-def _receipt(lib: Library, job: dict[str, Any]) -> dict[str, Any]:
-    res = job.get("result") or {}
-    out: dict[str, Any] = {
-        "job_id": job["job_id"],
-        "state": job["state"],
-        "attempts": job["attempts"],
-        "error_code": job.get("error_code"),
-        "error": job.get("error"),
-        "paper_id": res.get("paper_id"),
-        "version_id": res.get("version_id"),
-        "index_job_id": res.get("index_job_id"),
-    }
-    idx = lib.registry.get_job(res["index_job_id"]) if res.get("index_job_id") else None
-    if idx:
-        out.update(
-            index_state=idx["state"],
-            index_error_code=idx.get("error_code"),
-            index_error=idx["error"],
-        )
-    vid = res.get("version_id")
-    if vid:
-        v = lib.registry.get_version(vid)
-        if v:
-            out.update(
-                version_state=v["state"],
-                access_state=v["access_state"],
-                local_path=v["path"],
-                integrity=v["integrity"],
-            )
-        if out.get("paper_id"):
-            hint = notes.note_request(lib, out["paper_id"], vid)
-            if hint is not None:
-                out["note_request"] = hint
-    return out
-
-
-def _parse(ident: str) -> PaperIdentifier:
-    try:
-        return parse_identifier(ident)
-    except InvalidIdentifier as e:
-        raise LibraryError("invalid_identifier", str(e)) from e
-
-
-def fetch_many(
-    lib: Library,
-    identifiers: list[str],
-    *,
-    project: str | None = None,
-    task_id: str | None = None,
-    agent: str | None = None,
-) -> dict[str, Any]:
-    """Queue many papers without waiting; one bad identifier never aborts the batch.
-
-    Each entry gets its own durable receipt or its own error. Over-quota entries fail fast and
-    individually: a paper that already has a job costs no quota and still records this request's
-    attribution, so nothing after a ``quota_exceeded`` is skipped. Repeating the call is safe.
-    """
-    receipts: list[dict[str, Any]] = []
-    for ident in identifiers:
-        try:
-            r = fetch_paper(lib, ident, project=project, task_id=task_id, agent=agent)
-            receipts.append(
-                {
-                    "identifier": ident,
-                    "status": "queued",
-                    "job_id": r["job_id"],
-                    "state": r["state"],
-                }
-            )
-        except LibraryError as e:
-            receipts.append(
-                {"identifier": ident, "status": "error", "code": e.code, "message": e.message}
-            )
-    tally: dict[str, int] = {}
-    for r in receipts:
-        tally[r["status"]] = tally.get(r["status"], 0) + 1
-    return {"count": len(receipts), "tally": tally, "receipts": receipts}
-
-
-def fetch_paper(
-    lib: Library,
-    identifier_or_url: str | PaperIdentifier,
-    *,
-    project: str | None = None,
-    task_id: str | None = None,
-    agent: str | None = None,
-    wait: bool = False,
-    wait_timeout_s: float = DEFAULT_WAIT_TIMEOUT_S,
-    refresh: bool = False,
-) -> dict[str, Any]:
-    """Queue (idempotently) an archive+index of a paper and return a durable receipt.
-
-    Requesting the same paper/version again — even concurrently — maps to the same job. With
-    ``wait`` the call drives the queue in-process until the job settles or the timeout passes;
-    on timeout the pending receipt is returned (never a fake success).
-    """
-    task_id = optional_task_label(task_id)
-    ident = (
-        identifier_or_url
-        if isinstance(identifier_or_url, PaperIdentifier)
-        else _parse(identifier_or_url)
-    )
-    wait_timeout_s = max(0.0, min(wait_timeout_s, lib.cfg.library.max_wait_seconds))
-    key = f"fetch:{ident.namespace.value}:{ident.value}@{ident.version or 'latest'}"
-    if refresh:
-        # one refresh per paper per 10 minutes: repeated calls are deduplicated, not stacked
-        key += f":refresh:{int(time.time() // 600)}"
-    cfgl = lib.cfg.library
-    if cfgl.max_new_fetches_per_hour and lib.registry.find_job_by_key(key) is None:
-        since = (datetime.now(UTC) - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
-        recent = lib.registry.fetch_jobs_created_since(since)
-        if recent >= cfgl.max_new_fetches_per_hour:
-            raise LibraryError(
-                "quota_exceeded",
-                f"{recent} new fetches were queued in the last hour (limit "
-                f"{cfgl.max_new_fetches_per_hour}); wait, or raise library.max_new_fetches_per_hour",
-            )
-    job, created = lib.registry.enqueue_job(
-        "fetch",
-        key,
-        {
-            "identifier": ident.model_dump(mode="json"),
-            "url": str(identifier_or_url),
-            "task_id": task_id,
-            "agent": agent,
-            "refresh": refresh,
-        },
-        project=project,
-    )
-    if not created and (agent or project or task_id):
-        first = job["payload"]
-        if (first.get("agent"), job.get("project"), first.get("task_id")) != (
-            agent,
-            project,
-            task_id,
-        ):
-            # the archive job already exists (another agent/project asked first): this request is
-            # still a durable, attributable "fetched" receipt, not a silent no-op
-            res = job.get("result") or {}
-            lib.registry.record_observation(
-                f"fetched:{job['job_id']}:{agent or ''}:{project or ''}:{task_id or ''}",
-                action="fetched",
-                paper_id=res.get("paper_id")
-                or lib.registry.resolve_paper(ident.namespace.value, ident.value),
-                version_id=res.get("version_id"),
-                identifier=str(ident),
-                project=project,
-                agent=agent,
-                task_id=task_id,
-            )
-    requeued = False
-    if not created and not refresh:
-        cfg = lib.cfg.library
-        if job["state"] == "permanent_failure":
-            requeued = lib.registry.requeue_job(job["job_id"], min_age_s=cfg.refetch_failed_after_s)
-        elif job["state"] == "succeeded" and (job.get("result") or {}).get("access") == (
-            "metadata_only"
-        ):
-            requeued = lib.registry.requeue_job(
-                job["job_id"], min_age_s=cfg.refetch_metadata_only_after_s, states=("succeeded",)
-            )
-        # a fetch that succeeded but whose *index* job was parked by a transient failure (an
-        # embedding/RAGFlow outage longer than its budget) is revived by asking again
-        idx_id = (job.get("result") or {}).get("index_job_id")
-        idx = lib.registry.get_job(idx_id) if idx_id else None
-        if (
-            idx is not None
-            and idx_id is not None
-            and idx["state"] == "permanent_failure"
-            and idx.get("error_code") in TRANSIENT_INDEX_ERRORS
-            and lib.registry.requeue_job(idx_id, min_age_s=cfg.refetch_failed_after_s)
-        ):
-            requeued = True
-        if requeued:
-            job = lib.registry.get_job(job["job_id"]) or job
-    if wait:
-        rows = Worker(lib).run_until([job["job_id"]], wait_timeout_s)
-        job = rows[job["job_id"]] or job
-        receipt = _receipt(lib, job)
-        idx = rows.get(receipt.get("index_job_id") or "")
-        if idx:
-            receipt["index_state"] = idx["state"]
-            receipt["index_result"] = idx.get("result")
-            receipt["index_error"] = idx.get("error")
-    else:
-        receipt = _receipt(lib, job)
-    receipt["deduplicated"] = not created
-    receipt["requeued"] = requeued
-    receipt["identifier"] = str(ident)
-    return receipt
 
 
 def import_pdf(
@@ -389,7 +146,20 @@ def get_paper(lib: Library, id_or_alias: str) -> dict[str, Any]:
             }
             for d in lib.registry.index_documents_for_version(v["version_id"])
         ]
-        v.pop("metadata", None)
+        meta = v.pop("metadata", {})
+        if "source_kind" in meta:
+            v["source_urls"] = list(
+                dict.fromkeys(url for url in [v["source_url"], *meta.get("source_urls", [])] if url)
+            )
+            for field, public in (
+                ("published_at", "published_at"),
+                ("updated_at", "source_updated_at"),
+            ):
+                if field in meta:
+                    v[public] = meta[field]
+                    v[public + "_source"] = (
+                        meta.get(field + "_source") or meta.get("date_source") or v["source_url"]
+                    )
     paper["annotations"] = notes.notes_for_paper(lib, paper_id)
     paper["dossiers"] = dossiers.dossiers_citing(lib, paper_id)  # references, never evidence
     obs = lib.registry.observations_for(paper_id)
@@ -407,21 +177,20 @@ def _resolve_paper_id(lib: Library, id_or_alias: str) -> str:
 def status(lib: Library, job_or_version_id: str) -> dict[str, Any]:
     job = lib.registry.get_job(job_or_version_id)
     if job is not None:
-        out = _receipt(lib, job)
-        res = job.get("result") or {}
-        if res.get("index_job_id"):
-            idx = lib.registry.get_job(res["index_job_id"])
-            if idx:
-                out["index"] = {
-                    "job_id": idx["job_id"],
-                    "state": idx["state"],
-                    "attempts": idx["attempts"],
-                    "error_code": idx["error_code"],
-                    "error": idx["error"],
-                    "next_run": idx["next_run"],
-                }
-        out["next_run"] = job["next_run"]
-        return out
+        return {
+            key: job[key]
+            for key in (
+                "job_id",
+                "type",
+                "state",
+                "attempts",
+                "outages",
+                "next_run",
+                "error_code",
+                "error",
+                "result",
+            )
+        }
     v = lib.registry.get_version(job_or_version_id)
     if v is None:
         raise LibraryError("not_found", f"unknown job or version {job_or_version_id}")
@@ -454,6 +223,10 @@ def retry_job(lib: Library, job_id: str, *, force: bool = False) -> dict[str, An
     job = lib.registry.get_job(job_id)
     if job is None:
         raise LibraryError("not_found", f"unknown job {job_id}")
+    if job["type"] == "fetch":
+        raise LibraryError(
+            "not_retryable", "remote fetching has been retired; submit archived material"
+        )
     waiting_too = force and job["type"] == "index"
     states = ("permanent_failure", "retry_wait") if waiting_too else ("permanent_failure",)
     if job["state"] == JobState.LEASED.value:
@@ -699,330 +472,9 @@ def doctor(lib: Library) -> dict[str, Any]:
 
 __all__ = [
     "doctor",
-    "fetch_paper",
     "get_paper",
     "import_pdf",
     "record_access",
     "retry_job",
     "status",
 ]
-
-
-# -- online search -----------------------------------------------------------------------------
-async def search_online(
-    lib: Library,
-    query: str,
-    *,
-    sources: list[str] | None = None,
-    limit: int = 20,
-    filters: dict[str, Any] | None = None,
-    cursor: str | None = None,
-    project: str | None = None,
-    claim_id: str | None = None,
-    purpose: str | None = None,
-    cutoff_date: str | None = None,
-    task_id: str | None = None,
-) -> dict[str, Any]:
-    """Federated literature search. A source that fails is reported as failed, never as searched.
-
-    With ``project`` the query joins that project's search ledger (see ``ledger``), attributed to
-    a novelty claim (``claim_id``) and/or a task such as a survey perspective (``task_id``,
-    e.g. ``R261210/survey-b/critics``): the query, its purpose (window | unbounded | rephrase |
-    citation), the year window, the cut-off date and the per-source status are recorded so a later
-    run knows what was already searched."""
-    from .schemas import SearchFilters
-    from .search.base import ProviderError
-
-    if not query.strip():
-        raise LibraryError("invalid_query", "query is empty")
-    flt = SearchFilters.model_validate(filters or {})
-    ledger = novelty.ledger_fields(
-        lib,
-        project=project,
-        claim_id=claim_id,
-        purpose=purpose,
-        cutoff_date=cutoff_date,
-        year_from=flt.year_from,
-        year_to=flt.year_to,
-        task_id=task_id,
-    )
-    cfg = lib.cfg.search
-    names = sources or cfg.default_sources
-    limit = max(1, min(limit, cfg.max_results_per_source))
-    cursors = _source_cursors(cursor, names)
-    status: list[dict[str, Any]] = []
-    rankings: dict[str, list[str]] = {}
-    by_key: dict[str, dict[str, Any]] = {}
-    next_cursors: dict[str, str | None] = {}
-
-    async def one(name: str) -> None:
-        prov = _agent_provider(lib, name)
-        if prov is None:
-            status.append(
-                {
-                    "source": name,
-                    "status": "unavailable",
-                    "error": "provider not implemented",
-                    "count": 0,
-                }
-            )
-            return
-        try:
-            page = await _bounded(
-                lib, name, lambda: prov.search(query, flt, limit, cursors.get(name))
-            )
-        except ProviderError as e:
-            status.append(
-                {
-                    "source": name,
-                    "status": "failed",
-                    "error": redact(str(e)),
-                    "count": 0,
-                    "retryable": e.retryable,
-                }
-            )
-            return
-        except Exception as e:  # noqa: BLE001 - malformed 200 / schema drift in ONE source
-            # must not abort the other sources (partial results are the contract)
-            status.append(
-                {
-                    "source": name,
-                    "status": "failed",
-                    "error": f"bad_response: {type(e).__name__}",
-                    "count": 0,
-                    "retryable": True,
-                }
-            )
-            return
-        finally:
-            await prov.aclose()
-        keys: list[str] = []
-        for rec in page.records:
-            key = _record_key(rec)
-            keys.append(key)
-            if key in by_key:  # same strong identifier from another source: merge attribution
-                by_key[key]["sources"].append(name)
-                continue
-            by_key[key] = {**rec.model_dump(mode="json"), "sources": [name]}
-        rankings[name] = keys
-        next_cursors[name] = page.next_cursor
-        status.append(
-            {
-                "source": name,
-                "status": "ok",
-                "count": len(page.records),
-                "total": page.total,
-                "unsupported_filters": page.unsupported_filters,
-                "skipped_records": page.skipped_records,
-                "query_params": {"limit": limit, "cursor": cursors.get(name)},
-            }
-        )
-
-    await asyncio.gather(*(one(n) for n in names))
-    fused = retrieval.rrf(rankings)
-    results = []
-    for key, score in sorted(fused.items(), key=lambda kv: -kv[1]):
-        r = by_key[key]
-        r["score"] = round(score, 5)
-        results.append(r)
-
-    def persist() -> tuple[str, int]:
-        rid = lib.registry.record_search_run(
-            query,
-            "online",
-            status,
-            window_from=flt.year_from if ledger else None,
-            window_to=flt.year_to if ledger else None,
-            top_hits=[_hit_brief(r) for r in results[:10]] if ledger else None,
-            **ledger,
-        )
-        known = _annotate_and_cache(lib, results, rid)
-        if ledger.get("project"):
-            lib.registry.record_search_papers(
-                rid, [r["paper_id"] for r in results if r["paper_id"]]
-            )
-        return rid, known
-
-    run_id, local_known = await asyncio.to_thread(persist)
-    return {
-        "run_id": run_id,
-        "query": query,
-        "results": results,
-        "sources": status,
-        "next_cursors": next_cursors,
-        "already_in_library": local_known,
-        "searched_at": utcnow(),
-        "note": "RRF fusion across sources; scores are not comparable across providers. "
-        "Only sources with status 'ok' were searched.",
-    }
-
-
-def get_search_ledger(
-    lib: Library,
-    project: str,
-    *,
-    task_prefix: str | None = None,
-    claim_id: str | None = None,
-    summary: bool = False,
-) -> dict[str, Any]:
-    """What was searched under ``project`` (ADR 0011 D2): one entry per (claim, task, query text,
-    window) with ``last_full_run`` and ``sources_failed``; ``task_prefix`` keeps the tasks whose id
-    starts with it (``R261210/survey-b/``), ``claim_id`` one claim. ``summary`` gives counts per task
-    and per source (entries answered/failed, runs answered/failed) instead of the entries."""
-    from .ledger import query_ledger, summarise, task_label
-
-    proj = novelty.project_label(project)
-    prefix = task_label(task_prefix, name="task_prefix") if task_prefix else None
-    cid = novelty.check_claim_id(claim_id) if claim_id else None
-    with lib.registry.read() as c:
-        entries = query_ledger(c, proj, claim_id=cid, task_prefix=prefix)
-    out: dict[str, Any] = {
-        "project": proj,
-        "task_prefix": prefix,
-        "claim_id": cid,
-        "entries_total": len(entries),
-    }
-    if summary:
-        out["summary"] = summarise(entries)
-    else:
-        out["entries"] = entries
-    out["note"] = (
-        "To continue an entry, search the same query with the same window (same year filters) "
-        "and the same task or claim; last_full_run is the date from which every source asked in "
-        "that window has an answered search (null = redo it); sources_failed were NOT searched in "
-        "that window. Add at least one unseen phrasing per task."
-    )
-    return out
-
-
-def _hit_brief(r: dict[str, Any]) -> dict[str, Any]:
-    ident = r["identifiers"][0] if r.get("identifiers") else {}
-    return {
-        "id": f"{ident.get('namespace')}:{ident.get('value')}" if ident else None,
-        "title": (r.get("title") or "")[:160],
-        "year": r.get("year"),
-    }
-
-
-def _source_cursors(cursor: str | None, names: list[str]) -> dict[str, str | None]:
-    """``cursor`` is either a JSON object ``{"source": "cursor"}`` (what ``next_cursors``
-    returns) or a plain string, accepted only when exactly one source is searched: providers
-    use different cursor spaces, so one string cannot be meaningful for several."""
-    if not cursor:
-        return {}
-    text = cursor.strip()
-    if text.startswith("{"):
-        try:
-            data = json.loads(text)
-        except ValueError as e:
-            raise LibraryError("invalid_argument", "cursor is not valid JSON") from e
-        if not isinstance(data, dict):
-            raise LibraryError("invalid_argument", "cursor must be a JSON object")
-        return {str(k): (str(v) if v is not None else None) for k, v in data.items()}
-    if len(names) != 1:
-        raise LibraryError(
-            "invalid_argument",
-            'with several sources pass cursor as JSON {"source": "cursor"} (see next_cursors)',
-        )
-    return {names[0]: text}
-
-
-def _record_key(rec: PaperRecord) -> str:
-    for i in rec.identifiers:
-        if i.namespace in (Namespace.ARXIV, Namespace.DOI):
-            return f"{i.namespace.value}:{i.value}"
-    i = rec.identifiers[0]
-    return f"{i.namespace.value}:{i.value}"
-
-
-def _annotate_and_cache(lib: Library, results: list[dict[str, Any]], run_id: str) -> int:
-    """Mark results already in the library; optionally cache discovery metadata (capped)."""
-    known = 0
-    for r in results:
-        rec = PaperRecord.model_validate(
-            {k: v for k, v in r.items() if k in PaperRecord.model_fields}
-        )
-        pid = None
-        for i in rec.identifiers:
-            pid = lib.registry.resolve_paper(i.namespace.value, i.value)
-            if pid:
-                break
-        if pid is None and lib.cfg.search.cache_discoveries and rec.identifiers:
-            pid = lib.registry.upsert_paper(rec, f"search:{rec.source}").paper_id
-            lib.registry.record_observation(
-                f"discovered:{run_id}:{_record_key(rec)}",
-                action=Action.DISCOVERED.value,
-                paper_id=pid,
-                source_url=rec.source_url,
-            )
-        else:
-            known += 1 if pid else 0
-            if pid and (dates := dates_of_record(rec)):
-                lib.registry.record_dates(
-                    pid, rec.source, dates
-                )  # a known paper still learns dates
-        r["paper_id"] = pid
-        paper = (lib.registry.get_paper(pid) if pid else None) or {}
-        r["in_library"] = any(v.get("digest") for v in paper.get("versions", []))
-        r["first_public_date"] = paper.get("first_public_date")
-        r["first_public_precision"] = paper.get("first_public_precision")
-    return sum(1 for r in results if r["in_library"])
-
-
-async def get_related_papers(
-    lib: Library,
-    id_or_alias: str,
-    relation: str = "references",
-    limit: int = 20,
-    provider: str = "openalex",
-) -> dict[str, Any]:
-    """Depth-1 citation neighbours. ``references`` = what the paper cites; ``citations`` = who
-    cites it. Results are provider metadata with provenance, not archived papers."""
-    from .search.base import ProviderError
-
-    if relation not in ("references", "citations"):
-        raise LibraryError("invalid_argument", "relation must be 'references' or 'citations'")
-    if provider not in ("openalex", "semantic_scholar"):
-        raise LibraryError("invalid_argument", "provider must be openalex or semantic_scholar")
-    limit = max(1, min(limit, lib.cfg.search.max_results_per_source))
-    try:
-        paper_id = _resolve_paper_id(lib, id_or_alias)
-        paper = lib.registry.get_paper(paper_id) or {}
-        ns, values = next(iter(paper["identifiers"].items()))
-        ident = PaperIdentifier(namespace=Namespace(ns), value=values[0])
-        # prefer a strong, provider-friendly identifier when the paper has several
-        for pref in ("doi", "arxiv", "openalex", "s2"):
-            if pref in paper["identifiers"]:
-                ident = PaperIdentifier(
-                    namespace=Namespace(pref), value=paper["identifiers"][pref][0]
-                )
-                break
-    except LibraryError:
-        ident = _parse(id_or_alias)  # not in the library yet: ask the provider directly
-    prov = _agent_provider(lib, provider)
-    assert prov is not None  # the name was checked above
-    try:
-        page = await _bounded(lib, provider, lambda: prov.related(ident, relation, limit))
-    except ProviderError as e:
-        raise LibraryError("provider_error", redact(str(e))) from e
-    finally:
-        await prov.aclose()
-    results = []
-    for r in page.records:
-        d = r.model_dump(mode="json")
-        d["paper_id"] = next(
-            (
-                pid
-                for i in d["identifiers"]
-                if (pid := lib.registry.resolve_paper(i["namespace"], i["value"]))
-            ),
-            None,
-        )
-        results.append(d)
-    return {
-        "relation": relation,
-        "of": str(ident),
-        "provider": provider,
-        "results": results,
-        "note": "depth-1 neighbours reported by the provider; not archived until fetched",
-    }

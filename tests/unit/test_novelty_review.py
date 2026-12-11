@@ -102,25 +102,6 @@ def test_distinct_queries_count_once_per_text_across_windows(lib: Library, proj:
     assert c1["queries_run"] == 1
 
 
-def test_unbounded_purpose_cannot_carry_a_start_year(lib: Library, proj: str) -> None:
-    with pytest.raises(LibraryError) as e:
-        novelty.ledger_fields(
-            lib, project=proj, claim_id="C1", purpose="unbounded", cutoff_date=None, year_from=2025
-        )
-    assert e.value.code == "invalid_argument"
-    assert (
-        novelty.ledger_fields(
-            lib, project=proj, claim_id="C1", purpose="window", cutoff_date=None, year_from=2025
-        )["purpose"]
-        == "window"
-    )
-
-
-def test_local_is_not_an_online_search_purpose(lib: Library, proj: str) -> None:
-    with pytest.raises(LibraryError):
-        novelty.ledger_fields(lib, project=proj, claim_id="C1", purpose="local", cutoff_date=None)
-
-
 # -- M1: warnings come from recorded facts ------------------------------------------------------------------
 def test_unbounded_label_with_a_window_does_not_satisfy_the_check(lib: Library, proj: str) -> None:
     run(lib, "q", OK, "2026-12-01", purpose="unbounded", year_from=2025)  # label lies
@@ -782,7 +763,7 @@ def test_a_registry_built_by_migrations_1_to_5_upgrades_to_the_current_schema(
     with reg.read() as c:
         assert [
             r[0] for r in c.execute("SELECT version FROM schema_migrations ORDER BY 1")
-        ] == list(range(1, 10))
+        ] == list(range(1, 14))
         run = dict(c.execute("SELECT * FROM search_runs").fetchone())
         tables = {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     assert run["project"] is None and run["window_from"] is None and run["claim_id"] is None

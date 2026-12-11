@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from .dates import normalise_date, pick_first_public
-from .errors import LibraryMoved
+from .errors import LibraryError, LibraryMoved
 from .schemas import (
     STRONG_NAMESPACES,
     AccessState,
@@ -153,7 +153,9 @@ class Registry:
             conn.close()
 
     @contextmanager
-    def write(self, *, allow_moving: bool = False) -> Iterator[sqlite3.Connection]:
+    def write(
+        self, *, allow_moving: bool = False, durable: bool = False
+    ) -> Iterator[sqlite3.Connection]:
         """Short write transaction. Never do I/O other than SQLite inside this block.
 
         A registry that ``relocate`` marked as moving or moved takes no more writes (ADR 0011
@@ -161,6 +163,8 @@ class Registry:
         ``relocate`` itself passes ``allow_moving``."""
         conn = self._connect()
         try:
+            if durable:
+                conn.execute("PRAGMA synchronous=FULL")
             conn.execute("BEGIN IMMEDIATE")
             try:
                 if not allow_moving:
@@ -196,6 +200,16 @@ class Registry:
                     _backfill_ident_keys(conn)
                 if version == 6:  # FTS5 is optional in some SQLite builds: never fail the registry
                     _create_annotations_fts(conn)
+                if version == 11:
+                    try:
+                        conn.execute(
+                            "CREATE VIRTUAL TABLE text_passages_fts USING fts5("
+                            "tokens, tokenize=\"unicode61 tokenchars '_'\")"
+                        )
+                    except sqlite3.OperationalError as exc:
+                        if "no such module: fts5" not in str(exc):
+                            raise
+                        log.warning("text snapshot search falls back to literal matches: %s", exc)
                 if version == 8:  # ADR 0011 D9: the library id
                     conn.execute(
                         "INSERT OR IGNORE INTO library_meta (key,value,updated_at) VALUES (?,?,?)",
@@ -217,7 +231,9 @@ class Registry:
             ).fetchone()
         return r["paper_id"] if r else None
 
-    def upsert_paper(self, record: PaperRecord, provenance: str) -> IdentityOutcome:
+    def upsert_paper(
+        self, record: PaperRecord, provenance: str, *, source_kind: str | None = None
+    ) -> IdentityOutcome:
         """Find or create the paper for ``record``.
 
         Strong identifiers only. If the record's identifiers point at *different* existing
@@ -225,22 +241,36 @@ class Registry:
         quarantined in ``identity_conflicts``. Title/author similarity is never used here.
         """
         now = utcnow()
-        strong = [
-            i
+        # A versioned source URL and an unversioned identifier name one paper.
+        strong = dict.fromkeys(
+            (i.namespace.value, i.value)
             for i in record.identifiers
             if i.namespace in STRONG_NAMESPACES or i.namespace.value == "url"
-        ]
+        )
         if not strong:
             raise ValueError("record has no identifiers")
         with self.write() as c:
             found: dict[tuple[str, str], str] = {}
-            for i in strong:
+            for key in strong:
                 r = c.execute(
-                    "SELECT paper_id FROM identifiers WHERE namespace=? AND value=?",
-                    (i.namespace.value, i.value),
+                    "SELECT paper_id FROM identifiers WHERE namespace=? AND value=?", key
                 ).fetchone()
                 if r:
-                    found[(i.namespace.value, i.value)] = r["paper_id"]
+                    found[key] = r["paper_id"]
+            # Intake binds real bytes and notes: a disputed identity must have no side effects.
+            if found and source_kind is not None:
+                ids = set(found.values())
+                if len(ids) != 1:
+                    raise LibraryError(
+                        "identity_conflict", "identifiers resolve to different papers"
+                    )
+                existing_kind = c.execute(
+                    "SELECT source_kind FROM papers WHERE paper_id=?", (next(iter(ids)),)
+                ).fetchone()[0]
+                if existing_kind != source_kind:
+                    raise LibraryError(
+                        "identity_conflict", "source kind disagrees with existing paper"
+                    )
             created = False
             if found:
                 paper_id = next(iter(found.values()))  # first identifier that resolved
@@ -248,8 +278,8 @@ class Registry:
                 paper_id = new_id()
                 created = True
                 c.execute(
-                    "INSERT INTO papers (paper_id,title,authors_json,abstract,year,venue,created_at,updated_at)"
-                    " VALUES (?,?,?,?,?,?,?,?)",
+                    "INSERT INTO papers (paper_id,title,authors_json,abstract,year,venue,created_at,updated_at,source_kind)"
+                    " VALUES (?,?,?,?,?,?,?,?,?)",
                     (
                         paper_id,
                         record.title,
@@ -259,6 +289,7 @@ class Registry:
                         record.venue,
                         now,
                         now,
+                        source_kind or "paper",
                     ),
                 )
             conflicts: list[tuple[str, str]] = []
@@ -278,14 +309,13 @@ class Registry:
                             now,
                         ),
                     )
-            for i in strong:
-                key = (i.namespace.value, i.value)
+            for key in strong:
                 if key in found:
                     continue
                 c.execute(
                     "INSERT INTO identifiers (paper_id,namespace,value,provenance,created_at)"
                     " VALUES (?,?,?,?,?)",
-                    (paper_id, i.namespace.value, i.value, provenance, now),
+                    (paper_id, *key, provenance, now),
                 )
             if not created:
                 self._fill_paper(c, paper_id, record, now)
@@ -333,7 +363,7 @@ class Registry:
                 "SELECT namespace,value FROM identifiers WHERE paper_id=? ORDER BY id", (paper_id,)
             ).fetchall()
             versions = c.execute(
-                "SELECT * FROM versions WHERE paper_id=? ORDER BY created_at, version_label",
+                "SELECT * FROM versions WHERE paper_id=? ORDER BY created_at, rowid",
                 (paper_id,),
             ).fetchall()
             date_rows = c.execute(
@@ -433,20 +463,6 @@ class Registry:
                 )
         return stored
 
-    def papers_for_date_refresh(
-        self, limit: int | None, *, all_papers: bool
-    ) -> list[dict[str, Any]]:
-        """Papers without a first public date (or all of them), oldest first, with identifiers."""
-        sql = "SELECT paper_id FROM papers"
-        if not all_papers:
-            sql += " WHERE first_public_date IS NULL"
-        sql += " ORDER BY created_at, paper_id"
-        if limit:
-            sql += f" LIMIT {int(limit)}"
-        with self.read() as c:
-            ids = [r["paper_id"] for r in c.execute(sql)]
-        return [p for pid in ids if (p := self.get_paper(pid)) is not None]
-
     # -- versions ----------------------------------------------------------------
     def get_version(self, version_id: str) -> dict[str, Any] | None:
         with self.read() as c:
@@ -474,7 +490,7 @@ class Registry:
     def versions_of(self, paper_id: str) -> list[dict[str, Any]]:
         with self.read() as c:
             rows = c.execute(
-                "SELECT * FROM versions WHERE paper_id=? ORDER BY created_at", (paper_id,)
+                "SELECT * FROM versions WHERE paper_id=? ORDER BY created_at, rowid", (paper_id,)
             ).fetchall()
         return [_version_dict(r) for r in rows]
 
@@ -523,7 +539,7 @@ class Registry:
         path: str,
         size: int,
         final_url: str,
-        retrieved_at: str,
+        retrieved_at: str | None,
         warnings: list[str],
         license_: str | None,
     ) -> tuple[str, str]:
@@ -1044,12 +1060,19 @@ class Registry:
                 "SELECT * FROM annotations WHERE idempotency_key=?", (row["idempotency_key"],)
             ).fetchone()
             if dup is not None:
-                if dup["content_json"] != row["content_json"] or dup["paper_id"] != row["paper_id"]:
+                if (
+                    dup["content_json"] != row["content_json"]
+                    or dup["evidence_origins_json"] != row["evidence_origins_json"]
+                    or dup["paper_id"] != row["paper_id"]
+                ):
                     raise IdempotencyConflict(row["idempotency_key"])
                 superseded = prev is not None and prev["annotation_id"] != dup["annotation_id"]
                 if not (allow_revert and superseded):
                     return _annotation_dict(dup), False
-                if prev["content_json"] == row["content_json"]:  # the revert is already stored
+                if (
+                    prev["content_json"] == row["content_json"]
+                    and prev["evidence_origins_json"] == row["evidence_origins_json"]
+                ):  # already stored
                     return _annotation_dict(prev), False
                 row = {
                     **row,
@@ -1161,19 +1184,6 @@ class Registry:
             ).fetchall()
         return [_annotation_dict(r) for r in rows], "like"
 
-    def papers_without_note(self, kind: str = "summary") -> list[dict[str, Any]]:
-        """Archived, non-imported papers that have no note of ``kind`` (for capture-report)."""
-        with self.read() as c:
-            rows = c.execute(
-                "SELECT DISTINCT p.paper_id, p.title FROM papers p"
-                " JOIN versions v ON v.paper_id=p.paper_id"
-                " WHERE v.digest IS NOT NULL AND v.source != 'local'"
-                " AND NOT EXISTS (SELECT 1 FROM annotations a WHERE a.paper_id=p.paper_id AND a.kind=?)"
-                " ORDER BY p.created_at",
-                (kind,),
-            ).fetchall()
-        return [dict(r) for r in rows]
-
     # -- misc ------------------------------------------------------------------------------
     def archive_bytes(self) -> int:
         """Bytes held by the archive: distinct files only (a file shared by versions counts once)."""
@@ -1182,13 +1192,6 @@ class Registry:
                 "SELECT COALESCE(SUM(size_bytes), 0) FROM "
                 "(SELECT digest, MAX(size_bytes) AS size_bytes FROM versions "
                 "WHERE digest IS NOT NULL GROUP BY digest)"
-            ).fetchone()
-        return int(r[0])
-
-    def fetch_jobs_created_since(self, iso_ts: str) -> int:
-        with self.read() as c:
-            r = c.execute(
-                "SELECT COUNT(*) FROM jobs WHERE type='fetch' AND created_at >= ?", (iso_ts,)
             ).fetchone()
         return int(r[0])
 
@@ -1297,9 +1300,19 @@ def _refuse_if_moved(c: sqlite3.Connection) -> None:
 
 
 def _split_sql(script: str) -> list[str]:
-    """Split a migration script into statements (no triggers/semicolons in strings here)."""
-    stripped = re.sub(r"--[^\n]*", "", script)  # no string literal in our migrations has "--"
-    return [s.strip() for s in stripped.split(";") if s.strip()]
+    """Split SQL at complete statements, including multi-statement trigger bodies."""
+    statements: list[str] = []
+    start = 0
+    for delimiter in re.finditer(";", script):
+        end = delimiter.end()
+        statement = script[start:end]
+        if sqlite3.complete_statement(statement):
+            statements.append(statement)
+            start = end
+    # A valid final statement need not have a trailing semicolon (e.g. migration 0008).
+    if tail := script[start:].strip():
+        statements.append(tail)
+    return statements
 
 
 def dates_of_record(record: PaperRecord) -> list[PaperDate]:
@@ -1313,6 +1326,15 @@ def dates_of_record(record: PaperRecord) -> list[PaperDate]:
 
 def _version_date(version: dict[str, Any], dates: list[dict[str, Any]]) -> dict[str, Any] | None:
     """The date the *source* gives for this archived version, when it gave one."""
+    meta = version.get("metadata") or {}
+    if meta.get("source_kind") and (reported := normalise_date(meta.get("updated_at"))):
+        return {
+            "date": reported[0],
+            "precision": reported[1],
+            "source": meta.get("updated_at_source")
+            or meta.get("date_source")
+            or version["source_url"],
+        }
     label = version.get("version_label")
     for d in dates:
         if (
@@ -1335,6 +1357,7 @@ def _has_table(c: sqlite3.Connection, name: str) -> bool:
 def _annotation_dict(r: sqlite3.Row) -> dict[str, Any]:
     d = dict(r)
     d["content"] = json.loads(d.pop("content_json"))
+    d["evidence_origins"] = json.loads(d.pop("evidence_origins_json"))
     d["generated"] = bool(d["generated"])
     return d
 
@@ -1351,6 +1374,8 @@ def _create_annotations_fts(conn: sqlite3.Connection) -> None:
 
 def _version_dict(r: sqlite3.Row) -> dict[str, Any]:
     d = dict(r)
+    if not d["digest"]:
+        d.pop("media_type", None)
     d["warnings"] = json.loads(d.pop("warnings_json") or "[]")
     d["metadata"] = json.loads(d.pop("metadata_json") or "{}")
     return d

@@ -1,4 +1,4 @@
-"""Job handlers: ``fetch`` (resolve -> download -> archive) and ``index`` (RAGFlow ingest).
+"""Index archived PDFs through the RAGFlow ingest pipeline.
 
 Handlers are idempotent and crash-safe: every external side effect is recorded in the
 registry *before* the next step depends on it, and remote documents carry a deterministic
@@ -9,29 +9,18 @@ from __future__ import annotations
 
 import logging
 import time
-from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
 from . import novelty
-from .download import DownloadError, download_pdf
 from .errors import DatasetNotOurs, LibraryMoved
 from .identifiers import safe_filename_component
 from .library import FingerprintMismatch, Library, LibraryError, fingerprint_digest
 from .ragflow import RagflowError, RemoteDoc
 from .schemas import (
-    Namespace,
-    PaperIdentifier,
-    PaperRecord,
     VersionState,
     utcnow,
 )
-from .search.arxiv import ArxivProvider
-from .search.base import ProviderError, wait_deadline
-from .search.crossref import CrossrefProvider
-from .search.openalex import OpenAlexProvider
-from .search.semantic_scholar import SemanticScholarProvider
-from .search.unpaywall import best_oa_pdf
 
 log = logging.getLogger("research_library.ingest")
 
@@ -47,7 +36,7 @@ class Retry(Exception):
 
 
 class Outage(Exception):
-    """A dependency (embedding service, RAGFlow, a paused metadata provider) is down or restarting:
+    """A local dependency (embedding service or RAGFlow) is down or restarting:
     not the paper's fault.
 
     Retried with capped exponential backoff and a much larger budget than ``Retry``
@@ -88,288 +77,12 @@ class Reschedule(Exception):
         self.delay_s = delay_s
 
 
-@dataclass(frozen=True)
-class Resolved:
-    record: PaperRecord
-    source: str  # versions.source
-    label: str  # versions.version_label
-    pdf_url: str | None  # None => no legal PDF known: metadata only
-    trusted_url: bool = False  # pdf_url was reported by a metadata provider, not typed by a caller
-    alt_urls: tuple[str, ...] = ()  # further legal OA locations tried if pdf_url cannot be read
-
-
 def remote_filename(version_id: str) -> str:
     """Deterministic RAGFlow document name for a version (used for crash reconciliation)."""
     return f"v-{safe_filename_component(version_id)}.pdf"
 
 
 # -- fetch -------------------------------------------------------------------------------
-def resolve_for_fetch(lib: Library, ident: PaperIdentifier, url: str | None) -> Resolved:
-    if ident.namespace is Namespace.ARXIV:
-        provider = ArxivProvider(contact=lib.cfg.library.contact)
-        try:
-            rec = lib.run(_resolve_and_close(provider, ident))
-        except ProviderError as e:
-            if e.code == "not_found":
-                raise Permanent("not_found", str(e)) from e
-            raise Retry(e.code, str(e), e.retry_after or 60.0) from e
-        label = rec.version or ident.version or "unversioned"
-        pdf = f"https://arxiv.org/pdf/{ident.value}{label if label != 'unversioned' else ''}"
-        return Resolved(rec, "arxiv", label, pdf)
-    if ident.namespace is Namespace.OPENREVIEW:
-        rec = PaperRecord(
-            identifiers=[PaperIdentifier(namespace=Namespace.OPENREVIEW, value=ident.value)],
-            source="openreview",
-            source_url=f"https://openreview.net/forum?id={ident.value}",
-            version=ident.version,
-        )
-        return Resolved(
-            rec,
-            "openreview",
-            "unversioned",  # the URL below serves the current revision, whatever was requested
-            f"https://openreview.net/pdf?id={ident.value}",
-        )
-    if ident.namespace is Namespace.URL:
-        rec = PaperRecord(identifiers=[ident], source="url", source_url=ident.value)
-        return Resolved(rec, "url", "unversioned", ident.value)
-    if ident.namespace in (Namespace.DOI, Namespace.OPENALEX, Namespace.S2):
-        return _resolve_via_metadata(lib, ident)
-    raise Permanent(
-        "unsupported_identifier", f"{ident.namespace.value} identifiers cannot be fetched yet"
-    )
-
-
-# Longest the worker waits for a paused metadata provider (the shared queue, a Retry-After)
-# before it puts the fetch back in the queue (ADR 0011 D10).
-RESOLVE_WAIT_S = 60.0
-# Back-off for an OpenAlex that says its budget is spent (HTTP 402): it answers again only when
-# the budget renews, so the fetch waits at the outage back-off's cap.
-BUDGET_WAIT_S = 600.0
-
-
-def _resolve_via_metadata(lib: Library, ident: PaperIdentifier) -> Resolved:
-    """DOI / OpenAlex / S2 identifiers: resolve metadata, then look for a *legal* PDF location.
-
-    Order: an arXiv alias in the metadata (canonical + versioned), the provider's own open-access
-    link, then Unpaywall (only if a contact is configured). Otherwise metadata only: we never
-    guess a location and never touch paywalls. A paused OpenAlex (refused, still paused by an
-    earlier refusal, or out of budget) is waited for as an outage, at most ``RESOLVE_WAIT_S`` at
-    a time: falling over to Crossref would archive metadata only, without OpenAlex's arXiv alias
-    and open-access link, and holding the worker for the whole pause would stall every job
-    behind this one.
-    """
-    contact = lib.cfg.library.contact
-    if ident.namespace is Namespace.S2:
-        providers: list[Any] = [SemanticScholarProvider()]
-    else:
-        providers = [OpenAlexProvider(contact=contact), CrossrefProvider(contact=contact)]
-    rec: PaperRecord | None = None
-    errors: list[ProviderError] = []
-    for prov in providers:
-        try:
-            with wait_deadline(RESOLVE_WAIT_S):
-                rec = lib.run(_resolve_and_close(prov, ident))
-            break
-        except ProviderError as e:
-            if prov.name == "openalex" and e.code == "rate_limited":
-                raise Outage("rate_limited", str(e), max(e.retry_after or 0.0, 60.0)) from e
-            if prov.name == "openalex" and e.code == "budget_exhausted":
-                raise Outage("budget_exhausted", str(e), BUDGET_WAIT_S) from e
-            errors.append(e)
-    if rec is None:
-        # "unsupported" means *this provider cannot answer*; only a 404 from a provider that can
-        # is a verdict. Any other failure (429/402/timeout/5xx/bad body) is transient: retry,
-        # never freeze the fetch as permanently failed because one provider was throttled.
-        transient = [e for e in errors if e.code not in ("not_found", "unsupported_identifier")]
-        if transient:
-            worst = max(transient, key=lambda e: e.retry_after or 0.0)
-            raise Retry(worst.code, str(worst), worst.retry_after or 60.0) from worst
-        if any(e.code == "not_found" for e in errors):
-            raise Permanent("not_found", str(errors[0]))
-        raise Permanent("unsupported_identifier", str(errors[0]) if errors else "no provider")
-    arxiv = next((i for i in rec.identifiers if i.namespace is Namespace.ARXIV), None)
-    if arxiv is not None:
-        return resolve_for_fetch(lib, arxiv, None)
-    pdf, lic = rec.pdf_url, rec.license
-    alts: list[str] = []
-    if ident.namespace is Namespace.DOI and contact:
-        try:
-            up_pdf, up_lic = lib.run(best_oa_pdf(ident.value, contact))
-            if up_pdf and up_pdf != pdf:
-                if pdf is None:
-                    pdf, lic = up_pdf, lic or up_lic
-                else:
-                    alts.append(up_pdf)
-        except ProviderError as e:
-            log.info("unpaywall lookup failed for %s: %s", ident.value, e.code)
-    if lic and not rec.license:
-        rec = rec.model_copy(update={"license": lic})
-    label = str((rec.extra or {}).get("version") or "unversioned")
-    source = "doi" if ident.namespace is Namespace.DOI else rec.source
-    return Resolved(rec, source, label, pdf, trusted_url=pdf is not None, alt_urls=tuple(alts))
-
-
-async def _resolve_and_close(provider: Any, ident: PaperIdentifier) -> PaperRecord:
-    try:
-        return await provider.resolve(ident)
-    finally:
-        await provider.aclose()
-
-
-def _record_arxiv_version_dates(lib: Library, paper_id: str, resolved: Resolved) -> None:
-    """Dates of every arXiv version (OAI-PMH). A failure only leaves the dates unknown."""
-    if resolved.source != "arxiv" or not lib.cfg.library.arxiv_version_dates:
-        return
-    arxiv = next((i for i in resolved.record.identifiers if i.namespace is Namespace.ARXIV), None)
-    if arxiv is None:
-        return
-    provider = ArxivProvider(contact=lib.cfg.library.contact)
-    try:
-        dates = lib.run(_version_dates_and_close(provider, arxiv))
-    except ProviderError as e:
-        log.info("arXiv version dates unavailable for %s: %s", arxiv.value, e.code)
-        return
-    lib.registry.record_dates(paper_id, "arxiv", dates)
-
-
-async def _version_dates_and_close(provider: ArxivProvider, ident: PaperIdentifier) -> Any:
-    try:
-        return await provider.version_dates(ident)
-    finally:
-        await provider.aclose()
-
-
-def handle_fetch(lib: Library, job: dict[str, Any]) -> dict[str, Any]:
-    p = job["payload"]
-    ident = PaperIdentifier.model_validate(p["identifier"])
-    reg = lib.registry
-    resolved = resolve_for_fetch(lib, ident, p.get("url"))
-    out = reg.upsert_paper(resolved.record, provenance=f"fetch:{resolved.source}")
-    paper_id = out.paper_id
-    _record_arxiv_version_dates(lib, paper_id, resolved)
-    result: dict[str, Any] = {"paper_id": paper_id, "identity_conflicts": out.conflicts}
-
-    existing = reg.find_version(paper_id, resolved.source, resolved.label)
-    if existing and existing["digest"] and not p.get("refresh"):
-        vid = existing["version_id"]  # already archived: reuse the cached bytes
-        result.update(version_id=vid, cached=True)
-    elif resolved.pdf_url is None:
-        vid = reg.ensure_pending_version(
-            paper_id,
-            resolved.source,
-            resolved.label,
-            resolved.record.source_url,
-            {"record": resolved.record.model_dump(mode="json")},
-        )
-        reg.mark_access_unavailable(vid, "no_legal_pdf_location_known")
-        reg.record_observation(
-            f"fetched:{job['job_id']}",
-            action="fetched",
-            paper_id=paper_id,
-            version_id=vid,
-            project=job.get("project"),
-            agent=p.get("agent"),
-            task_id=p.get("task_id"),
-            source_url=resolved.record.source_url,
-        )
-        result.update(version_id=vid, access="metadata_only")
-        return result
-    else:
-        vid = reg.ensure_pending_version(
-            paper_id,
-            resolved.source,
-            resolved.label,
-            resolved.record.source_url,
-            {"record": resolved.record.model_dump(mode="json")},
-        )
-        _check_lease(job)
-        quota = lib.cfg.library.max_archive_bytes
-        if quota and reg.archive_bytes() >= quota:
-            raise Permanent(
-                "quota_exceeded",
-                f"the archive holds {reg.archive_bytes()} bytes (limit {quota}); the owner must "
-                "raise library.max_archive_bytes or prune before more papers are stored",
-            )
-        dl = None
-        failure: DownloadError | None = None
-        locations = [resolved.pdf_url, *resolved.alt_urls]
-        for n, location in enumerate(locations):
-            try:
-                dl = download_pdf(
-                    location,
-                    tmp_dir=lib.tmp_dir(),
-                    policy=lib.url_policy(trusted_source=resolved.trusted_url or n > 0),
-                    max_bytes=lib.cfg.library.max_pdf_bytes,
-                )
-                break
-            except DownloadError as e:
-                if e.retryable:
-                    raise Retry(e.code, str(e), e.retry_after or 30.0) from e
-                failure = e  # try the next legal location, if any
-        if dl is None:
-            assert failure is not None
-            if failure.code in ("http_error", "not_pdf", "unsafe_url", "too_large", "empty"):
-                reg.mark_access_unavailable(vid, f"{failure.code}:{failure.status or ''}")
-            raise Permanent(failure.code, str(failure)) from failure
-        _check_lease(job)
-        if quota and reg.archive_bytes() + dl.size > quota and not lib.archive.exists(dl.digest):
-            dl.path.unlink(missing_ok=True)
-            raise Permanent(
-                "quota_exceeded",
-                f"storing this {dl.size}-byte PDF would exceed the archive limit of {quota} bytes",
-            )
-        path, _created = lib.archive.adopt(dl.path, dl.digest)
-        vid, integrity = reg.attach_artifact(
-            vid,
-            digest=dl.digest,
-            path=str(path),
-            size=dl.size,
-            final_url=dl.final_url,
-            retrieved_at=dl.retrieved_at,
-            warnings=dl.warnings,
-            license_=resolved.record.license,
-        )
-        lib.archive.write_metadata(
-            paper_id,
-            vid,
-            {
-                "record": resolved.record.model_dump(mode="json"),
-                "source": resolved.source,
-                "version_label": resolved.label,
-                "source_url": dl.source_url,
-                "final_url": dl.final_url,
-                "retrieved_at": dl.retrieved_at,
-                "digest": dl.digest,
-                "hash": "blake2b-256",
-                "integrity": integrity,
-                "warnings": dl.warnings,
-            },
-        )
-        result.update(version_id=vid, integrity=integrity, size=dl.size, cached=False)
-
-    reg.record_observation(
-        f"fetched:{job['job_id']}",
-        action="fetched",
-        paper_id=paper_id,
-        version_id=vid,
-        project=job.get("project"),
-        agent=p.get("agent"),
-        task_id=p.get("task_id"),
-        source_url=resolved.record.source_url,
-    )
-    # Queue indexing. The semantic index may lag; the archive is already durable.
-    dataset = lib.cfg.ragflow.primary_dataset
-    idx, _ = reg.enqueue_job(
-        "index",
-        f"index:{vid}:{dataset}",
-        {"version_id": vid, "dataset": dataset},
-        project=job.get("project"),
-    )
-    result["index_job_id"] = idx["job_id"]
-    return result
-
-
-# -- index -----------------------------------------------------------------------------------
 def _upd(reg: Any, row_id: int, **fields: Any) -> None:
     try:
         reg.update_index_document(row_id, **fields)
@@ -569,7 +282,7 @@ def _poll(
 
     def fail_queue(code: str, error: str, detail: str) -> None:
         """A verdict about the queue, not the document: the row goes back to ``uploaded`` so that a
-        later attempt (``fetch_paper`` after the cool-down, ``reindex``, ``retry``) polls it again
+        later attempt (reindex or manual retry) polls it again
         with a fresh clock and starts the parse if RAGFlow lost it. Not a strike against it."""
         _upd(
             reg, row["id"], state="uploaded", error=error, parse_started_at=None, running_since=None
@@ -661,6 +374,5 @@ __all__ = [
     "Reschedule",
     "Retry",
     "fingerprint_digest",
-    "handle_fetch",
     "handle_index",
 ]

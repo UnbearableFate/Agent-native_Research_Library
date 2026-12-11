@@ -3,7 +3,7 @@
 
     .venv/bin/python scripts/m3_transfer.py plan --tag 261210
     bash -ic '.venv/bin/python scripts/m3_transfer.py papers --tag 261210 --out reports/m3_transfer.json'
-    bash -ic '.venv/bin/python scripts/m3_transfer.py fetch --tag 261210 --wait 7200 --out reports/m3_transfer.json'
+    bash -ic '.venv/bin/python scripts/m3_transfer.py versions --tag 261210 --wait 7200 --out reports/m3_transfer.json'
     bash -ic '.venv/bin/python scripts/m3_transfer.py copy --tag 261210 --out reports/m3_transfer.json'
 
 The destination is the library the default config names (production), or ``--dest-config``. The
@@ -13,12 +13,11 @@ test registry is only read. What moves:
   registry's identity rules: a paper the destination already knows by a strong identifier stays
   that paper. Unknown fields and dates are filled; a field or a (source, kind, detail) date the
   destination has is kept. An identity conflict is recorded once, not on every run;
-- every archived version, fetched again by its arXiv id and version label through the
-  destination's own worker: the archive and the index are the destination's, not copies. The
-  library reads the newest *created* version of a paper, so ``fetch`` refuses while a source
-  version is older than an arXiv version the destination archived on its own (``plan`` lists
-  them), asks a paper's versions in label order, and ``fetch`` and ``copy`` report every paper
-  whose default version is not its highest label;
+- every archived versioned arXiv PDF in the pilot. The script verifies the archived bytes
+  against their source digest, stages them under the destination's first configured import
+  directory and submits a file-backed survey item. The destination indexes the PDF and keeps
+  its own archive. ``versions`` refuses to introduce a version older than the destination's
+  independently archived version. ``versions`` and ``copy`` report unexpected default versions;
 - the records that refer to them, with paper and version ids mapped: observations, notes, the
   search ledger (runs and their result lists), novelty records, dossiers and their citations.
   Row ids stay the same, so a second ``copy`` inserts nothing; a row that exists with other
@@ -29,7 +28,7 @@ Not moved: jobs, index documents, datasets, the library id, schema bookkeeping, 
 conflicts and citation keys of the source.
 
 Every command reads one consistent snapshot of the source (SQLite's backup API, in memory).
-``papers``, ``fetch`` and ``copy`` refuse while one of the pilot's runs has not finished, and a
+``papers``, ``versions`` and ``copy`` refuse while one of the pilot's runs has not finished, and a
 destination registry that the installed code has not migrated yet: this script never migrates a
 registry. ``plan`` only reads. ``--out FILE`` keeps each command's result under its name in FILE.
 """
@@ -40,8 +39,10 @@ import argparse
 import json
 import os
 import re
+import shutil
 import sqlite3
 import sys
+import tempfile
 import time
 from collections import Counter, defaultdict
 from collections.abc import Iterable
@@ -52,18 +53,19 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from agent_native_research_library import dossiers, novelty, service  # noqa: E402
+from agent_native_research_library import dossiers, novelty, survey_intake  # noqa: E402
 from agent_native_research_library.config import Config, load_config  # noqa: E402
-from agent_native_research_library.library import Library, LibraryError  # noqa: E402
+from agent_native_research_library.library import Library  # noqa: E402
 from agent_native_research_library.schemas import (  # noqa: E402
     Namespace,
     PaperDate,
     PaperIdentifier,
     PaperRecord,
 )
+from agent_native_research_library.storage import Archive, hash_file  # noqa: E402
 
 TESTS = Path("~/.local/share/rl-m3-tests").expanduser()
-AGENT = "m3-transfer"  # the agent label of the fetches this script asks for
+AGENT = "m3-transfer"
 
 # (table, primary key, columns not compared when the row already exists). Order matters: a row
 # is inserted after the rows it refers to.
@@ -91,7 +93,8 @@ PAPER_COLS = {"paper_id", "closest_paper_id"}
 NOT_COPIED = {
     "identifiers": "written by `papers` through upsert_paper",
     "paper_dates": "written by `papers` through record_dates",
-    "versions": "made by the destination's own fetch",
+    "versions": "made by the destination survey import",
+    "text_passages": "made by the destination text index",
     "index_documents": "made by the destination's own index job",
     "identity_conflicts": "the destination records its own",
     "citation_keys": "made by the destination's exports",
@@ -262,12 +265,17 @@ def source_versions(src: sqlite3.Connection) -> list[dict[str, Any]]:
             "SELECT value FROM identifiers WHERE paper_id=? AND namespace='arxiv' ORDER BY id",
             (v["paper_id"],),
         ).fetchone()
-        if v["source"] != "arxiv" or arxiv is None or v["version_label"] == "unversioned":
+        if (
+            v["source"] != "arxiv"
+            or arxiv is None
+            or label_number(v["version_label"]) is None
+            or not v["digest"]
+        ):
             raise TransferError(
                 f"version {v['version_id']} is not a versioned arXiv PDF ({v['source']}, "
-                f"{v['version_label']}): this script fetches only those again"
+                f"{v['version_label']}): the M3 pilot transfer requires an archived versioned arXiv PDF"
             )
-        rows.append({**dict(v), "fetch_id": f"arxiv:{arxiv[0]}{v['version_label']}"})
+        rows.append({**dict(v), "identifier": f"arxiv:{arxiv[0]}{v['version_label']}"})
     return rows
 
 
@@ -280,7 +288,7 @@ def behind_destination(
     src: sqlite3.Connection, c: sqlite3.Connection, pmap: dict[str, str]
 ) -> list[dict[str, Any]]:
     """Source versions older than an arXiv version the destination already archived for the same
-    paper. Fetched now, one would become the version the library reads by default (the newest
+    paper. Imported now, one would become the version the library reads by default (the newest
     created), and the dossier staleness fact would stop naming the newer one."""
     versions = source_versions(src)
     ours: dict[str, set[str]] = defaultdict(set)  # labels the transfer itself brings, per paper
@@ -302,7 +310,7 @@ def behind_destination(
             if (label_number(r[0]) or 0) > n and r[0] not in ours[dpid]
         )
         if newer:
-            out.append({"fetch_id": v["fetch_id"], "destination_has": newer})
+            out.append({"identifier": v["identifier"], "destination_has": newer})
     return out
 
 
@@ -345,20 +353,28 @@ def version_map(
     other_bytes: list[dict[str, Any]] = []
     for v in source_versions(src):
         dpid = pmap.get(v["paper_id"])
-        dv = dest_version(dest, dpid, v["version_label"]) if dpid else None
+        dv = (
+            dest.registry.find_version(dpid, v["source"], v["version_label"], v["digest"])
+            if dpid
+            else None
+        )
+        entry = {"identifier": v["identifier"], "source_version_id": v["version_id"]}
         if dv is None or dv["state"] != "indexed":
-            missing.append({"fetch_id": v["fetch_id"], "state": dv["state"] if dv else None})
+            missing.append({**entry, "state": dv["state"] if dv else None})
+            different = dest_version(dest, dpid, v["version_label"]) if dpid else None
+            if different and different["digest"] and different["digest"] != v["digest"]:
+                other_bytes.append({**entry, "version_id": different["version_id"]})
             continue
         vmap[v["version_id"]] = dv["version_id"]
-        if dv["digest"] != v["digest"]:
-            other_bytes.append({"fetch_id": v["fetch_id"], "version_id": dv["version_id"]})
     return vmap, missing, other_bytes
 
 
-def transfer_fetch(src: sqlite3.Connection, dest: Library, wait_s: float) -> dict[str, Any]:
+def transfer_versions(
+    src: sqlite3.Connection, dest: Library, wait_s: float, *, source_home: Path
+) -> dict[str, Any]:
     pmap = dest_paper_map(src, dest)
     versions = source_versions(src)
-    unmapped = [v["fetch_id"] for v in versions if v["paper_id"] not in pmap]
+    unmapped = [v["identifier"] for v in versions if v["paper_id"] not in pmap]
     if unmapped:
         raise TransferError(
             f"run `papers` first: the papers of {len(unmapped)} versions are not in the destination"
@@ -367,24 +383,59 @@ def transfer_fetch(src: sqlite3.Connection, dest: Library, wait_s: float) -> dic
         behind = behind_destination(src, c, pmap)
     if behind:
         raise TransferError(
-            "the destination already archived a newer arXiv version of these papers; fetching the "
+            "the destination already archived a newer arXiv version of these papers; importing the "
             f"older one would make it their default text: {behind}"
         )
     _, missing, _ = version_map(src, dest, pmap)
-    # a paper's versions in label order: the library's default is the newest created
-    missing.sort(
-        key=lambda m: (m["fetch_id"].rsplit("v", 1)[0], int(m["fetch_id"].rsplit("v", 1)[1]))
-    )
+    missing_ids = {m["source_version_id"] for m in missing}
+    versions.sort(key=lambda v: (v["paper_id"], label_number(v["version_label"]), v["created_at"]))
     asked = []
     refused = []
-    for m in missing:
+    if missing_ids and not dest.cfg.library.import_dirs:
+        raise TransferError("configure a writable library.import_dirs entry for the destination")
+    source_archive = Archive(source_home)
+    for v in versions:
+        vid = v["version_id"]
+        if vid not in missing_ids:
+            continue
+        identifier = v["identifier"]
+        expected = v["digest"]
+        path = source_archive.pdf_path(expected)
+        # Copy once from the immutable source; submit exactly the bytes whose digest we verified.
         try:
-            r = service.fetch_paper(dest, m["fetch_id"], agent=AGENT)
-        except LibraryError as e:  # e.g. the hourly fetch quota: a re-run asks again
-            refused.append({"fetch_id": m["fetch_id"], "error": e.code, "detail": str(e)})
+            import_dir = dest.cfg.library.import_dirs[0].expanduser()
+            import_dir.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(prefix="m3-transfer-", dir=import_dir) as temp:
+                staged = Path(temp) / "source.pdf"
+                shutil.copyfile(path, staged)
+                if hash_file(staged) != expected:
+                    raise TransferError(f"archived bytes disagree with registry digest for {vid}")
+                receipt = survey_intake.submit_survey(
+                    dest,
+                    AGENT,
+                    AGENT,
+                    [
+                        {
+                            "item_id": vid,
+                            "source_kind": "paper",
+                            "media_type": "application/pdf",
+                            "path": str(staged.resolve()),
+                            "source_url": v["source_url"]
+                            or "https://arxiv.org/abs/" + identifier.removeprefix("arxiv:"),
+                            "identifiers": [identifier],
+                            "version_label": v["version_label"],
+                            "agent": AGENT,
+                        }
+                    ],
+                )["items"][0]
+        except OSError as exc:
+            refused.append({"identifier": identifier, "source_version_id": vid, "error": str(exc)})
+            continue
+        if receipt["status"] != "accepted":
+            refused.append({"identifier": identifier, "source_version_id": vid, **receipt})
             continue
         asked.append(
-            {"fetch_id": m["fetch_id"], "job_id": r.get("job_id"), "state": r.get("state")}
+            {"identifier": identifier, "source_version_id": vid, "job_id": receipt["job_id"]}
         )
     deadline = time.monotonic() + wait_s
     while True:
@@ -398,14 +449,14 @@ def transfer_fetch(src: sqlite3.Connection, dest: Library, wait_s: float) -> dic
                 idx and idx["state"] == "permanent_failure"
             ):
                 failed.append({**a, "error": (idx or job or {}).get("error_code")})
-        failed_ids = {f["fetch_id"] for f in failed}
-        refused_ids = {r["fetch_id"] for r in refused}
+        failed_ids = {f["source_version_id"] for f in failed}
+        refused_ids = {r["source_version_id"] for r in refused}
         if (
-            not [m for m in missing if m["fetch_id"] not in failed_ids | refused_ids]
+            not [m for m in missing if m["source_version_id"] not in failed_ids | refused_ids]
             or time.monotonic() >= deadline
         ):
             break
-        time.sleep(30)
+        time.sleep(min(30.0, max(0.0, deadline - time.monotonic())))
     return {
         "source_versions": len(versions),
         "asked": len(asked),
@@ -510,8 +561,8 @@ def copy_rows(src: sqlite3.Connection, dest: Library) -> dict[str, Any]:
     vmap, missing, other_bytes = version_map(src, dest, pmap)
     if missing:
         raise TransferError(
-            f"{len(missing)} versions are not indexed in the destination yet (run `fetch`): "
-            + ", ".join(m["fetch_id"] for m in missing[:10])
+            f"{len(missing)} versions are not indexed in the destination yet (run `versions`): "
+            + ", ".join(m["identifier"] for m in missing[:10])
         )
     ours = {r["dossier_id"]: (r["label"], r["kind"]) for r in src.execute("SELECT * FROM dossiers")}
     with dest.registry.read() as c:
@@ -680,19 +731,19 @@ def plan(src: sqlite3.Connection, dest_path: Path) -> dict[str, Any]:
             have = (
                 d.execute(
                     "SELECT state, digest FROM versions WHERE paper_id=? AND source='arxiv'"
-                    " AND version_label=? ORDER BY created_at DESC",
-                    (pmap[v["paper_id"]], v["version_label"]),
+                    " AND version_label=? ORDER BY (digest=?) DESC, created_at DESC",
+                    (pmap[v["paper_id"]], v["version_label"], v["digest"]),
                 ).fetchone()
                 if v["paper_id"] in pmap
                 else None
             )
             if have is None:
-                states["to_fetch"].append(v["fetch_id"])
+                states["to_import"].append(v["identifier"])
             elif have["state"] != "indexed":
-                states[f"there_but_{have['state']}"].append(v["fetch_id"])
+                states[f"there_but_{have['state']}"].append(v["identifier"])
             else:
                 key = "indexed" if have["digest"] == v["digest"] else "indexed_other_bytes"
-                states[key].append(v["fetch_id"])
+                states[key].append(v["identifier"])
         out["versions"] = dict(states)
         out["identity_splits"] = [  # source papers whose identifiers are two destination papers
             {"source_paper_id": pid, "destination_papers": sorted(owners)}
@@ -735,10 +786,12 @@ def main() -> int:
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    ap.add_argument("command", choices=("plan", "papers", "fetch", "copy"))
+    ap.add_argument("command", choices=("plan", "papers", "versions", "copy"))
     ap.add_argument("--tag", required=True, help="the pilot's tag: pilot-<tag> under rl-m3-tests")
     ap.add_argument("--dest-config", type=Path, help="default: the config the library would use")
-    ap.add_argument("--wait", type=float, default=0.0, help="fetch: seconds to wait for indexing")
+    ap.add_argument(
+        "--wait", type=float, default=0.0, help="versions: seconds to wait for indexing"
+    )
     ap.add_argument("--out", type=Path, help="keep the result under the command's name here")
     a = ap.parse_args()
     src_path = source_path(a.tag)
@@ -757,8 +810,8 @@ def main() -> int:
         dest = open_destination(cfg)
         if a.command == "papers":
             result = transfer_papers(src, dest, f"transfer:pilot-{a.tag}")
-        elif a.command == "fetch":
-            result = transfer_fetch(src, dest, a.wait)
+        elif a.command == "versions":
+            result = transfer_versions(src, dest, a.wait, source_home=src_path.parent)
         else:
             result = copy_rows(src, dest)
     result = {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "source": str(src_path),
