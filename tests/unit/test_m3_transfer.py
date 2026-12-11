@@ -364,3 +364,42 @@ def test_two_source_papers_that_are_one_destination_paper(source: Library, dest:
         hits = c.execute("SELECT rank FROM search_run_papers WHERE run_id=?", (run,)).fetchall()
     assert [h[0] for h in hits] == [1]
     assert report["rows"]["search_run_papers"]["merged"] == 1
+
+
+def test_a_paper_read_in_two_versions_moves_with_its_highest_label_as_the_default(
+    source: Library, dest: Library
+) -> None:
+    with respx.mock:  # the pilot read v2 first, then v1: its own default is v1
+        mock_arxiv(respx.mock, {"1": make_pdf("v1")})
+        service.fetch_paper(source, "arxiv:2402.12345v1", wait=True, wait_timeout_s=30)
+    src = src_conn(source)
+    T.transfer_papers(src, dest, "transfer:test")
+    with respx.mock:
+        mock_arxiv(respx.mock, {"1": make_pdf("v1"), "2": make_pdf("v2")})
+        first = T.transfer_fetch(src, dest, 0)
+        drain(dest)
+        again = T.transfer_fetch(src, dest, 0)  # nothing left to ask, and no false "behind"
+    assert first["asked"] == 2 and again["asked"] == 0
+    assert again["default_version_not_newest"] == []
+    assert T.plan(src, dest.cfg.registry_file)["versions_behind_the_destination"] == []
+    pid = dest.registry.resolve_paper("arxiv", "2402.12345")
+    assert [v["version_label"] for v in dest.registry.get_paper(pid)["versions"]] == ["v1", "v2"]
+    with dest.registry.write() as c:  # had v1 been handled last (a retry), it would be the default
+        c.execute("UPDATE versions SET created_at='2099-01-01T00:00:00Z' WHERE version_label='v1'")
+    [wrong] = T.copy_rows(src, dest)["default_version_not_newest"]
+    assert (wrong["default"], wrong["indexed"]) == ("v1", ["v2", "v1"])
+
+
+def test_a_note_production_revised_does_not_stop_a_later_copy(
+    source: Library, dest: Library
+) -> None:
+    src = src_conn(source)
+    run_all(src, dest)
+    with dest.registry.read() as c:
+        copied = dict(c.execute("SELECT * FROM annotations").fetchone())
+    annotations.save_annotation(  # the same author revises it in production
+        dest, paper_id=copied["paper_id"], kind="summary", content=note(one_line="Revised."),
+        basis="fulltext", model="m", version_id=copied["version_id"], agent="literature-scout",
+    )  # fmt: skip
+    report = T.copy_rows(src, dest)
+    assert report["rows"]["annotations"] == {"source": 1, "inserted": 0, "present": 1}

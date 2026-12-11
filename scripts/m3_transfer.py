@@ -11,12 +11,14 @@ test registry is only read. What moves:
 
 - every paper's metadata (identifiers, title, authors, abstract, year, venue, dates), through the
   registry's identity rules: a paper the destination already knows by a strong identifier stays
-  that paper. Unknown fields and dates are filled; a field or a (source, kind) date the
+  that paper. Unknown fields and dates are filled; a field or a (source, kind, detail) date the
   destination has is kept. An identity conflict is recorded once, not on every run;
 - every archived version, fetched again by its arXiv id and version label through the
   destination's own worker: the archive and the index are the destination's, not copies. The
   library reads the newest *created* version of a paper, so ``fetch`` refuses while a source
-  version is older than an arXiv version the destination already archived (``plan`` lists them);
+  version is older than an arXiv version the destination archived on its own (``plan`` lists
+  them), asks a paper's versions in label order, and ``fetch`` and ``copy`` report every paper
+  whose default version is not its highest label;
 - the records that refer to them, with paper and version ids mapped: observations, notes, the
   search ledger (runs and their result lists), novelty records, dossiers and their citations.
   Row ids stay the same, so a second ``copy`` inserts nothing; a row that exists with other
@@ -36,6 +38,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sqlite3
 import sys
@@ -179,10 +182,8 @@ def paper_map(src: sqlite3.Connection, c: sqlite3.Connection) -> dict[str, str]:
     this rule; this restates it to read the mapping without writing."""
     out: dict[str, str] = {}
     for pid, idents in source_identifiers(src).items():
-        for ns, value in idents:
-            if (o := owner(c, ns, value)) is not None:
-                out[pid] = o
-                break
+        if (o := paper_map_one(c, idents)) is not None:
+            out[pid] = o
     return out
 
 
@@ -281,8 +282,13 @@ def behind_destination(
     """Source versions older than an arXiv version the destination already archived for the same
     paper. Fetched now, one would become the version the library reads by default (the newest
     created), and the dossier staleness fact would stop naming the newer one."""
+    versions = source_versions(src)
+    ours: dict[str, set[str]] = defaultdict(set)  # labels the transfer itself brings, per paper
+    for v in versions:
+        if v["paper_id"] in pmap:
+            ours[pmap[v["paper_id"]]].add(v["version_label"])
     out = []
-    for v in source_versions(src):
+    for v in versions:
         dpid, n = pmap.get(v["paper_id"]), label_number(v["version_label"])
         if dpid is None or n is None:
             continue
@@ -293,10 +299,30 @@ def behind_destination(
                 " AND digest IS NOT NULL",
                 (dpid,),
             )
-            if (label_number(r[0]) or 0) > n
+            if (label_number(r[0]) or 0) > n and r[0] not in ours[dpid]
         )
         if newer:
             out.append({"fetch_id": v["fetch_id"], "destination_has": newer})
+    return out
+
+
+def default_not_newest(
+    src: sqlite3.Connection, c: sqlite3.Connection, pmap: dict[str, str]
+) -> list[dict[str, Any]]:
+    """Papers of the transfer whose default version (the newest created indexed one, as
+    ``get_paper`` orders them) is not their highest arXiv label."""
+    out = []
+    for dpid in sorted(
+        {pmap[v["paper_id"]] for v in source_versions(src) if v["paper_id"] in pmap}
+    ):
+        rows = c.execute(
+            "SELECT version_label FROM versions WHERE paper_id=? AND source='arxiv'"
+            " AND state='indexed' ORDER BY created_at, version_label",
+            (dpid,),
+        ).fetchall()
+        labels = [r[0] for r in rows]
+        if labels and label_number(labels[-1]) != max(label_number(x) or 0 for x in labels):
+            out.append({"paper_id": dpid, "default": labels[-1], "indexed": labels})
     return out
 
 
@@ -345,6 +371,10 @@ def transfer_fetch(src: sqlite3.Connection, dest: Library, wait_s: float) -> dic
             f"older one would make it their default text: {behind}"
         )
     _, missing, _ = version_map(src, dest, pmap)
+    # a paper's versions in label order: the library's default is the newest created
+    missing.sort(
+        key=lambda m: (m["fetch_id"].rsplit("v", 1)[0], int(m["fetch_id"].rsplit("v", 1)[1]))
+    )
     asked = []
     refused = []
     for m in missing:
@@ -384,7 +414,13 @@ def transfer_fetch(src: sqlite3.Connection, dest: Library, wait_s: float) -> dic
         "not_indexed": missing,
         "failed": failed,
         "other_bytes": other_bytes,
+        "default_version_not_newest": default_of(src, dest),
     }
+
+
+def default_of(src: sqlite3.Connection, dest: Library) -> list[dict[str, Any]]:
+    with dest.registry.read() as c:
+        return default_not_newest(src, c, paper_map(src, c))
 
 
 # -- rows ---------------------------------------------------------------------------------------
@@ -518,6 +554,8 @@ def copy_rows(src: sqlite3.Connection, dest: Library) -> dict[str, Any]:
                         raise TransferError(
                             f"note key {row['idempotency_key']} is another note in the destination"
                         )
+                    if other is not None:  # copied before; later revisions there are its own
+                        continue
                     # a note of the destination in the same revision chain would make two heads
                     chain = c.execute(
                         "SELECT annotation_id FROM annotations WHERE paper_id=? AND version_id IS ?"
@@ -557,6 +595,7 @@ def copy_rows(src: sqlite3.Connection, dest: Library) -> dict[str, Any]:
         "versions_mapped": len(vmap),
         "versions_with_other_bytes": other_bytes,
         "rows": counts,
+        "default_version_not_newest": default_of(src, dest),
         "evidence": evidence_states(src, dest),
         "dossiers": dossier_audits(src, dest),
     }
@@ -636,6 +675,30 @@ def plan(src: sqlite3.Connection, dest_path: Path) -> dict[str, Any]:
         pmap = paper_map(src, d)
         out["papers_the_destination_knows"] = len(pmap)
         out["versions_behind_the_destination"] = behind_destination(src, d, pmap)
+        states: dict[str, list[str]] = defaultdict(list)
+        for v in source_versions(src):
+            have = (
+                d.execute(
+                    "SELECT state, digest FROM versions WHERE paper_id=? AND source='arxiv'"
+                    " AND version_label=? ORDER BY created_at DESC",
+                    (pmap[v["paper_id"]], v["version_label"]),
+                ).fetchone()
+                if v["paper_id"] in pmap
+                else None
+            )
+            if have is None:
+                states["to_fetch"].append(v["fetch_id"])
+            elif have["state"] != "indexed":
+                states[f"there_but_{have['state']}"].append(v["fetch_id"])
+            else:
+                key = "indexed" if have["digest"] == v["digest"] else "indexed_other_bytes"
+                states[key].append(v["fetch_id"])
+        out["versions"] = dict(states)
+        out["identity_splits"] = [  # source papers whose identifiers are two destination papers
+            {"source_paper_id": pid, "destination_papers": sorted(owners)}
+            for pid, idents in source_identifiers(src).items()
+            if len(owners := {o for ns, v in idents if (o := owner(d, ns, v))}) > 1
+        ]
         present: dict[str, int | str] = {}
         for table, pk, _ in TABLES:
             if table not in tables:
@@ -664,7 +727,6 @@ def plan(src: sqlite3.Connection, dest_path: Path) -> dict[str, Any]:
                 ).fetchone()[0]
                 for p in projects
             }
-    out["versions_to_fetch"] = [v["fetch_id"] for v in source_versions(src)]
     return out
 
 
@@ -684,7 +746,10 @@ def main() -> int:
     if cfg.registry_file.resolve() == src_path.resolve():
         raise TransferError("the destination is the source")
     if a.command != "plan" and (busy := unfinished_runs(a.tag)):
-        raise TransferError(f"the pilot's runs {busy} have not finished")
+        raise TransferError(
+            f"the pilot's runs {busy} have not finished (state.json has no `finished` for them;"
+            " a run that was killed never writes it)"
+        )
     src = snapshot(src_path)
     if a.command == "plan":
         result: dict[str, Any] = plan(src, cfg.registry_file)
@@ -698,11 +763,13 @@ def main() -> int:
             result = copy_rows(src, dest)
     result = {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "source": str(src_path),
               "destination": str(cfg.registry_file), **result}  # fmt: skip
+    print(json.dumps(result, indent=2, ensure_ascii=False))
     if a.out:
         report = json.loads(a.out.read_text()) if a.out.is_file() else {}
         report[a.command] = result
-        a.out.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n")
-    print(json.dumps(result, indent=2, ensure_ascii=False))
+        tmp = a.out.with_name(a.out.name + ".tmp")
+        tmp.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n")
+        os.replace(tmp, a.out)
     return 0
 
 
