@@ -81,6 +81,16 @@ claude -p --model claude-opus-5-5 --effort high --no-session-persistence \
 
 模型名直接写在命令里，不要先赋给 shell 变量：按命令前缀放行的会话（无人值守运行、权限白名单）会拒绝在命令里设变量的调用。`save_review` 的 `reviewer_model` 记这里写的模型名。
 
+这类会话通常也只放行工作目录里的文件，从临时目录重定向输入（`< review.txt`）会被拒绝。这时 GPT 家族改用 `-C` 指向临时目录，让 codex 在只读沙箱里自己读文件，提示词只让它通读 `review.txt` 并回答文件末尾的问题：
+
+```sh
+codex exec --model gpt-6.2-sol -c 'model_reasoning_effort="high"' \
+  --sandbox read-only --ephemeral --skip-git-repo-check -C <临时目录> \
+  "Read review.txt in this directory in full and answer the questions at its end."
+```
+
+Claude 家族的命令不给审稿人工具，只能从标准输入读：这时把 `review.txt` 放在工作目录下的一个临时子目录里，复核完删掉，不要提交。
+
 读取成功返回的审稿意见（Claude CLI 的 JSON 正文在 `result` 字段）。逐项核查新出现的论文，用原文裁定异议。用 `save_review`（带 `proposal_id`）记录：`session_family` 与 `reviewer_family`（claude | gpt | gemini | other）、`reviewer_model`、`reviewer_effort`、`status`（`completed` / `not_completed`）和仍影响结论的分歧（`unresolved`）。库不接受两个家族相同的 `completed`。对方家族的 CLI 或精确模型不可用、effort 无法设定、调用失败或返回了其他模型时，不得改用同家族模型代替；记为 `not_completed` 并写明 `reason`，交付已有的文献判断。**`not_completed` 只用于这些无法完成的情形**（以及用户明确不允许外发材料）：不要因为想缩小检查范围、省时间或省费用而跳过复核；用户要求缩小范围时缩小的是检索，不是复核。
 
 ## 写出能据以决策的结论
