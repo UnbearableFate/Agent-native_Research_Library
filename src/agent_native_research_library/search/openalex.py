@@ -21,6 +21,7 @@ from ..schemas import (
     SearchPage,
 )
 from .base import (
+    REQUEST_TIMEOUT_S,
     USER_AGENT_BASE,
     ProviderError,
     SharedIntervalLimiter,
@@ -106,9 +107,10 @@ class OpenAlexProvider:
         contact: str | None = None,
         limiter: SharedIntervalLimiter | None = None,
         sleep: Any = None,
+        timeout: float = REQUEST_TIMEOUT_S,
     ) -> None:
         self._client = client or httpx.AsyncClient(
-            timeout=20, headers={"User-Agent": USER_AGENT_BASE}
+            timeout=timeout, headers={"User-Agent": USER_AGENT_BASE}
         )
         self._contact = contact
         self._limiter = limiter or OPENALEX_LIMITER

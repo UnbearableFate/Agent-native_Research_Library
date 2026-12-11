@@ -21,6 +21,7 @@ import httpx
 from ..schemas import PaperIdentifier, PaperRecord, SearchFilters, SearchPage
 
 USER_AGENT_BASE = "agent-native-research-library/0.1"
+REQUEST_TIMEOUT_S = 20.0  # httpx timeout of a provider request (per phase), unless configured
 
 
 class ProviderError(Exception):
@@ -56,7 +57,10 @@ class SearchProvider(Protocol):
 
 
 RATE_LIMIT_DIR: Path | None = None  # None: rate_limit_dir() below; tests point this elsewhere
-MAX_AHEAD_S = 600.0  # a stored next slot further ahead than this is clock skew: it is reset
+MAX_AHEAD_S = 600.0  # the longest pause a 429 stores for every process
+# A stored time further ahead than this is clock skew and is reset. It leaves room for a queue of
+# slots behind a full-length pause, which must not read as skew and erase the pause.
+SKEW_S = 2 * MAX_AHEAD_S
 _PROCESS_LOCKS: dict[str, threading.Lock] = {}
 _PROCESS_LOCKS_GUARD = threading.Lock()
 _LIMITERS: dict[str, SharedIntervalLimiter] = {}
@@ -108,7 +112,7 @@ class SharedIntervalLimiter:
     latest request: processes whose libraries configure different intervals each keep their own
     spacing from everyone's requests. ``push`` moves the next free start after a refusal (429), so
     the other processes wait too; an interval of 0 still honours it. A stored time implausibly far
-    ahead (clock skew) is reset. The file lock is ``flock``; on NFS it is a whole-file POSIX lock,
+    ahead (clock skew, more than ``SKEW_S``) is reset. The file lock is ``flock``; on NFS it is a whole-file POSIX lock,
     which does not exclude threads of one process, so a per-file thread lock is held around it.
     """
 
@@ -151,7 +155,7 @@ class SharedIntervalLimiter:
             values = [float(v) for v in os.read(fd, 128).decode("ascii").split()]
         except (UnicodeDecodeError, ValueError):
             values = []  # torn file
-        if not values or max(values) > now + MAX_AHEAD_S:
+        if not values or max(values) > now + SKEW_S:
             return now, None  # empty, torn or skewed
         return values[0], values[1] if len(values) > 1 else None
 
@@ -283,29 +287,30 @@ async def get_with_retry(
             )
             if not retryable:
                 raise last
-        if attempt + 1 < attempts:
-            if last.retry_after is not None:
-                if last.retry_after > max_retry_after_s:
-                    if limiter is not None and last.status == 429:  # every process pauses
-                        await asyncio.to_thread(limiter.push, last.retry_after)
-                    raise last  # the server asked for a long pause: report it, do not spin
-                delay = last.retry_after  # honour it fully; retrying earlier is just rude
-            else:
-                delay = min(max_delay_s, base_delay_s * (2**attempt))
-            delay += random.uniform(0, 0.25 * max(delay, 0.1))  # noqa: S311
-            if limiter is not None and last.status == 429:
-                await asyncio.to_thread(limiter.push, delay)
-            if deadline is not None and time.time() + delay > deadline:
-                raise ProviderError(
-                    provider,
-                    last.code,
-                    f"{last.message}; not retried: waiting {delay:.0f} s passes this search's "
-                    "time limit",
-                    retryable=True,
-                    status=last.status,
-                    retry_after=last.retry_after,
-                ) from last
-            await sleep(delay)
+        if last.retry_after is not None:
+            if last.retry_after > max_retry_after_s:
+                if limiter is not None and last.status == 429:  # every process pauses
+                    await asyncio.to_thread(limiter.push, last.retry_after)
+                raise last  # the server asked for a long pause: report it, do not spin
+            delay = last.retry_after  # honour it fully; retrying earlier is just rude
+        else:
+            delay = min(max_delay_s, base_delay_s * (2**attempt))
+        delay += random.uniform(0, 0.25 * max(delay, 0.1))  # noqa: S311
+        if limiter is not None and last.status == 429:  # also the refusal that ends the request
+            await asyncio.to_thread(limiter.push, delay)
+        if attempt + 1 == attempts:
+            break
+        if deadline is not None and time.time() + delay > deadline:
+            raise ProviderError(
+                provider,
+                last.code,
+                f"{last.message}; not retried: waiting {delay:.0f} s passes this search's "
+                "time limit",
+                retryable=True,
+                status=last.status,
+                retry_after=last.retry_after,
+            ) from last
+        await sleep(delay)
     assert last is not None
     raise last
 

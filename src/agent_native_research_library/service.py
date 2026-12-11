@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import shutil
 import tempfile
 import time
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -32,10 +34,27 @@ from .storage import hash_file
 from .worker import Worker
 
 DEFAULT_WAIT_TIMEOUT_S = 300.0
-# Longest one source of a search_online call waits for its turn: the shared queue, a 429's
-# Retry-After, a back-off. A source that would wait longer fails at once and says why; after
-# that, its last request still has its own timeout (search.per_source_timeout_s).
+# Longest a provider call made for an agent (one source of search_online, get_related_papers)
+# waits for its turn: the shared queue, a 429's Retry-After, a back-off. A call that would wait
+# longer fails at once and says why. Its requests have their own timeout
+# (search.per_source_timeout_s, per httpx phase); `_bounded` cuts the call off after both.
 SEARCH_WAIT_S = 60.0
+
+
+async def _bounded[T](lib: Library, name: str, call: Callable[[], Awaitable[T]]) -> T:
+    """Run one provider call for an agent: no wait past ``SEARCH_WAIT_S`` (ADR 0011 D10), and a
+    backstop that reports a call still running after the waits and its request timeout. The
+    worker and CLI lookups do not use this: they wait as long as the provider asks."""
+    from .search.base import ProviderError, wait_deadline
+
+    cap = lib.cfg.search.per_source_timeout_s + SEARCH_WAIT_S
+    with wait_deadline(SEARCH_WAIT_S):
+        try:
+            return await asyncio.wait_for(call(), timeout=cap)
+        except TimeoutError:
+            raise ProviderError(
+                name, "timeout", f"no answer within {cap:g} s", retryable=True
+            ) from None
 
 
 # index-job failures caused by a dependency being unavailable, not by the document itself
@@ -690,11 +709,9 @@ async def search_online(
     e.g. ``R261210/survey-b/critics``): the query, its purpose (window | unbounded | rephrase |
     citation), the year window, the cut-off date and the per-source status are recorded so a later
     run knows what was already searched."""
-    import asyncio
-
     from .schemas import SearchFilters
     from .search.arxiv import ArxivProvider
-    from .search.base import ProviderError, wait_deadline
+    from .search.base import ProviderError
     from .search.crossref import CrossrefProvider
     from .search.openalex import OpenAlexProvider
     from .search.openreview import OpenReviewProvider
@@ -718,12 +735,13 @@ async def search_online(
     limit = max(1, min(limit, cfg.max_results_per_source))
     cursors = _source_cursors(cursor, names)
     contact = lib.cfg.library.contact
+    timeout = cfg.per_source_timeout_s
     registry: dict[str, Any] = {
-        "arxiv": lambda: ArxivProvider(contact=contact),
-        "openalex": lambda: OpenAlexProvider(contact=contact),
-        "semantic_scholar": lambda: SemanticScholarProvider(),
-        "crossref": lambda: CrossrefProvider(contact=contact),
-        "openreview": lambda: OpenReviewProvider(),
+        "arxiv": lambda: ArxivProvider(contact=contact, timeout=timeout),
+        "openalex": lambda: OpenAlexProvider(contact=contact, timeout=timeout),
+        "semantic_scholar": lambda: SemanticScholarProvider(timeout=timeout),
+        "crossref": lambda: CrossrefProvider(contact=contact, timeout=timeout),
+        "openreview": lambda: OpenReviewProvider(timeout=timeout),
     }
     status: list[dict[str, Any]] = []
     rankings: dict[str, list[str]] = {}
@@ -742,12 +760,10 @@ async def search_online(
             )
             return
         prov = registry[name]()
-        cap = cfg.per_source_timeout_s + SEARCH_WAIT_S  # a backstop: the waits stop earlier
         try:
-            with wait_deadline(SEARCH_WAIT_S):
-                page = await asyncio.wait_for(
-                    prov.search(query, flt, limit, cursors.get(name)), timeout=cap
-                )
+            page = await _bounded(
+                lib, name, lambda: prov.search(query, flt, limit, cursors.get(name))
+            )
         except ProviderError as e:
             status.append(
                 {
@@ -756,17 +772,6 @@ async def search_online(
                     "error": redact(str(e)),
                     "count": 0,
                     "retryable": e.retryable,
-                }
-            )
-            return
-        except TimeoutError:
-            status.append(
-                {
-                    "source": name,
-                    "status": "failed",
-                    "error": f"{name}: timeout: no answer within {cap:g} s",
-                    "count": 0,
-                    "retryable": True,
                 }
             )
             return
@@ -993,9 +998,9 @@ async def get_related_papers(
                 break
     except LibraryError:
         ident = _parse(id_or_alias)  # not in the library yet: ask the provider directly
-    prov = providers[provider]()
+    prov = providers[provider](timeout=lib.cfg.search.per_source_timeout_s)
     try:
-        page = await prov.related(ident, relation, limit)
+        page = await _bounded(lib, provider, lambda: prov.related(ident, relation, limit))
     except ProviderError as e:
         raise LibraryError("provider_error", redact(str(e))) from e
     finally:

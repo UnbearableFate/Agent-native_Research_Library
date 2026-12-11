@@ -541,8 +541,17 @@ Where the code settled details the decisions above leave open, or differs from t
   a back-off). A source that would wait longer fails at once with the reason (`rate_limited`,
   the queue length or the `Retry-After`) and takes no slot it would not reach in time, so it does
   not hold back other processes either; the push still applies. The cap stays as a backstop, and
-  hitting it is reported as `timeout: no answer within N s`. Lookups outside a search (the worker,
-  CLI) wait as before.
+  hitting it is reported as `timeout: no answer within N s`. The same bound covers
+  `get_related_papers`, the other agent-facing provider call. `search.per_source_timeout_s` is
+  now the request timeout of these calls' providers (it was only padding for the cap).
+- **D10, review of that change (2026-12-11).** Every 429 is shared, also the one that ends a
+  request (before, the refusal on the last attempt, long `Retry-After` included, was not). A
+  stored time counts as clock skew only beyond 1,200 s: a queue behind a full 600 s pause had
+  read as skew and erased the pause for everyone. The worker and CLI lookups keep waiting as long
+  as the provider asks, by choice: failing a paused OpenAlex over to Crossref would archive a DOI
+  as metadata only where a PDF may come later. The cost: while OpenAlex is paused, a DOI fetch
+  holds the worker's queue up to 600 s, and `fetch_paper(wait=True)`, which runs the job in
+  process and checks its time only between jobs, can return that much after its `wait_timeout_s`.
 
 ## Phases and gates
 

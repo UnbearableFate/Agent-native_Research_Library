@@ -154,6 +154,8 @@ class SearchConfig(_Model):
     )
     max_results_per_source: int = 30
     cache_discoveries: bool = True
+    # httpx timeout (per phase) of each request an agent-facing provider call makes; with
+    # service.SEARCH_WAIT_S it also sets when such a call is cut off
     per_source_timeout_s: float = 20.0
     # Seconds between the starts of two requests to a provider, shared by every library process of
     # this user (ADR 0011 D10). Only the providers named here change; the others keep their

@@ -22,6 +22,7 @@ from ..schemas import (
     SearchPage,
 )
 from .base import (
+    REQUEST_TIMEOUT_S,
     USER_AGENT_BASE,
     ProviderError,
     SharedIntervalLimiter,
@@ -86,11 +87,12 @@ class SemanticScholarProvider:
         *,
         limiter: SharedIntervalLimiter | None = None,
         sleep: Any = None,
+        timeout: float = REQUEST_TIMEOUT_S,
     ) -> None:
         headers = {"User-Agent": USER_AGENT_BASE}
         if key := os.environ.get("S2_API_KEY"):
             headers["x-api-key"] = key
-        self._client = client or httpx.AsyncClient(timeout=20, headers=headers)
+        self._client = client or httpx.AsyncClient(timeout=timeout, headers=headers)
         self._limiter = limiter or S2_LIMITER
         self._sleep = sleep
 

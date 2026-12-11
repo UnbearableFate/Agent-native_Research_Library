@@ -541,6 +541,66 @@ async def test_search_online_reports_why_a_source_failed(
     assert st["semantic_scholar"]["error"] == "semantic_scholar: timeout: no answer within 0.2 s"
 
 
+async def test_related_papers_does_not_wait_out_a_pause_either(lib: Library) -> None:
+    """get_related_papers is an agent's tool too (the literature-search agent asks it for the
+    closest papers' references): a paused OpenAlex fails it at once, with the reason."""
+    from agent_native_research_library.search import openalex
+
+    openalex.OPENALEX_LIMITER.push(500.0)
+    with pytest.raises(LibraryError) as e:
+        await asyncio.wait_for(service.get_related_papers(lib, "10.1234/abc"), timeout=10)
+    assert e.value.code == "provider_error" and "queue" in str(e.value)
+
+
+def test_a_queue_behind_a_full_length_pause_is_not_read_as_clock_skew(tmp_path: Path) -> None:
+    now = [1000.0]
+
+    def clock() -> float:
+        return now[0]
+
+    def lim() -> SharedIntervalLimiter:
+        return SharedIntervalLimiter("oa", 0.25, clock=clock, state_dir=tmp_path)
+
+    lim().push(3600.0)  # capped: next free start 1600
+    now[0] = 1000.05
+    assert lim().reserve() == 1600.0  # a waiter without a deadline queues behind the pause
+    now[0] = 1000.10
+    with pytest.raises(base.SlotTooLate):  # the pause still holds for everyone else
+        lim().reserve(latest=1060.10)
+    assert lim().reserve() == 1600.25
+
+
+@pytest.mark.parametrize(
+    "responses",
+    [
+        [("1", 429), ("1", 429), ("3600", 429)],  # a long Retry-After on the last attempt
+        [(None, 429)] * 3,  # bare refusals: the last back-off is shared too
+    ],
+)
+@respx.mock
+async def test_the_refusal_that_ends_a_request_is_shared(
+    tmp_path: Path, responses: list[tuple[str | None, int]]
+) -> None:
+    respx.get("https://api.example.org/x").mock(
+        side_effect=[
+            httpx.Response(code, headers={"Retry-After": ra} if ra else {})
+            for ra, code in responses
+        ]
+    )
+
+    async def sleep(d: float) -> None:
+        pass
+
+    lim = SharedIntervalLimiter("s2", 0.0001, state_dir=tmp_path, sleep=sleep)
+    async with httpx.AsyncClient() as client:
+        with pytest.raises(ProviderError):
+            await get_with_retry(
+                client, "https://api.example.org/x", limiter=lim, sleep=sleep, provider="t"
+            )
+    ahead = SharedIntervalLimiter("s2", 0.0001, state_dir=tmp_path).reserve() - time.time()
+    assert ahead >= (590 if responses[-1][0] == "3600" else 3.9)  # the third back-off: 4-5 s
+
+
 def test_configured_intervals_reach_providers_imported_later(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

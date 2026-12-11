@@ -86,6 +86,13 @@ request start per 1.1 s (its limit is 1 request/s per key, every endpoint and re
 arXiv 3 s, OpenAlex 0.25 s, Crossref and Unpaywall 0.2 s, OpenReview 0.3 s; `search.min_interval_s`
 in the config changes them per provider. A 429 moves the shared next slot by the wait the process
 is about to make, so the other processes wait too. Deleting the files only resets the schedule.
+A call made for an agent (each source of `search_online`, `get_related_papers`) waits at most 60 s
+for its turn, a `Retry-After` or a back-off; one that would wait longer fails at once with the
+reason (for example `rate_limited: not sent: the shared queue for this source is 412 s long`),
+and a call still running after that and its request timeout (`search.per_source_timeout_s`) is
+cut off as `timeout: no answer within N s`. The worker and CLI lookups wait as long as the
+provider asks (a refusal pauses every process for at most 600 s), so an OpenAlex without a key
+that has spent its daily budget slows DOI fetches, not searches.
 
 ## Upgrading RAGFlow, MinerU or the embedding stack
 These change what a vector or a chunk *is*, so an upgrade is a rebuild, not an in-place edit

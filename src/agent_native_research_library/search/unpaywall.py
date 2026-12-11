@@ -11,6 +11,7 @@ from typing import Any
 import httpx
 
 from .base import (
+    REQUEST_TIMEOUT_S,
     USER_AGENT_BASE,
     ProviderError,
     get_with_retry,
@@ -26,7 +27,9 @@ async def best_oa_pdf(
 ) -> tuple[str | None, str | None]:
     """Return ``(pdf_url, license)`` for the best legal OA copy, or ``(None, None)``."""
     own = client is None
-    http = client or httpx.AsyncClient(timeout=20, headers={"User-Agent": USER_AGENT_BASE})
+    http = client or httpx.AsyncClient(
+        timeout=REQUEST_TIMEOUT_S, headers={"User-Agent": USER_AGENT_BASE}
+    )
     kw: dict[str, Any] = {"sleep": sleep} if sleep else {}
     try:
         r = await get_with_retry(

@@ -24,6 +24,7 @@ from ..schemas import (
     SearchPage,
 )
 from .base import (
+    REQUEST_TIMEOUT_S,
     USER_AGENT_BASE,
     ProviderError,
     SharedIntervalLimiter,
@@ -77,9 +78,10 @@ class ArxivProvider:
         contact: str | None = None,
         limiter: SharedIntervalLimiter | None = None,
         sleep: Callable[[float], Awaitable[None]] | None = None,
+        timeout: float = REQUEST_TIMEOUT_S,
     ) -> None:
         ua = USER_AGENT_BASE + (f" (mailto:{contact})" if contact else "")
-        self._client = client or httpx.AsyncClient(timeout=20, headers={"User-Agent": ua})
+        self._client = client or httpx.AsyncClient(timeout=timeout, headers={"User-Agent": ua})
         self._limiter = limiter or ARXIV_LIMITER
         self._sleep = sleep
 
