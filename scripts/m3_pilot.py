@@ -225,26 +225,60 @@ def setup(tag: str, search_model: str, search_effort: str) -> None:
     }
     (base / "mcp.json").write_text(json.dumps({"mcpServers": {"research-library": server}}))
     (base / "settings.json").write_text("{}")
-    log = (base / "worker.log").open("ab")
+    start_worker(st)
+    doc = json.loads(cli(st, "doctor", "--json").stdout)
+    st |= {
+        "repo": str(repo),
+        "library_id": lib.registry.library_id(),
+        "doctor": {c["check"]: c["level"] for c in doc["checks"]},
+        "doctor_status": doc["status"],
+    }
+    save_state(tag, st)
+    print(json.dumps(st, indent=1))
+
+
+def start_worker(st: dict[str, Any]) -> None:
+    """Start the test library's worker on the code checked out now, and record it in ``st``."""
+    log = (Path(st["base"]) / "worker.log").open("ab")
     worker = subprocess.Popen(  # noqa: S603
-        [sys.executable, "-m", "agent_native_research_library.cli", "--config", str(cfg), "worker"],
+        [
+            sys.executable,
+            *("-m", "agent_native_research_library.cli", "--config", st["config"], "worker"),
+        ],
         env=dict(os.environ, PYTHONPATH=str(SRC)),
         stdout=log,
         stderr=log,
         start_new_session=True,
     )
     time.sleep(3)
-    doc = json.loads(cli(st, "doctor", "--json").stdout)
     st |= {
-        "repo": str(repo),
-        "library_id": lib.registry.library_id(),
         "worker_pid": worker.pid,
         "worker_has_key": has_key(worker.pid),
-        "doctor": {c["check"]: c["level"] for c in doc["checks"]},
-        "doctor_status": doc["status"],
+        "worker_commit": git_head(),
     }
+
+
+def stop_worker(st: dict[str, Any]) -> None:
+    pid = st.get("worker_pid")
+    if pid and has_key(pid) is not None:
+        cmd = Path(f"/proc/{pid}/cmdline").read_bytes()
+        if st["config"].encode() in cmd:  # still our worker, not a reused pid
+            os.kill(pid, signal.SIGTERM)
+            for _ in range(60):
+                if has_key(pid) is None:
+                    return
+                time.sleep(0.5)
+            raise SystemExit(f"worker {pid} did not stop")
+
+
+def restart_worker(tag: str) -> None:
+    """Between runs: the worker imported the library's code when it started; a run on newer code
+    needs a worker on that code too."""
+    st = state_of(tag)
+    stop_worker(st)
+    start_worker(st)
     save_state(tag, st)
-    print(json.dumps(st, indent=1))
+    print(json.dumps({k: st[k] for k in ("worker_pid", "worker_has_key", "worker_commit")}))
 
 
 # -- run -----------------------------------------------------------------------------------------
@@ -263,6 +297,8 @@ def run(
         raise SystemExit("S2_API_KEY is not set: start this from bash -ic")
     if not has_key(st["worker_pid"]):
         raise SystemExit("the test library's worker is not running (or has no S2_API_KEY)")
+    if st.get("worker_commit", git_head()) != git_head():
+        raise SystemExit("the worker runs older code: restart it (m3_pilot.py worker --tag ...)")
     base = Path(st["base"])
     out_dir = base / "runs" / name
     out_dir.mkdir(parents=True)
@@ -562,11 +598,7 @@ def collect(tag: str, out_path: Path) -> int:
 # -- cleanup -------------------------------------------------------------------------------------
 def cleanup(tag: str, delete_dataset: bool) -> None:
     st = state_of(tag)
-    pid = st.get("worker_pid")
-    if pid and has_key(pid) is not None:
-        cmd = Path(f"/proc/{pid}/cmdline").read_bytes()
-        if st["config"].encode() in cmd:  # still our worker, not a reused pid
-            os.kill(pid, signal.SIGTERM)
+    stop_worker(st)
     if delete_dataset:
         lib = library(st)
         row = lib.registry.get_dataset(st["dataset"])
@@ -581,7 +613,7 @@ def cleanup(tag: str, delete_dataset: bool) -> None:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
-    parsers = {c: sub.add_parser(c) for c in ("setup", "run", "collect", "cleanup")}
+    parsers = {c: sub.add_parser(c) for c in ("setup", "worker", "run", "collect", "cleanup")}
     for p in parsers.values():
         p.add_argument("--tag", required=True)
     parsers["setup"].add_argument("--search-model", default="haiku")
@@ -599,6 +631,9 @@ def main() -> int:
     a = ap.parse_args()
     if a.cmd == "setup":
         setup(a.tag, a.search_model, a.search_effort)
+        return 0
+    if a.cmd == "worker":
+        restart_worker(a.tag)
         return 0
     if a.cmd == "run":
         return run(a.tag, a.name, a.brief, a.model, a.effort, a.run_tag, a.run_dir, a.budget)
