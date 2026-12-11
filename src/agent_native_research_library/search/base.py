@@ -75,7 +75,8 @@ def wait_deadline(seconds: float) -> Iterator[None]:
     """Within this block, and in the tasks started inside it, a provider request does not wait
     past ``seconds`` from now: not for its turn in the shared queue, not out a 429 or a back-off.
     A wait that would end later fails at once with the reason, and a queue slot it would not reach
-    in time is left free. Outside such a block (the worker, CLI lookups) requests wait as before."""
+    in time is left free. Outside such a block (``audit`` and ``maintenance`` lookups) a request
+    waits out a pause already stored, up to ``MAX_AHEAD_S``."""
     token = _DEADLINE.set(time.time() + seconds)
     try:
         yield
@@ -255,6 +256,13 @@ async def get_with_retry(
     deadline = _DEADLINE.get()
     last: ProviderError | None = None
     for attempt in range(attempts):
+        if deadline is not None and time.time() > deadline:  # spent by the earlier requests
+            raise ProviderError(
+                provider,
+                "timeout",
+                "not sent: this call's time limit passed during its earlier requests",
+                retryable=True,
+            ) from last
         try:
             if limiter is not None:
                 await limiter.acquire(deadline)
@@ -264,7 +272,7 @@ async def get_with_retry(
                 provider,
                 "rate_limited",
                 f"not sent: the shared queue for this source is {e.wait_s:.0f} s long "
-                "(an earlier refusal or other requests), past this search's time limit",
+                "(an earlier refusal or other requests), past this call's time limit",
                 retryable=True,
                 retry_after=e.wait_s,
             ) from (last if last is not None else e)
@@ -304,8 +312,7 @@ async def get_with_retry(
             raise ProviderError(
                 provider,
                 last.code,
-                f"{last.message}; not retried: waiting {delay:.0f} s passes this search's "
-                "time limit",
+                f"{last.message}; not retried: waiting {delay:.0f} s passes this call's time limit",
                 retryable=True,
                 status=last.status,
                 retry_after=last.retry_after,

@@ -41,6 +41,27 @@ DEFAULT_WAIT_TIMEOUT_S = 300.0
 SEARCH_WAIT_S = 60.0
 
 
+def _agent_provider(lib: Library, name: str) -> Any | None:
+    """The provider an agent-facing call uses (``None`` if this library has no such provider):
+    the owner's contact where the provider takes one, and the configured request timeout."""
+    from .search.arxiv import ArxivProvider
+    from .search.crossref import CrossrefProvider
+    from .search.openalex import OpenAlexProvider
+    from .search.openreview import OpenReviewProvider
+    from .search.semantic_scholar import SemanticScholarProvider
+
+    contact = lib.cfg.library.contact
+    timeout = lib.cfg.search.per_source_timeout_s
+    build: dict[str, Callable[[], Any]] = {
+        "arxiv": lambda: ArxivProvider(contact=contact, timeout=timeout),
+        "openalex": lambda: OpenAlexProvider(contact=contact, timeout=timeout),
+        "semantic_scholar": lambda: SemanticScholarProvider(timeout=timeout),
+        "crossref": lambda: CrossrefProvider(contact=contact, timeout=timeout),
+        "openreview": lambda: OpenReviewProvider(timeout=timeout),
+    }
+    return build[name]() if name in build else None
+
+
 async def _bounded[T](lib: Library, name: str, call: Callable[[], Awaitable[T]]) -> T:
     """Run one provider call for an agent: no wait past ``SEARCH_WAIT_S`` (ADR 0011 D10), and a
     backstop that reports a call still running after the waits and its request timeout. The
@@ -710,12 +731,7 @@ async def search_online(
     citation), the year window, the cut-off date and the per-source status are recorded so a later
     run knows what was already searched."""
     from .schemas import SearchFilters
-    from .search.arxiv import ArxivProvider
     from .search.base import ProviderError
-    from .search.crossref import CrossrefProvider
-    from .search.openalex import OpenAlexProvider
-    from .search.openreview import OpenReviewProvider
-    from .search.semantic_scholar import SemanticScholarProvider
 
     if not query.strip():
         raise LibraryError("invalid_query", "query is empty")
@@ -734,22 +750,14 @@ async def search_online(
     names = sources or cfg.default_sources
     limit = max(1, min(limit, cfg.max_results_per_source))
     cursors = _source_cursors(cursor, names)
-    contact = lib.cfg.library.contact
-    timeout = cfg.per_source_timeout_s
-    registry: dict[str, Any] = {
-        "arxiv": lambda: ArxivProvider(contact=contact, timeout=timeout),
-        "openalex": lambda: OpenAlexProvider(contact=contact, timeout=timeout),
-        "semantic_scholar": lambda: SemanticScholarProvider(timeout=timeout),
-        "crossref": lambda: CrossrefProvider(contact=contact, timeout=timeout),
-        "openreview": lambda: OpenReviewProvider(timeout=timeout),
-    }
     status: list[dict[str, Any]] = []
     rankings: dict[str, list[str]] = {}
     by_key: dict[str, dict[str, Any]] = {}
     next_cursors: dict[str, str | None] = {}
 
     async def one(name: str) -> None:
-        if name not in registry:
+        prov = _agent_provider(lib, name)
+        if prov is None:
             status.append(
                 {
                     "source": name,
@@ -759,7 +767,6 @@ async def search_online(
                 }
             )
             return
-        prov = registry[name]()
         try:
             page = await _bounded(
                 lib, name, lambda: prov.search(query, flt, limit, cursors.get(name))
@@ -972,16 +979,10 @@ async def get_related_papers(
     """Depth-1 citation neighbours. ``references`` = what the paper cites; ``citations`` = who
     cites it. Results are provider metadata with provenance, not archived papers."""
     from .search.base import ProviderError
-    from .search.openalex import OpenAlexProvider
-    from .search.semantic_scholar import SemanticScholarProvider
 
     if relation not in ("references", "citations"):
         raise LibraryError("invalid_argument", "relation must be 'references' or 'citations'")
-    providers: dict[str, Any] = {
-        "openalex": OpenAlexProvider,
-        "semantic_scholar": SemanticScholarProvider,
-    }
-    if provider not in providers:
+    if provider not in ("openalex", "semantic_scholar"):
         raise LibraryError("invalid_argument", "provider must be openalex or semantic_scholar")
     limit = max(1, min(limit, lib.cfg.search.max_results_per_source))
     try:
@@ -998,7 +999,8 @@ async def get_related_papers(
                 break
     except LibraryError:
         ident = _parse(id_or_alias)  # not in the library yet: ask the provider directly
-    prov = providers[provider](timeout=lib.cfg.search.per_source_timeout_s)
+    prov = _agent_provider(lib, provider)
+    assert prov is not None  # the name was checked above
     try:
         page = await _bounded(lib, provider, lambda: prov.related(ident, relation, limit))
     except ProviderError as e:

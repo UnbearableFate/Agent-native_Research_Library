@@ -552,6 +552,80 @@ async def test_related_papers_does_not_wait_out_a_pause_either(lib: Library) -> 
     assert e.value.code == "provider_error" and "queue" in str(e.value)
 
 
+@pytest.mark.parametrize("stored_pause", [True, False])
+@respx.mock
+def test_the_worker_waits_for_a_paused_openalex_as_an_outage(
+    lib: Library, monkeypatch: pytest.MonkeyPatch, stored_pause: bool
+) -> None:
+    """A DOI fetch while OpenAlex is paused (by an earlier refusal, or refused now) is put back in
+    the queue as an outage: no 600 s hold of the worker, and no fall-over to Crossref, which would
+    archive metadata only without OpenAlex's arXiv alias and open-access link."""
+    from agent_native_research_library import ingest
+    from agent_native_research_library.ingest import Outage
+    from agent_native_research_library.schemas import Namespace, PaperIdentifier
+    from agent_native_research_library.search import openalex
+
+    slept: list[float] = []
+
+    async def sleep(d: float) -> None:
+        slept.append(d)
+
+    monkeypatch.setattr(openalex.OPENALEX_LIMITER, "_sleep", sleep)
+    if stored_pause:
+        openalex.OPENALEX_LIMITER.push(500.0)
+    oa = respx.get(url__regex=r"https://api\.openalex\.org/works/doi:.*").mock(
+        return_value=httpx.Response(429, headers={"Retry-After": "3600"})
+    )
+    cr = respx.get(url__regex=r"https://api\.crossref\.org/works/.*").mock(
+        return_value=httpx.Response(200, json={"message": {"DOI": "10.1234/abc", "title": ["t"]}})
+    )
+    ident = PaperIdentifier(namespace=Namespace.DOI, value="10.1234/abc")
+    with pytest.raises(Outage) as e:
+        ingest._resolve_via_metadata(lib, ident)
+    assert e.value.code == "rate_limited" and e.value.delay_s >= 60
+    assert not cr.called and not slept
+    assert oa.called is not stored_pause  # a stored pause is not even probed
+
+
+@respx.mock
+async def test_a_time_limit_spent_by_earlier_requests_is_a_timeout_not_a_queue(
+    lib: Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """OpenAlex's references take two requests under one limit; when the first one uses it up,
+    the second is not sent and the reason is the time, not a rate limit."""
+
+    def slow(request: httpx.Request) -> httpx.Response:
+        time.sleep(0.3)
+        return httpx.Response(200, json={"id": "https://openalex.org/W1", "title": "t"})
+
+    respx.get(url__regex=r"https://api\.openalex\.org/works/doi:.*").mock(side_effect=slow)
+    listing = respx.get("https://api.openalex.org/works").mock(
+        return_value=httpx.Response(200, json={"results": [], "meta": {"count": 0}})
+    )
+    monkeypatch.setattr(service, "SEARCH_WAIT_S", 0.2)
+    with pytest.raises(LibraryError) as e:
+        await service.get_related_papers(lib, "10.1234/abc")
+    assert "timeout" in str(e.value) and "earlier requests" in str(e.value)
+    assert not listing.called
+
+
+def test_agent_calls_build_providers_with_the_contact_and_the_request_timeout(
+    tmp_path: Path, fake_rf: FakeRagflow
+) -> None:
+    cfg = Config.model_validate(
+        {
+            "library": {"home": str(tmp_path / "h"), "contact": "owner@example.org"},
+            "search": {"per_source_timeout_s": 7.5},
+        }
+    )
+    lib = Library(cfg, ragflow=fake_rf)  # type: ignore[arg-type]
+    for name in ("arxiv", "openalex", "semantic_scholar", "crossref", "openreview"):
+        prov = service._agent_provider(lib, name)
+        assert prov._client.timeout.read == 7.5, name
+    assert service._agent_provider(lib, "openalex")._contact == "owner@example.org"
+    assert service._agent_provider(lib, "nonesuch") is None
+
+
 def test_a_queue_behind_a_full_length_pause_is_not_read_as_clock_skew(tmp_path: Path) -> None:
     now = [1000.0]
 

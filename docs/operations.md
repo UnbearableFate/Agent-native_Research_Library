@@ -90,9 +90,12 @@ A call made for an agent (each source of `search_online`, `get_related_papers`) 
 for its turn, a `Retry-After` or a back-off; one that would wait longer fails at once with the
 reason (for example `rate_limited: not sent: the shared queue for this source is 412 s long`),
 and a call still running after that and its request timeout (`search.per_source_timeout_s`) is
-cut off as `timeout: no answer within N s`. The worker and CLI lookups wait as long as the
-provider asks (a refusal pauses every process for at most 600 s), so an OpenAlex without a key
-that has spent its daily budget slows DOI fetches, not searches.
+cut off as `timeout: no answer within N s`. The worker treats a paused OpenAlex as an outage: a
+DOI fetch waits at most 60 s, then goes back in the queue with the outage back-off, rather than
+being archived from Crossref as metadata only. So an OpenAlex without a key that has spent its
+daily budget makes searches answer without OpenAlex and delays DOI fetches until it answers
+again (set `OPENALEX_API_KEY` to avoid both). `audit` and `maintenance` lookups wait out a pause
+already stored (a refusal pauses every process for at most 600 s).
 
 ## Upgrading RAGFlow, MinerU or the embedding stack
 These change what a vector or a chunk *is*, so an upgrade is a rebuild, not an in-place edit

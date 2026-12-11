@@ -547,11 +547,22 @@ Where the code settled details the decisions above leave open, or differs from t
 - **D10, review of that change (2026-12-11).** Every 429 is shared, also the one that ends a
   request (before, the refusal on the last attempt, long `Retry-After` included, was not). A
   stored time counts as clock skew only beyond 1,200 s: a queue behind a full 600 s pause had
-  read as skew and erased the pause for everyone. The worker and CLI lookups keep waiting as long
-  as the provider asks, by choice: failing a paused OpenAlex over to Crossref would archive a DOI
-  as metadata only where a PDF may come later. The cost: while OpenAlex is paused, a DOI fetch
-  holds the worker's queue up to 600 s, and `fetch_paper(wait=True)`, which runs the job in
-  process and checks its time only between jobs, can return that much after its `wait_timeout_s`.
+  read as skew and erased the pause for everyone. When a call's 60 s are spent by its own earlier
+  requests (OpenAlex's references take two), the next one is not sent and the reason is
+  `timeout`, not a queue. The agent-facing calls build their providers in one place, with the
+  owner's contact (`get_related_papers` had sent OpenAlex no `mailto`).
+- **D10, the worker (2026-12-11, round 2 of that review).** A DOI fetch while OpenAlex is paused,
+  by an earlier refusal or by its own, is an outage (`rate_limited`): the worker waits at most
+  60 s, then puts the job back with the outage back-off (up to 600 s between attempts,
+  `library.outage_max_attempts`), and does not fall over to Crossref. Falling over would archive
+  the paper as metadata only, without OpenAlex's arXiv alias and open-access link, and the
+  metadata-only fetch is retried only when someone asks again after
+  `refetch_metadata_only_after_s`. Before, the worker waited out a stored pause (up to 600 s per
+  job, holding every job behind it, then usually fell over anyway) and fell over at once on its
+  own refusal. `fetch_paper(wait=True)` now returns a pending receipt within its
+  `wait_timeout_s`. A fetch that outlives the outage budget fails and is requeued when asked
+  again after `refetch_failed_after_s`. `audit` and `maintenance` lookups still wait out a stored
+  pause.
 
 ## Phases and gates
 

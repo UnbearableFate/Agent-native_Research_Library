@@ -27,7 +27,7 @@ from .schemas import (
     utcnow,
 )
 from .search.arxiv import ArxivProvider
-from .search.base import ProviderError
+from .search.base import ProviderError, wait_deadline
 from .search.crossref import CrossrefProvider
 from .search.openalex import OpenAlexProvider
 from .search.semantic_scholar import SemanticScholarProvider
@@ -47,7 +47,8 @@ class Retry(Exception):
 
 
 class Outage(Exception):
-    """A dependency (embedding service, RAGFlow) is down or restarting: not the paper's fault.
+    """A dependency (embedding service, RAGFlow, a paused metadata provider) is down or restarting:
+    not the paper's fault.
 
     Retried with capped exponential backoff and a much larger budget than ``Retry``
     (``library.outage_max_attempts``), so a restart or a short outage never parks a job.
@@ -136,12 +137,20 @@ def resolve_for_fetch(lib: Library, ident: PaperIdentifier, url: str | None) -> 
     )
 
 
+# Longest the worker waits for a paused metadata provider (the shared queue, a Retry-After)
+# before it puts the fetch back in the queue (ADR 0011 D10).
+RESOLVE_WAIT_S = 60.0
+
+
 def _resolve_via_metadata(lib: Library, ident: PaperIdentifier) -> Resolved:
     """DOI / OpenAlex / S2 identifiers: resolve metadata, then look for a *legal* PDF location.
 
     Order: an arXiv alias in the metadata (canonical + versioned), the provider's own open-access
     link, then Unpaywall (only if a contact is configured). Otherwise metadata only: we never
-    guess a location and never touch paywalls.
+    guess a location and never touch paywalls. A paused OpenAlex (refused, or still paused by an
+    earlier refusal) is waited for as an outage, at most ``RESOLVE_WAIT_S`` at a time: falling
+    over to Crossref would archive metadata only, without OpenAlex's arXiv alias and open-access
+    link, and holding the worker for the whole pause would stall every job behind this one.
     """
     contact = lib.cfg.library.contact
     if ident.namespace is Namespace.S2:
@@ -152,9 +161,12 @@ def _resolve_via_metadata(lib: Library, ident: PaperIdentifier) -> Resolved:
     errors: list[ProviderError] = []
     for prov in providers:
         try:
-            rec = lib.run(_resolve_and_close(prov, ident))
+            with wait_deadline(RESOLVE_WAIT_S):
+                rec = lib.run(_resolve_and_close(prov, ident))
             break
         except ProviderError as e:
+            if prov.name == "openalex" and e.code == "rate_limited":
+                raise Outage("rate_limited", str(e), max(e.retry_after or 0.0, 60.0)) from e
             errors.append(e)
     if rec is None:
         # "unsupported" means *this provider cannot answer*; only a 404 from a provider that can
