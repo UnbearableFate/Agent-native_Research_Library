@@ -325,8 +325,16 @@ def parse_stream(path: Path) -> dict[str, Any]:
         if e.get("type") == "system" and e.get("subtype") == "init":
             init = {k: e.get(k) for k in ("model", "skills", "agents", "mcp_servers")}
         if e.get("type") == "result":
-            keys = ("subtype", "total_cost_usd", "duration_ms", "num_turns", "is_error")
-            result = {k: e.get(k) for k in (*keys, "modelUsage", "permission_denials")}
+            # One result per turn: a session woken by its background tasks writes several. Cost
+            # and model usage are running totals; turns, duration and denials count per result.
+            prev = result
+            result = {k: e.get(k) for k in ("subtype", "total_cost_usd", "modelUsage")}
+            result["results"] = prev.get("results", 0) + 1
+            result["is_error"] = bool(prev.get("is_error")) or bool(e.get("is_error"))
+            for k in ("num_turns", "duration_ms"):
+                result[k] = prev.get(k, 0) + (e.get(k) or 0)
+            denials = e.get("permission_denials") or []
+            result["permission_denials"] = prev.get("permission_denials", []) + denials
         if e.get("type") != "assistant":
             continue
         msg = e.get("message") or {}
