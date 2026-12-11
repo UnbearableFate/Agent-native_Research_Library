@@ -685,6 +685,17 @@ Added on 2026-12-11, after the pilot run:
     them: observations, notes, the search ledger, novelty records, dossiers. Quotes are checked
     again against production's text. `scripts/m3_transfer.py` does it; `reports/m3_transfer.json`
     is its report. Jobs, index documents, the test dataset and the library id stay behind.
+21. The refresh run is stopped (2026-12-11) after step 5c, at 2.5 hours. Its brief had
+    `STOP_AFTER` 6, more than the gate needs: the refresh is judged on its step 2 (export the
+    confirmed revision, re-run the recorded queries, save the next revision with the later
+    cut-off). Steps 3–5 of the refresh repeated the pilot's work: survey A is not a dossier, so it
+    could not be reused. What the refresh saved is kept and moves to production with the rest
+    (decision 20); its files are copied with the pilot's.
+22. The transfer is paused (2026-12-11) after its `papers` step and the re-download of the 116
+    versions, before their parsing and before `copy`: the re-parse would hold every session's new
+    fetches behind it for about 1.5 hours. The paused index jobs carry `error_code`
+    `stopped_by_owner`; `reports/M3.md` says how to resume. The parse results of the test library
+    cannot be moved into another library's dataset today; whether they should be is open.
 
 ## Open questions for the owner
 

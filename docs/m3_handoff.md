@@ -22,7 +22,7 @@ The gates are the ADR's "Phases and gates" table. Record the pilot's measurement
 
 ## 2. Decisions already made by the owner
 
-All of them are in the ADR's "Decisions of the owner" (items 1–11; later ones 12–20). In short:
+All of them are in the ADR's "Decisions of the owner" (items 1–11; later ones 12–22). In short:
 
 - the five-layer content model;
 - domain dossiers live in the library, rules stay in the skill's profiles;
@@ -59,6 +59,9 @@ Decided after the ADR's last commit (909964f):
 - **No OpenAlex key** (2026-12-11), for now; it may be added later (ADR decision 19).
 - **Pilot material to production** (2026-12-11), after go-live, with `scripts/m3_transfer.py`
   (ADR decision 20).
+- **Refresh run stopped** (2026-12-11) after step 5c: the gate needs only its step 2 (ADR
+  decision 21).
+- **Transfer paused** (2026-12-11) before parsing and `copy` (ADR decision 22).
 
 ## 3. The pilot
 

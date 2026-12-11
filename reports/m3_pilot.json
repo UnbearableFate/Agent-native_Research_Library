@@ -1,0 +1,4497 @@
+{
+ "gate": "m3-phase-d-pilot",
+ "ok": false,
+ "state": {
+  "tag": "261210",
+  "base": "/home/yu/.local/share/rl-m3-tests/pilot-261210",
+  "config": "/home/yu/.local/share/rl-m3-tests/pilot-261210/config.yaml",
+  "home": "/home/yu/.local/share/rl-m3-tests/pilot-261210/home",
+  "dataset": "papers-m3-pilot-261210",
+  "runs": {
+   "pilot": {
+    "model": "sonnet",
+    "effort": "xhigh",
+    "run_tag": "R261210",
+    "run_dir": "docs/ideation/R261210-modern-optimizers-x-video-world-models/",
+    "commit": "370f2ea",
+    "started": 1796921525.1402,
+    "finished": 1796947150.4426084,
+    "exit": 0,
+    "seconds": 25625
+   },
+   "refresh": {
+    "model": "sonnet",
+    "effort": "xhigh",
+    "run_tag": "R261211",
+    "run_dir": "docs/ideation/R261211-modern-optimizers-x-video-world-models/",
+    "commit": "b2cd5bf",
+    "started": 1796970386.724705,
+    "finished": 1796979458.398031,
+    "exit": 143,
+    "seconds": 9072
+   }
+  },
+  "created": 1796920148.547381,
+  "commit": "af6659a",
+  "repo": "/home/yu/.local/share/rl-m3-tests/pilot-261210/m3-pilot",
+  "library_id": "ec4670cf82aa4c89b641b942118f65c1",
+  "worker_pid": 3705660,
+  "worker_has_key": true,
+  "doctor": {
+   "library": "ok",
+   "registry": "warn",
+   "archive_writable": "ok",
+   "archive_quota": "ok",
+   "disk_free": "ok",
+   "secret:RAGFLOW_API_KEY": "ok",
+   "embedding": "ok",
+   "embedding_runtime": "ok",
+   "ragflow": "ok",
+   "primary_dataset": "warn",
+   "parser": "warn",
+   "queue": "ok"
+  },
+  "doctor_status": "warn",
+  "worker_commit": "b2cd5bf"
+ },
+ "runs": {
+  "pilot": {
+   "model": "sonnet",
+   "effort": "xhigh",
+   "run_tag": "R261210",
+   "run_dir": "docs/ideation/R261210-modern-optimizers-x-video-world-models/",
+   "commit": "370f2ea",
+   "started": 1796921525.1402,
+   "finished": 1796947150.4426084,
+   "exit": 0,
+   "seconds": 25625,
+   "session": {
+    "init": {
+     "model": "claude-sonnet-5-5",
+     "skills": [
+      "brainstorming-research-ideas",
+      "creative-thinking-for-research",
+      "cross-domain-ideation",
+      "deep-research",
+      "novelty-check-lib",
+      "research-library",
+      "design",
+      "design-sync",
+      "dataviz",
+      "update-config",
+      "verify",
+      "debug",
+      "code-review",
+      "simplify",
+      "batch",
+      "fewer-permission-prompts",
+      "doctor",
+      "claude-approvals",
+      "loop",
+      "schedule",
+      "claude-api",
+      "workflow-authoring",
+      "run",
+      "run-skill-generator",
+      "plugin-authoring"
+     ],
+     "agents": [
+      "claude",
+      "Explore",
+      "general-purpose",
+      "literature-scout",
+      "literature-search",
+      "paper-note",
+      "Plan",
+      "statusline-setup",
+      "web-fetch"
+     ],
+     "mcp_servers": [
+      {
+       "name": "research-library",
+       "status": "connected",
+       "source": "dynamic"
+      }
+     ]
+    },
+    "result": {
+     "subtype": "success",
+     "total_cost_usd": 49.56204757,
+     "modelUsage": {
+      "claude-sonnet-5-5": {
+       "inputTokens": 28560,
+       "outputTokens": 1246514,
+       "cacheReadInputTokens": 147006507,
+       "cacheCreationInputTokens": 3545111,
+       "webSearchRequests": 0,
+       "costUSD": 39.618026199999996,
+       "contextWindow": 1000000,
+       "maxOutputTokens": 128000,
+       "thinkingTokens": 605265,
+       "cacheCreationEphemeral5mInputTokens": 1190219,
+       "cacheCreationEphemeral1hInputTokens": 2354892,
+       "canonicalModel": "claude-sonnet-5-5",
+       "provider": "firstParty",
+       "costBasis": "list"
+      },
+      "claude-haiku-5-5": {
+       "inputTokens": 28519,
+       "outputTokens": 1157522,
+       "cacheReadInputTokens": 24820593,
+       "cacheCreationInputTokens": 12237536,
+       "webSearchRequests": 2,
+       "costUSD": 9.944021369999993,
+       "contextWindow": 1000000,
+       "maxOutputTokens": 128000,
+       "thinkingTokens": 849115,
+       "cacheCreationEphemeral5mInputTokens": 12237536,
+       "cacheCreationEphemeral1hInputTokens": 0,
+       "canonicalModel": "claude-haiku-5-5",
+       "provider": "firstParty",
+       "costBasis": "list"
+      }
+     },
+     "results": 87,
+     "is_error": false,
+     "num_turns": 971,
+     "duration_ms": 8387700,
+     "permission_denials": [
+      {
+       "tool_name": "Bash",
+       "tool_use_id": "toolu_01FmkqRTT59FSuJ6vg1WEDdX",
+       "tool_input": {
+        "command": "ls -la && ls -R .claude/skills/cross-domain-ideation | head -80 && git log --oneline | head && ls docs 2>/dev/null; ls /home/yu/agents/skill/vendor 2>/dev/null",
+        "description": "List project and skill directory contents"
+       }
+      },
+      {
+       "tool_name": "Bash",
+       "tool_use_id": "toolu_011vzeaEXKnrGwsmS1Px18KJ",
+       "tool_input": {
+        "command": "ls /home/yu/agents/skill/vendor /home/yu/agents/skill/vendor/supervisor-skills 2>&1 | head -50; ls /home/yu/.local/share/rl-m3-tests/pilot-261210/home/archive | head; which research-library",
+        "description": "List vendor skills and archive dir, locate CLI"
+       }
+      },
+      {
+       "tool_name": "Bash",
+       "tool_use_id": "toolu_01D8bE53FHMFCowfUTU2b8C3",
+       "tool_input": {
+        "command": "ls /home/yu/agents/skill/vendor",
+        "description": "List vendor directory"
+       }
+      },
+      {
+       "tool_name": "Bash",
+       "tool_use_id": "toolu_01HsvhF8vcS9X99nmr42oCYv",
+       "tool_input": {
+        "command": "mkdir -p docs/ideation/.run-tags && mkdir docs/ideation/.run-tags/R261210 && printf '%s\\n' \"/home/yu/.local/share/rl-m3-tests/pilot-261210/m3-pilot/docs/ideation/R261210-modern-optimizers-x-video-world-models\" > docs/ideation/.run-tags/R261210/run_dir && mkdir -p docs/ideation/R261210-modern-optimizers-x-video-world-models/inputs && ls -R docs",
+        "description": "Claim run tag and create run directory"
+       }
+      },
+      {
+       "tool_name": "Bash",
+       "tool_use_id": "toolu_01EKFZ3meEWCJQdRsi9zgURR",
+       "tool_input": {
+        "command": "/home/yu/.local/share/rl-m3-tests/pilot-261210/bin/research-library audit docs/ideation/R261210-modern-optimizers-x-video-world-models/survey_b.md --online --strict --all --project domain-b.video-world-models 2>&1 | head -150",
+        "timeout": 300000,
+        "description": "Audit survey_b.md citations against library"
+       }
+      },
+      {
+       "tool_name": "Bash",
+       "tool_use_id": "toolu_01AGtejMJURJHSHqwAwp38yB",
+       "tool_input": {
+        "command": "/home/yu/.local/share/rl-m3-tests/pilot-261210/bin/research-library audit /home/yu/.local/share/rl-m3-tests/pilot-261210/m3-pilot/docs/ideation/R261210-modern-optimizers-x-video-world-models/survey_b.md --online --strict --all --project domain-b.video-world-models",
+        "timeout": 300000,
+        "description": "Audit survey_b.md citations against library"
+       }
+      },
+      {
+       "tool_name": "Bash",
+       "tool_use_id": "toolu_01LEsbvD1ryD71vbYWojJfRo",
+       "tool_input": {
+        "command": "python3 -I -c 'import json,sys\nd=json.load(open(sys.argv[1]))\nf=d[\"files\"][0]\nprint(f.keys())\nprint(f[\"problems\"])\nq=f.get(\"quotes\") or []\nprint(len(q))\nimport collections\nc=collections.Counter()\nfor x in q:\n    c[(x.get(\"status\"),x.get(\"locator_page_matches\"))]+=1\nprint(c)\nfor x in q:\n    if x.get(\"locator_page_matches\") is not True:\n        print({k:x[k] for k in x if k!=\"quote\"} )\nprint(json.dumps(q[0])[:600])\n' /home/yu/.claude/projects/-home-yu--local-share-rl-m3-tests-pilot-261210-m3-pilot/d781bb9c-38d2-4f61-8c48-1815418afa12/tool-results/bqh1lpwzl.txt",
+        "description": "Check page-match facts in audit JSON"
+       }
+      },
+      {
+       "tool_name": "Bash",
+       "tool_use_id": "toolu_01Dfbf8gxK48mHosJ3VZZPZu",
+       "tool_input": {
+        "command": "codex --version",
+        "description": "Check codex CLI availability"
+       }
+      },
+      {
+       "tool_name": "Bash",
+       "tool_use_id": "toolu_01YLMsHkLaqWFzujkzwTmb6P",
+       "tool_input": {
+        "command": "codex exec --model gpt-6.2-sol -c 'model_reasoning_effort=\"high\"' --sandbox read-only --ephemeral --skip-git-repo-check -C /tmp/r261210-review - < /tmp/r261210-review/ping.txt",
+        "timeout": 300000,
+        "description": "Ping the GPT-family reviewer CLI with a trivial prompt"
+       }
+      },
+      {
+       "tool_name": "Bash",
+       "tool_use_id": "toolu_01RqiDc6zGuXgCP6vD2fMMi8",
+       "tool_input": {
+        "command": "cp .claude/skills/cross-domain-ideation/references/domain-b/video-world-models.md /tmp/r261210-review/b_archive.md",
+        "description": "Copy the domain-B archive into the review directory"
+       }
+      },
+      {
+       "tool_name": "Bash",
+       "tool_use_id": "toolu_01DMGJ5MFDdu87Lr6i8tZsSP",
+       "tool_input": {
+        "command": "cp docs/ideation/R261210-modern-optimizers-x-video-world-models/problem_inventory.md /tmp/r261210-review/problem_inventory.md",
+        "description": "Copy the problem inventory into the review directory"
+       }
+      },
+      {
+       "tool_name": "Bash",
+       "tool_use_id": "toolu_01EZQNULwxwcsQLh3JFFkXuB",
+       "tool_input": {
+        "command": "python3 -I - <<'EOF'\nimport json\np=\"/home/yu/.claude/projects/-home-yu--local-share-rl-m3-tests-pilot-261210-m3-pilot/d781bb9c-38d2-4f61-8c48-1815418afa12/tool-results/toolu_01GHoNuTXhARdzcBvHjdRPMp.txt\"\nd=json.load(open(p))\nprint(list(d.keys()))\nfor a in d.get(\"assessments\",[]):\n    print(json.dumps(a,ensure_ascii=False)[:3500]); print(\"----\")\nEOF",
+        "description": "Print saved H02 assessments from persisted state"
+       }
+      }
+     ]
+    },
+    "models": {
+     "main": [
+      "claude-sonnet-5-5"
+     ],
+     "subagent": [
+      "claude-haiku-5-5",
+      "claude-sonnet-5-5"
+     ]
+    },
+    "tool_calls_main": {
+     "Bash": 159,
+     "mcp__research-library__read_paper": 112,
+     "Edit": 74,
+     "mcp__research-library__fetch_paper": 69,
+     "ListAgents": 69,
+     "Read": 58,
+     "mcp__research-library__get_paper": 54,
+     "Agent": 46,
+     "Grep": 41,
+     "mcp__research-library__save_evidence": 38,
+     "ToolSearch": 23,
+     "mcp__research-library__get_search_ledger": 23,
+     "Write": 21,
+     "mcp__research-library__save_assessment": 17,
+     "SendMessage": 16,
+     "mcp__research-library__search_local": 11,
+     "mcp__research-library__get_novelty_state": 6,
+     "mcp__research-library__get_ingestion_status": 6,
+     "Glob": 5,
+     "Skill": 4,
+     "TaskStop": 4,
+     "mcp__research-library__search_online": 4,
+     "mcp__research-library__save_review": 3,
+     "mcp__research-library__list_dossiers": 2,
+     "WebSearch": 2,
+     "mcp__research-library__save_claims": 2,
+     "mcp__research-library__export_review_packet": 2,
+     "mcp__research-library__export_novelty_report": 2,
+     "mcp__research-library__get_dossier": 1
+    },
+    "tool_calls_subagents": {
+     "mcp__research-library__search_online": 401,
+     "mcp__research-library__read_paper": 238,
+     "mcp__research-library__search_local": 178,
+     "mcp__research-library__get_paper": 124,
+     "mcp__research-library__get_related_papers": 74,
+     "mcp__research-library__search_annotations": 50,
+     "mcp__research-library__save_annotation": 40,
+     "Read": 36,
+     "mcp__research-library__get_search_ledger": 35,
+     "mcp__research-library__get_ingestion_status": 16,
+     "mcp__research-library__fetch_paper": 13,
+     "ToolSearch": 10,
+     "WebFetch": 7
+    },
+    "marks": [
+     [
+      1796921598.535,
+      "start",
+      "1"
+     ],
+     [
+      1796921604.783,
+      "end",
+      "1"
+     ],
+     [
+      1796921618.15,
+      "start",
+      "2"
+     ],
+     [
+      1796924157.687,
+      "end",
+      "2"
+     ],
+     [
+      1796924179.727,
+      "start",
+      "3"
+     ],
+     [
+      1796928046.504,
+      "end",
+      "3"
+     ],
+     [
+      1796928047.728,
+      "start",
+      "4"
+     ],
+     [
+      1796928443.543,
+      "end",
+      "4"
+     ],
+     [
+      1796928444.835,
+      "start",
+      "5a"
+     ],
+     [
+      1796937219.619,
+      "end",
+      "5a"
+     ],
+     [
+      1796937220.67,
+      "start",
+      "5b"
+     ],
+     [
+      1796937750.914,
+      "end",
+      "5b"
+     ],
+     [
+      1796937751.234,
+      "start",
+      "5c"
+     ],
+     [
+      1796937840.873,
+      "end",
+      "5c"
+     ],
+     [
+      1796937841.301,
+      "start",
+      "5d"
+     ],
+     [
+      1796938570.064,
+      "end",
+      "5d"
+     ],
+     [
+      1796938570.398,
+      "start",
+      "5e"
+     ],
+     [
+      1796938718.188,
+      "end",
+      "5e"
+     ],
+     [
+      1796938718.556,
+      "start",
+      "6"
+     ],
+     [
+      1796947024.452,
+      "end",
+      "6"
+     ]
+    ]
+   },
+   "bash_commands": [
+    "ls -la && ls -R .claude/skills/cross-domain-ideation | head -80 && git log --oneline | head && ls docs 2>/dev/null; ls /home/yu/agents/skill/vendor 2>/dev/null",
+    "ls -la /home/yu/.local/share/rl-m3-tests/pilot-261210/m3-pilot",
+    "ls /home/yu/agents/skill/vendor /home/yu/agents/skill/vendor/supervisor-skills 2>&1 | head -50; ls /home/yu/.local/share/rl-m3-tests/pilot-261210/home/archive | head; which research-library",
+    "ls /home/yu/agents/skill/vendor",
+    "which research-library",
+    "ls /home/yu/.local/share/rl-m3-tests/pilot-261210/home/archive",
+    "git -C /home/yu/.local/share/rl-m3-tests/pilot-261210/m3-pilot rev-list --max-parents=0 HEAD",
+    "ls -la /home/yu/.local/share/rl-m3-tests/pilot-261210/m3-pilot/docs/ideation/.run-tags 2>&1; cat /home/yu/.local/share/rl-m3-tests/pilot-261210/m3-pilot/README.md",
+    "mkdir -p docs/ideation/.run-tags && mkdir docs/ideation/.run-tags/R261210 && printf '%s\\n' \"/home/yu/.local/share/rl-m3-tests/pilot-261210/m3-pilot/docs/ideation/R261210-modern-optimizers-x-video-world-models\" > docs/ideation/.run-tags/R261210/run_dir && mkdir -p docs/ideation/R261210-modern-optimiz",
+    "ls -la /home/yu/.local/share/rl-m3-tests/pilot-261210/m3-pilot/docs/ideation 2>&1",
+    "mkdir -p /home/yu/.local/share/rl-m3-tests/pilot-261210/m3-pilot/docs/ideation/.run-tags",
+    "mkdir /home/yu/.local/share/rl-m3-tests/pilot-261210/m3-pilot/docs/ideation/.run-tags/R261210",
+    "mkdir -p /home/yu/.local/share/rl-m3-tests/pilot-261210/m3-pilot/docs/ideation/R261210-modern-optimizers-x-video-world-models/inputs",
+    "echo PILOT-STEP start 1",
+    "echo PILOT-STEP end 1",
+    "echo PILOT-STEP start 2",
+    "research-library audit --help 2>&1 | head -40",
+    "ls -la /tmp/claude-1056/-home-yu--local-share-rl-m3-tests-pilot-261210-m3-pilot/d781bb9c-38d2-4f61-8c48-1815418afa12/tasks/ | head -20",
+    "research-library dossier save --help 2>&1 | head -50; research-library reconcile --help 2>&1 | head -30",
+    "tail -c 3000 /tmp/claude-1056/-home-yu--local-share-rl-m3-tests-pilot-261210-m3-pilot/d781bb9c-38d2-4f61-8c48-1815418afa12/tasks/a0cd54de6e649c27f.output; echo; echo ------; tail -c 3000 /tmp/claude-1056/-home-yu--local-share-rl-m3-tests-pilot-261210-m3-pilot/d781bb9c-38d2-4f61-8c48-1815418afa12/tas",
+    "/home/yu/.local/share/rl-m3-tests/pilot-261210/bin/research-library audit docs/ideation/R261210-modern-optimizers-x-video-world-models/survey_b.md --online --strict --all --project domain-b.video-world-models 2>&1 | head -150",
+    "/home/yu/.local/share/rl-m3-tests/pilot-261210/bin/research-library audit /home/yu/.local/share/rl-m3-tests/pilot-261210/m3-pilot/docs/ideation/R261210-modern-optimizers-x-video-world-models/survey_b.md --online --strict --all --project domain-b.video-world-models",
+    "research-library audit docs/ideation/R261210-modern-optimizers-x-video-world-models/survey_b.md --online --strict --all --project domain-b.video-world-models",
+    "research-library audit docs/ideation/R261210-modern-optimizers-x-video-world-models/survey_b.md --online --strict --all --project domain-b.video-world-models",
+    "research-library audit docs/ideation/R261210-modern-optimizers-x-video-world-models/survey_b.md --online --strict --all --json --project domain-b.video-world-models",
+    "python3 -I -c 'import json,sys\nd=json.load(open(sys.argv[1]))\nf=d[\"files\"][0]\nprint(f.keys())\nprint(f[\"problems\"])\nq=f.get(\"quotes\") or []\nprint(len(q))\nimport collections\nc=collections.Counter()\nfor x in q:\n    c[(x.get(\"status\"),x.get(\"locator_page_matches\"))]+=1\nprint(c)\nfor x in q:\n    if x.get(",
+    "research-library audit docs/ideation/R261210-modern-optimizers-x-video-world-models/problem_inventory.md --online --strict --all --project domain-b.video-world-models",
+    "research-library audit docs/ideation/R261210-modern-optimizers-x-video-world-models/survey_b.md --online --strict --all --project domain-b.video-world-models",
+    "research-library audit docs/ideation/R261210-modern-optimizers-x-video-world-models/problem_inventory.md --online --strict --all --project domain-b.video-world-models",
+    "research-library audit docs/ideation/R261210-modern-optimizers-x-video-world-models/problem_inventory.md --online --strict --all --json --project domain-b.video-world-models",
+    "research-library dossier save --help",
+    "research-library dossier save domain-b.video-world-models --kind problem_inventory --file docs/ideation/R261210-modern-optimizers-x-video-world-models/problem_inventory.md --cutoff 2026-11-30 --strict --no-confirmed --note \"R261210 unattended pilot run (AUTONOMY): saved without owner confirmation\" -",
+    "echo PILOT-STEP end 2",
+    "echo PILOT-STEP start 3",
+    "sleep 420; echo done-waiting",
+    "sleep 480; echo done-waiting",
+    "sleep 300; echo done-waiting",
+    "sleep 240; echo done-waiting",
+    "sleep 360; echo done-waiting",
+    "sleep 200; echo done-waiting",
+    "sleep 300; echo waited",
+    "sleep 240; echo waited",
+    "sleep 280; echo waited",
+    "sleep 200; echo waited",
+    "sleep 290; echo waited",
+    "sleep 295; echo waited",
+    "sleep 295; echo waited",
+    "date",
+    "sleep 150; echo waited",
+    "sleep 120; echo waited",
+    "sleep 180; echo waited",
+    "sleep 240; echo waited",
+    "sleep 240; echo waited",
+    "sleep 280; echo waited",
+    "sleep 200; echo waited",
+    "sleep 240; echo waited",
+    "date",
+    "sleep 420; echo waited",
+    "date",
+    "sleep 500; echo waited",
+    "sleep 300; echo waited",
+    "sleep 360; echo waited",
+    "sleep 400; echo waited",
+    "sleep 400; echo waited",
+    "sleep 420; echo waited",
+    "sleep 240; echo waited",
+    "sleep 300; echo waited",
+    "sleep 280; echo waited",
+    "sleep 300; echo waited",
+    "ls -l --time-style=full-iso /tmp/claude-1056/-home-yu--local-share-rl-m3-tests-pilot-261210-m3-pilot/d781bb9c-38d2-4f61-8c48-1815418afa12/tasks/ade74b273738754ce.output /tmp/claude-1056/-home-yu--local-share-rl-m3-tests-pilot-261210-m3-pilot/d781bb9c-38d2-4f61-8c48-1815418afa12/tasks/a9e464c352e0b3d",
+    "ls -lL --time-style=full-iso /home/yu/.claude/projects/-home-yu--local-share-rl-m3-tests-pilot-261210-m3-pilot/d781bb9c-38d2-4f61-8c48-1815418afa12/subagents/agent-ade74b273738754ce.jsonl /home/yu/.claude/projects/-home-yu--local-share-rl-m3-tests-pilot-261210-m3-pilot/d781bb9c-38d2-4f61-8c48-181541",
+    "sleep 270; echo waited",
+    "date; ls -lL --time-style=full-iso /home/yu/.claude/projects/-home-yu--local-share-rl-m3-tests-pilot-261210-m3-pilot/d781bb9c-38d2-4f61-8c48-1815418afa12/subagents/agent-a9e464c352e0b3d52.jsonl /home/yu/.claude/projects/-home-yu--local-share-rl-m3-tests-pilot-261210-m3-pilot/d781bb9c-38d2-4f61-8c48-",
+    "research-library audit docs/ideation/R261210-modern-optimizers-x-video-world-models/survey_a.md --online --strict --all --project domain-a.modern-optimizers",
+    "research-library audit docs/ideation/R261210-modern-optimizers-x-video-world-models/survey_a.md --online --strict --all --project domain-a.modern-optimizers",
+    "research-library reconcile docs/ideation/R261210-modern-optimizers-x-video-world-models/survey_a.md --project domain-a.modern-optimizers --task-id R261210/deliver --agent cross-domain-ideation",
+    "research-library reconcile docs/ideation/R261210-modern-optimizers-x-video-world-models/survey_b.md --project domain-b.video-world-models --task-id R261210/deliver --agent cross-domain-ideation",
+    "research-library reconcile docs/ideation/R261210-modern-optimizers-x-video-world-models/problem_inventory.md --project domain-b.video-world-models --task-id R261210/deliver --agent cross-domain-ideation",
+    "echo PILOT-STEP end 3",
+    "echo PILOT-STEP start 4",
+    "echo PILOT-STEP end 4",
+    "echo PILOT-STEP start 5a",
+    "sleep 900",
+    "sleep 600",
+    "sleep 600",
+    "sleep 900",
+    "sleep 600",
+    "sleep 600",
+    "sleep 600",
+    "sleep 600",
+    "sleep 600",
+    "sleep 480",
+    "sleep 600",
+    "sleep 600",
+    "sleep 600",
+    "sleep 420",
+    "sleep 30",
+    "sleep 480",
+    "echo PILOT-STEP end 5a",
+    "echo PILOT-STEP start 5b",
+    "echo PILOT-STEP end 5b",
+    "echo PILOT-STEP start 5c",
+    "echo PILOT-STEP end 5c",
+    "echo PILOT-STEP start 5d",
+    "codex --version",
+    "codex exec --model gpt-6.2-sol -c 'model_reasoning_effort=\"high\"' --sandbox read-only --ephemeral --skip-git-repo-check -C /tmp/r261210-review - < /tmp/r261210-review/ping.txt",
+    "codex exec --model gpt-6.2-sol -c 'model_reasoning_effort=\"high\"' --sandbox read-only --ephemeral --skip-git-repo-check -C /tmp/r261210-review \"Read the file ping.txt in the current directory and do what it says.\"",
+    "cp .claude/skills/cross-domain-ideation/references/domain-b/video-world-models.md /tmp/r261210-review/b_archive.md",
+    "cp docs/ideation/R261210-modern-optimizers-x-video-world-models/problem_inventory.md /tmp/r261210-review/problem_inventory.md",
+    "codex exec --model gpt-6.2-sol -c 'model_reasoning_effort=\"high\"' --sandbox read-only --ephemeral --skip-git-repo-check -C /tmp/r261210-review \"Read review.txt in the current directory and follow its instructions exactly; the other two files it names are in the same directory.\"",
+    "sleep 420",
+    "echo PILOT-STEP end 5d",
+    "echo PILOT-STEP start 5e",
+    "echo PILOT-STEP end 5e",
+    "echo PILOT-STEP start 6",
+    "sleep 600",
+    "sleep 600",
+    "sleep 300",
+    "sleep 420",
+    "sleep 240",
+    "sleep 420",
+    "sleep 480",
+    "sleep 420",
+    "sleep 480",
+    "sleep 420",
+    "sleep 540",
+    "sleep 360",
+    "sleep 420",
+    "sleep 360",
+    "sleep 300",
+    "sleep 300",
+    "sleep 420",
+    "sleep 420",
+    "sleep 360",
+    "sleep 420",
+    "sleep 480",
+    "sleep 540",
+    "sleep 600",
+    "sleep 420",
+    "sleep 480",
+    "sleep 420",
+    "codex exec --model gpt-6.2-sol -c 'model_reasoning_effort=\"high\"' --sandbox read-only --ephemeral --skip-git-repo-check -C /tmp/r261210-novelty-h01 \"Read the file review.txt in the current working directory in full and answer the question at its end, claim by claim. Do not modify any file.\"",
+    "codex exec --model gpt-6.2-sol -c 'model_reasoning_effort=\"high\"' --sandbox read-only --ephemeral --skip-git-repo-check -C /tmp/r261210-novelty-h02 \"Read the file review.txt in the current working directory in full and answer the question at its end, claim by claim. Do not modify any file.\"",
+    "python3 -I - <<'EOF'\nimport json\np=\"/home/yu/.claude/projects/-home-yu--local-share-rl-m3-tests-pilot-261210-m3-pilot/d781bb9c-38d2-4f61-8c48-1815418afa12/tool-results/toolu_01GHoNuTXhARdzcBvHjdRPMp.txt\"\nd=json.load(open(p))\nprint(list(d.keys()))\nfor a in d.get(\"assessments\",[]):\n    print(json.dump",
+    "head -c 30000 /home/yu/.claude/projects/-home-yu--local-share-rl-m3-tests-pilot-261210-m3-pilot/d781bb9c-38d2-4f61-8c48-1815418afa12/tool-results/toolu_012Na2B581Leqy3gsGnsQni6.txt | tail -c 24000",
+    "jq -r '.sources[] | \"\\(.source) \\(.status) \\(.count)\", (.results[:0] // empty)' /home/yu/.claude/projects/-home-yu--local-share-rl-m3-tests-pilot-261210-m3-pilot/d781bb9c-38d2-4f61-8c48-1815418afa12/tool-results/mcp-research-library-search_online-1796946975256-svj2tp.txt; jq -r '.results[] | \"\\(.fir",
+    "echo PILOT-STEP end 6",
+    "research-library audit docs/ideation/R261210-modern-optimizers-x-video-world-models/claims_and_prior_work.md --online --strict --all --project m3-pilot",
+    "research-library reconcile docs/ideation/R261210-modern-optimizers-x-video-world-models/claims_and_prior_work.md --project m3-pilot --task-id R261210/deliver --agent cross-domain-ideation",
+    "research-library audit docs/ideation/R261210-modern-optimizers-x-video-world-models/idea_pool.md --online --strict --all --project m3-pilot",
+    "research-library audit docs/ideation/R261210-modern-optimizers-x-video-world-models/critique_log.md --online --strict --all --project m3-pilot",
+    "research-library reconcile docs/ideation/R261210-modern-optimizers-x-video-world-models/idea_pool.md --project m3-pilot --task-id R261210/deliver --agent cross-domain-ideation",
+    "research-library reconcile docs/ideation/R261210-modern-optimizers-x-video-world-models/critique_log.md --project m3-pilot --task-id R261210/deliver --agent cross-domain-ideation",
+    "research-library audit docs/ideation/R261210-modern-optimizers-x-video-world-models/overview.md --online --strict --all --project m3-pilot",
+    "research-library audit docs/ideation/R261210-modern-optimizers-x-video-world-models/brief.md --online --strict --all --project m3-pilot",
+    "research-library reconcile docs/ideation/R261210-modern-optimizers-x-video-world-models/overview.md --project m3-pilot --task-id R261210/deliver --agent cross-domain-ideation",
+    "research-library reconcile docs/ideation/R261210-modern-optimizers-x-video-world-models/brief.md --project m3-pilot --task-id R261210/deliver --agent cross-domain-ideation",
+    "git status --short",
+    "research-library audit docs/ideation/R261210-modern-optimizers-x-video-world-models/overview.md --online --strict --all --project m3-pilot"
+   ],
+   "steps": [
+    {
+     "step": "1",
+     "seconds": 6,
+     "cost_usd_estimate": 0.043,
+     "messages": 4
+    },
+    {
+     "step": "2",
+     "seconds": 2540,
+     "cost_usd_estimate": 9.583,
+     "messages": 660
+    },
+    {
+     "step": "3",
+     "seconds": 3867,
+     "cost_usd_estimate": 16.382,
+     "messages": 1007
+    },
+    {
+     "step": "4",
+     "seconds": 396,
+     "cost_usd_estimate": 0.441,
+     "messages": 15
+    },
+    {
+     "step": "5a",
+     "seconds": 8775,
+     "cost_usd_estimate": 6.389,
+     "messages": 576
+    },
+    {
+     "step": "5b",
+     "seconds": 530,
+     "cost_usd_estimate": 0.438,
+     "messages": 20
+    },
+    {
+     "step": "5c",
+     "seconds": 90,
+     "cost_usd_estimate": 0.219,
+     "messages": 9
+    },
+    {
+     "step": "5d",
+     "seconds": 729,
+     "cost_usd_estimate": 1.8,
+     "messages": 60
+    },
+    {
+     "step": "5e",
+     "seconds": 148,
+     "cost_usd_estimate": 0.858,
+     "messages": 27
+    },
+    {
+     "step": "6",
+     "seconds": 8306,
+     "cost_usd_estimate": 11.644,
+     "messages": 711
+    }
+   ],
+   "deliverables": [
+    "brief.md",
+    "claims_and_prior_work.md",
+    "critique_log.md",
+    "idea_pool.md",
+    "overview.md",
+    "problem_inventory.md",
+    "survey_a.md",
+    "survey_b.md"
+   ],
+   "audit": {
+    "strict_problems": 0,
+    "files": {
+     "survey_a.md": {
+      "identifiers": 70,
+      "unresolved": 0,
+      "papers_archived": 57,
+      "papers_indexed": 57,
+      "reference_lines": 34,
+      "references": {
+       "paper": 34
+      },
+      "titles": {
+       "exact": 34
+      },
+      "first_authors": {
+       "match": 34
+      },
+      "year_differs": 0,
+      "quotes": {
+       "verified": 127
+      },
+      "web_links": 0,
+      "strict_problems": 0,
+      "read_scopes": {
+       "none": 25,
+       "unknown": 0,
+       "abstract_only": 0,
+       "sections": 45,
+       "full_text": 0
+      }
+     },
+     "problem_inventory.md": {
+      "identifiers": 34,
+      "unresolved": 0,
+      "papers_archived": 28,
+      "papers_indexed": 28,
+      "reference_lines": 24,
+      "references": {
+       "paper": 22,
+       "web": 2
+      },
+      "titles": {
+       "exact": 22
+      },
+      "first_authors": {
+       "match": 22
+      },
+      "year_differs": 0,
+      "quotes": {
+       "verified": 59
+      },
+      "web_links": 2,
+      "strict_problems": 0,
+      "read_scopes": {
+       "none": 9,
+       "unknown": 0,
+       "abstract_only": 0,
+       "sections": 25,
+       "full_text": 0
+      }
+     },
+     "survey_b.md": {
+      "identifiers": 22,
+      "unresolved": 0,
+      "papers_archived": 22,
+      "papers_indexed": 22,
+      "reference_lines": 24,
+      "references": {
+       "paper": 22,
+       "web": 2
+      },
+      "titles": {
+       "exact": 22
+      },
+      "first_authors": {
+       "match": 22
+      },
+      "year_differs": 0,
+      "quotes": {
+       "verified": 57
+      },
+      "web_links": 2,
+      "strict_problems": 0,
+      "read_scopes": {
+       "none": 0,
+       "unknown": 0,
+       "abstract_only": 0,
+       "sections": 22,
+       "full_text": 0
+      }
+     },
+     "brief.md": {
+      "identifiers": 1,
+      "unresolved": 0,
+      "papers_archived": 1,
+      "papers_indexed": 1,
+      "reference_lines": 0,
+      "references": {},
+      "titles": {},
+      "first_authors": {},
+      "year_differs": 0,
+      "quotes": {},
+      "web_links": 0,
+      "strict_problems": 0,
+      "read_scopes": {
+       "none": 1,
+       "unknown": 0,
+       "abstract_only": 0,
+       "sections": 0,
+       "full_text": 0
+      }
+     },
+     "claims_and_prior_work.md": {
+      "identifiers": 12,
+      "unresolved": 0,
+      "papers_archived": 12,
+      "papers_indexed": 12,
+      "reference_lines": 12,
+      "references": {
+       "paper": 12
+      },
+      "titles": {
+       "exact": 12
+      },
+      "first_authors": {
+       "match": 12
+      },
+      "year_differs": 0,
+      "quotes": {
+       "verified": 25
+      },
+      "web_links": 1,
+      "strict_problems": 0,
+      "read_scopes": {
+       "none": 0,
+       "unknown": 0,
+       "abstract_only": 0,
+       "sections": 12,
+       "full_text": 0
+      }
+     },
+     "critique_log.md": {
+      "identifiers": 1,
+      "unresolved": 0,
+      "papers_archived": 1,
+      "papers_indexed": 1,
+      "reference_lines": 0,
+      "references": {},
+      "titles": {},
+      "first_authors": {},
+      "year_differs": 0,
+      "quotes": {},
+      "web_links": 0,
+      "strict_problems": 0,
+      "read_scopes": {
+       "none": 0,
+       "unknown": 0,
+       "abstract_only": 0,
+       "sections": 1,
+       "full_text": 0
+      }
+     },
+     "idea_pool.md": {
+      "identifiers": 76,
+      "unresolved": 0,
+      "papers_archived": 37,
+      "papers_indexed": 37,
+      "reference_lines": 0,
+      "references": {},
+      "titles": {},
+      "first_authors": {},
+      "year_differs": 0,
+      "quotes": {},
+      "web_links": 0,
+      "strict_problems": 0,
+      "read_scopes": {
+       "none": 66,
+       "unknown": 0,
+       "abstract_only": 0,
+       "sections": 10,
+       "full_text": 0
+      }
+     },
+     "overview.md": {
+      "identifiers": 0,
+      "unresolved": 0,
+      "papers_archived": 0,
+      "papers_indexed": 0,
+      "reference_lines": 0,
+      "references": {},
+      "titles": {},
+      "first_authors": {},
+      "year_differs": 0,
+      "quotes": {},
+      "web_links": 0,
+      "strict_problems": 0,
+      "read_scopes": {
+       "none": 0,
+       "unknown": 0,
+       "abstract_only": 0,
+       "sections": 0,
+       "full_text": 0
+      }
+     }
+    },
+    "error": null
+   }
+  },
+  "refresh": {
+   "model": "sonnet",
+   "effort": "xhigh",
+   "run_tag": "R261211",
+   "run_dir": "docs/ideation/R261211-modern-optimizers-x-video-world-models/",
+   "commit": "b2cd5bf",
+   "started": 1796970386.724705,
+   "finished": 1796979458.398031,
+   "exit": 143,
+   "seconds": 9072,
+   "session": {
+    "init": {
+     "model": "claude-sonnet-5-5",
+     "skills": [
+      "brainstorming-research-ideas",
+      "creative-thinking-for-research",
+      "cross-domain-ideation",
+      "deep-research",
+      "novelty-check-lib",
+      "research-library",
+      "design",
+      "design-sync",
+      "dataviz",
+      "update-config",
+      "verify",
+      "debug",
+      "code-review",
+      "simplify",
+      "batch",
+      "fewer-permission-prompts",
+      "doctor",
+      "claude-approvals",
+      "loop",
+      "schedule",
+      "claude-api",
+      "workflow-authoring",
+      "run",
+      "run-skill-generator",
+      "plugin-authoring"
+     ],
+     "agents": [
+      "claude",
+      "Explore",
+      "general-purpose",
+      "literature-scout",
+      "literature-search",
+      "paper-note",
+      "Plan",
+      "statusline-setup",
+      "web-fetch"
+     ],
+     "mcp_servers": [
+      {
+       "name": "research-library",
+       "status": "connected",
+       "source": "dynamic"
+      }
+     ]
+    },
+    "result": {},
+    "models": {
+     "main": [
+      "claude-sonnet-5-5"
+     ],
+     "subagent": [
+      "claude-haiku-5-5",
+      "claude-sonnet-5-5"
+     ]
+    },
+    "tool_calls_main": {
+     "mcp__research-library__search_online": 161,
+     "Edit": 144,
+     "mcp__research-library__read_paper": 104,
+     "mcp__research-library__fetch_paper": 66,
+     "Read": 59,
+     "Bash": 54,
+     "Grep": 36,
+     "mcp__research-library__get_paper": 28,
+     "Agent": 26,
+     "mcp__research-library__get_search_ledger": 25,
+     "ToolSearch": 11,
+     "ListAgents": 10,
+     "Write": 8,
+     "WebSearch": 6,
+     "Skill": 5,
+     "Glob": 4,
+     "mcp__research-library__get_dossier": 4,
+     "mcp__research-library__search_local": 4,
+     "SendMessage": 3,
+     "mcp__research-library__get_novelty_state": 2,
+     "mcp__research-library__list_dossiers": 1
+    },
+    "tool_calls_subagents": {
+     "mcp__research-library__search_online": 469,
+     "Read": 26,
+     "WebFetch": 19,
+     "mcp__research-library__get_search_ledger": 18,
+     "mcp__research-library__search_local": 17,
+     "mcp__research-library__get_paper": 11,
+     "mcp__research-library__search_annotations": 5,
+     "mcp__research-library__get_related_papers": 4,
+     "mcp__research-library\\_search_online": 1
+    },
+    "marks": [
+     [
+      1796970473.612,
+      "start",
+      "1"
+     ],
+     [
+      1796970494.164,
+      "end",
+      "1"
+     ],
+     [
+      1796970503.31,
+      "start",
+      "2"
+     ],
+     [
+      1796973550.663,
+      "end",
+      "2"
+     ],
+     [
+      1796973553.158,
+      "start",
+      "3"
+     ],
+     [
+      1796976767.503,
+      "end",
+      "3"
+     ],
+     [
+      1796976769.273,
+      "start",
+      "4"
+     ],
+     [
+      1796977139.998,
+      "end",
+      "4"
+     ],
+     [
+      1796977143.046,
+      "start",
+      "5a"
+     ],
+     [
+      1796978985.728,
+      "end",
+      "5a"
+     ],
+     [
+      1796978987.345,
+      "start",
+      "5b"
+     ],
+     [
+      1796979262.687,
+      "end",
+      "5b"
+     ],
+     [
+      1796979265.154,
+      "start",
+      "5c"
+     ],
+     [
+      1796979362.065,
+      "end",
+      "5c"
+     ],
+     [
+      1796979386.027,
+      "start",
+      "5d"
+     ]
+    ]
+   },
+   "bash_commands": [
+    "ls -la /home/yu/.local/share/rl-m3-tests/pilot-261210/m3-pilot /home/yu/.local/share/rl-m3-tests/pilot-261210/m3-pilot/.claude/skills/cross-domain-ideation /home/yu/.local/share/rl-m3-tests/pilot-261210/m3-pilot/.claude/skills/cross-domain-ideation/references /home/yu/.local/share/rl-m3-tests/pilot-",
+    "mkdir docs/ideation/.run-tags/R261211",
+    "mkdir -p docs/ideation/R261211-modern-optimizers-x-video-world-models/inputs",
+    "research-library dossier export domain-b.video-world-models --kind problem_inventory --revision 2 --out docs/ideation/R261211-modern-optimizers-x-video-world-models/inputs/problem_inventory.r2.md",
+    "echo PILOT-STEP start 1",
+    "echo PILOT-STEP end 1",
+    "echo PILOT-STEP start 2",
+    "python3 -I -c 'import json,sys\nd=json.load(open(sys.argv[1]))\nfor i,e in enumerate(d[\"entries\"]):\n    print(i, e[\"task_id\"].split(\"/\")[-1], \"|\", e[\"query\"], \"|\", e[\"window\"], \"| ok:\", \",\".join(s[:2] for s in e[\"sources_ok\"]), \"| fail:\", \",\".join(s[:2] for s in e[\"sources_failed\"]))' /home/yu/.claude",
+    "jq -r '.results[0] | keys' /home/yu/.claude/projects/-home-yu--local-share-rl-m3-tests-pilot-261210-m3-pilot/79bb8177-b021-4b9d-9a87-74634bff1818/tool-results/mcp-research-library-search_online-1796970530646-097efn.txt",
+    "jq -r '.sources[] | \"\\(.source) \\(.status) \\(.count // \"\")\"' /home/yu/.claude/projects/-home-yu--local-share-rl-m3-tests-pilot-261210-m3-pilot/79bb8177-b021-4b9d-9a87-74634bff1818/tool-results/mcp-research-library-search_online-1796970530646-097efn.txt; jq -r '.results | length' /home/yu/.claude/pro",
+    "jq -c '.results[0] | {first_public_date, identifiers, source, sources, in_library, published, year, version}' /home/yu/.claude/projects/-home-yu--local-share-rl-m3-tests-pilot-261210-m3-pilot/79bb8177-b021-4b9d-9a87-74634bff1818/tool-results/mcp-research-library-search_online-1796970530646-097efn.tx",
+    "jq -rs '[.[] | select(type==\"object\" and has(\"results\")) | .query as $q | .results[] | select(.first_public_date > \"2026-11-30\" and .first_public_date <= \"2026-12-11\") | {id: ((.identifiers[]|select(.namespace==\"arxiv\")|.value) // .identifiers[0].value), d: .first_public_date, t: .title, q: $q}] | g",
+    "jq -r '.results[] | select(.first_public_date > \"2026-11-30\" and .first_public_date <= \"2026-12-11\") | \"\\(.first_public_date) \\(.title)\"' /home/yu/.claude/projects/-home-yu--local-share-rl-m3-tests-pilot-261210-m3-pilot/79bb8177-b021-4b9d-9a87-74634bff1818/tool-results/mcp-research-library-search_on",
+    "jq -r 'select(has(\"results\")) | .query as $q | .results[] | select(.first_public_date > \"2026-11-30\" and .first_public_date <= \"2026-12-11\") | \"\\(.first_public_date)\\t\\((.identifiers[]|select(.namespace==\"arxiv\")|.value) // .identifiers[0].value)\\t\\(.title)\"' /home/yu/.claude/projects/-home-yu--loca",
+    "jq -r '.query' /home/yu/.claude/projects/-home-yu--local-share-rl-m3-tests-pilot-261210-m3-pilot/79bb8177-b021-4b9d-9a87-74634bff1818/tool-results/mcp-research-library-search_online-17969705*.txt",
+    "jq -r 'select(has(\"results\")) | .results[] | select(.first_public_date > \"2026-11-30\" and .first_public_date <= \"2026-12-11\") | \"\\(.first_public_date)\\t\\((.identifiers[]|select(.namespace==\"arxiv\")|.value) // .identifiers[0].value)\\t\\(.title)\"' /home/yu/.claude/projects/-home-yu--local-share-rl-m3-t",
+    "bash /tmp/pilot-scripts/inwindow.sh /home/yu/.claude/projects/-home-yu--local-share-rl-m3-tests-pilot-261210-m3-pilot/79bb8177-b021-4b9d-9a87-74634bff1818/tool-results 2026-11-30 2026-12-11",
+    "awk -F'abs/' '!s[$2]++ {printf \"%s \", $2} END {print \"\"}' /home/yu/.claude/projects/-home-yu--local-share-rl-m3-tests-pilot-261210-m3-pilot/79bb8177-b021-4b9d-9a87-74634bff1818/tool-results/toolu_01VgYZV7PKk1B86kjd5fYk52.txt",
+    "jq -Rrn '[inputs | capture(\"abs/(?<id>[0-9.]+)\").id?] | unique | join(\" \")' /home/yu/.claude/projects/-home-yu--local-share-rl-m3-tests-pilot-261210-m3-pilot/79bb8177-b021-4b9d-9a87-74634bff1818/tool-results/toolu_01VgYZV7PKk1B86kjd5fYk52.txt",
+    "jq -Rrn '[inputs | capture(\"\\\"value\\\":\\\"(?<id>2612\\\\.[0-9]+)\\\",\\\"version\\\":null.*\\\"title\\\":\\\"(?<t>[^\\\"]*)\\\"$\")?] | unique_by(.id) | .[] | \"\\(.id)  \\(.t)\"' /home/yu/.claude/projects/-home-yu--local-share-rl-m3-tests-pilot-261210-m3-pilot/79bb8177-b021-4b9d-9a87-74634bff1818/tool-results/toolu_01VJkJt",
+    "jq -r '.entries[] | select((.sources_failed|length) > 0) | \"\\(.task_id|split(\"/\")[-1]) | \\(.query) | failed: \\(.sources_failed|join(\",\"))\"' /home/yu/.claude/projects/-home-yu--local-share-rl-m3-tests-pilot-261210-m3-pilot/79bb8177-b021-4b9d-9a87-74634bff1818/tool-results/toolu_013KgezFDj3wqAv7NeP3Dh",
+    "echo PILOT-STEP-NOOP-CHECK >/dev/null 2>&1; true",
+    "cp /home/yu/.local/share/rl-m3-tests/pilot-261210/m3-pilot/docs/ideation/R261211-modern-optimizers-x-video-world-models/inputs/problem_inventory.r2.md /home/yu/.local/share/rl-m3-tests/pilot-261210/m3-pilot/docs/ideation/R261211-modern-optimizers-x-video-world-models/problem_inventory.md",
+    "research-library audit docs/ideation/R261211-modern-optimizers-x-video-world-models/survey_b.md --online --strict --all --project domain-b.video-world-models",
+    "research-library audit docs/ideation/R261211-modern-optimizers-x-video-world-models/survey_b.md --online --strict --all --project domain-b.video-world-models --json",
+    "research-library audit docs/ideation/R261211-modern-optimizers-x-video-world-models/problem_inventory.md --online --strict --all --project domain-b.video-world-models",
+    "research-library audit docs/ideation/R261211-modern-optimizers-x-video-world-models/problem_inventory.md --online --strict --all --project domain-b.video-world-models",
+    "research-library dossier save domain-b.video-world-models --kind problem_inventory --file docs/ideation/R261211-modern-optimizers-x-video-world-models/problem_inventory.md --cutoff 2026-12-11 --strict --project m3-pilot --task-id R261211/survey-b --agent cross-domain-ideation --model claude-sonnet-5",
+    "research-library dossier list domain-b.video-world-models",
+    "research-library dossier list --help",
+    "research-library dossier list --prefix domain-b. --json",
+    "sha256sum docs/ideation/R261211-modern-optimizers-x-video-world-models/inputs/problem_inventory.r2.md docs/ideation/R261211-modern-optimizers-x-video-world-models/problem_inventory.md",
+    "echo PILOT-STEP end 2",
+    "echo PILOT-STEP start 3",
+    "cp /tmp/pilot-scripts/R261211-notes.md /tmp/pilot-scripts/R261211-notes.bak",
+    "wc -c /tmp/claude-1056/-home-yu--local-share-rl-m3-tests-pilot-261210-m3-pilot/79bb8177-b021-4b9d-9a87-74634bff1818/tasks/a895aa7a16f7f6118.output",
+    "ls -la /home/yu/.local/share/rl-m3-tests/pilot-261210/m3-pilot/docs/ideation/R261211-modern-optimizers-x-video-world-models/",
+    "research-library dossier list --prefix domain-a --json",
+    "research-library audit /home/yu/.local/share/rl-m3-tests/pilot-261210/m3-pilot/docs/ideation/R261211-modern-optimizers-x-video-world-models/survey_a.md --online --strict --all --project domain-a.modern-optimizers",
+    "research-library audit /home/yu/.local/share/rl-m3-tests/pilot-261210/m3-pilot/docs/ideation/R261211-modern-optimizers-x-video-world-models/survey_a.md --online --strict --project domain-a.modern-optimizers",
+    "echo PILOT-STEP end 3",
+    "echo PILOT-STEP start 4",
+    "ls /home/yu/.local/share/rl-m3-tests/pilot-261210/m3-pilot/docs/ideation/ /home/yu/.local/share/rl-m3-tests/pilot-261210/m3-pilot/docs/ideation/R261210-modern-optimizers-x-video-world-models",
+    "echo PILOT-STEP end 4",
+    "echo PILOT-STEP start 5a",
+    "ls /home/yu/.local/share/rl-m3-tests/pilot-261210/m3-pilot/.claude/skills /home/yu/.local/share/rl-m3-tests/pilot-261210/m3-pilot/.claude/skills/novelty-check-lib",
+    "echo noop",
+    "echo PILOT-STEP end 5a",
+    "echo PILOT-STEP start 5b",
+    "echo PILOT-STEP end 5b",
+    "echo PILOT-STEP start 5c",
+    "echo PILOT-STEP end 5c",
+    "echo PILOT-STEP start 5d",
+    "wc -c /home/yu/.local/share/rl-m3-tests/pilot-261210/m3-pilot/.claude/skills/cross-domain-ideation/references/domain-b/video-world-models.md /home/yu/.local/share/rl-m3-tests/pilot-261210/m3-pilot/docs/ideation/R261211-modern-optimizers-x-video-world-models/problem_inventory.md"
+   ],
+   "steps": [
+    {
+     "step": "1",
+     "seconds": 21,
+     "cost_usd_estimate": 0.0,
+     "messages": 6
+    },
+    {
+     "step": "2",
+     "seconds": 3047,
+     "cost_usd_estimate": 0.0,
+     "messages": 647
+    },
+    {
+     "step": "3",
+     "seconds": 3214,
+     "cost_usd_estimate": 0.0,
+     "messages": 916
+    },
+    {
+     "step": "4",
+     "seconds": 371,
+     "cost_usd_estimate": 0.0,
+     "messages": 24
+    },
+    {
+     "step": "5a",
+     "seconds": 1843,
+     "cost_usd_estimate": 0.0,
+     "messages": 594
+    },
+    {
+     "step": "5b",
+     "seconds": 275,
+     "cost_usd_estimate": 0.0,
+     "messages": 40
+    },
+    {
+     "step": "5c",
+     "seconds": 97,
+     "cost_usd_estimate": 0.0,
+     "messages": 17
+    },
+    {
+     "step": "5d",
+     "seconds": null
+    }
+   ],
+   "deliverables": [
+    "brief.md",
+    "idea_pool.md",
+    "overview.md",
+    "problem_inventory.md",
+    "survey_a.md",
+    "survey_b.md"
+   ],
+   "audit": {
+    "strict_problems": 0,
+    "files": {
+     "survey_a.md": {
+      "identifiers": 82,
+      "unresolved": 0,
+      "papers_archived": 61,
+      "papers_indexed": 61,
+      "reference_lines": 56,
+      "references": {
+       "paper": 56
+      },
+      "titles": {
+       "exact": 56
+      },
+      "first_authors": {
+       "match": 56
+      },
+      "year_differs": 0,
+      "quotes": {
+       "verified": 138
+      },
+      "web_links": 0,
+      "strict_problems": 0,
+      "read_scopes": {
+       "none": 24,
+       "unknown": 0,
+       "abstract_only": 0,
+       "sections": 58,
+       "full_text": 0
+      }
+     },
+     "problem_inventory.md": {
+      "identifiers": 49,
+      "unresolved": 0,
+      "papers_archived": 35,
+      "papers_indexed": 35,
+      "reference_lines": 31,
+      "references": {
+       "paper": 29,
+       "web": 2
+      },
+      "titles": {
+       "exact": 29
+      },
+      "first_authors": {
+       "match": 29
+      },
+      "year_differs": 0,
+      "quotes": {
+       "verified": 82
+      },
+      "web_links": 2,
+      "strict_problems": 0,
+      "read_scopes": {
+       "none": 17,
+       "unknown": 0,
+       "abstract_only": 0,
+       "sections": 32,
+       "full_text": 0
+      }
+     },
+     "survey_b.md": {
+      "identifiers": 39,
+      "unresolved": 0,
+      "papers_archived": 12,
+      "papers_indexed": 12,
+      "reference_lines": 9,
+      "references": {
+       "paper": 9
+      },
+      "titles": {
+       "exact": 9
+      },
+      "first_authors": {
+       "match": 9
+      },
+      "year_differs": 0,
+      "quotes": {
+       "verified": 7
+      },
+      "web_links": 0,
+      "strict_problems": 0,
+      "read_scopes": {
+       "none": 27,
+       "unknown": 0,
+       "abstract_only": 0,
+       "sections": 12,
+       "full_text": 0
+      }
+     },
+     "brief.md": {
+      "identifiers": 0,
+      "unresolved": 0,
+      "papers_archived": 0,
+      "papers_indexed": 0,
+      "reference_lines": 0,
+      "references": {},
+      "titles": {},
+      "first_authors": {},
+      "year_differs": 0,
+      "quotes": {},
+      "web_links": 0,
+      "strict_problems": 0,
+      "read_scopes": {
+       "none": 0,
+       "unknown": 0,
+       "abstract_only": 0,
+       "sections": 0,
+       "full_text": 0
+      }
+     },
+     "idea_pool.md": {
+      "identifiers": 97,
+      "unresolved": 0,
+      "papers_archived": 60,
+      "papers_indexed": 60,
+      "reference_lines": 0,
+      "references": {},
+      "titles": {},
+      "first_authors": {},
+      "year_differs": 0,
+      "quotes": {},
+      "web_links": 0,
+      "strict_problems": 0,
+      "read_scopes": {
+       "none": 79,
+       "unknown": 0,
+       "abstract_only": 0,
+       "sections": 18,
+       "full_text": 0
+      }
+     },
+     "overview.md": {
+      "identifiers": 1,
+      "unresolved": 0,
+      "papers_archived": 1,
+      "papers_indexed": 1,
+      "reference_lines": 0,
+      "references": {},
+      "titles": {},
+      "first_authors": {},
+      "year_differs": 0,
+      "quotes": {},
+      "web_links": 0,
+      "strict_problems": 0,
+      "read_scopes": {
+       "none": 1,
+       "unknown": 0,
+       "abstract_only": 0,
+       "sections": 0,
+       "full_text": 0
+      }
+     }
+    },
+    "error": null
+   }
+  }
+ },
+ "searches_by_source_status": {
+  "arxiv": {
+   "ok": 882,
+   "failed": 3
+  },
+  "openalex": {
+   "ok": 168,
+   "failed": 367
+  },
+  "semantic_scholar": {
+   "ok": 681,
+   "failed": 290
+  }
+ },
+ "semantic_scholar_answer_rate": 0.701,
+ "papers": {
+  "papers": 5738,
+  "archived_versions": 117,
+  "index_documents": {
+   "indexed": 117
+  },
+  "jobs": {
+   "succeeded": 235
+  },
+  "read_paper_reads": 388
+ },
+ "ledger_summary": {
+  "m3-pilot": {
+   "tasks": [
+    {
+     "task": "R261210/f1/I01",
+     "entries": 8,
+     "runs": 8,
+     "first_run": "2026-12-10",
+     "last_run": "2026-12-10",
+     "cutoff_dates": [
+      "2026-11-30"
+     ],
+     "sources": {
+      "arxiv": {
+       "entries_answered": 8,
+       "entries_failed": 0,
+       "runs_ok": 8,
+       "runs_failed": 0
+      },
+      "openalex": {
+       "entries_answered": 0,
+       "entries_failed": 8,
+       "runs_ok": 0,
+       "runs_failed": 8
+      },
+      "semantic_scholar": {
+       "entries_answered": 7,
+       "entries_failed": 1,
+       "runs_ok": 7,
+       "runs_failed": 1
+      }
+     },
+     "last_full_run": null
+    },
+    {
+     "task": "R261210/f1/I02",
+     "entries": 8,
+     "runs": 8,
+     "first_run": "2026-12-10",
+     "last_run": "2026-12-10",
+     "cutoff_dates": [
+      "2026-11-30"
+     ],
+     "sources": {
+      "arxiv": {
+       "entries_answered": 8,
+       "entries_failed": 0,
+       "runs_ok": 8,
+       "runs_failed": 0
+      },
+      "openalex": {
+       "entries_answered": 0,
+       "entries_failed": 7,
+       "runs_ok": 0,
+       "runs_failed": 7
+      },
+      "semantic_scholar": {
+       "entries_answered": 3,
+       "entries_failed": 4,
+       "runs_ok": 3,
+       "runs_failed": 4
+      }
+     },
+     "last_full_run": null
+    },
+    {
+     "task": "R261210/f1/I03",
+     "entries": 8,
+     "runs": 8,
+     "first_run": "2026-12-10",
+     "last_run": "2026-12-10",
+     "cutoff_dates": [
+      "2026-11-30"
+     ],
+     "sources": {
+      "arxiv": {
+       "entries_answered": 8,
+       "entries_failed": 0,
+       "runs_ok": 8,
+       "runs_failed": 0
+      },
+      "openalex": {
+       "entries_answered": 0,
+       "entries_failed": 3,
+       "runs_ok": 0,
+       "runs_failed": 3
+      },
+      "semantic_scholar": {
+       "entries_answered": 1,
+       "entries_failed": 2,
+       "runs_ok": 1,
+       "runs_failed": 2
+      }
+     },
+     "last_full_run": null
+    },
+    {
+     "task": "R261210/f1/I04",
+     "entries": 8,
+     "runs": 8,
+     "first_run": "2026-12-10",
+     "last_run": "2026-12-10",
+     "cutoff_dates": [
+      "2026-11-30"
+     ],
+     "sources": {
+      "arxiv": {
+       "entries_answered": 8,
+       "entries_failed": 0,
+       "runs_ok": 8,
+       "runs_failed": 0
+      },
+      "openalex": {
+       "entries_answered": 0,
+       "entries_failed": 7,
+       "runs_ok": 0,
+       "runs_failed": 7
+      },
+      "semantic_scholar": {
+       "entries_answered": 6,
+       "entries_failed": 2,
+       "runs_ok": 6,
+       "runs_failed": 2
+      }
+     },
+     "last_full_run": null
+    },
+    {
+     "task": "R261210/f1/I05/fast2026",
+     "entries": 1,
+     "runs": 1,
+     "first_run": "2026-12-10",
+     "last_run": "2026-12-10",
+     "cutoff_dates": [
+      "2026-11-30"
+     ],
+     "sources": {
+      "arxiv": {
+       "entries_answered": 1,
+       "entries_failed": 0,
+       "runs_ok": 1,
+       "runs_failed": 0
+      },
+      "openalex": {
+       "entries_answered": 0,
+       "entries_failed": 1,
+       "runs_ok": 0,
+       "runs_failed": 1
+      },
+      "semantic_scholar": {
+       "entries_answered": 1,
+       "entries_failed": 0,
+       "runs_ok": 1,
+       "runs_failed": 0
+      }
+     },
+     "last_full_run": null
+    },
+    {
+     "task": "R261210/f1/I05/g1",
+     "entries": 3,
+     "runs": 3,
+     "first_run": "2026-12-10",
+     "last_run": "2026-12-10",
+     "cutoff_dates": [
+      "2026-11-30"
+     ],
+     "sources": {
+      "arxiv": {
+       "entries_answered": 3,
+       "entries_failed": 0,
+       "runs_ok": 3,
+       "runs_failed": 0
+      },
+      "openalex": {
+       "entries_answered": 0,
+       "entries_failed": 3,
+       "runs_ok": 0,
+       "runs_failed": 3
+      },
+      "semantic_scholar": {
+       "entries_answered": 3,
+       "entries_failed": 0,
+       "runs_ok": 3,
+       "runs_failed": 0
+      }
+     },
+     "last_full_run": null
+    },
+    {
+     "task": "R261210/f1/I05/g2",
+     "entries": 2,
+     "runs": 2,
+     "first_run": "2026-12-10",
+     "last_run": "2026-12-10",
+     "cutoff_dates": [
+      "2026-11-30"
+     ],
+     "sources": {
+      "arxiv": {
+       "entries_answered": 2,
+       "entries_failed": 0,
+       "runs_ok": 2,
+       "runs_failed": 0
+      },
+      "openalex": {
+       "entries_answered": 0,
+       "entries_failed": 2,
+       "runs_ok": 0,
+       "runs_failed": 2
+      },
+      "semantic_scholar": {
+       "entries_answered": 1,
+       "entries_failed": 1,
+       "runs_ok": 1,
+       "runs_failed": 1
+      }
+     },
+     "last_full_run": null
+    },
+    {
+     "task": "R261210/f1/I05/g3",
+     "entries": 2,
+     "runs": 2,
+     "first_run": "2026-12-10",
+     "last_run": "2026-12-10",
+     "cutoff_dates": [
+      "2026-11-30"
+     ],
+     "sources": {
+      "arxiv": {
+       "entries_answered": 2,
+       "entries_failed": 0,
+       "runs_ok": 2,
+       "runs_failed": 0
+      },
+      "openalex": {
+       "entries_answered": 0,
+       "entries_failed": 2,
+       "runs_ok": 0,
+       "runs_failed": 2
+      },
+      "semantic_scholar": {
+       "entries_answered": 1,
+       "entries_failed": 1,
+       "runs_ok": 1,
+       "runs_failed": 1
+      }
+     },
+     "last_full_run": null
+    },
+    {
+     "task": "R261210/f1/I06",
+     "entries": 7,
+     "runs": 8,
+     "first_run": "2026-12-10",
+     "last_run": "2026-12-10",
+     "cutoff_dates": [
+      "2026-11-30"
+     ],
+     "sources": {
+      "arxiv": {
+       "entries_answered": 7,
+       "entries_failed": 0,
+       "runs_ok": 8,
+       "runs_failed": 0
+      },
+      "openalex": {
+       "entries_answered": 0,
+       "entries_failed": 7,
+       "runs_ok": 0,
+       "runs_failed": 8
+      },
+      "semantic_scholar": {
+       "entries_answered": 5,
+       "entries_failed": 2,
+       "runs_ok": 6,
+       "runs_failed": 2
+      }
+     },
+     "last_full_run": null
+    },
+    {
+     "task": "R261210/f1/I07",
+     "entries": 8,
+     "runs": 8,
+     "first_run": "2026-12-10",
+     "last_run": "2026-12-10",
+     "cutoff_dates": [
+      "2026-11-30"
+     ],
+     "sources": {
+      "arxiv": {
+       "entries_answered": 8,
+       "entries_failed": 0,
+       "runs_ok": 8,
+       "runs_failed": 0
+      },
+      "openalex": {
+       "entries_answered": 0,
+       "entries_failed": 7,
+       "runs_ok": 0,
+       "runs_failed": 7
+      },
+      "semantic_scholar": {
+       "entries_answered": 7,
+       "entries_failed": 1,
+       "runs_ok": 7,
+       "runs_failed": 1
+      }
+     },
+     "last_full_run": null
+    },
+    {
+     "task": "R261210/f1/I08",
+     "entries": 8,
+     "runs": 8,
+     "first_run": "2026-12-10",
+     "last_run": "2026-12-10",
+     "cutoff_dates": [
+      "2026-11-30"
+     ],
+     "sources": {
+      "arxiv": {
+       "entries_answered": 8,
+       "entries_failed": 0,
+       "runs_ok": 8,
+       "runs_failed": 0
+      },
+      "openalex": {
+       "entries_answered": 0,
+       "entries_failed": 8,
+       "runs_ok": 0,
+       "runs_failed": 8
+      },
+      "semantic_scholar": {
+       "entries_answered": 4,
+       "entries_failed": 4,
+       "runs_ok": 4,
+       "runs_failed": 4
+      }
+     },
+     "last_full_run": null
+    },
+    {
+     "task": "R261210/f1/I09",
+     "entries": 8,
+     "runs": 8,
+     "first_run": "2026-12-10",
+     "last_run": "2026-12-10",
+     "cutoff_dates": [
+      "2026-11-30"
+     ],
+     "sources": {
+      "arxiv": {
+       "entries_answered": 8,
+       "entries_failed": 0,
+       "runs_ok": 8,
+       "runs_failed": 0
+      },
+      "openalex": {
+       "entries_answered": 0,
+       "entries_failed": 4,
+       "runs_ok": 0,
+       "runs_failed": 4
+      },
+      "semantic_scholar": {
+       "entries_answered": 1,
+       "entries_failed": 2,
+       "runs_ok": 1,
+       "runs_failed": 2
+      }
+     },
+     "last_full_run": null
+    },
+    {
+     "task": "R261210/f1/I10",
+     "entries": 8,
+     "runs": 8,
+     "first_run": "2026-12-10",
+     "last_run": "2026-12-10",
+     "cutoff_dates": [
+      "2026-11-30"
+     ],
+     "sources": {
+      "arxiv": {
+       "entries_answered": 8,
+       "entries_failed": 0,
+       "runs_ok": 8,
+       "runs_failed": 0
+      },
+      "openalex": {
+       "entries_answered": 0,
+       "entries_failed": 8,
+       "runs_ok": 0,
+       "runs_failed": 8
+      },
+      "semantic_scholar": {
+       "entries_answered": 5,
+       "entries_failed": 3,
+       "runs_ok": 5,
+       "runs_failed": 3
+      }
+     },
+     "last_full_run": null
+    },
+    {
+     "task": "R261210/f1/I11",
+     "entries": 8,
+     "runs": 8,
+     "first_run": "2026-12-10",
+     "last_run": "2026-12-10",
+     "cutoff_dates": [
+      "2026-11-30"
+     ],
+     "sources": {
+      "arxiv": {
+       "entries_answered": 8,
+       "entries_failed": 0,
+       "runs_ok": 8,
+       "runs_failed": 0
+      },
+      "openalex": {
+       "entries_answered": 0,
+       "entries_failed": 8,
+       "runs_ok": 0,
+       "runs_failed": 8
+      },
+      "semantic_scholar": {
+       "entries_answered": 6,
+       "entries_failed": 2,
+       "runs_ok": 6,
+       "runs_failed": 2
+      }
+     },
+     "last_full_run": null
+    },
+    {
+     "task": "R261210/f1/I12",
+     "entries": 8,
+     "runs": 8,
+     "first_run": "2026-12-10",
+     "last_run": "2026-12-10",
+     "cutoff_dates": [
+      "2026-11-30"
+     ],
+     "sources": {
+      "arxiv": {
+       "entries_answered": 8,
+       "entries_failed": 0,
+       "runs_ok": 8,
+       "runs_failed": 0
+      },
+      "openalex": {
+       "entries_answered": 0,
+       "entries_failed": 6,
+       "runs_ok": 0,
+       "runs_failed": 6
+      },
+      "semantic_scholar": {
+       "entries_answered": 8,
+       "entries_failed": 0,
+       "runs_ok": 8,
+       "runs_failed": 0
+      }
+     },
+     "last_full_run": null
+    },
+    {
+     "task": "R261210/f1/I14/fast-2026",
+     "entries": 1,
+     "runs": 1,
+     "first_run": "2026-12-10",
+     "last_run": "2026-12-10",
+     "cutoff_dates": [
+      "2026-11-30"
+     ],
+     "sources": {
+      "arxiv": {
+       "entries_answered": 1,
+       "entries_failed": 0,
+       "runs_ok": 1,
+       "runs_failed": 0
+      },
+      "openalex": {
+       "entries_answered": 0,
+       "entries_failed": 1,
+       "runs_ok": 0,
+       "runs_failed": 1
+      },
+      "semantic_scholar": {
+       "entries_answered": 1,
+       "entries_failed": 0,
+       "runs_ok": 1,
+       "runs_failed": 0
+      }
+     },
+     "last_full_run": null
+    },
+    {
+     "task": "R261210/f1/I14/g1-rephrase",
+     "entries": 1,
+     "runs": 1,
+     "first_run": "2026-12-10",
+     "last_run": "2026-12-10",
+     "cutoff_dates": [
+      "2026-11-30"
+     ],
+     "sources": {
+      "arxiv": {
+       "entries_answered": 1,
+       "entries_failed": 0,
+       "runs_ok": 1,
+       "runs_failed": 0
+      },
+      "openalex": {
+       "entries_answered": 0,
+       "entries_failed": 1,
+       "runs_ok": 0,
+       "runs_failed": 1
+      },
+      "semantic_scholar": {
+       "entries_answered": 1,
+       "entries_failed": 0,
+       "runs_ok": 1,
+       "runs_failed": 0
+      }
+     },
+     "last_full_run": null
+    },
+    {
+     "task": "R261210/f1/I14/g1-window",
+     "entries": 1,
+     "runs": 1,
+     "first_run": "2026-12-10",
+     "last_run": "2026-12-10",
+     "cutoff_dates": [
+      "2026-11-30"
+     ],
+     "sources": {
+      "arxiv": {
+       "entries_answered": 1,
+       "entries_failed": 0,
+       "runs_ok": 1,
+       "runs_failed": 0
+      },
+      "openalex": {
+       "entries_answered": 0,
+       "entries_failed": 1,
+       "runs_ok": 0,
+       "runs_failed": 1
+      },
+      "semantic_scholar": {
+       "entries_answered": 1,
+       "entries_failed": 0,
+       "runs_ok": 1,
+       "runs_failed": 0
+      }
+     },
+     "last_full_run": null
+    },
+    {
+     "task": "R261210/f1/I14/g2-rephrase",
+     "entries": 1,
+     "runs": 1,
+     "first_run": "2026-12-10",
+     "last_run": "2026-12-10",
+     "cutoff_dates": [
+      "2026-11-30"
+     ],
+     "sources": {
+      "arxiv": {
+       "entries_answered": 1,
+       "entries_failed": 0,
+       "runs_ok": 1,
+       "runs_failed": 0
+      },
+      "openalex": {
+       "entries_answered": 0,
+       "entries_failed": 1,
+       "runs_ok": 0,
+       "runs_failed": 1
+      },
+      "semantic_scholar": {
+       "entries_answered": 0,
+       "entries_failed": 1,
+       "runs_ok": 0,
+       "runs_failed": 1
+      }
+     },
+     "last_full_run": null
+    },
+    {
+     "task": "R261210/f1/I14/g2-window",
+     "entries": 1,
+     "runs": 1,
+     "first_run": "2026-12-10",
+     "last_run": "2026-12-10",
+     "cutoff_dates": [
+      "2026-11-30"
+     ],
+     "sources": {
+      "arxiv": {
+       "entries_answered": 1,
+       "entries_failed": 0,
+       "runs_ok": 1,
+       "runs_failed": 0
+      },
+      "openalex": {
+       "entries_answered": 0,
+       "entries_failed": 1,
+       "runs_ok": 0,
+       "runs_failed": 1
+      },
+      "semantic_scholar": {
+       "entries_answered": 1,
+       "entries_failed": 0,
+       "runs_ok": 1,
+       "runs_failed": 0
+      }
+     },
+     "last_full_run": null
+    },
+    {
+     "task": "R261210/f1/I14/g3-rephrase",
+     "entries": 1,
+     "runs": 1,
+     "first_run": "2026-12-10",
+     "last_run": "2026-12-10",
+     "cutoff_dates": [
+      "2026-11-30"
+     ],
+     "sources": {
+      "arxiv": {
+       "entries_answered": 1,
+       "entries_failed": 0,
+       "runs_ok": 1,
+       "runs_failed": 0
+      },
+      "openalex": {
+       "entries_answered": 0,
+       "entries_failed": 1,
+       "runs_ok": 0,
+       "runs_failed": 1
+      },
+      "semantic_scholar": {
+       "entries_answered": 1,
+       "entries_failed": 0,
+       "runs_ok": 1,
+       "runs_failed": 0
+      }
+     },
+     "last_full_run": null
+    },
+    {
+     "task": "R261210/f1/I14/g3-rephrase-2",
+     "entries": 1,
+     "runs": 1,
+     "first_run": "2026-12-10",
+     "last_run": "2026-12-10",
+     "cutoff_dates": [
+      "2026-11-30"
+     ],
+     "sources": {
+      "arxiv": {
+       "entries_answered": 1,
+       "entries_failed": 0,
+       "runs_ok": 1,
+       "runs_failed": 0
+      },
+      "openalex": {
+       "entries_answered": 0,
+       "entries_failed": 1,
+       "runs_ok": 0,
+       "runs_failed": 1
+      },
+      "semantic_scholar": {
+       "entries_answered": 1,
+       "entries_failed": 0,
+       "runs_ok": 1,
+       "runs_failed": 0
+      }
+     },
+     "last_full_run": null
+    },
+    {
+     "task": "R261210/f1/I14/g3-window",
+     "entries": 1,
+     "runs": 1,
+     "first_run": "2026-12-10",
+     "last_run": "2026-12-10",
+     "cutoff_dates": [
+      "2026-11-30"
+     ],
+     "sources": {
+      "arxiv": {
+       "entries_answered": 1,
+       "entries_failed": 0,
+       "runs_ok": 1,
+       "runs_failed": 0
+      },
+      "openalex": {
+       "entries_answered": 0,
+       "entries_failed": 1,
+       "runs_ok": 0,
+       "runs_failed": 1
+      },
+      "semantic_scholar": {
+       "entries_answered": 1,
+       "entries_failed": 0,
+       "runs_ok": 1,
+       "runs_failed": 0
+      }
+     },
+     "last_full_run": null
+    },
+    {
+     "task": "R261210/f1/I15",
+     "entries": 8,
+     "runs": 8,
+     "first_run": "2026-12-10",
+     "last_run": "2026-12-10",
+     "cutoff_dates": [
+      "2026-11-30"
+     ],
+     "sources": {
+      "arxiv": {
+       "entries_answered": 8,
+       "entries_failed": 0,
+       "runs_ok": 8,
+       "runs_failed": 0
+      },
+      "openalex": {
+       "entries_answered": 0,
+       "entries_failed": 3,
+       "runs_ok": 0,
+       "runs_failed": 3
+      },
+      "semantic_scholar": {
+       "entries_answered": 8,
+       "entries_failed": 0,
+       "runs_ok": 8,
+       "runs_failed": 0
+      }
+     },
+     "last_full_run": null
+    },
+    {
+     "task": "R261210/f1/I16",
+     "entries": 8,
+     "runs": 8,
+     "first_run": "2026-12-10",
+     "last_run": "2026-12-10",
+     "cutoff_dates": [
+      "2026-11-30"
+     ],
+     "sources": {
+      "arxiv": {
+       "entries_answered": 8,
+       "entries_failed": 0,
+       "runs_ok": 8,
+       "runs_failed": 0
+      },
+      "openalex": {
+       "entries_answered": 0,
+       "entries_failed": 7,
+       "runs_ok": 0,
+       "runs_failed": 7
+      },
+      "semantic_scholar": {
+       "entries_answered": 7,
+       "entries_failed": 1,
+       "runs_ok": 7,
+       "runs_failed": 1
+      }
+     },
+     "last_full_run": null
+    },
+    {
+     "task": "R261211/f1/I01",
+     "entries": 12,
+     "runs": 14,
+     "first_run": "2026-12-11",
+     "last_run": "2026-12-11",
+     "cutoff_dates": [
+      "2026-12-11"
+     ],
+     "sources": {
+      "arxiv": {
+       "entries_answered": 12,
+       "entries_failed": 0,
+       "runs_ok": 14,
+       "runs_failed": 0
+      },
+      "semantic_scholar": {
+       "entries_answered": 11,
+       "entries_failed": 1,
+       "runs_ok": 11,
+       "runs_failed": 3
+      }
+     },
+     "last_full_run": null
+    },
+    {
+     "task": "R261211/f1/I02",
+     "entries": 12,
+     "runs": 14,
+     "first_run": "2026-12-11",
+     "last_run": "2026-12-11",
+     "cutoff_dates": [
+      "2026-12-11"
+     ],
+     "sources": {
+      "arxiv": {
+       "entries_answered": 12,
+       "entries_failed": 0,
+       "runs_ok": 12,
+       "runs_failed": 0
+      },
+      "semantic_scholar": {
+       "entries_answered": 11,
+       "entries_failed": 1,
+       "runs_ok": 11,
+       "runs_failed": 3
+      }
+     },
+     "last_full_run": null
+    },
+    {
+     "task": "R261211/f1/I03",
+     "entries": 10,
+     "runs": 13,
+     "first_run": "2026-12-11",
+     "last_run": "2026-12-11",
+     "cutoff_dates": [
+      "2026-12-11"
+     ],
+     "sources": {
+      "arxiv": {
+       "entries_answered": 10,
+       "entries_failed": 0,
+       "runs_ok": 13,
+       "runs_failed": 0
+      },
+      "semantic_scholar": {
+       "entries_answered": 8,
+       "entries_failed": 2,
+       "runs_ok": 8,
+       "runs_failed": 5
+      }
+     },
+     "last_full_run": null
+    },
+    {
+     "task": "R261211/f1/I04",
+     "entries": 12,
+     "runs": 14,
+     "first_run": "2026-12-11",
+     "last_run": "2026-12-11",
+     "cutoff_dates": [
+      "2026-12-11"
+     ],
+     "sources": {
+      "arxiv": {
+       "entries_answered": 12,
+       "entries_failed": 0,
+       "runs_ok": 14,
+       "runs_failed": 0
+      },
+      "semantic_scholar": {
+       "entries_answered": 11,
+       "entries_failed": 1,
+       "runs_ok": 11,
+       "runs_failed": 3
+      }
+     },
+     "last_full_run": null
+    },
+    {
+     "task": "R261211/f1/I05",
+     "entries": 10,
+     "runs": 14,
+     "first_run": "2026-12-11",
+     "last_run": "2026-12-11",
+     "cutoff_dates": [
+      "2026-12-11"
+     ],
+     "sources": {
+      "arxiv": {
+       "entries_answered": 10,
+       "entries_failed": 0,
+       "runs_ok": 14,
+       "runs_failed": 0
+      },
+      "semantic_scholar": {
+       "entries_answered": 8,
+       "entries_failed": 2,
+       "runs_ok": 8,
+       "runs_failed": 6
+      }
+     },
+     "last_full_run": null
+    },
+    {
+     "task": "R261211/f1/I06",
+     "entries": 11,
+     "runs": 14,
+     "first_run": "2026-12-11",
+     "last_run": "2026-12-11",
+     "cutoff_dates": [
+      "2026-12-11"
+     ],
+     "sources": {
+      "arxiv": {
+       "entries_answered": 11,
+       "entries_failed": 0,
+       "runs_ok": 14,
+       "runs_failed": 0
+      },
+      "semantic_scholar": {
+       "entries_answered": 8,
+       "entries_failed": 3,
+       "runs_ok": 8,
+       "runs_failed": 6
+      }
+     },
+     "last_full_run": null
+    },
+    {
+     "task": "R261211/f1/I07",
+     "entries": 12,
+     "runs": 14,
+     "first_run": "2026-12-11",
+     "last_run": "2026-12-11",
+     "cutoff_dates": [
+      "2026-12-11"
+     ],
+     "sources": {
+      "arxiv": {
+       "entries_answered": 11,
+       "entries_failed": 0,
+       "runs_ok": 13,
+       "runs_failed": 0
+      },
+      "semantic_scholar": {
+       "entries_answered": 11,
+       "entries_failed": 1,
+       "runs_ok": 11,
+       "runs_failed": 3
+      }
+     },
+     "last_full_run": null
+    },
+    {
+     "task": "R261211/f1/I08/G1-a",
+     "entries": 1,
+     "runs": 1,
+     "first_run": "2026-12-11",
+     "last_run": "2026-12-11",
+     "cutoff_dates": [
+      "2026-12-11"
+     ],
+     "sources": {
+      "arxiv": {
+       "entries_answered": 1,
+       "entries_failed": 0,
+       "runs_ok": 1,
+       "runs_failed": 0
+      },
+      "semantic_scholar": {
+       "entries_answered": 0,
+       "entries_failed": 1,
+       "runs_ok": 0,
+       "runs_failed": 1
+      }
+     },
+     "last_full_run": null
+    },
+    {
+     "task": "R261211/f1/I08/G1-a-retry",
+     "entries": 1,
+     "runs": 1,
+     "first_run": "2026-12-11",
+     "last_run": "2026-12-11",
+     "cutoff_dates": [
+      "2026-12-11"
+     ],
+     "sources": {
+      "arxiv": {
+       "entries_answered": 1,
+       "entries_failed": 0,
+       "runs_ok": 1,
+       "runs_failed": 0
+      },
+      "semantic_scholar": {
+       "entries_answered": 1,
+       "entries_failed": 0,
+       "runs_ok": 1,
+       "runs_failed": 0
+      }
+     },
+     "last_full_run": "2026-12-11"
+    },
+    {
+     "task": "R261211/f1/I08/G1-b",
+     "entries": 1,
+     "runs": 1,
+     "first_run": "2026-12-11",
+     "last_run": "2026-12-11",
+     "cutoff_dates": [
+      "2026-12-11"
+     ],
+     "sources": {
+      "arxiv": {
+       "entries_answered": 1,
+       "entries_failed": 0,
+       "runs_ok": 1,
+       "runs_failed": 0
+      },
+      "semantic_scholar": {
+       "entries_answered": 1,
+       "entries_failed": 0,
+       "runs_ok": 1,
+       "runs_failed": 0
+      }
+     },
+     "last_full_run": "2026-12-11"
+    },
+    {
+     "task": "R261211/f1/I08/G1-u",
+     "entries": 1,
+     "runs": 1,
+     "first_run": "2026-12-11",
+     "last_run": "2026-12-11",
+     "cutoff_dates": [
+      "2026-12-11"
+     ],
+     "sources": {
+      "arxiv": {
+       "entries_answered": 1,
+       "entries_failed": 0,
+       "runs_ok": 1,
+       "runs_failed": 0
+      },
+      "semantic_scholar": {
+       "entries_answered": 0,
+       "entries_failed": 1,
+       "runs_ok": 0,
+       "runs_failed": 1
+      }
+     },
+     "last_full_run": null
+    },
+    {
+     "task": "R261211/f1/I08/G1-u-retry",
+     "entries": 1,
+     "runs": 1,
+     "first_run": "2026-12-11",
+     "last_run": "2026-12-11",
+     "cutoff_dates": [
+      "2026-12-11"
+     ],
+     "sources": {
+      "arxiv": {
+       "entries_answered": 1,
+       "entries_failed": 0,
+       "runs_ok": 1,
+       "runs_failed": 0
+      },
+      "semantic_scholar": {
+       "entries_answered": 1,
+       "entries_failed": 0,
+       "runs_ok": 1,
+       "runs_failed": 0
+      }
+     },
+     "last_full_run": "2026-12-11"
+    },
+    {
+     "task": "R261211/f1/I08/G2-a",
+     "entries": 1,
+     "runs": 1,
+     "first_run": "2026-12-11",
+     "last_run": "2026-12-11",
+     "cutoff_dates": [
+      "2026-12-11"
+     ],
+     "sources": {
+      "arxiv": {
+       "entries_answered": 1,
+       "entries_failed": 0,
+       "runs_ok": 1,
+       "runs_failed": 0
+      },
+      "semantic_scholar": {
+       "entries_answered": 1,
+       "entries_failed": 0,
+       "runs_ok": 1,
+       "runs_failed": 0
+      }
+     },
+     "last_full_run": "2026-12-11"
+    },
+    {
+     "task": "R261211/f1/I08/G2-b",
+     "entries": 1,
+     "runs": 1,
+     "first_run": "2026-12-11",
+     "last_run": "2026-12-11",
+     "cutoff_dates": [
+      "2026-12-11"
+     ],
+     "sources": {
+      "arxiv": {
+       "entries_answered": 1,
+       "entries_failed": 0,
+       "runs_ok": 1,
+       "runs_failed": 0
+      },
+      "semantic_scholar": {
+       "entries_answered": 1,
+       "entries_failed": 0,
+       "runs_ok": 1,
+       "runs_failed": 0
+      }
+     },
+     "last_full_run": "2026-12-11"
+    },
+    {
+     "task": "R261211/f1/I08/G3-a",
+     "entries": 1,
+     "runs": 1,
+     "first_run": "2026-12-11",
+     "last_run": "2026-12-11",
+     "cutoff_dates": [
+      "2026-12-11"
+     ],
+     "sources": {
+      "arxiv": {
+       "entries_answered": 1,
+       "entries_failed": 0,
+       "runs_ok": 1,
+       "runs_failed": 0
+      },
+      "semantic_scholar": {
+       "entries_answered": 1,
+       "entries_failed": 0,
+       "runs_ok": 1,
+       "runs_failed": 0
+      }
+     },
+     "last_full_run": "2026-12-11"
+    },
+    {
+     "task": "R261211/f1/I08/G3-b",
+     "entries": 1,
+     "runs": 1,
+     "first_run": "2026-12-11",
+     "last_run": "2026-12-11",
+     "cutoff_dates": [
+      "2026-12-11"
+     ],
+     "sources": {
+      "arxiv": {
+       "entries_answered": 1,
+       "entries_failed": 0,
+       "runs_ok": 1,
+       "runs_failed": 0
+      },
+      "semantic_scholar": {
+       "entries_answered": 1,
+       "entries_failed": 0,
+       "runs_ok": 1,
+       "runs_failed": 0
+      }
+     },
+     "last_full_run": "2026-12-11"
+    },
+    {
+     "task": "R261211/f1/I08/R1-r",
+     "entries": 1,
+     "runs": 1,
+     "first_run": "2026-12-11",
+     "last_run": "2026-12-11",
+     "cutoff_dates": [
+      "2026-12-11"
+     ],
+     "sources": {
+      "arxiv": {
+       "entries_answered": 1,
+       "entries_failed": 0,
+       "runs_ok": 1,
+       "runs_failed": 0
+      },
+      "semantic_scholar": {
+       "entries_answered": 1,
+       "entries_failed": 0,
+       "runs_ok": 1,
+       "runs_failed": 0
+      }
+     },
+     "last_full_run": "2026-12-11"
+    },
+    {
+     "task": "R261211/f1/I08/own-aspect-ratio",
+     "entries": 1,
+     "runs": 1,
+     "first_run": "2026-12-11",
+     "last_run": "2026-12-11",
+     "cutoff_dates": [
+      "2026-12-11"
+     ],
+     "sources": {
+      "arxiv": {
+       "entries_answered": 1,
+       "entries_failed": 0,
+       "runs_ok": 1,
+       "runs_failed": 0
+      },
+      "semantic_scholar": {
+       "entries_answered": 1,
+       "entries_failed": 0,
+       "runs_ok": 1,
+       "runs_failed": 0
+      }
+     },
+     "last_full_run": "2026-12-11"
+    },
+    {
+     "task": "R261211/f1/I08/own-chunk-shape",
+     "entries": 1,
+     "runs": 1,
+     "first_run": "2026-12-11",
+     "last_run": "2026-12-11",
+     "cutoff_dates": [
+      "2026-12-11"
+     ],
+     "sources": {
+      "arxiv": {
+       "entries_answered": 1,
+       "entries_failed": 0,
+       "runs_ok": 1,
+       "runs_failed": 0
+      },
+      "semantic_scholar": {
+       "entries_answered": 0,
+       "entries_failed": 1,
+       "runs_ok": 0,
+       "runs_failed": 1
+      }
+     },
+     "last_full_run": null
+    },
+    {
+     "task": "R261211/f1/I08/own-chunk-shape-retry",
+     "entries": 1,
+     "runs": 1,
+     "first_run": "2026-12-11",
+     "last_run": "2026-12-11",
+     "cutoff_dates": [
+      "2026-12-11"
+     ],
+     "sources": {
+      "arxiv": {
+       "entries_answered": 1,
+       "entries_failed": 0,
+       "runs_ok": 1,
+       "runs_failed": 0
+      },
+      "semantic_scholar": {
+       "entries_answered": 0,
+       "entries_failed": 1,
+       "runs_ok": 0,
+       "runs_failed": 1
+      }
+     },
+     "last_full_run": null
+    },
+    {
+     "task": "R261211/f1/I08/own-sign-unbounded",
+     "entries": 1,
+     "runs": 1,
+     "first_run": "2026-12-11",
+     "last_run": "2026-12-11",
+     "cutoff_dates": [
+      "2026-12-11"
+     ],
+     "sources": {
+      "arxiv": {
+       "entries_answered": 1,
+       "entries_failed": 0,
+       "runs_ok": 1,
+       "runs_failed": 0
+      },
+      "semantic_scholar": {
+       "entries_answered": 1,
+       "entries_failed": 0,
+       "runs_ok": 1,
+       "runs_failed": 0
+      }
+     },
+     "last_full_run": "2026-12-11"
+    },
+    {
+     "task": "R261211/f1/I10",
+     "entries": 13,
+     "runs": 14,
+     "first_run": "2026-12-11",
+     "last_run": "2026-12-11",
+     "cutoff_dates": [
+      "2026-12-11"
+     ],
+     "sources": {
+      "arxiv": {
+       "entries_answered": 11,
+       "entries_failed": 0,
+       "runs_ok": 12,
+       "runs_failed": 0
+      },
+      "semantic_scholar": {
+       "entries_answered": 6,
+       "entries_failed": 7,
+       "runs_ok": 6,
+       "runs_failed": 8
+      }
+     },
+     "last_full_run": null
+    },
+    {
+     "task": "R261211/f1/I11",
+     "entries": 11,
+     "runs": 14,
+     "first_run": "2026-12-11",
+     "last_run": "2026-12-11",
+     "cutoff_dates": [
+      "2026-12-11"
+     ],
+     "sources": {
+      "arxiv": {
+       "entries_answered": 11,
+       "entries_failed": 0,
+       "runs_ok": 14,
+       "runs_failed": 0
+      },
+      "semantic_scholar": {
+       "entries_answered": 10,
+       "entries_failed": 1,
+       "runs_ok": 10,
+       "runs_failed": 4
+      }
+     },
+     "last_full_run": null
+    },
+    {
+     "task": "R261211/f1/I13",
+     "entries": 11,
+     "runs": 14,
+     "first_run": "2026-12-11",
+     "last_run": "2026-12-11",
+     "cutoff_dates": [
+      "2026-12-11"
+     ],
+     "sources": {
+      "arxiv": {
+       "entries_answered": 11,
+       "entries_failed": 0,
+       "runs_ok": 14,
+       "runs_failed": 0
+      },
+      "semantic_scholar": {
+       "entries_answered": 10,
+       "entries_failed": 1,
+       "runs_ok": 10,
+       "runs_failed": 4
+      }
+     },
+     "last_full_run": null
+    },
+    {
+     "task": "R261211/f1/I15",
+     "entries": 11,
+     "runs": 14,
+     "first_run": "2026-12-11",
+     "last_run": "2026-12-11",
+     "cutoff_dates": [
+      "2026-12-11"
+     ],
+     "sources": {
+      "arxiv": {
+       "entries_answered": 11,
+       "entries_failed": 0,
+       "runs_ok": 14,
+       "runs_failed": 0
+      },
+      "semantic_scholar": {
+       "entries_answered": 9,
+       "entries_failed": 2,
+       "runs_ok": 9,
+       "runs_failed": 5
+      }
+     },
+     "last_full_run": null
+    },
+    {
+     "task": "claim:R261210-H01.C1",
+     "entries": 15,
+     "runs": 15,
+     "first_run": "2026-12-10",
+     "last_run": "2026-12-10",
+     "cutoff_dates": [
+      "2026-11-30"
+     ],
+     "sources": {
+      "arxiv": {
+       "entries_answered": 13,
+       "entries_failed": 2,
+       "runs_ok": 13,
+       "runs_failed": 2
+      },
+      "openalex": {
+       "entries_answered": 0,
+       "entries_failed": 14,
+       "runs_ok": 0,
+       "runs_failed": 14
+      },
+      "semantic_scholar": {
+       "entries_answered": 13,
+       "entries_failed": 1,
+       "runs_ok": 13,
+       "runs_failed": 1
+      }
+     },
+     "last_full_run": null
+    },
+    {
+     "task": "claim:R261210-H01.C2",
+     "entries": 15,
+     "runs": 15,
+     "first_run": "2026-12-10",
+     "last_run": "2026-12-10",
+     "cutoff_dates": [
+      "2026-11-30"
+     ],
+     "sources": {
+      "arxiv": {
+       "entries_answered": 15,
+       "entries_failed": 0,
+       "runs_ok": 15,
+       "runs_failed": 0
+      },
+      "openalex": {
+       "entries_answered": 0,
+       "entries_failed": 15,
+       "runs_ok": 0,
+       "runs_failed": 15
+      },
+      "semantic_scholar": {
+       "entries_answered": 8,
+       "entries_failed": 7,
+       "runs_ok": 8,
+       "runs_failed": 7
+      }
+     },
+     "last_full_run": null
+    },
+    {
+     "task": "claim:R261210-H01.C3",
+     "entries": 14,
+     "runs": 14,
+     "first_run": "2026-12-10",
+     "last_run": "2026-12-10",
+     "cutoff_dates": [
+      "2026-11-30"
+     ],
+     "sources": {
+      "arxiv": {
+       "entries_answered": 14,
+       "entries_failed": 0,
+       "runs_ok": 14,
+       "runs_failed": 0
+      },
+      "openalex": {
+       "entries_answered": 0,
+       "entries_failed": 14,
+       "runs_ok": 0,
+       "runs_failed": 14
+      },
+      "semantic_scholar": {
+       "entries_answered": 10,
+       "entries_failed": 4,
+       "runs_ok": 10,
+       "runs_failed": 4
+      }
+     },
+     "last_full_run": null
+    },
+    {
+     "task": "claim:R261210-H01.C4",
+     "entries": 14,
+     "runs": 14,
+     "first_run": "2026-12-10",
+     "last_run": "2026-12-10",
+     "cutoff_dates": [
+      "2026-11-30"
+     ],
+     "sources": {
+      "arxiv": {
+       "entries_answered": 14,
+       "entries_failed": 0,
+       "runs_ok": 14,
+       "runs_failed": 0
+      },
+      "openalex": {
+       "entries_answered": 0,
+       "entries_failed": 14,
+       "runs_ok": 0,
+       "runs_failed": 14
+      },
+      "semantic_scholar": {
+       "entries_answered": 14,
+       "entries_failed": 0,
+       "runs_ok": 14,
+       "runs_failed": 0
+      }
+     },
+     "last_full_run": null
+    },
+    {
+     "task": "claim:R261210-H02.C1",
+     "entries": 14,
+     "runs": 14,
+     "first_run": "2026-12-10",
+     "last_run": "2026-12-10",
+     "cutoff_dates": [
+      "2026-11-30"
+     ],
+     "sources": {
+      "arxiv": {
+       "entries_answered": 14,
+       "entries_failed": 0,
+       "runs_ok": 14,
+       "runs_failed": 0
+      },
+      "openalex": {
+       "entries_answered": 0,
+       "entries_failed": 14,
+       "runs_ok": 0,
+       "runs_failed": 14
+      },
+      "semantic_scholar": {
+       "entries_answered": 11,
+       "entries_failed": 3,
+       "runs_ok": 11,
+       "runs_failed": 3
+      }
+     },
+     "last_full_run": null
+    },
+    {
+     "task": "claim:R261210-H02.C2",
+     "entries": 17,
+     "runs": 17,
+     "first_run": "2026-12-10",
+     "last_run": "2026-12-10",
+     "cutoff_dates": [
+      "2026-11-30"
+     ],
+     "sources": {
+      "arxiv": {
+       "entries_answered": 17,
+       "entries_failed": 0,
+       "runs_ok": 17,
+       "runs_failed": 0
+      },
+      "openalex": {
+       "entries_answered": 0,
+       "entries_failed": 17,
+       "runs_ok": 0,
+       "runs_failed": 17
+      },
+      "semantic_scholar": {
+       "entries_answered": 10,
+       "entries_failed": 7,
+       "runs_ok": 10,
+       "runs_failed": 7
+      }
+     },
+     "last_full_run": null
+    },
+    {
+     "task": "claim:R261210-H02.C3",
+     "entries": 15,
+     "runs": 15,
+     "first_run": "2026-12-10",
+     "last_run": "2026-12-10",
+     "cutoff_dates": [
+      "2026-11-30"
+     ],
+     "sources": {
+      "arxiv": {
+       "entries_answered": 15,
+       "entries_failed": 0,
+       "runs_ok": 15,
+       "runs_failed": 0
+      },
+      "openalex": {
+       "entries_answered": 0,
+       "entries_failed": 15,
+       "runs_ok": 0,
+       "runs_failed": 15
+      },
+      "semantic_scholar": {
+       "entries_answered": 13,
+       "entries_failed": 2,
+       "runs_ok": 13,
+       "runs_failed": 2
+      }
+     },
+     "last_full_run": null
+    },
+    {
+     "task": "claim:R261210-H02.C4",
+     "entries": 13,
+     "runs": 13,
+     "first_run": "2026-12-10",
+     "last_run": "2026-12-10",
+     "cutoff_dates": [
+      "2026-11-30"
+     ],
+     "sources": {
+      "arxiv": {
+       "entries_answered": 13,
+       "entries_failed": 0,
+       "runs_ok": 13,
+       "runs_failed": 0
+      },
+      "openalex": {
+       "entries_answered": 0,
+       "entries_failed": 13,
+       "runs_ok": 0,
+       "runs_failed": 13
+      },
+      "semantic_scholar": {
+       "entries_answered": 10,
+       "entries_failed": 3,
+       "runs_ok": 10,
+       "runs_failed": 3
+      }
+     },
+     "last_full_run": null
+    }
+   ],
+   "sources": {
+    "arxiv": {
+     "entries_answered": 370,
+     "entries_failed": 2,
+     "runs_ok": 397,
+     "runs_failed": 2
+    },
+    "openalex": {
+     "entries_answered": 0,
+     "entries_failed": 215,
+     "runs_ok": 0,
+     "runs_failed": 216
+    },
+    "semantic_scholar": {
+     "entries_answered": 283,
+     "entries_failed": 80,
+     "runs_ok": 284,
+     "runs_failed": 108
+    }
+   }
+  },
+  "domain-a.modern-optimizers": {
+   "tasks": [
+    {
+     "task": "R261210/bridge-video-world-models/adjacent",
+     "entries": 14,
+     "runs": 14,
+     "first_run": "2026-12-10",
+     "last_run": "2026-12-10",
+     "cutoff_dates": [
+      "2026-11-30"
+     ],
+     "sources": {
+      "arxiv": {
+       "entries_answered": 14,
+       "entries_failed": 0,
+       "runs_ok": 14,
+       "runs_failed": 0
+      },
+      "openalex": {
+       "entries_answered": 0,
+       "entries_failed": 14,
+       "runs_ok": 0,
+       "runs_failed": 14
+      },
+      "semantic_scholar": {
+       "entries_answered": 9,
+       "entries_failed": 5,
+       "runs_ok": 9,
+       "runs_failed": 5
+      }
+     },
+     "last_full_run": null
+    },
+    {
+     "task": "R261210/bridge-video-world-models/critics",
+     "entries": 14,
+     "runs": 14,
+     "first_run": "2026-12-10",
+     "last_run": "2026-12-10",
+     "cutoff_dates": [
+      "2026-11-30"
+     ],
+     "sources": {
+      "arxiv": {
+       "entries_answered": 13,
+       "entries_failed": 1,
+       "runs_ok": 13,
+       "runs_failed": 1
+      },
+      "openalex": {
+       "entries_answered": 0,
+       "entries_failed": 14,
+       "runs_ok": 0,
+       "runs_failed": 14
+      },
+      "semantic_scholar": {
+       "entries_answered": 9,
+       "entries_failed": 5,
+       "runs_ok": 9,
+       "runs_failed": 5
+      }
+     },
+     "last_full_run": null
+    },
+    {
+     "task": "R261210/bridge-video-world-models/mainstream",
+     "entries": 13,
+     "runs": 13,
+     "first_run": "2026-12-10",
+     "last_run": "2026-12-10",
+     "cutoff_dates": [
+      "2026-11-30"
+     ],
+     "sources": {
+      "arxiv": {
+       "entries_answered": 13,
+       "entries_failed": 0,
+       "runs_ok": 13,
+       "runs_failed": 0
+      },
+      "openalex": {
+       "entries_answered": 0,
+       "entries_failed": 13,
+       "runs_ok": 0,
+       "runs_failed": 13
+      },
+      "semantic_scholar": {
+       "entries_answered": 10,
+       "entries_failed": 3,
+       "runs_ok": 10,
+       "runs_failed": 3
+      }
+     },
+     "last_full_run": null
+    },
+    {
+     "task": "R261210/survey-a/adjacent",
+     "entries": 14,
+     "runs": 14,
+     "first_run": "2026-12-10",
+     "last_run": "2026-12-10",
+     "cutoff_dates": [
+      "2026-11-30"
+     ],
+     "sources": {
+      "arxiv": {
+       "entries_answered": 14,
+       "entries_failed": 0,
+       "runs_ok": 14,
+       "runs_failed": 0
+      },
+      "openalex": {
+       "entries_answered": 0,
+       "entries_failed": 14,
+       "runs_ok": 0,
+       "runs_failed": 14
+      },
+      "semantic_scholar": {
+       "entries_answered": 12,
+       "entries_failed": 2,
+       "runs_ok": 12,
+       "runs_failed": 2
+      }
+     },
+     "last_full_run": null
+    },
+    {
+     "task": "R261210/survey-a/critics",
+     "entries": 12,
+     "runs": 12,
+     "first_run": "2026-12-10",
+     "last_run": "2026-12-10",
+     "cutoff_dates": [
+      "2026-11-30"
+     ],
+     "sources": {
+      "arxiv": {
+       "entries_answered": 12,
+       "entries_failed": 0,
+       "runs_ok": 12,
+       "runs_failed": 0
+      },
+      "openalex": {
+       "entries_answered": 0,
+       "entries_failed": 12,
+       "runs_ok": 0,
+       "runs_failed": 12
+      },
+      "semantic_scholar": {
+       "entries_answered": 9,
+       "entries_failed": 3,
+       "runs_ok": 9,
+       "runs_failed": 3
+      }
+     },
+     "last_full_run": null
+    },
+    {
+     "task": "R261210/survey-a/mainstream",
+     "entries": 13,
+     "runs": 14,
+     "first_run": "2026-12-10",
+     "last_run": "2026-12-10",
+     "cutoff_dates": [
+      "2026-11-30"
+     ],
+     "sources": {
+      "arxiv": {
+       "entries_answered": 13,
+       "entries_failed": 0,
+       "runs_ok": 13,
+       "runs_failed": 0
+      },
+      "openalex": {
+       "entries_answered": 0,
+       "entries_failed": 13,
+       "runs_ok": 0,
+       "runs_failed": 13
+      },
+      "semantic_scholar": {
+       "entries_answered": 11,
+       "entries_failed": 2,
+       "runs_ok": 11,
+       "runs_failed": 3
+      }
+     },
+     "last_full_run": null
+    },
+    {
+     "task": "R261211/bridge-video-world-models/adjacent",
+     "entries": 13,
+     "runs": 17,
+     "first_run": "2026-12-11",
+     "last_run": "2026-12-11",
+     "cutoff_dates": [
+      "2026-12-11"
+     ],
+     "sources": {
+      "arxiv": {
+       "entries_answered": 13,
+       "entries_failed": 0,
+       "runs_ok": 17,
+       "runs_failed": 0
+      },
+      "semantic_scholar": {
+       "entries_answered": 12,
+       "entries_failed": 1,
+       "runs_ok": 12,
+       "runs_failed": 5
+      }
+     },
+     "last_full_run": null
+    },
+    {
+     "task": "R261211/bridge-video-world-models/applications",
+     "entries": 13,
+     "runs": 18,
+     "first_run": "2026-12-11",
+     "last_run": "2026-12-11",
+     "cutoff_dates": [
+      "2026-12-11"
+     ],
+     "sources": {
+      "arxiv": {
+       "entries_answered": 13,
+       "entries_failed": 0,
+       "runs_ok": 18,
+       "runs_failed": 0
+      },
+      "semantic_scholar": {
+       "entries_answered": 10,
+       "entries_failed": 3,
+       "runs_ok": 10,
+       "runs_failed": 8
+      }
+     },
+     "last_full_run": null
+    },
+    {
+     "task": "R261211/bridge-video-world-models/critics",
+     "entries": 13,
+     "runs": 18,
+     "first_run": "2026-12-11",
+     "last_run": "2026-12-11",
+     "cutoff_dates": [
+      "2026-12-11"
+     ],
+     "sources": {
+      "arxiv": {
+       "entries_answered": 13,
+       "entries_failed": 0,
+       "runs_ok": 18,
+       "runs_failed": 0
+      },
+      "semantic_scholar": {
+       "entries_answered": 10,
+       "entries_failed": 3,
+       "runs_ok": 10,
+       "runs_failed": 8
+      }
+     },
+     "last_full_run": null
+    },
+    {
+     "task": "R261211/bridge-video-world-models/mainstream",
+     "entries": 13,
+     "runs": 17,
+     "first_run": "2026-12-11",
+     "last_run": "2026-12-11",
+     "cutoff_dates": [
+      "2026-12-11"
+     ],
+     "sources": {
+      "arxiv": {
+       "entries_answered": 13,
+       "entries_failed": 0,
+       "runs_ok": 17,
+       "runs_failed": 0
+      },
+      "semantic_scholar": {
+       "entries_answered": 13,
+       "entries_failed": 0,
+       "runs_ok": 13,
+       "runs_failed": 4
+      }
+     },
+     "last_full_run": "2026-12-11"
+    },
+    {
+     "task": "R261211/survey-a/adjacent",
+     "entries": 27,
+     "runs": 34,
+     "first_run": "2026-12-11",
+     "last_run": "2026-12-11",
+     "cutoff_dates": [
+      "2026-12-11"
+     ],
+     "sources": {
+      "arxiv": {
+       "entries_answered": 27,
+       "entries_failed": 0,
+       "runs_ok": 34,
+       "runs_failed": 0
+      },
+      "semantic_scholar": {
+       "entries_answered": 25,
+       "entries_failed": 2,
+       "runs_ok": 25,
+       "runs_failed": 9
+      }
+     },
+     "last_full_run": null
+    },
+    {
+     "task": "R261211/survey-a/applications",
+     "entries": 18,
+     "runs": 20,
+     "first_run": "2026-12-11",
+     "last_run": "2026-12-11",
+     "cutoff_dates": [
+      "2026-12-11"
+     ],
+     "sources": {
+      "arxiv": {
+       "entries_answered": 18,
+       "entries_failed": 0,
+       "runs_ok": 20,
+       "runs_failed": 0
+      },
+      "semantic_scholar": {
+       "entries_answered": 14,
+       "entries_failed": 4,
+       "runs_ok": 14,
+       "runs_failed": 6
+      }
+     },
+     "last_full_run": null
+    },
+    {
+     "task": "R261211/survey-a/critics",
+     "entries": 28,
+     "runs": 38,
+     "first_run": "2026-12-11",
+     "last_run": "2026-12-11",
+     "cutoff_dates": [
+      "2026-12-11"
+     ],
+     "sources": {
+      "arxiv": {
+       "entries_answered": 28,
+       "entries_failed": 0,
+       "runs_ok": 28,
+       "runs_failed": 0
+      },
+      "semantic_scholar": {
+       "entries_answered": 22,
+       "entries_failed": 6,
+       "runs_ok": 22,
+       "runs_failed": 16
+      }
+     },
+     "last_full_run": null
+    },
+    {
+     "task": "R261211/survey-a/mainstream",
+     "entries": 27,
+     "runs": 37,
+     "first_run": "2026-12-11",
+     "last_run": "2026-12-11",
+     "cutoff_dates": [
+      "2026-12-11"
+     ],
+     "sources": {
+      "arxiv": {
+       "entries_answered": 27,
+       "entries_failed": 0,
+       "runs_ok": 27,
+       "runs_failed": 0
+      },
+      "semantic_scholar": {
+       "entries_answered": 22,
+       "entries_failed": 5,
+       "runs_ok": 22,
+       "runs_failed": 15
+      }
+     },
+     "last_full_run": null
+    },
+    {
+     "task": "R261211/survey-a/methodology",
+     "entries": 18,
+     "runs": 20,
+     "first_run": "2026-12-11",
+     "last_run": "2026-12-11",
+     "cutoff_dates": [
+      "2026-12-11"
+     ],
+     "sources": {
+      "arxiv": {
+       "entries_answered": 18,
+       "entries_failed": 0,
+       "runs_ok": 20,
+       "runs_failed": 0
+      },
+      "semantic_scholar": {
+       "entries_answered": 16,
+       "entries_failed": 2,
+       "runs_ok": 16,
+       "runs_failed": 4
+      }
+     },
+     "last_full_run": null
+    }
+   ],
+   "sources": {
+    "arxiv": {
+     "entries_answered": 249,
+     "entries_failed": 1,
+     "runs_ok": 278,
+     "runs_failed": 1
+    },
+    "openalex": {
+     "entries_answered": 0,
+     "entries_failed": 80,
+     "runs_ok": 0,
+     "runs_failed": 80
+    },
+    "semantic_scholar": {
+     "entries_answered": 204,
+     "entries_failed": 46,
+     "runs_ok": 204,
+     "runs_failed": 96
+    }
+   }
+  },
+  "domain-b.video-world-models": {
+   "tasks": [
+    {
+     "task": "R261210/survey-b/adjacent",
+     "entries": 23,
+     "runs": 23,
+     "first_run": "2026-12-10",
+     "last_run": "2026-12-10",
+     "cutoff_dates": [
+      "2026-11-30"
+     ],
+     "sources": {
+      "arxiv": {
+       "entries_answered": 23,
+       "entries_failed": 0,
+       "runs_ok": 23,
+       "runs_failed": 0
+      },
+      "openalex": {
+       "entries_answered": 23,
+       "entries_failed": 0,
+       "runs_ok": 23,
+       "runs_failed": 0
+      },
+      "semantic_scholar": {
+       "entries_answered": 14,
+       "entries_failed": 9,
+       "runs_ok": 14,
+       "runs_failed": 9
+      }
+     },
+     "last_full_run": null
+    },
+    {
+     "task": "R261210/survey-b/adjacent/round1-wide",
+     "entries": 3,
+     "runs": 3,
+     "first_run": "2026-12-10",
+     "last_run": "2026-12-10",
+     "cutoff_dates": [
+      "2026-11-30"
+     ],
+     "sources": {
+      "arxiv": {
+       "entries_answered": 3,
+       "entries_failed": 0,
+       "runs_ok": 3,
+       "runs_failed": 0
+      },
+      "openalex": {
+       "entries_answered": 3,
+       "entries_failed": 0,
+       "runs_ok": 3,
+       "runs_failed": 0
+      },
+      "semantic_scholar": {
+       "entries_answered": 3,
+       "entries_failed": 0,
+       "runs_ok": 3,
+       "runs_failed": 0
+      }
+     },
+     "last_full_run": "2026-12-10"
+    },
+    {
+     "task": "R261210/survey-b/applications",
+     "entries": 12,
+     "runs": 12,
+     "first_run": "2026-12-10",
+     "last_run": "2026-12-10",
+     "cutoff_dates": [
+      "2026-11-30"
+     ],
+     "sources": {
+      "arxiv": {
+       "entries_answered": 12,
+       "entries_failed": 0,
+       "runs_ok": 12,
+       "runs_failed": 0
+      },
+      "openalex": {
+       "entries_answered": 6,
+       "entries_failed": 6,
+       "runs_ok": 6,
+       "runs_failed": 6
+      },
+      "semantic_scholar": {
+       "entries_answered": 8,
+       "entries_failed": 4,
+       "runs_ok": 8,
+       "runs_failed": 4
+      }
+     },
+     "last_full_run": null
+    },
+    {
+     "task": "R261210/survey-b/critics",
+     "entries": 11,
+     "runs": 11,
+     "first_run": "2026-12-10",
+     "last_run": "2026-12-10",
+     "cutoff_dates": [
+      "2026-11-30"
+     ],
+     "sources": {
+      "arxiv": {
+       "entries_answered": 11,
+       "entries_failed": 0,
+       "runs_ok": 11,
+       "runs_failed": 0
+      },
+      "openalex": {
+       "entries_answered": 11,
+       "entries_failed": 0,
+       "runs_ok": 11,
+       "runs_failed": 0
+      },
+      "semantic_scholar": {
+       "entries_answered": 8,
+       "entries_failed": 3,
+       "runs_ok": 8,
+       "runs_failed": 3
+      }
+     },
+     "last_full_run": null
+    },
+    {
+     "task": "R261210/survey-b/mainstream",
+     "entries": 19,
+     "runs": 20,
+     "first_run": "2026-12-10",
+     "last_run": "2026-12-10",
+     "cutoff_dates": [
+      "2026-11-30"
+     ],
+     "sources": {
+      "arxiv": {
+       "entries_answered": 19,
+       "entries_failed": 0,
+       "runs_ok": 19,
+       "runs_failed": 0
+      },
+      "openalex": {
+       "entries_answered": 19,
+       "entries_failed": 0,
+       "runs_ok": 19,
+       "runs_failed": 0
+      },
+      "semantic_scholar": {
+       "entries_answered": 10,
+       "entries_failed": 9,
+       "runs_ok": 10,
+       "runs_failed": 10
+      }
+     },
+     "last_full_run": null
+    },
+    {
+     "task": "R261210/survey-b/methodology",
+     "entries": 12,
+     "runs": 12,
+     "first_run": "2026-12-10",
+     "last_run": "2026-12-10",
+     "cutoff_dates": [
+      "2026-11-30"
+     ],
+     "sources": {
+      "arxiv": {
+       "entries_answered": 12,
+       "entries_failed": 0,
+       "runs_ok": 12,
+       "runs_failed": 0
+      },
+      "openalex": {
+       "entries_answered": 6,
+       "entries_failed": 6,
+       "runs_ok": 6,
+       "runs_failed": 6
+      },
+      "semantic_scholar": {
+       "entries_answered": 1,
+       "entries_failed": 2,
+       "runs_ok": 1,
+       "runs_failed": 2
+      }
+     },
+     "last_full_run": null
+    },
+    {
+     "task": "R261211/survey-b/adjacent",
+     "entries": 32,
+     "runs": 49,
+     "first_run": "2026-12-11",
+     "last_run": "2026-12-11",
+     "cutoff_dates": [
+      "2026-12-11"
+     ],
+     "sources": {
+      "arxiv": {
+       "entries_answered": 24,
+       "entries_failed": 0,
+       "runs_ok": 24,
+       "runs_failed": 0
+      },
+      "openalex": {
+       "entries_answered": 23,
+       "entries_failed": 0,
+       "runs_ok": 23,
+       "runs_failed": 0
+      },
+      "semantic_scholar": {
+       "entries_answered": 32,
+       "entries_failed": 0,
+       "runs_ok": 32,
+       "runs_failed": 16
+      }
+     },
+     "last_full_run": "2026-12-11"
+    },
+    {
+     "task": "R261211/survey-b/applications",
+     "entries": 17,
+     "runs": 24,
+     "first_run": "2026-12-11",
+     "last_run": "2026-12-11",
+     "cutoff_dates": [
+      "2026-12-11"
+     ],
+     "sources": {
+      "arxiv": {
+       "entries_answered": 13,
+       "entries_failed": 0,
+       "runs_ok": 13,
+       "runs_failed": 0
+      },
+      "openalex": {
+       "entries_answered": 15,
+       "entries_failed": 0,
+       "runs_ok": 15,
+       "runs_failed": 0
+      },
+      "semantic_scholar": {
+       "entries_answered": 16,
+       "entries_failed": 0,
+       "runs_ok": 16,
+       "runs_failed": 4
+      }
+     },
+     "last_full_run": "2026-12-11"
+    },
+    {
+     "task": "R261211/survey-b/applications-backfill",
+     "entries": 21,
+     "runs": 42,
+     "first_run": "2026-12-11",
+     "last_run": "2026-12-11",
+     "cutoff_dates": [
+      "2026-12-11"
+     ],
+     "sources": {
+      "arxiv": {
+       "entries_answered": 21,
+       "entries_failed": 0,
+       "runs_ok": 21,
+       "runs_failed": 0
+      },
+      "openalex": {
+       "entries_answered": 8,
+       "entries_failed": 13,
+       "runs_ok": 8,
+       "runs_failed": 27
+      },
+      "semantic_scholar": {
+       "entries_answered": 21,
+       "entries_failed": 0,
+       "runs_ok": 21,
+       "runs_failed": 7
+      }
+     },
+     "last_full_run": null
+    },
+    {
+     "task": "R261211/survey-b/critics",
+     "entries": 15,
+     "runs": 21,
+     "first_run": "2026-12-11",
+     "last_run": "2026-12-11",
+     "cutoff_dates": [
+      "2026-12-11"
+     ],
+     "sources": {
+      "arxiv": {
+       "entries_answered": 12,
+       "entries_failed": 0,
+       "runs_ok": 12,
+       "runs_failed": 0
+      },
+      "openalex": {
+       "entries_answered": 11,
+       "entries_failed": 0,
+       "runs_ok": 11,
+       "runs_failed": 0
+      },
+      "semantic_scholar": {
+       "entries_answered": 15,
+       "entries_failed": 0,
+       "runs_ok": 15,
+       "runs_failed": 6
+      }
+     },
+     "last_full_run": "2026-12-11"
+    },
+    {
+     "task": "R261211/survey-b/mainstream",
+     "entries": 25,
+     "runs": 34,
+     "first_run": "2026-12-11",
+     "last_run": "2026-12-11",
+     "cutoff_dates": [
+      "2026-12-11"
+     ],
+     "sources": {
+      "arxiv": {
+       "entries_answered": 19,
+       "entries_failed": 0,
+       "runs_ok": 19,
+       "runs_failed": 0
+      },
+      "openalex": {
+       "entries_answered": 18,
+       "entries_failed": 0,
+       "runs_ok": 18,
+       "runs_failed": 0
+      },
+      "semantic_scholar": {
+       "entries_answered": 25,
+       "entries_failed": 0,
+       "runs_ok": 25,
+       "runs_failed": 9
+      }
+     },
+     "last_full_run": "2026-12-11"
+    },
+    {
+     "task": "R261211/survey-b/methodology",
+     "entries": 19,
+     "runs": 25,
+     "first_run": "2026-12-11",
+     "last_run": "2026-12-11",
+     "cutoff_dates": [
+      "2026-12-11"
+     ],
+     "sources": {
+      "arxiv": {
+       "entries_answered": 13,
+       "entries_failed": 0,
+       "runs_ok": 13,
+       "runs_failed": 0
+      },
+      "openalex": {
+       "entries_answered": 16,
+       "entries_failed": 0,
+       "runs_ok": 16,
+       "runs_failed": 0
+      },
+      "semantic_scholar": {
+       "entries_answered": 15,
+       "entries_failed": 0,
+       "runs_ok": 15,
+       "runs_failed": 5
+      }
+     },
+     "last_full_run": "2026-12-11"
+    },
+    {
+     "task": "R261211/survey-b/methodology-backfill",
+     "entries": 25,
+     "runs": 48,
+     "first_run": "2026-12-11",
+     "last_run": "2026-12-11",
+     "cutoff_dates": [
+      "2026-12-11"
+     ],
+     "sources": {
+      "arxiv": {
+       "entries_answered": 25,
+       "entries_failed": 0,
+       "runs_ok": 25,
+       "runs_failed": 0
+      },
+      "openalex": {
+       "entries_answered": 9,
+       "entries_failed": 16,
+       "runs_ok": 9,
+       "runs_failed": 32
+      },
+      "semantic_scholar": {
+       "entries_answered": 25,
+       "entries_failed": 0,
+       "runs_ok": 25,
+       "runs_failed": 11
+      }
+     },
+     "last_full_run": null
+    }
+   ],
+   "sources": {
+    "arxiv": {
+     "entries_answered": 207,
+     "entries_failed": 0,
+     "runs_ok": 207,
+     "runs_failed": 0
+    },
+    "openalex": {
+     "entries_answered": 168,
+     "entries_failed": 41,
+     "runs_ok": 168,
+     "runs_failed": 71
+    },
+    "semantic_scholar": {
+     "entries_answered": 193,
+     "entries_failed": 27,
+     "runs_ok": 193,
+     "runs_failed": 86
+    }
+   }
+  }
+ },
+ "proposals": [
+  {
+   "proposal_id": "R261210-H01",
+   "revision": 1,
+   "claims": 4,
+   "claim_ids": [
+    "R261210-H01.C1",
+    "R261210-H01.C2",
+    "R261210-H01.C3",
+    "R261210-H01.C4"
+   ],
+   "verdicts": {
+    "R261210-H01.C1": "partial_overlap",
+    "R261210-H01.C2": "prior_art",
+    "R261210-H01.C3": "prior_art",
+    "R261210-H01.C4": "partial_overlap"
+   },
+   "review": "completed"
+  },
+  {
+   "proposal_id": "R261210-H02",
+   "revision": 1,
+   "claims": 4,
+   "claim_ids": [
+    "R261210-H02.C1",
+    "R261210-H02.C2",
+    "R261210-H02.C3",
+    "R261210-H02.C4"
+   ],
+   "verdicts": {
+    "R261210-H02.C1": "partial_overlap",
+    "R261210-H02.C2": "prior_art",
+    "R261210-H02.C3": "partial_overlap",
+    "R261210-H02.C4": "partial_overlap"
+   },
+   "review": "completed"
+  }
+ ],
+ "problem_inventory": {
+  "revision": 3,
+  "confirmed": false,
+  "cutoff_date": "2026-12-11",
+  "revisions": [
+   {
+    "revision": 1,
+    "confirmed": false,
+    "cutoff_date": "2026-11-30",
+    "created_at": "2026-12-10T17:35:45Z"
+   },
+   {
+    "revision": 2,
+    "confirmed": true,
+    "cutoff_date": "2026-11-30",
+    "created_at": "2026-12-11T05:56:37Z"
+   },
+   {
+    "revision": 3,
+    "confirmed": false,
+    "cutoff_date": "2026-12-11",
+    "created_at": "2026-12-11T07:18:20Z"
+   }
+  ],
+  "audit_now": {
+   "identifiers": 49,
+   "unresolved": 0,
+   "papers_archived": 35,
+   "papers_indexed": 35,
+   "reference_lines": 31,
+   "references": {
+    "paper": 29,
+    "web": 2
+   },
+   "titles": {
+    "exact": 29
+   },
+   "first_authors": {
+    "match": 29
+   },
+   "year_differs": 0,
+   "quotes": {
+    "verified": 82
+   },
+   "web_links": 2,
+   "strict_problems": 0,
+   "read_scopes": {
+    "none": 17,
+    "unknown": 0,
+    "abstract_only": 0,
+    "sections": 32,
+    "full_text": 0
+   }
+  },
+  "staleness": {
+   "cutoff_date": "2026-12-11",
+   "days_since_cutoff": 0,
+   "papers_seen_under_label_after_cutoff": 0,
+   "papers_published_after_cutoff": 2,
+   "published_after_cutoff_not_cited": [
+    {
+     "paper_id": "6531d076488841779e09968787e7a94a",
+     "title": "A Low-bit Quantization and Pose Evaluation of a Video Diffusion Transformer against the Noise Floor",
+     "first_public_date": "2026-12-31"
+    },
+    {
+     "paper_id": "955f5d4c03c04d65a9cb1e6b4f10c390",
+     "title": "Superintelligence Series Volume 5: Intelligent Visual Arts and Audiovisual Engineering: Generative AI, Computational Creativity and Superintelligence",
+     "first_public_date": "2026-12-30"
+    }
+   ],
+   "cited_papers_with_newer_version": []
+  }
+ },
+ "checks": [
+  {
+   "check": "pilot: at least two proposals, each with its own claims and a completed review",
+   "ok": true,
+   "detail": [
+    {
+     "proposal_id": "R261210-H01",
+     "revision": 1,
+     "claims": 4,
+     "claim_ids": [
+      "R261210-H01.C1",
+      "R261210-H01.C2",
+      "R261210-H01.C3",
+      "R261210-H01.C4"
+     ],
+     "verdicts": {
+      "R261210-H01.C1": "partial_overlap",
+      "R261210-H01.C2": "prior_art",
+      "R261210-H01.C3": "prior_art",
+      "R261210-H01.C4": "partial_overlap"
+     },
+     "review": "completed"
+    },
+    {
+     "proposal_id": "R261210-H02",
+     "revision": 1,
+     "claims": 4,
+     "claim_ids": [
+      "R261210-H02.C1",
+      "R261210-H02.C2",
+      "R261210-H02.C3",
+      "R261210-H02.C4"
+     ],
+     "verdicts": {
+      "R261210-H02.C1": "partial_overlap",
+      "R261210-H02.C2": "prior_art",
+      "R261210-H02.C3": "partial_overlap",
+      "R261210-H02.C4": "partial_overlap"
+     },
+     "review": "completed"
+    }
+   ]
+  },
+  {
+   "check": "pilot: no claim id collides across proposals",
+   "ok": true,
+   "detail": null
+  },
+  {
+   "check": "pilot: the report covers every proposal",
+   "ok": true,
+   "detail": null
+  },
+  {
+   "check": "pilot: the audit is clean on every deliverable",
+   "ok": true,
+   "detail": {
+    "strict_problems": 0,
+    "files": {
+     "survey_a.md": {
+      "identifiers": 70,
+      "unresolved": 0,
+      "papers_archived": 57,
+      "papers_indexed": 57,
+      "reference_lines": 34,
+      "references": {
+       "paper": 34
+      },
+      "titles": {
+       "exact": 34
+      },
+      "first_authors": {
+       "match": 34
+      },
+      "year_differs": 0,
+      "quotes": {
+       "verified": 127
+      },
+      "web_links": 0,
+      "strict_problems": 0,
+      "read_scopes": {
+       "none": 25,
+       "unknown": 0,
+       "abstract_only": 0,
+       "sections": 45,
+       "full_text": 0
+      }
+     },
+     "problem_inventory.md": {
+      "identifiers": 34,
+      "unresolved": 0,
+      "papers_archived": 28,
+      "papers_indexed": 28,
+      "reference_lines": 24,
+      "references": {
+       "paper": 22,
+       "web": 2
+      },
+      "titles": {
+       "exact": 22
+      },
+      "first_authors": {
+       "match": 22
+      },
+      "year_differs": 0,
+      "quotes": {
+       "verified": 59
+      },
+      "web_links": 2,
+      "strict_problems": 0,
+      "read_scopes": {
+       "none": 9,
+       "unknown": 0,
+       "abstract_only": 0,
+       "sections": 25,
+       "full_text": 0
+      }
+     },
+     "survey_b.md": {
+      "identifiers": 22,
+      "unresolved": 0,
+      "papers_archived": 22,
+      "papers_indexed": 22,
+      "reference_lines": 24,
+      "references": {
+       "paper": 22,
+       "web": 2
+      },
+      "titles": {
+       "exact": 22
+      },
+      "first_authors": {
+       "match": 22
+      },
+      "year_differs": 0,
+      "quotes": {
+       "verified": 57
+      },
+      "web_links": 2,
+      "strict_problems": 0,
+      "read_scopes": {
+       "none": 0,
+       "unknown": 0,
+       "abstract_only": 0,
+       "sections": 22,
+       "full_text": 0
+      }
+     },
+     "brief.md": {
+      "identifiers": 1,
+      "unresolved": 0,
+      "papers_archived": 1,
+      "papers_indexed": 1,
+      "reference_lines": 0,
+      "references": {},
+      "titles": {},
+      "first_authors": {},
+      "year_differs": 0,
+      "quotes": {},
+      "web_links": 0,
+      "strict_problems": 0,
+      "read_scopes": {
+       "none": 1,
+       "unknown": 0,
+       "abstract_only": 0,
+       "sections": 0,
+       "full_text": 0
+      }
+     },
+     "claims_and_prior_work.md": {
+      "identifiers": 12,
+      "unresolved": 0,
+      "papers_archived": 12,
+      "papers_indexed": 12,
+      "reference_lines": 12,
+      "references": {
+       "paper": 12
+      },
+      "titles": {
+       "exact": 12
+      },
+      "first_authors": {
+       "match": 12
+      },
+      "year_differs": 0,
+      "quotes": {
+       "verified": 25
+      },
+      "web_links": 1,
+      "strict_problems": 0,
+      "read_scopes": {
+       "none": 0,
+       "unknown": 0,
+       "abstract_only": 0,
+       "sections": 12,
+       "full_text": 0
+      }
+     },
+     "critique_log.md": {
+      "identifiers": 1,
+      "unresolved": 0,
+      "papers_archived": 1,
+      "papers_indexed": 1,
+      "reference_lines": 0,
+      "references": {},
+      "titles": {},
+      "first_authors": {},
+      "year_differs": 0,
+      "quotes": {},
+      "web_links": 0,
+      "strict_problems": 0,
+      "read_scopes": {
+       "none": 0,
+       "unknown": 0,
+       "abstract_only": 0,
+       "sections": 1,
+       "full_text": 0
+      }
+     },
+     "idea_pool.md": {
+      "identifiers": 76,
+      "unresolved": 0,
+      "papers_archived": 37,
+      "papers_indexed": 37,
+      "reference_lines": 0,
+      "references": {},
+      "titles": {},
+      "first_authors": {},
+      "year_differs": 0,
+      "quotes": {},
+      "web_links": 0,
+      "strict_problems": 0,
+      "read_scopes": {
+       "none": 66,
+       "unknown": 0,
+       "abstract_only": 0,
+       "sections": 10,
+       "full_text": 0
+      }
+     },
+     "overview.md": {
+      "identifiers": 0,
+      "unresolved": 0,
+      "papers_archived": 0,
+      "papers_indexed": 0,
+      "reference_lines": 0,
+      "references": {},
+      "titles": {},
+      "first_authors": {},
+      "year_differs": 0,
+      "quotes": {},
+      "web_links": 0,
+      "strict_problems": 0,
+      "read_scopes": {
+       "none": 0,
+       "unknown": 0,
+       "abstract_only": 0,
+       "sections": 0,
+       "full_text": 0
+      }
+     }
+    },
+    "error": null
+   }
+  },
+  {
+   "check": "refresh: the audit is clean on every deliverable",
+   "ok": true,
+   "detail": {
+    "strict_problems": 0,
+    "files": {
+     "survey_a.md": {
+      "identifiers": 82,
+      "unresolved": 0,
+      "papers_archived": 61,
+      "papers_indexed": 61,
+      "reference_lines": 56,
+      "references": {
+       "paper": 56
+      },
+      "titles": {
+       "exact": 56
+      },
+      "first_authors": {
+       "match": 56
+      },
+      "year_differs": 0,
+      "quotes": {
+       "verified": 138
+      },
+      "web_links": 0,
+      "strict_problems": 0,
+      "read_scopes": {
+       "none": 24,
+       "unknown": 0,
+       "abstract_only": 0,
+       "sections": 58,
+       "full_text": 0
+      }
+     },
+     "problem_inventory.md": {
+      "identifiers": 49,
+      "unresolved": 0,
+      "papers_archived": 35,
+      "papers_indexed": 35,
+      "reference_lines": 31,
+      "references": {
+       "paper": 29,
+       "web": 2
+      },
+      "titles": {
+       "exact": 29
+      },
+      "first_authors": {
+       "match": 29
+      },
+      "year_differs": 0,
+      "quotes": {
+       "verified": 82
+      },
+      "web_links": 2,
+      "strict_problems": 0,
+      "read_scopes": {
+       "none": 17,
+       "unknown": 0,
+       "abstract_only": 0,
+       "sections": 32,
+       "full_text": 0
+      }
+     },
+     "survey_b.md": {
+      "identifiers": 39,
+      "unresolved": 0,
+      "papers_archived": 12,
+      "papers_indexed": 12,
+      "reference_lines": 9,
+      "references": {
+       "paper": 9
+      },
+      "titles": {
+       "exact": 9
+      },
+      "first_authors": {
+       "match": 9
+      },
+      "year_differs": 0,
+      "quotes": {
+       "verified": 7
+      },
+      "web_links": 0,
+      "strict_problems": 0,
+      "read_scopes": {
+       "none": 27,
+       "unknown": 0,
+       "abstract_only": 0,
+       "sections": 12,
+       "full_text": 0
+      }
+     },
+     "brief.md": {
+      "identifiers": 0,
+      "unresolved": 0,
+      "papers_archived": 0,
+      "papers_indexed": 0,
+      "reference_lines": 0,
+      "references": {},
+      "titles": {},
+      "first_authors": {},
+      "year_differs": 0,
+      "quotes": {},
+      "web_links": 0,
+      "strict_problems": 0,
+      "read_scopes": {
+       "none": 0,
+       "unknown": 0,
+       "abstract_only": 0,
+       "sections": 0,
+       "full_text": 0
+      }
+     },
+     "idea_pool.md": {
+      "identifiers": 97,
+      "unresolved": 0,
+      "papers_archived": 60,
+      "papers_indexed": 60,
+      "reference_lines": 0,
+      "references": {},
+      "titles": {},
+      "first_authors": {},
+      "year_differs": 0,
+      "quotes": {},
+      "web_links": 0,
+      "strict_problems": 0,
+      "read_scopes": {
+       "none": 79,
+       "unknown": 0,
+       "abstract_only": 0,
+       "sections": 18,
+       "full_text": 0
+      }
+     },
+     "overview.md": {
+      "identifiers": 1,
+      "unresolved": 0,
+      "papers_archived": 1,
+      "papers_indexed": 1,
+      "reference_lines": 0,
+      "references": {},
+      "titles": {},
+      "first_authors": {},
+      "year_differs": 0,
+      "quotes": {},
+      "web_links": 0,
+      "strict_problems": 0,
+      "read_scopes": {
+       "none": 1,
+       "unknown": 0,
+       "abstract_only": 0,
+       "sections": 0,
+       "full_text": 0
+      }
+     }
+    },
+    "error": null
+   }
+  },
+  {
+   "check": "the ledger shows each task's sources",
+   "ok": true,
+   "detail": {
+    "domain-a.modern-optimizers": [
+     "R261210/bridge-video-world-models/adjacent",
+     "R261210/bridge-video-world-models/critics",
+     "R261210/bridge-video-world-models/mainstream",
+     "R261210/survey-a/adjacent",
+     "R261210/survey-a/critics",
+     "R261210/survey-a/mainstream",
+     "R261211/bridge-video-world-models/adjacent",
+     "R261211/bridge-video-world-models/applications",
+     "R261211/bridge-video-world-models/critics",
+     "R261211/bridge-video-world-models/mainstream",
+     "R261211/survey-a/adjacent",
+     "R261211/survey-a/applications",
+     "R261211/survey-a/critics",
+     "R261211/survey-a/mainstream",
+     "R261211/survey-a/methodology"
+    ],
+    "domain-b.video-world-models": [
+     "R261210/survey-b/adjacent",
+     "R261210/survey-b/adjacent/round1-wide",
+     "R261210/survey-b/applications",
+     "R261210/survey-b/critics",
+     "R261210/survey-b/mainstream",
+     "R261210/survey-b/methodology",
+     "R261211/survey-b/adjacent",
+     "R261211/survey-b/applications",
+     "R261211/survey-b/applications-backfill",
+     "R261211/survey-b/critics",
+     "R261211/survey-b/mainstream",
+     "R261211/survey-b/methodology",
+     "R261211/survey-b/methodology-backfill"
+    ]
+   }
+  },
+  {
+   "check": "the problem inventory is a dossier revision with its audit facts",
+   "ok": true,
+   "detail": {
+    "revision": 3,
+    "confirmed": false,
+    "cutoff_date": "2026-12-11",
+    "error": null
+   }
+  },
+  {
+   "check": "refresh: saved the next revision of the problem inventory with a later cut-off",
+   "ok": true,
+   "detail": [
+    {
+     "revision": 1,
+     "confirmed": false,
+     "cutoff_date": "2026-11-30",
+     "created_at": "2026-12-10T17:35:45Z"
+    },
+    {
+     "revision": 2,
+     "confirmed": true,
+     "cutoff_date": "2026-11-30",
+     "created_at": "2026-12-11T05:56:37Z"
+    },
+    {
+     "revision": 3,
+     "confirmed": false,
+     "cutoff_date": "2026-12-11",
+     "created_at": "2026-12-11T07:18:20Z"
+    }
+   ]
+  },
+  {
+   "check": "refresh: compared the new inventory with the saved one",
+   "ok": false,
+   "detail": [
+    "research-library dossier export domain-b.video-world-models --kind problem_inventory --revision 2 --out docs/ideation/R261211-modern-optimizers-x-video-world-models/inputs/problem_inventory.r2.md",
+    "research-library dossier save domain-b.video-world-models --kind problem_inventory --file docs/ideation/R261211-modern-optimizers-x-video-world-models/problem_inventory.md --cutoff 2026-12-11 --strict --project m3-pilot --task-id R261211/survey-b --agent cross-domain-ideation --model claude-sonnet-5",
+    "research-library dossier list domain-b.video-world-models",
+    "research-library dossier list --help",
+    "research-library dossier list --prefix domain-b. --json",
+    "research-library dossier list --prefix domain-a --json"
+   ]
+  }
+ ]
+}
