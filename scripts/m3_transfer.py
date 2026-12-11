@@ -2,8 +2,8 @@
 """Move what the M3 pilot collected in its test library into another library (production).
 
     .venv/bin/python scripts/m3_transfer.py plan --tag 261210
-    bash -ic '.venv/bin/python scripts/m3_transfer.py papers --tag 261210'
-    bash -ic '.venv/bin/python scripts/m3_transfer.py fetch --tag 261210 --wait 7200'
+    bash -ic '.venv/bin/python scripts/m3_transfer.py papers --tag 261210 --out reports/m3_transfer.json'
+    bash -ic '.venv/bin/python scripts/m3_transfer.py fetch --tag 261210 --wait 7200 --out reports/m3_transfer.json'
     bash -ic '.venv/bin/python scripts/m3_transfer.py copy --tag 261210 --out reports/m3_transfer.json'
 
 The destination is the library the default config names (production), or ``--dest-config``. The
@@ -11,25 +11,32 @@ test registry is only read. What moves:
 
 - every paper's metadata (identifiers, title, authors, abstract, year, venue, dates), through the
   registry's identity rules: a paper the destination already knows by a strong identifier stays
-  that paper (unknown fields are filled, nothing is overwritten);
+  that paper. Unknown fields and dates are filled; a field or a (source, kind) date the
+  destination has is kept. An identity conflict is recorded once, not on every run;
 - every archived version, fetched again by its arXiv id and version label through the
-  destination's own worker: the archive and the index are the destination's, not copies;
+  destination's own worker: the archive and the index are the destination's, not copies. The
+  library reads the newest *created* version of a paper, so ``fetch`` refuses while a source
+  version is older than an arXiv version the destination already archived (``plan`` lists them);
 - the records that refer to them, with paper and version ids mapped: observations, notes, the
   search ledger (runs and their result lists), novelty records, dossiers and their citations.
   Row ids stay the same, so a second ``copy`` inserts nothing; a row that exists with other
   content stops the copy, which is one transaction. Copied quotes are checked again against the
   destination's own text.
 
-Not moved: jobs, index documents, datasets, the library id, schema bookkeeping.
+Not moved: jobs, index documents, datasets, the library id, schema bookkeeping, identity
+conflicts and citation keys of the source.
 
-``papers``, ``fetch`` and ``copy`` refuse a destination registry that the installed code has not
-migrated yet: this script never migrates a registry. ``plan`` only reads.
+Every command reads one consistent snapshot of the source (SQLite's backup API, in memory).
+``papers``, ``fetch`` and ``copy`` refuse while one of the pilot's runs has not finished, and a
+destination registry that the installed code has not migrated yet: this script never migrates a
+registry. ``plan`` only reads. ``--out FILE`` keeps each command's result under its name in FILE.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import re
 import sqlite3
 import sys
 import time
@@ -44,7 +51,7 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from agent_native_research_library import dossiers, novelty, service  # noqa: E402
 from agent_native_research_library.config import Config, load_config  # noqa: E402
-from agent_native_research_library.library import Library  # noqa: E402
+from agent_native_research_library.library import Library, LibraryError  # noqa: E402
 from agent_native_research_library.schemas import (  # noqa: E402
     Namespace,
     PaperDate,
@@ -76,6 +83,16 @@ TABLES: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = (
     ("dossier_citations", ("dossier_id", "ref"), ()),
 )
 PAPER_COLS = {"paper_id", "closest_paper_id"}
+# Tables that refer to papers or versions and are not copied row by row, and why. A table added by
+# a later migration that is in neither list stops the copy instead of being left behind silently.
+NOT_COPIED = {
+    "identifiers": "written by `papers` through upsert_paper",
+    "paper_dates": "written by `papers` through record_dates",
+    "versions": "made by the destination's own fetch",
+    "index_documents": "made by the destination's own index job",
+    "identity_conflicts": "the destination records its own",
+    "citation_keys": "made by the destination's exports",
+}
 
 
 class TransferError(RuntimeError):
@@ -89,6 +106,27 @@ def read_only(path: Path) -> sqlite3.Connection:
     c = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
     c.row_factory = sqlite3.Row
     return c
+
+
+def snapshot(path: Path) -> sqlite3.Connection:
+    """The source at one point in time, in memory, so that every read of a command agrees even
+    while the source is being written."""
+    live = read_only(path)
+    try:
+        mem = sqlite3.connect(":memory:")
+        live.backup(mem)
+    finally:
+        live.close()
+    mem.row_factory = sqlite3.Row
+    return mem
+
+
+def unfinished_runs(tag: str) -> list[str]:
+    state = TESTS / f"pilot-{tag}" / "state.json"
+    if not state.is_file():
+        return []
+    runs = json.loads(state.read_text()).get("runs") or {}
+    return sorted(name for name, r in runs.items() if not r.get("finished"))
 
 
 def latest_migration() -> int:
@@ -128,20 +166,29 @@ def source_identifiers(src: sqlite3.Connection) -> dict[str, list[tuple[str, str
     return out
 
 
-def paper_map(src: sqlite3.Connection, dest: Library) -> dict[str, str]:
+def owner(c: sqlite3.Connection, ns: str, value: str) -> str | None:
+    r = c.execute(
+        "SELECT paper_id FROM identifiers WHERE namespace=? AND value=?", (ns, value)
+    ).fetchone()
+    return str(r[0]) if r else None
+
+
+def paper_map(src: sqlite3.Connection, c: sqlite3.Connection) -> dict[str, str]:
     """Source paper id -> destination paper id, by the first of its identifiers the destination
-    knows (the order the source stored them in, as ``upsert_paper`` resolves a record)."""
+    knows, in the order the source stored them. ``Registry.upsert_paper`` is the authority for
+    this rule; this restates it to read the mapping without writing."""
     out: dict[str, str] = {}
-    with dest.registry.read() as c:
-        for pid, idents in source_identifiers(src).items():
-            for ns, value in idents:
-                r = c.execute(
-                    "SELECT paper_id FROM identifiers WHERE namespace=? AND value=?", (ns, value)
-                ).fetchone()
-                if r:
-                    out[pid] = r[0]
-                    break
+    for pid, idents in source_identifiers(src).items():
+        for ns, value in idents:
+            if (o := owner(c, ns, value)) is not None:
+                out[pid] = o
+                break
     return out
+
+
+def dest_paper_map(src: sqlite3.Connection, dest: Library) -> dict[str, str]:
+    with dest.registry.read() as c:
+        return paper_map(src, c)
 
 
 def transfer_papers(src: sqlite3.Connection, dest: Library, provenance: str) -> dict[str, Any]:
@@ -152,48 +199,58 @@ def transfer_papers(src: sqlite3.Connection, dest: Library, provenance: str) -> 
         dates[r["paper_id"]][r["source"]].append(
             PaperDate(kind=r["kind"], value=r["date"], detail=r["detail"] or None)
         )
-    known = paper_map(src, dest)
     counts: Counter[str] = Counter()
-    complete = set()  # every identifier already names the mapped paper: nothing to write
-    with dest.registry.read() as c:
-        for pid, dpid in known.items():
-            owners = [
-                c.execute(
-                    "SELECT paper_id FROM identifiers WHERE namespace=? AND value=?", (ns, v)
-                ).fetchone()
-                for ns, v in idents[pid]
-            ]
-            if all(o is not None and o[0] == dpid for o in owners):
-                complete.add(pid)
     for p in src.execute("SELECT * FROM papers ORDER BY created_at, paper_id"):
         pid = p["paper_id"]
-        if pid in complete:
-            dpid = known[pid]
-            counts["already_there"] += 1
-        else:
-            record = PaperRecord(
-                identifiers=[
-                    PaperIdentifier(namespace=Namespace(ns), value=v) for ns, v in idents[pid]
-                ],
-                title=p["title"],
-                authors=json.loads(p["authors_json"] or "[]"),
-                abstract=p["abstract"],
-                year=p["year"],
-                venue=p["venue"],
-                source="transfer",
-            )
-            outcome = reg.upsert_paper(record, provenance)
-            dpid = outcome.paper_id
-            counts["created" if outcome.created else "merged_into_existing"] += 1
-            counts["identity_conflicts"] += len(outcome.conflicts)
+        with reg.read() as c:
+            mapped = paper_map_one(c, idents[pid])
+            # an identifier of another paper is a conflict upsert_paper quarantines: once
+            send = [
+                (ns, v)
+                for ns, v in idents[pid]
+                if (o := owner(c, ns, v)) is None
+                or o == mapped
+                or c.execute(
+                    "SELECT 1 FROM identity_conflicts WHERE namespace=? AND value=?"
+                    " AND claimed_paper_id=?",
+                    (ns, v, mapped),
+                ).fetchone()
+                is None
+            ]
+        record = PaperRecord(
+            identifiers=[PaperIdentifier(namespace=Namespace(ns), value=v) for ns, v in send],
+            title=p["title"],
+            authors=json.loads(p["authors_json"] or "[]"),
+            abstract=p["abstract"],
+            year=p["year"],
+            venue=p["venue"],
+            source="transfer",
+        )
+        outcome = reg.upsert_paper(record, provenance)
+        dpid = outcome.paper_id
+        counts["created" if outcome.created else "existing"] += 1
+        counts["identity_conflicts"] += len(outcome.conflicts)
         for source, ds in dates[pid].items():
-            reg.record_dates(dpid, source, ds)
-    return {
-        "source_papers": sum(
-            counts[k] for k in ("already_there", "created", "merged_into_existing")
-        ),
-        **counts,
-    }
+            with reg.read() as c:
+                have = {
+                    (r[0], r[1])
+                    for r in c.execute(
+                        "SELECT kind, detail FROM paper_dates WHERE paper_id=? AND source=?",
+                        (dpid, source),
+                    )
+                }
+            new = [d for d in ds if (d.kind, d.detail or "") not in have]
+            if new:
+                counts["dates_added"] += reg.record_dates(dpid, source, new)
+    keys = ("created", "existing", "identity_conflicts", "dates_added")
+    return {"source_papers": counts["created"] + counts["existing"], **{k: counts[k] for k in keys}}
+
+
+def paper_map_one(c: sqlite3.Connection, idents: list[tuple[str, str]]) -> str | None:
+    for ns, v in idents:
+        if (o := owner(c, ns, v)) is not None:
+            return o
+    return None
 
 
 # -- versions -----------------------------------------------------------------------------------
@@ -211,6 +268,36 @@ def source_versions(src: sqlite3.Connection) -> list[dict[str, Any]]:
             )
         rows.append({**dict(v), "fetch_id": f"arxiv:{arxiv[0]}{v['version_label']}"})
     return rows
+
+
+def label_number(label: str) -> int | None:
+    m = re.fullmatch(r"v(\d+)", label)
+    return int(m.group(1)) if m else None
+
+
+def behind_destination(
+    src: sqlite3.Connection, c: sqlite3.Connection, pmap: dict[str, str]
+) -> list[dict[str, Any]]:
+    """Source versions older than an arXiv version the destination already archived for the same
+    paper. Fetched now, one would become the version the library reads by default (the newest
+    created), and the dossier staleness fact would stop naming the newer one."""
+    out = []
+    for v in source_versions(src):
+        dpid, n = pmap.get(v["paper_id"]), label_number(v["version_label"])
+        if dpid is None or n is None:
+            continue
+        newer = sorted(
+            r[0]
+            for r in c.execute(
+                "SELECT version_label FROM versions WHERE paper_id=? AND source='arxiv'"
+                " AND digest IS NOT NULL",
+                (dpid,),
+            )
+            if (label_number(r[0]) or 0) > n
+        )
+        if newer:
+            out.append({"fetch_id": v["fetch_id"], "destination_has": newer})
+    return out
 
 
 def dest_version(dest: Library, dest_pid: str, label: str) -> dict[str, Any] | None:
@@ -243,17 +330,29 @@ def version_map(
 
 
 def transfer_fetch(src: sqlite3.Connection, dest: Library, wait_s: float) -> dict[str, Any]:
-    pmap = paper_map(src, dest)
+    pmap = dest_paper_map(src, dest)
     versions = source_versions(src)
     unmapped = [v["fetch_id"] for v in versions if v["paper_id"] not in pmap]
     if unmapped:
         raise TransferError(
-            f"run `papers` first: {len(unmapped)} papers are not in the destination"
+            f"run `papers` first: the papers of {len(unmapped)} versions are not in the destination"
+        )
+    with dest.registry.read() as c:
+        behind = behind_destination(src, c, pmap)
+    if behind:
+        raise TransferError(
+            "the destination already archived a newer arXiv version of these papers; fetching the "
+            f"older one would make it their default text: {behind}"
         )
     _, missing, _ = version_map(src, dest, pmap)
     asked = []
+    refused = []
     for m in missing:
-        r = service.fetch_paper(dest, m["fetch_id"], agent=AGENT)
+        try:
+            r = service.fetch_paper(dest, m["fetch_id"], agent=AGENT)
+        except LibraryError as e:  # e.g. the hourly fetch quota: a re-run asks again
+            refused.append({"fetch_id": m["fetch_id"], "error": e.code, "detail": str(e)})
+            continue
         asked.append(
             {"fetch_id": m["fetch_id"], "job_id": r.get("job_id"), "state": r.get("state")}
         )
@@ -270,8 +369,9 @@ def transfer_fetch(src: sqlite3.Connection, dest: Library, wait_s: float) -> dic
             ):
                 failed.append({**a, "error": (idx or job or {}).get("error_code")})
         failed_ids = {f["fetch_id"] for f in failed}
+        refused_ids = {r["fetch_id"] for r in refused}
         if (
-            not [m for m in missing if m["fetch_id"] not in failed_ids]
+            not [m for m in missing if m["fetch_id"] not in failed_ids | refused_ids]
             or time.monotonic() >= deadline
         ):
             break
@@ -279,6 +379,7 @@ def transfer_fetch(src: sqlite3.Connection, dest: Library, wait_s: float) -> dic
     return {
         "source_versions": len(versions),
         "asked": len(asked),
+        "refused": refused,
         "indexed": len(versions) - len(missing),
         "not_indexed": missing,
         "failed": failed,
@@ -366,7 +467,7 @@ def _insert(
 
 
 def copy_rows(src: sqlite3.Connection, dest: Library) -> dict[str, Any]:
-    pmap = paper_map(src, dest)
+    pmap = dest_paper_map(src, dest)
     missing_papers = [r[0] for r in src.execute("SELECT paper_id FROM papers") if r[0] not in pmap]
     if missing_papers:
         raise TransferError(f"run `papers` first: {len(missing_papers)} papers are not there")
@@ -389,8 +490,16 @@ def copy_rows(src: sqlite3.Connection, dest: Library) -> dict[str, Any]:
         r["annotation_id"]: (r["text"], r["kind"])
         for r in src.execute("SELECT annotation_id, text, kind FROM annotations_fts")
     }
+    # everything is read and mapped before the destination's write lock is taken
+    rows_of = {table: mapped_rows(src, table, pmap, vmap) for table, _, _ in TABLES}
+    source_count = {
+        table: src.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]  # noqa: S608
+        for table, _, _ in TABLES
+    }
+    note_ids = {row["annotation_id"] for row in rows_of["annotations"]}
     counts: dict[str, dict[str, int]] = {}
     with dest.registry.write() as c:
+        check_coverage(c)
         has_fts = (
             c.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='annotations_fts'"
@@ -398,7 +507,7 @@ def copy_rows(src: sqlite3.Connection, dest: Library) -> dict[str, Any]:
             is not None
         )
         for table, pk, ignore in TABLES:
-            rows = mapped_rows(src, table, pmap, vmap)
+            rows = rows_of[table]
             if table == "annotations":
                 for row in rows:
                     other = c.execute(
@@ -409,6 +518,22 @@ def copy_rows(src: sqlite3.Connection, dest: Library) -> dict[str, Any]:
                         raise TransferError(
                             f"note key {row['idempotency_key']} is another note in the destination"
                         )
+                    # a note of the destination in the same revision chain would make two heads
+                    chain = c.execute(
+                        "SELECT annotation_id FROM annotations WHERE paper_id=? AND version_id IS ?"
+                        " AND kind=? AND agent IS ? AND model IS ?",
+                        (
+                            row["paper_id"],
+                            row["version_id"],
+                            row["kind"],
+                            row["agent"],
+                            row["model"],
+                        ),
+                    ).fetchall()
+                    if any(a[0] not in note_ids for a in chain):
+                        raise TransferError(
+                            f"the destination has its own notes in the chain of {row['annotation_id']}"
+                        )
             inserted, present, new = _insert(c, table, pk, ignore, rows)
             if table == "annotations" and has_fts:
                 for row in new:
@@ -417,12 +542,16 @@ def copy_rows(src: sqlite3.Connection, dest: Library) -> dict[str, Any]:
                         "INSERT INTO annotations_fts (text, annotation_id, kind) VALUES (?,?,?)",
                         (text, row["annotation_id"], kind),
                     )
-            counts[table] = {"source": len(rows), "inserted": inserted, "present": present}
+            counts[table] = {
+                "source": source_count[table],
+                "inserted": inserted,
+                "present": present,
+            }
+            if len(rows) != source_count[table]:  # search hits of papers that are one paper here
+                counts[table]["merged"] = source_count[table] - len(rows)
     projects = sorted({r[0] for r in src.execute("SELECT DISTINCT project FROM novelty_evidence")})
-    for p in projects:
-        for _ in range(5):  # a pass leaves a row pending only for a cause that can pass
-            if not novelty.verify_pending(dest, project=p, limit=1000)["states"].get("pending"):
-                break
+    for p in projects:  # a row stays pending only for a cause that needs time: see the report
+        novelty.verify_pending(dest, project=p, limit=1000)
     return {
         "papers_mapped": len(pmap),
         "versions_mapped": len(vmap),
@@ -431,6 +560,16 @@ def copy_rows(src: sqlite3.Connection, dest: Library) -> dict[str, Any]:
         "evidence": evidence_states(src, dest),
         "dossiers": dossier_audits(src, dest),
     }
+
+
+def check_coverage(c: sqlite3.Connection) -> None:
+    copied = {t for t, _, _ in TABLES}
+    for (t,) in c.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall():
+        refs = {r[2] for r in c.execute(f"PRAGMA foreign_key_list('{t}')")}
+        if refs & {"papers", "versions"} and t not in copied and t not in NOT_COPIED:
+            raise TransferError(
+                f"table {t} refers to papers or versions and this script ignores it"
+            )
 
 
 # -- checks -------------------------------------------------------------------------------------
@@ -494,16 +633,9 @@ def plan(src: sqlite3.Connection, dest_path: Path) -> dict[str, Any]:
     }
     with read_only(dest_path) as d:
         tables = {r[0] for r in d.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        known = 0
-        for idents in source_identifiers(src).values():
-            if any(
-                d.execute(
-                    "SELECT 1 FROM identifiers WHERE namespace=? AND value=?", (ns, v)
-                ).fetchone()
-                for ns, v in idents
-            ):
-                known += 1
-        out["papers_the_destination_knows"] = known
+        pmap = paper_map(src, d)
+        out["papers_the_destination_knows"] = len(pmap)
+        out["versions_behind_the_destination"] = behind_destination(src, d, pmap)
         present: dict[str, int | str] = {}
         for table, pk, _ in TABLES:
             if table not in tables:
@@ -545,13 +677,15 @@ def main() -> int:
     ap.add_argument("--tag", required=True, help="the pilot's tag: pilot-<tag> under rl-m3-tests")
     ap.add_argument("--dest-config", type=Path, help="default: the config the library would use")
     ap.add_argument("--wait", type=float, default=0.0, help="fetch: seconds to wait for indexing")
-    ap.add_argument("--out", type=Path, help="copy: also write the report here")
+    ap.add_argument("--out", type=Path, help="keep the result under the command's name here")
     a = ap.parse_args()
     src_path = source_path(a.tag)
     cfg = load_config(a.dest_config)
     if cfg.registry_file.resolve() == src_path.resolve():
         raise TransferError("the destination is the source")
-    src = read_only(src_path)
+    if a.command != "plan" and (busy := unfinished_runs(a.tag)):
+        raise TransferError(f"the pilot's runs {busy} have not finished")
+    src = snapshot(src_path)
     if a.command == "plan":
         result: dict[str, Any] = plan(src, cfg.registry_file)
     else:
@@ -561,13 +695,13 @@ def main() -> int:
         elif a.command == "fetch":
             result = transfer_fetch(src, dest, a.wait)
         else:
-            result = {
-                "source": str(src_path),
-                "destination": str(cfg.registry_file),
-                **copy_rows(src, dest),
-            }
-            if a.out:
-                a.out.write_text(json.dumps(result, indent=2, ensure_ascii=False) + "\n")
+            result = copy_rows(src, dest)
+    result = {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "source": str(src_path),
+              "destination": str(cfg.registry_file), **result}  # fmt: skip
+    if a.out:
+        report = json.loads(a.out.read_text()) if a.out.is_file() else {}
+        report[a.command] = result
+        a.out.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n")
     print(json.dumps(result, indent=2, ensure_ascii=False))
     return 0
 

@@ -16,7 +16,12 @@ import respx
 from agent_native_research_library import annotations, dossiers, novelty, service
 from agent_native_research_library.config import Config
 from agent_native_research_library.library import Library
-from agent_native_research_library.schemas import Namespace, PaperIdentifier, PaperRecord
+from agent_native_research_library.schemas import (
+    Namespace,
+    PaperDate,
+    PaperIdentifier,
+    PaperRecord,
+)
 from tests.conftest import FakeRagflow, make_pdf
 from tests.unit.test_annotations import note
 from tests.unit.test_ingest import drain, mock_arxiv
@@ -125,7 +130,7 @@ def dest(tmp_path: Path, fake_rf: FakeRagflow) -> Library:
 
 
 def src_conn(lib: Library) -> sqlite3.Connection:
-    return T.read_only(lib.cfg.registry_file)  # type: ignore[no-any-return]
+    return T.snapshot(lib.cfg.registry_file)  # type: ignore[no-any-return]
 
 
 def run_all(src: sqlite3.Connection, dest: Library) -> dict[str, Any]:
@@ -162,13 +167,16 @@ def test_everything_moves_with_ids_mapped_and_quotes_checked_again(
     assert d["now_in_destination"]["read_scopes"]["full_text"] == 1
     got = dossiers.get_dossier(dest, LABEL, "problem_inventory", "confirmed")
     assert got["revision"] == 1 and got["text"] == TEXT
+    found = annotations.search_annotations(dest, "Shampoo")  # the copied note is searchable
+    assert [r["annotation_id"] for r in found["hits"]] == [ann["annotation_id"]]
 
 
 def test_a_second_run_copies_nothing(source: Library, dest: Library) -> None:
     src = src_conn(source)
     run_all(src, dest)
     again = T.transfer_papers(src, dest, "transfer:test")
-    assert again["already_there"] == again["source_papers"]
+    assert again["existing"] == again["source_papers"] and again["created"] == 0
+    assert again["dates_added"] == 0
     report = T.copy_rows(src, dest)
     assert all(t["inserted"] == 0 for t in report["rows"].values())
     assert report["evidence"]["destination"] == {"verified": 1}
@@ -244,3 +252,115 @@ def test_quotes_are_checked_against_the_destination_s_own_text(
     [changed] = report["evidence"]["changed"]
     assert (changed["source"], changed["destination"]) == ("verified", "not_found")
     assert report["dossiers"][0]["now_in_destination"]["quotes"] == {"not_found": 1}
+
+
+def fetch_v3(dest: Library) -> None:
+    with respx.mock:
+        mock_arxiv(respx.mock, {"2": make_pdf("v2"), "3": make_pdf("v3")}, latest="3")
+        service.fetch_paper(dest, "arxiv:2402.12345v3", wait=True, wait_timeout_s=30)
+
+
+def test_a_newer_version_in_the_destination_stops_the_fetch(source: Library, dest: Library) -> None:
+    src = src_conn(source)
+    fetch_v3(dest)  # production already reads v3; the pilot read v2
+    T.transfer_papers(src, dest, "transfer:test")
+    behind = [{"fetch_id": "arxiv:2402.12345v2", "destination_has": ["v3"]}]
+    assert T.plan(src, dest.cfg.registry_file)["versions_behind_the_destination"] == behind
+    with pytest.raises(T.TransferError, match="newer arXiv version"):
+        T.transfer_fetch(src, dest, 0)
+    pid = dest.registry.resolve_paper("arxiv", "2402.12345")
+    assert [v["version_label"] for v in dest.registry.versions_of(pid)] == ["v3"]
+
+
+def test_the_source_is_read_at_one_point_in_time(source: Library, dest: Library) -> None:
+    src = src_conn(source)
+    pid = source.registry.resolve_paper("arxiv", "2402.12345")
+    novelty.save_claims(  # saved while a copy is under way: not part of this snapshot
+        source,
+        "m3-pilot",
+        [{"claim_id": "R261210-H01.C9", "kind": "setup", "text": "Later.", "conditions": ["y"]}],
+        proposal_id="R261210-H01",
+    )
+    novelty.save_evidence(
+        source, project="m3-pilot", claim_id="R261210-H01.C9", paper_id=pid, excerpt=SENTENCE,
+        locator={"page": 2}, basis="fulltext", form="verbatim", agent="main", model="m",
+    )  # fmt: skip
+    run_all(src, dest)
+    with dest.registry.read() as c:
+        q = "SELECT COUNT(*) FROM {} WHERE claim_id='R261210-H01.C9'"
+        assert [
+            c.execute(q.format(t)).fetchone()[0] for t in ("novelty_claims", "novelty_evidence")
+        ] == [0, 0]
+    report = T.copy_rows(src_conn(source), dest)  # the next snapshot has both
+    assert report["rows"]["novelty_claims"]["inserted"] == 1
+    assert report["rows"]["novelty_evidence"]["inserted"] == 1
+
+
+def test_papers_keeps_the_destination_s_dates_and_records_a_conflict_once(
+    source: Library, dest: Library
+) -> None:
+    pid = source.registry.resolve_paper("arxiv", "2402.12345")
+    source.registry.record_dates(
+        pid, "openalex", [PaperDate(kind="publication", value="2024-03-01")]
+    )
+    dpid = dest.registry.resolve_paper("arxiv", "2402.12345")
+    dest.registry.record_dates(
+        dpid, "openalex", [PaperDate(kind="publication", value="2024-05-07")]
+    )
+    two = [("arxiv", "2501.00001"), ("doi", "10.1/two")]
+    source.registry.upsert_paper(
+        PaperRecord(
+            identifiers=[PaperIdentifier(namespace=Namespace(n), value=v) for n, v in two],
+            source="openalex",
+        ),
+        "search:openalex",
+    )
+    for n, v in two:  # production has them as two papers
+        dest.registry.upsert_paper(
+            PaperRecord(identifiers=[PaperIdentifier(namespace=Namespace(n), value=v)], source=n),
+            "search",
+        )
+    src = src_conn(source)
+    first = T.transfer_papers(src, dest, "transfer:test")
+    second = T.transfer_papers(src, dest, "transfer:test")
+    assert (first["identity_conflicts"], second["identity_conflicts"]) == (1, 0)
+    with dest.registry.read() as c:
+        assert c.execute("SELECT COUNT(*) FROM identity_conflicts").fetchone()[0] == 1
+        kept = c.execute(
+            "SELECT date FROM paper_dates WHERE paper_id=? AND source='openalex'", (dpid,)
+        ).fetchone()[0]
+        arxiv_dates = c.execute(
+            "SELECT COUNT(*) FROM paper_dates WHERE paper_id=? AND source='arxiv'", (dpid,)
+        ).fetchone()[0]
+    assert kept == "2024-05-07" and arxiv_dates > 0  # kept its own, gained the ones it lacked
+
+
+def test_two_source_papers_that_are_one_destination_paper(source: Library, dest: Library) -> None:
+    reg = source.registry
+    ids = [
+        reg.upsert_paper(
+            PaperRecord(
+                identifiers=[PaperIdentifier(namespace=Namespace.DOI, value=f"10.1/s{i}")],
+                source="openalex",
+            ),
+            "search:openalex",
+        ).paper_id
+        for i in (1, 2)
+    ]
+    run = reg.record_search_run("merged", "online", [], project=LABEL, task_id="R261210/survey-b/y")
+    reg.record_search_papers(run, ids)
+    dest.registry.upsert_paper(
+        PaperRecord(
+            identifiers=[
+                PaperIdentifier(namespace=Namespace.DOI, value="10.1/s1"),
+                PaperIdentifier(namespace=Namespace.DOI, value="10.1/s2"),
+            ],
+            source="crossref",
+        ),
+        "search:crossref",
+    )
+    report = run_all(src_conn(source), dest)
+    with dest.registry.read() as c:
+        hits = c.execute("SELECT rank FROM search_run_papers WHERE run_id=?", (run,)).fetchall()
+    assert [h[0] for h in hits] == [1]
+    assert report["rows"]["search_run_papers"]["merged"] == 1
