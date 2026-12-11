@@ -559,10 +559,19 @@ Where the code settled details the decisions above leave open, or differs from t
   metadata-only fetch is retried only when someone asks again after
   `refetch_metadata_only_after_s`. Before, the worker waited out a stored pause (up to 600 s per
   job, holding every job behind it, then usually fell over anyway) and fell over at once on its
-  own refusal. `fetch_paper(wait=True)` now returns a pending receipt within its
-  `wait_timeout_s`. A fetch that outlives the outage budget fails and is requeued when asked
-  again after `refetch_failed_after_s`. `audit` and `maintenance` lookups still wait out a stored
-  pause.
+  own refusal. For a paused OpenAlex, `fetch_paper(wait=True)` now returns a pending receipt
+  within its `wait_timeout_s`. A fetch that outlives the outage budget fails and is requeued when
+  asked again after `refetch_failed_after_s`. The worker's arXiv calls (the resolve, direct or
+  through a DOI's arXiv alias, and the version dates) and its Unpaywall lookup still wait out a
+  stored pause, up to 600 s: arXiv has no other source to fall over to. So do the `audit` and
+  `maintenance` lookups. `search.base.wait_deadline` states who waits how long.
+- **D10, outages and attempts (2026-12-11, review cycle 5).** A job's outages are counted apart
+  from its attempts (migration 0009, `jobs.outages`): an outage refunds its attempt and counts
+  against `library.outage_max_attempts`, the job's own failures against `library.max_attempts`.
+  Before, both budgets read one `attempts` counter, so a DOI fetch that had waited out five
+  OpenAlex outages was parked as a permanent failure on its first transient error after the
+  pause (an index job after an embedding outage likewise). An OpenAlex 402 ("budget exhausted")
+  is an outage too, with a 600 s back-off, instead of falling over to Crossref.
 
 ## Phases and gates
 

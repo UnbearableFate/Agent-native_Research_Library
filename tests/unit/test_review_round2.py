@@ -291,6 +291,8 @@ def test_a_parked_index_job_is_revived_by_asking_again(
         mock_arxiv(respx.mock, {"2": make_pdf("v2")})
         again = service.fetch_paper(lib, "arxiv:2402.12345")
     assert again["requeued"] is True and again["index_state"] == "queued"
+    revived = lib.registry.get_job(jid)
+    assert revived is not None and (revived["attempts"], revived["outages"]) == (0, 0)
     job = run_job(lib, jid, times=3)
     assert job["state"] == "succeeded"
 
@@ -408,7 +410,8 @@ def test_transient_ragflow_errors_never_spend_the_ordinary_retry_budget(
         mock_arxiv(respx.mock, {"2": make_pdf("v2")})
         r = service.fetch_paper(lib, "arxiv:2402.12345", wait=True, wait_timeout_s=1)
     job = run_job(lib, r["index_job_id"], times=4)
-    assert job["attempts"] > lib.cfg.library.max_attempts  # more failures than the ordinary budget
+    assert job["outages"] > lib.cfg.library.max_attempts  # more failures than the ordinary budget
+    assert job["attempts"] == 0  # none of them spent it
     assert job["state"] == "retry_wait" and job["error_code"] == "ragflow_error"
 
 

@@ -51,7 +51,9 @@ class Outage(Exception):
     not the paper's fault.
 
     Retried with capped exponential backoff and a much larger budget than ``Retry``
-    (``library.outage_max_attempts``), so a restart or a short outage never parks a job.
+    (``library.outage_max_attempts``), counted apart from the job's attempts (an outage refunds
+    its attempt), so a restart or a long outage never parks a job or spends its ``Retry``
+    budget.
     """
 
     def __init__(self, code: str, message: str, delay_s: float = 30.0) -> None:
@@ -140,6 +142,9 @@ def resolve_for_fetch(lib: Library, ident: PaperIdentifier, url: str | None) -> 
 # Longest the worker waits for a paused metadata provider (the shared queue, a Retry-After)
 # before it puts the fetch back in the queue (ADR 0011 D10).
 RESOLVE_WAIT_S = 60.0
+# Back-off for an OpenAlex that says its budget is spent (HTTP 402): it answers again only when
+# the budget renews, so the fetch waits at the outage back-off's cap.
+BUDGET_WAIT_S = 600.0
 
 
 def _resolve_via_metadata(lib: Library, ident: PaperIdentifier) -> Resolved:
@@ -147,10 +152,11 @@ def _resolve_via_metadata(lib: Library, ident: PaperIdentifier) -> Resolved:
 
     Order: an arXiv alias in the metadata (canonical + versioned), the provider's own open-access
     link, then Unpaywall (only if a contact is configured). Otherwise metadata only: we never
-    guess a location and never touch paywalls. A paused OpenAlex (refused, or still paused by an
-    earlier refusal) is waited for as an outage, at most ``RESOLVE_WAIT_S`` at a time: falling
-    over to Crossref would archive metadata only, without OpenAlex's arXiv alias and open-access
-    link, and holding the worker for the whole pause would stall every job behind this one.
+    guess a location and never touch paywalls. A paused OpenAlex (refused, still paused by an
+    earlier refusal, or out of budget) is waited for as an outage, at most ``RESOLVE_WAIT_S`` at
+    a time: falling over to Crossref would archive metadata only, without OpenAlex's arXiv alias
+    and open-access link, and holding the worker for the whole pause would stall every job
+    behind this one.
     """
     contact = lib.cfg.library.contact
     if ident.namespace is Namespace.S2:
@@ -167,6 +173,8 @@ def _resolve_via_metadata(lib: Library, ident: PaperIdentifier) -> Resolved:
         except ProviderError as e:
             if prov.name == "openalex" and e.code == "rate_limited":
                 raise Outage("rate_limited", str(e), max(e.retry_after or 0.0, 60.0)) from e
+            if prov.name == "openalex" and e.code == "budget_exhausted":
+                raise Outage("budget_exhausted", str(e), BUDGET_WAIT_S) from e
             errors.append(e)
     if rec is None:
         # "unsupported" means *this provider cannot answer*; only a 404 from a provider that can

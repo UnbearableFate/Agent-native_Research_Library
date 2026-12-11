@@ -4,6 +4,7 @@
     bash -ic '.venv/bin/python scripts/m3_pilot.py setup --tag 261210'
     bash -ic '.venv/bin/python scripts/m3_pilot.py run --tag 261210 --name pilot \
         --run-tag R261210 --run-dir docs/ideation/pilot --brief BRIEF.md'
+    bash -ic '.venv/bin/python scripts/m3_pilot.py worker --tag 261210'   # after a code change
     .venv/bin/python scripts/m3_pilot.py collect --tag 261210 --out reports/m3_pilot.json
     .venv/bin/python scripts/m3_pilot.py cleanup --tag 261210 --delete-dataset
 
@@ -274,6 +275,8 @@ def stop_worker(st: dict[str, Any]) -> None:
 def restart_worker(tag: str) -> None:
     """Between runs: the worker imported the library's code when it started; a run on newer code
     needs a worker on that code too."""
+    if not has_key(os.getpid()):
+        raise SystemExit("S2_API_KEY is not set: start this from bash -ic")
     st = state_of(tag)
     stop_worker(st)
     start_worker(st)
@@ -297,7 +300,7 @@ def run(
         raise SystemExit("S2_API_KEY is not set: start this from bash -ic")
     if not has_key(st["worker_pid"]):
         raise SystemExit("the test library's worker is not running (or has no S2_API_KEY)")
-    if st.get("worker_commit", git_head()) != git_head():
+    if (st.get("worker_commit") or st["commit"]) != git_head():  # setup started the first one
         raise SystemExit("the worker runs older code: restart it (m3_pilot.py worker --tag ...)")
     base = Path(st["base"])
     out_dir = base / "runs" / name

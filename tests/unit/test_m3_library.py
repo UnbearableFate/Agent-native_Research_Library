@@ -587,6 +587,53 @@ def test_the_worker_waits_for_a_paused_openalex_as_an_outage(
     assert oa.called is not stored_pause  # a stored pause is not even probed
 
 
+def test_outages_do_not_spend_the_retries_of_the_job_s_own_failures(lib: Library) -> None:
+    """A fetch that waited out a long OpenAlex pause keeps its retry budget for its own next
+    failure: outages and attempts are counted apart (migration 0009)."""
+    from agent_native_research_library.ingest import Outage, Retry
+
+    script: list[Exception] = [Outage("rate_limited", "openalex paused", 60.0)] * 5
+    script.append(Retry("download_timeout", "publisher slow", 30.0))
+
+    def handler(lib: Library, job: dict[str, object]) -> dict[str, object]:
+        raise script.pop(0)
+
+    lib.cfg.library.max_attempts = 2
+    job, _ = lib.registry.enqueue_job("scripted", "scripted:1", {})
+    worker = Worker(lib, handlers={"scripted": handler})
+    for _ in range(6):
+        with lib.registry.write() as c:
+            c.execute(
+                "UPDATE jobs SET next_run='2000-01-01T00:00:00Z' WHERE job_id=?", (job["job_id"],)
+            )
+        assert worker.run_once([job["job_id"]])
+    done = lib.registry.get_job(job["job_id"])
+    assert done is not None
+    assert (done["state"], done["error_code"]) == ("retry_wait", "download_timeout")
+    assert (done["attempts"], done["outages"]) == (1, 5)
+
+
+@respx.mock
+def test_an_openalex_out_of_budget_is_an_outage_too(lib: Library) -> None:
+    """OpenAlex's 402 ("budget exhausted") is waited for like its 429, not answered from
+    Crossref as metadata only."""
+    from agent_native_research_library import ingest
+    from agent_native_research_library.ingest import Outage
+    from agent_native_research_library.schemas import Namespace, PaperIdentifier
+
+    respx.get(url__regex=r"https://api\.openalex\.org/works/doi:.*").mock(
+        return_value=httpx.Response(402)
+    )
+    cr = respx.get(url__regex=r"https://api\.crossref\.org/works/.*").mock(
+        return_value=httpx.Response(200, json={"message": {"DOI": "10.1234/abc", "title": ["t"]}})
+    )
+    with pytest.raises(Outage) as e:
+        ingest._resolve_via_metadata(
+            lib, PaperIdentifier(namespace=Namespace.DOI, value="10.1234/abc")
+        )
+    assert e.value.code == "budget_exhausted" and e.value.delay_s >= 600 and not cr.called
+
+
 @respx.mock
 async def test_a_time_limit_spent_by_earlier_requests_is_a_timeout_not_a_queue(
     lib: Library, monkeypatch: pytest.MonkeyPatch

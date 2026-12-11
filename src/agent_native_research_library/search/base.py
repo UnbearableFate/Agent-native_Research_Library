@@ -75,8 +75,15 @@ def wait_deadline(seconds: float) -> Iterator[None]:
     """Within this block, and in the tasks started inside it, a provider request does not wait
     past ``seconds`` from now: not for its turn in the shared queue, not out a 429 or a back-off.
     A wait that would end later fails at once with the reason, and a queue slot it would not reach
-    in time is left free. Outside such a block (``audit`` and ``maintenance`` lookups) a request
-    waits out a pause already stored, up to ``MAX_AHEAD_S``."""
+    in time is left free.
+
+    This is the one statement of who waits how long (ADR 0011 D10). Inside such a block: agent
+    calls (``search_online`` and ``get_related_papers``, through ``service._bounded``, 60 s) and
+    the worker's DOI / OpenAlex / S2 metadata resolution (``ingest.RESOLVE_WAIT_S``, 60 s; a
+    paused OpenAlex then becomes an outage). Outside it a request waits out a pause already
+    stored, up to ``MAX_AHEAD_S``: the worker's arXiv resolve (direct, and through a DOI's arXiv
+    alias; arXiv has no other source to fall over to), its arXiv version dates and its Unpaywall
+    lookup, and the ``audit`` and ``maintenance`` lookups."""
     token = _DEADLINE.set(time.time() + seconds)
     try:
         yield

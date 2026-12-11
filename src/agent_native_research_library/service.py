@@ -64,8 +64,8 @@ def _agent_provider(lib: Library, name: str) -> Any | None:
 
 async def _bounded[T](lib: Library, name: str, call: Callable[[], Awaitable[T]]) -> T:
     """Run one provider call for an agent: no wait past ``SEARCH_WAIT_S`` (ADR 0011 D10), and a
-    backstop that reports a call still running after the waits and its request timeout. The
-    worker and CLI lookups do not use this: they wait as long as the provider asks."""
+    backstop that reports a call still running after the waits and its request timeout. Which
+    other calls wait, and how long: ``search.base.wait_deadline``."""
     from .search.base import ProviderError, wait_deadline
 
     cap = lib.cfg.search.per_source_timeout_s + SEARCH_WAIT_S

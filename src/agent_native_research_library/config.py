@@ -66,9 +66,10 @@ class LibraryConfig(_Model):
     # for a newly available open-access copy after the second interval.
     refetch_failed_after_s: float = 600.0
     refetch_metadata_only_after_s: float = 86400.0
-    # Dependency outages (embedding/RAGFlow down or restarting) do not count as the paper's
-    # fault: index jobs retry with capped exponential backoff (<= 10 min) for this many attempts
-    # (~6 h at the cap) before being parked as permanent_failure.
+    # Dependency outages (embedding/RAGFlow down or restarting, a paused OpenAlex during a DOI
+    # fetch) do not count as the paper's fault: they are counted apart from `max_attempts` and
+    # retried with capped exponential backoff (<= 10 min) for this many outages (~6 h at the cap)
+    # before the job is parked as permanent_failure.
     outage_max_attempts: int = 40
     # Upper bound for --wait / MCP wait_timeout_s.
     max_wait_seconds: float = 300.0

@@ -840,8 +840,12 @@ class Registry:
         error: str | None = None,
         delay_s: float = 0,
         refund_attempt: bool = False,
+        outage: bool = False,
     ) -> bool:
-        """Transition a leased job. Returns False if the lease was lost (stale worker)."""
+        """Transition a leased job. Returns False if the lease was lost (stale worker).
+
+        ``outage`` records that this try ended in a dependency outage: it counts in ``outages``
+        and refunds the attempt (migration 0009)."""
         with self.write() as c:
             r = c.execute("SELECT lease_owner,state FROM jobs WHERE job_id=?", (job_id,)).fetchone()
             if not r or r["state"] != "leased" or r["lease_owner"] != owner:
@@ -849,7 +853,7 @@ class Registry:
             c.execute(
                 "UPDATE jobs SET state=?, lease_owner=NULL, lease_expires=NULL, error_code=?, "
                 "error=?, result_json=COALESCE(?, result_json), next_run=?, updated_at=?, "
-                "attempts=attempts-? WHERE job_id=?",
+                "attempts=attempts-?, outages=outages+? WHERE job_id=?",
                 (
                     state.value,
                     error_code,
@@ -857,7 +861,8 @@ class Registry:
                     json.dumps(result, default=str) if result is not None else None,
                     in_seconds(delay_s) if delay_s else utcnow(),
                     utcnow(),
-                    1 if refund_attempt else 0,
+                    1 if refund_attempt or outage else 0,
+                    1 if outage else 0,
                     job_id,
                 ),
             )
@@ -885,7 +890,7 @@ class Registry:
         cutoff = in_seconds(-min_age_s) if min_age_s else utcnow()
         marks = ",".join("?" * len(states))
         sql = (
-            "UPDATE jobs SET state='queued', attempts=0, error_code=NULL, error=NULL, "  # noqa: S608
+            "UPDATE jobs SET state='queued', attempts=0, outages=0, error_code=NULL, error=NULL, "  # noqa: S608
             "next_run=?, updated_at=? WHERE job_id=? AND updated_at<=? "
             f"AND state IN ({marks})"
         )

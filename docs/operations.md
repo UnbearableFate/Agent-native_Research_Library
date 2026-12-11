@@ -21,7 +21,11 @@ on first open: numbered SQL files in `src/agent_native_research_library/migratio
 against a newer registry, but that is not guaranteed for future ones: **rollback means restoring
 the pre-upgrade backup into an empty home** (`research-library restore BACKUP --home NEW_HOME`),
 checking out the previous commit, and pointing `library.home` at it. Never run two versions
-against one registry.
+against one registry: right after the upgrade, restart the worker and every agent session (each
+runs its own MCP server on the code it started with). An old MCP server loads some modules only on
+first use, so after the files change it can fail with an `ImportError` (seen with
+`search_online` after the M3 upgrade); it also does not honour the relocation marks (D9), so run
+no `relocate` while any pre-upgrade process is alive.
 
 ## Choosing and moving a library
 
@@ -92,10 +96,13 @@ reason (for example `rate_limited: not sent: the shared queue for this source is
 and a call still running after that and its request timeout (`search.per_source_timeout_s`) is
 cut off as `timeout: no answer within N s`. The worker treats a paused OpenAlex as an outage: a
 DOI fetch waits at most 60 s, then goes back in the queue with the outage back-off, rather than
-being archived from Crossref as metadata only. So an OpenAlex without a key that has spent its
-daily budget makes searches answer without OpenAlex and delays DOI fetches until it answers
-again (set `OPENALEX_API_KEY` to avoid both). `audit` and `maintenance` lookups wait out a pause
-already stored (a refusal pauses every process for at most 600 s).
+being archived from Crossref as metadata only; a 402 ("budget exhausted") is treated the same
+way. Outages are counted apart from a job's attempts (`library.outage_max_attempts`, about 6 h
+at the 600 s cap), so a long pause does not spend the retries of the job's own failures. So an
+OpenAlex without a key that has spent its daily budget makes searches answer without OpenAlex
+and delays DOI fetches until it answers again (set `OPENALEX_API_KEY` to avoid both). The
+worker's arXiv calls and Unpaywall lookup, and the `audit` and `maintenance` lookups, wait out a
+pause already stored (a refusal pauses every process for at most 600 s).
 
 ## Upgrading RAGFlow, MinerU or the embedding stack
 These change what a vector or a chunk *is*, so an upgrade is a rebuild, not an in-place edit

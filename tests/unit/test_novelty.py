@@ -1063,7 +1063,7 @@ def test_migration_0007_on_a_populated_registry(tmp_path: Any) -> None:
         ).fetchone()
         assert (row["query"], row["project"], row["claim_id"]) == ("an old query", None, None)
         assert c.execute("SELECT COUNT(*) FROM novelty_claims").fetchone()[0] == 0
-        assert c.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 8
+        assert c.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 9
     again.record_search_run("new", "online", [], project="p", claim_id="C1", purpose="window")
 
 
