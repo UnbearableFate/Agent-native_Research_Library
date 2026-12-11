@@ -32,6 +32,10 @@ from .storage import hash_file
 from .worker import Worker
 
 DEFAULT_WAIT_TIMEOUT_S = 300.0
+# Longest one source of a search_online call waits for its turn: the shared queue, a 429's
+# Retry-After, a back-off. A source that would wait longer fails at once and says why; after
+# that, its last request still has its own timeout (search.per_source_timeout_s).
+SEARCH_WAIT_S = 60.0
 
 
 # index-job failures caused by a dependency being unavailable, not by the document itself
@@ -690,7 +694,7 @@ async def search_online(
 
     from .schemas import SearchFilters
     from .search.arxiv import ArxivProvider
-    from .search.base import ProviderError
+    from .search.base import ProviderError, wait_deadline
     from .search.crossref import CrossrefProvider
     from .search.openalex import OpenAlexProvider
     from .search.openreview import OpenReviewProvider
@@ -738,19 +742,31 @@ async def search_online(
             )
             return
         prov = registry[name]()
+        cap = cfg.per_source_timeout_s + SEARCH_WAIT_S  # a backstop: the waits stop earlier
         try:
-            page = await asyncio.wait_for(
-                prov.search(query, flt, limit, cursors.get(name)),
-                timeout=cfg.per_source_timeout_s + 60,
-            )
-        except (ProviderError, TimeoutError) as e:
+            with wait_deadline(SEARCH_WAIT_S):
+                page = await asyncio.wait_for(
+                    prov.search(query, flt, limit, cursors.get(name)), timeout=cap
+                )
+        except ProviderError as e:
             status.append(
                 {
                     "source": name,
                     "status": "failed",
                     "error": redact(str(e)),
                     "count": 0,
-                    "retryable": getattr(e, "retryable", True),
+                    "retryable": e.retryable,
+                }
+            )
+            return
+        except TimeoutError:
+            status.append(
+                {
+                    "source": name,
+                    "status": "failed",
+                    "error": f"{name}: timeout: no answer within {cap:g} s",
+                    "count": 0,
+                    "retryable": True,
                 }
             )
             return

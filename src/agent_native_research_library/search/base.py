@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
 import email.utils
 import fcntl
 import os
@@ -38,6 +39,7 @@ class ProviderError(Exception):
         super().__init__(f"{provider}: {code}: {message}")
         self.provider = provider
         self.code = code
+        self.message = message
         self.retryable = retryable
         self.status = status
         self.retry_after = retry_after
@@ -59,6 +61,30 @@ _PROCESS_LOCKS: dict[str, threading.Lock] = {}
 _PROCESS_LOCKS_GUARD = threading.Lock()
 _LIMITERS: dict[str, SharedIntervalLimiter] = {}
 _OVERRIDES: dict[str, float] = {}  # search.min_interval_s of this process's config
+_DEADLINE: contextvars.ContextVar[float | None] = contextvars.ContextVar(
+    "provider_wait_deadline", default=None
+)
+
+
+@contextlib.contextmanager
+def wait_deadline(seconds: float) -> Iterator[None]:
+    """Within this block, and in the tasks started inside it, a provider request does not wait
+    past ``seconds`` from now: not for its turn in the shared queue, not out a 429 or a back-off.
+    A wait that would end later fails at once with the reason, and a queue slot it would not reach
+    in time is left free. Outside such a block (the worker, CLI lookups) requests wait as before."""
+    token = _DEADLINE.set(time.time() + seconds)
+    try:
+        yield
+    finally:
+        _DEADLINE.reset(token)
+
+
+class SlotTooLate(Exception):  # noqa: N818 - a condition, not a failure of the limiter
+    """The next free slot starts after the caller's deadline; ``wait_s`` is how far ahead it is."""
+
+    def __init__(self, wait_s: float) -> None:
+        super().__init__(f"next free slot in {wait_s:.0f} s")
+        self.wait_s = wait_s
 
 
 def rate_limit_dir() -> Path:
@@ -135,13 +161,16 @@ class SharedIntervalLimiter:
         os.ftruncate(fd, 0)
         os.write(fd, f"{nxt:.6f} {'' if last is None else f'{last:.6f}'}\n".encode("ascii"))
 
-    def reserve(self) -> float:
-        """Take the next free slot; returns when it starts (wall clock)."""
+    def reserve(self, latest: float | None = None) -> float:
+        """Take the next free slot; returns when it starts (wall clock). With ``latest`` (wall
+        clock), a slot starting after it is not taken: ``SlotTooLate`` says how far ahead it is."""
         with self._locked() as fd:
             now = self._clock()
             nxt, last = self._stored(fd, now)
             interval = max(self.min_interval_s, 0.0)
             start = max(now, nxt, last + interval if last is not None else now)
+            if latest is not None and start > latest:
+                raise SlotTooLate(start - now)
             self._store(fd, start + interval, start)
         return start
 
@@ -154,11 +183,15 @@ class SharedIntervalLimiter:
             nxt, last = self._stored(fd, now)
             self._store(fd, max(nxt, now + min(delay_s, MAX_AHEAD_S)), last)
 
-    async def __aenter__(self) -> None:
-        start = await asyncio.to_thread(self.reserve)
+    async def acquire(self, latest: float | None = None) -> None:
+        """Wait for this request's slot; ``latest`` as in ``reserve``."""
+        start = await asyncio.to_thread(self.reserve, latest)
         wait = start - self._clock()
         if wait > 0:
             await self._sleep(wait)
+
+    async def __aenter__(self) -> None:
+        await self.acquire()
 
     async def __aexit__(self, *exc: object) -> None:
         return None
@@ -213,15 +246,24 @@ async def get_with_retry(
     """GET with bounded retries: 429/5xx/transport errors back off with jitter and honour
     ``Retry-After``; other 4xx fail immediately. Never retries forever. Every attempt takes a slot
     of ``limiter``; before waiting out a 429 the shared next slot is moved by that wait, so the
-    other processes using this provider wait too."""
+    other processes using this provider wait too. Inside ``wait_deadline`` no wait (for a slot, a
+    429 or a back-off) runs past the deadline: the request fails at once and says why."""
+    deadline = _DEADLINE.get()
     last: ProviderError | None = None
     for attempt in range(attempts):
         try:
             if limiter is not None:
-                async with limiter:
-                    r = await client.get(url, params=params, headers=headers)
-            else:
-                r = await client.get(url, params=params, headers=headers)
+                await limiter.acquire(deadline)
+            r = await client.get(url, params=params, headers=headers)
+        except SlotTooLate as e:
+            raise ProviderError(
+                provider,
+                "rate_limited",
+                f"not sent: the shared queue for this source is {e.wait_s:.0f} s long "
+                "(an earlier refusal or other requests), past this search's time limit",
+                retryable=True,
+                retry_after=e.wait_s,
+            ) from (last if last is not None else e)
         except httpx.TimeoutException as e:
             last = ProviderError(provider, "timeout", type(e).__name__, retryable=True)
         except httpx.TransportError as e:
@@ -234,7 +276,7 @@ async def get_with_retry(
             last = ProviderError(
                 provider,
                 "rate_limited" if r.status_code == 429 else "http_error",
-                f"HTTP {r.status_code}",
+                f"HTTP {r.status_code}" + (f", Retry-After {ra:.0f} s" if ra is not None else ""),
                 retryable=retryable,
                 status=r.status_code,
                 retry_after=ra,
@@ -253,6 +295,16 @@ async def get_with_retry(
             delay += random.uniform(0, 0.25 * max(delay, 0.1))  # noqa: S311
             if limiter is not None and last.status == 429:
                 await asyncio.to_thread(limiter.push, delay)
+            if deadline is not None and time.time() + delay > deadline:
+                raise ProviderError(
+                    provider,
+                    last.code,
+                    f"{last.message}; not retried: waiting {delay:.0f} s passes this search's "
+                    "time limit",
+                    retryable=True,
+                    status=last.status,
+                    retry_after=last.retry_after,
+                ) from last
             await sleep(delay)
     assert last is not None
     raise last

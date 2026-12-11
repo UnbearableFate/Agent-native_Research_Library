@@ -469,6 +469,78 @@ async def test_a_long_retry_after_is_reported_and_still_pauses_every_process(
     assert other.reserve() >= time.time() + 290
 
 
+@respx.mock
+async def test_a_search_does_not_wait_out_another_process_s_long_pause(tmp_path: Path) -> None:
+    """The pilot's failure: one 429 with a long Retry-After pushed OpenAlex's shared slot ten
+    minutes ahead, and every later search waited for it until its 80 s cap cut it off, with an
+    empty error. Inside a deadline the request fails at once, says why, and takes no slot."""
+    route = respx.get("https://api.example.org/x").mock(return_value=httpx.Response(200))
+    slept: list[float] = []
+
+    async def sleep(d: float) -> None:
+        slept.append(d)
+
+    SharedIntervalLimiter("oa", 0.25, state_dir=tmp_path).push(300.0)  # another process's 429
+    lim = SharedIntervalLimiter("oa", 0.25, state_dir=tmp_path, sleep=sleep)
+    stored = lim.path().read_text()
+    async with httpx.AsyncClient() as client:
+        with base.wait_deadline(60), pytest.raises(ProviderError) as e:
+            await get_with_retry(
+                client, "https://api.example.org/x", limiter=lim, sleep=sleep, provider="t"
+            )
+    assert e.value.code == "rate_limited" and e.value.retry_after is not None
+    assert e.value.retry_after > 290 and "queue" in str(e.value)
+    assert not route.called and not slept
+    assert lim.path().read_text() == stored  # the slot it would not reach in time stays free
+
+
+@respx.mock
+async def test_a_retry_after_past_the_deadline_is_not_waited_but_still_shared(
+    tmp_path: Path,
+) -> None:
+    respx.get("https://api.example.org/x").mock(
+        return_value=httpx.Response(429, headers={"Retry-After": "90"})
+    )
+    slept: list[float] = []
+
+    async def sleep(d: float) -> None:
+        slept.append(d)
+
+    lim = SharedIntervalLimiter("s2", 0.0001, state_dir=tmp_path, sleep=sleep)
+    async with httpx.AsyncClient() as client:
+        with base.wait_deadline(60), pytest.raises(ProviderError) as e:
+            await get_with_retry(
+                client, "https://api.example.org/x", limiter=lim, sleep=sleep, provider="t"
+            )
+    assert "Retry-After 90 s" in str(e.value) and "not retried" in str(e.value)
+    assert not slept
+    assert SharedIntervalLimiter("s2", 0.0001, state_dir=tmp_path).reserve() >= time.time() + 85
+
+
+async def test_search_online_reports_why_a_source_failed(
+    lib: Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A source paused by an earlier refusal fails at once with the reason; a source that does not
+    answer is cut off with a timeout that says so (it used to be an empty error)."""
+    from agent_native_research_library.search import openalex
+    from agent_native_research_library.search.semantic_scholar import SemanticScholarProvider
+
+    openalex.OPENALEX_LIMITER.push(300.0)
+
+    async def hang(*_: object) -> None:
+        await asyncio.sleep(30)
+
+    monkeypatch.setattr(SemanticScholarProvider, "search", hang)
+    monkeypatch.setattr(lib.cfg.search, "per_source_timeout_s", 0.1)
+    monkeypatch.setattr(service, "SEARCH_WAIT_S", 0.1)
+    out = await asyncio.wait_for(
+        service.search_online(lib, "q", sources=["openalex", "semantic_scholar"]), timeout=10
+    )
+    st = {s["source"]: s for s in out["sources"]}
+    assert st["openalex"]["status"] == "failed" and "queue" in st["openalex"]["error"]
+    assert st["semantic_scholar"]["error"] == "semantic_scholar: timeout: no answer within 0.2 s"
+
+
 def test_configured_intervals_reach_providers_imported_later(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

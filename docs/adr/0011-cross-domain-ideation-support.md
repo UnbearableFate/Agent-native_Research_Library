@@ -532,6 +532,17 @@ Where the code settled details the decisions above leave open, or differs from t
   reported as a failed source and still pushes the shared slot (capped at 600 s), so the other
   processes pause too. A stored time more than 600 s ahead is treated as clock skew and
   reset; `search.min_interval_s` applies also to limiters created after the config is read.
+- **D10, after the pilot (2026-12-11).** In the pilot, OpenAlex (no key) answered 68 searches and
+  then refused with a long `Retry-After`; the push held its shared slot 600 s ahead, and every
+  OpenAlex request of the next searches waited for it until the per-source cap
+  (`search.per_source_timeout_s` + 60 s) cut it off: 273 failures with an empty error, each
+  making its search take 80 s, one probe every ten minutes refused again. Now one source of a
+  `search_online` call waits at most 60 s in all (its turn in the shared queue, a `Retry-After`,
+  a back-off). A source that would wait longer fails at once with the reason (`rate_limited`,
+  the queue length or the `Retry-After`) and takes no slot it would not reach in time, so it does
+  not hold back other processes either; the push still applies. The cap stays as a backstop, and
+  hitting it is reported as `timeout: no answer within N s`. Lookups outside a search (the worker,
+  CLI) wait as before.
 
 ## Phases and gates
 
