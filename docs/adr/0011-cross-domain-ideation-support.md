@@ -679,6 +679,12 @@ Added on 2026-12-11, after the pilot run:
     (about 25–31) straddles the new `P0_CAP` and is screened as "cost uncertain".
 19. No `OPENALEX_API_KEY` for now; one may be added later. OpenAlex runs on the anonymous budget,
     and a run records what it does not answer as search gaps.
+20. What the pilot and the refresh run collected moves into the production library after
+    go-live (2026-12-11): paper metadata, the archived versions (fetched again by arXiv id and
+    version label, so the archive and index are production's own), and the records that refer to
+    them: observations, notes, the search ledger, novelty records, dossiers. Quotes are checked
+    again against production's text. `scripts/m3_transfer.py` does it; `reports/m3_transfer.json`
+    is its report. Jobs, index documents, the test dataset and the library id stay behind.
 
 ## Open questions for the owner
 
