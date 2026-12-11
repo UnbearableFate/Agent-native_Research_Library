@@ -94,7 +94,7 @@ Read these before running anything.
    install of that checkout's `src/`. The production worker runs from the same checkout.
    - Never switch branches or edit files in the main checkout. The next session or worker restart
      would run your code, and any process with new code migrates the registry it opens: 0008
-     would land on production without approval.
+     and 0009 would land on production without approval.
    - Work only in the worktrees of section 5, each with its own `.venv`.
 2. **Production is read-only for this work.** The registry is
    `~/.local/share/research-library/registry.sqlite3` (NFS, at migration 7, 86 papers). Read it
@@ -103,7 +103,7 @@ Read these before running anything.
      `search_local`, `get_paper`, `read_paper`, `search_annotations`, `get_novelty_state`.
    - Everything that writes goes to a test library: `search_online`, `fetch_paper`, `save_*`,
      `record_access`.
-   - Migration 0008 on production, the merges into `main` and the restarts after them happen only
+   - Migrations 0008 and 0009 on production, the merges into `main` and the restarts after them happen only
      with the owner's approval and after a backup, as for 0007.
 3. **Test libraries.** Each test library has its own config file, with its own home and a dataset
    name never used before (for example `papers-m3-pilot-<YYMMDD>`).
