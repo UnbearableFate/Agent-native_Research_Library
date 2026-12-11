@@ -659,6 +659,17 @@ Added later (recorded in [the M3 handoff](../m3_handoff.md), section 2):
     effect, endpoints, fairness rules and the way caps are derived (from the P1 run matrix) are
     confirmed as proposed; the caps are recomputed with the new bases.
 
+Added on 2026-12-11, after the pilot run:
+
+18. The domain-B profile's caps are `P0_CAP` 30 and `P1_CAP` 200 H100-class GPU-hours, set by the
+    owner in place of the 35 and 850 derived from the run matrix. To fit 200, the profile's P1 runs
+    one scale (about 100M) with five tuning runs and three confirmation seeds per branch; the trend
+    across scales moves to P2. The typical design (one sham) then costs about 136–156 GPU-h for a
+    Muon-family candidate and 166–196 for a Shampoo/SOAP one; a Shampoo/SOAP candidate's P0
+    (about 25–31) straddles the new `P0_CAP` and is screened as "cost uncertain".
+19. No `OPENALEX_API_KEY` for now; one may be added later. OpenAlex runs on the anonymous budget,
+    and a run records what it does not answer as search gaps.
+
 ## Open questions for the owner
 
 1. ~~The pilot's topic and budget.~~ Answered on 2026-12-10 (decisions 12 and 13).

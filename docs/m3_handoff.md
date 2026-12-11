@@ -22,7 +22,7 @@ The gates are the ADR's "Phases and gates" table. Record the pilot's measurement
 
 ## 2. Decisions already made by the owner
 
-All of them are in the ADR's "Decisions of the owner" (items 1–11; later ones 12–17). In short:
+All of them are in the ADR's "Decisions of the owner" (items 1–11; later ones 12–19). In short:
 
 - the five-layer content model;
 - domain dossiers live in the library, rules stay in the skill's profiles;
@@ -54,6 +54,9 @@ Decided after the ADR's last commit (909964f):
 - **No team or horizon** (2026-12-10). The skill drops `TEAM` and `HORIZON`; people and deadlines
   limit neither the screening nor the plans (ADR D7.11). The pilot's models and cut-off are in
   section 3 (ADR decisions 14–16).
+- **Caps** (2026-12-11). `P0_CAP` 30 and `P1_CAP` 200 H100-class GPU-hours; the profile's P1
+  runs one scale (about 100M) to fit (ADR decision 18).
+- **No OpenAlex key** (2026-12-11), for now; it may be added later (ADR decision 19).
 
 ## 3. The pilot
 
