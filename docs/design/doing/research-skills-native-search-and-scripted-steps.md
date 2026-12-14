@@ -1,208 +1,350 @@
 # Native PDF search and scripted save/refresh steps
 
-**Plan, for review before implementation.** Branch `critical-path`, base 25e5e2f (the critical-path work, `docs/design/doing/research-skills-critical-path.md`). Scope: the three research skills and the library's search, dossier and receipt surfaces. This plan follows the constraints of the critical-path design: no scheduler, task database, workflow engine, reviewer launcher, Scout dispatch or general `prepare`/`finalize`. Each item below is a bounded, deterministic operation that replaces model-executed procedure or removes a remaining wait.
+**Plan, revised after review round 1** (`reports/DOING/code_review/gpt-6.3-astra_ca6eb4c_261214-1438.md`; dispositions at the end). Branch `critical-path`, base 25e5e2f, which carries the critical-path work (`docs/design/doing/research-skills-critical-path.md`, "CP" below). Scope: the three research skills and the library's search, dossier and receipt surfaces. CP's constraints apply: no scheduler, task database, workflow engine, reviewer launcher, Scout dispatch or general `prepare`/`finalize`. Each item is a bounded, deterministic operation. It either replaces a procedure the model now carries out or removes a remaining wait.
 
 ## Why
 
-The critical-path work had two goals: remove waits on PDF parsing (MinerU, embedding, RAGFlow), and move deterministic procedure out of prompts into code. A check of the result against both:
+The critical-path work had two goals: remove waits on PDF parsing (MinerU, embedding, RAGFlow), and move deterministic procedure out of prompts into code.
 
-- **Waits.** Reading a pinned page and verifying a quote no longer wait for parsing. **Finding text does.** `retrieval.search_local` searches PDF bodies only through RAGFlow (`_pdf_matches`); the local leg (`text_index.matches`) covers Markdown and plain-text snapshots only. A PDF that was just accepted has verified native text within about a second, but `search_local` cannot find a passage in it until MinerU and RAGFlow have finished. When RAGFlow is down, search returns nothing from PDFs at all. This is the largest wait left.
-- **Procedure in prompts.** Judgements and validation moved into code (pins, checkpoints, evidence states, pair validation, review records, receipts, progress). Two purely mechanical sequences are still executed by the model from prompt text:
-  1. Saving a pair (`skills/deep-research/SKILL.md` §4): save the survey, read back its revision and digest, save the inventory with `--base-survey`, and after the owner confirms, repin the inventory to the confirmed survey revision, regenerate its references, get approval again and confirm it separately. An interruption between the two saves leaves a half-saved pair that the model must notice and repair.
-  2. Refresh planning (§1 "Refresh"): replay successful queries over the new interval with overlap and retry failures over their original windows. The model has to reconstruct this from receipt histories by hand.
+- **Waits.** Reading a pinned page and verifying a quote no longer wait for parsing. **Finding text still does.**
+  - `retrieval.search_local` searches PDF bodies only through RAGFlow (`_pdf_matches`). The local leg (`text_index.matches`) covers only Markdown and plain-text snapshots.
+  - A newly accepted PDF usually has verified native text within seconds. That figure is CP's warm-pilot measurement, not a guarantee for scans, failures or saturated lanes. `search_local` still cannot find a passage in it until MinerU and RAGFlow have finished.
+  - Every search that reaches RAGFlow also waits on the remote stack: `ensure_dataset`, the embedding health probe, and two sequential retrieval calls. Their timeouts are 30 s and 60 s, with no shared budget.
+  - When RAGFlow is down, PDF bodies cannot be searched at all.
+- **Procedure in prompts.** Two mechanical sequences are still carried out by the model:
+  1. **Saving a pair** (`skills/deep-research/SKILL.md` §4): save the survey, read back its revision and digest, then save the inventory with `--base-survey`. An interruption between the two saves leaves a half-saved pair that the model must notice and repair. After confirmation, the inventory must also be regenerated, because its text names the survey **revision**.
+  2. **Refresh planning** (§1 "Refresh"): replay successful queries over the new interval and retry failures over their original windows. The model reconstructs both by hand from receipt histories.
 
 ## Non-goals
 
 - No new search service, embedding or ranking model. Native search is lexical (SQLite FTS5); semantic search stays with RAGFlow.
-- No change to what counts as a read, a check or evidence. A native search hit is a lead: it carries no read observation and verifies nothing.
-- No automation of judgement: query design, back-search of new terms, screening, synthesis and confirmation stay with the model and the owner.
-- No change to the consent rule's substance: confirmation remains an explicit owner decision bound to exact bytes (see item 2, decision D2).
+- No change to what counts as a read, a check or evidence. A native search hit is a lead. It carries no read observation, verifies nothing, launches no extraction and changes no index state.
+- No automation of judgement. Query design, back-search of new terms, screening, synthesis and confirmation stay with the model and the owner.
+- **No change to the confirmation contract** (CP Release B item 3). Confirmation stays two explicit, separately approved saves. A one-step confirmed pair (former decision D2) is an owner decision and is deferred; see item 2.
 
 ## Item 1. Native passage search
 
-### Data
+### 1.1 Publication identity (prerequisite; fixes an existing hole)
 
-A derived, disposable index next to the native text cache: `<home>/native/search.sqlite3` (WAL, `busy_timeout`), not in the registry.
+`native_text.served` compares a manifest's `created_at`, which has one-second precision. If an entry is revoked and re-extracted within the same second, the check passes, and a checkpoint can be accepted against replaced text.
 
-- `entries(digest TEXT PRIMARY KEY, generation TEXT, published_at TEXT, passages INTEGER, indexed_at TEXT)`: which served entry each digest's rows describe.
-- `passages(id INTEGER PRIMARY KEY, digest TEXT, generation TEXT, page INTEGER, region INTEGER, start INTEGER, end INTEGER)`: one row per passage. A passage is a window of at most 700 characters of one layout region, cut at whitespace. It never spans a region or a page, consistent with the matcher's hard borders. `start`/`end` are offsets in the page's normalized text.
-- `passages_fts`: an FTS5 table with `content=''` (contentless). Its tokens are `text_index._terms(body)`: casefolded words, with CJK runs indexed as character bigrams, as the snapshot index does. Bodies are not stored. They are read back from the served cache entry at query time, so the index is small: tokens only, roughly the size of the text.
+The fix:
+- New manifests carry `publication`, a random 128-bit token.
+- A publication is identified by the manifest's existing `check` (BLAKE2b-128 over the manifest body). The token is inside that body, so every new publication has a unique identity.
+- For a legacy manifest, `check` is still the identity. Two legacy manifests share a `check` only when their page files hash identically, which means identical text and offsets.
+
+New API in `native_text`:
+- `publication(text) -> str`.
+- `served(lib, digest, gen, publication) -> bool`: reads one manifest and compares `check`.
+- `winner(lib, digest) -> NativeText | None`: the first of `candidates()`. This is the entry the one-page read path (`retrieval._native_read`) serves for a page that passes its hash check.
+
+The audit's `native_observed`, the save-time stale fence, side-index rows, progress and hit provenance all use this one identity.
+
+### 1.2 Data
+
+A derived, disposable SQLite file next to the native text cache: `<home>/native/search.sqlite3`, outside the registry. It uses the registry's journal policy (`library.journal_mode`; `auto` is WAL on local filesystems and DELETE on network ones) and a busy timeout of 5 s.
+
+- `meta(key PRIMARY KEY, value)` holds the side schema version and the segmenter version (the `text_index` term rules and the passage cutting below). Both are versioned independently of PDFium. On a mismatch, one transaction drops and recreates the tables, and backfill rebuilds them.
+- `entries(digest PRIMARY KEY, generation, publication, passages, skipped_pages, indexed_at)` records which publication each digest's rows describe.
+- `passages(id INTEGER PRIMARY KEY, digest, page, region, start, end)` has an index on `digest`. `start`/`end` are offsets into the page's normalized text, the same offsets the one-page read uses.
+- `passages_fts` is an ordinary FTS5 table that stores its tokens (`tokenize="unicode61 tokenchars '_'"`, as `text_passages_fts`), with rowid = `passages.id`. A contentless table cannot delete rows; the review confirmed this on SQLite 3.53.1. Storing tokens costs about the size of the text, and the gate measures it.
 
 Why a side file and not a registry migration:
-- The rows are derived from the native cache and can be rebuilt from it.
-- Deleting the file loses nothing, and an older build ignores it, so rollback needs no restore.
-- It keeps the registry and its backups free of a second copy of every PDF's text (about 300 KB of text per 100-page paper).
-- Search-index writes never take the registry write lock that `save_dossier` and the worker use.
+- The rows are derived from the native cache and can be rebuilt from it without re-extraction.
+- An older build ignores the file, so rollback needs no restore.
+- Registry backups, which already omit derived native data, do not grow by a second copy of every PDF's text.
+- Index writes never take the registry write lock that saves and the worker use.
+- A registry transaction cannot cover a filesystem rename anyway. Consistency therefore rests on the publication identity, a revalidation by the writer and a query-time check, all described below.
 
-The cost is that a query joins across two databases. The query path below handles this explicitly.
+**Passages.** A passage is a window of at most 700 characters within one layout region. Only pages whose gap state is in `USABLE_GAPS` and that have a file contribute.
+- A window is cut at its last whitespace after character 350.
+- If there is none (an unbroken CJK or symbol run), it is cut hard at 700, and the next window starts one character earlier so that no character bigram is lost at the cut.
+- Cutting always advances. A passage never crosses a region or a page, consistent with the matcher's hard borders.
 
-### Write path
+### 1.3 Write path
 
-- `native_search.index_entry(lib, text: NativeText)`: one transaction in the side database. It deletes the digest's rows and inserts the passages and the `entries` row. It is idempotent: an `entries` row with the same generation and `published_at` is skipped.
-- Called from `native_text.handle_native_extract` after a successful publication, before `recheck_after_publication`, on the local lane. The cost for a 108-page paper (about 600 passages) is expected to be tens of milliseconds; the latency gate measures it. A failure is logged and recorded in the job result (`search_index: error`), never a job failure: search is optional and evidence is not.
-- `native_text.revoke` deletes the digest's rows after renaming the entries. A failure is tolerated, because the query path drops rows of entries that are no longer served.
-- `native backfill` also indexes current entries whose `entries` row is missing or names another generation or publication. This is local work, with no re-extraction. A new `native search-repair` drops rows of digests without a served entry and reports counts. Deleting `search.sqlite3` followed by `native backfill` rebuilds it.
+`native_search.index_digest(lib, digest)` runs in one side write transaction (`BEGIN IMMEDIATE`, which serializes all side writers):
+1. It takes `winner(lib, digest)` inside the transaction.
+   - With no winner, it deletes the digest's rows.
+   - If the `entries` row already has the winner's publication, it does nothing.
+2. Otherwise it reads the winner's pages, each checked against its hash. A failing page is skipped and counted in `skipped_pages`. Postings, passages and the entry are replaced together.
+3. Before committing, it re-reads the winner's publication. If that changed, it rolls back and retries once.
 
-### Query path (`search_local`)
+Callers:
+- **`native_text.handle_native_extract`.** After `extract` (published or reused), it first runs `recheck_after_publication` (evidence first), then `index_digest`, bounded by the busy timeout. A failure is logged and recorded in the job result as `search_index: {"status": "error"}`. It never fails the job and never delays the evidence recheck.
+- **`native_text.revoke`.** After renaming, it deletes side rows **conditioned on the withdrawn publications** (`WHERE digest=? AND publication IN (…)`), outside the registry lock. A delayed cleanup therefore cannot delete a later publication. A failure is tolerated: the query-time check drops rows of withdrawn publications, and repair removes them.
 
-A third leg, `native`, next to `text` (snapshots) and `pdf` (RAGFlow), for the primary dataset only, as for snapshots:
+`native backfill` reconciles the index with the cache. It covers missing, mismatched and orphan entries, including digests whose winner is an older build. It re-reads pages and never re-extracts intact bytes. A new `native search-repair` runs only this reconciliation (no extraction jobs) and reports counts. A full rebuild clears the tables in one transaction and then reconciles. The file is never deleted while open.
 
-1. **Eligible digests.** From the registry: PDF versions with a digest and `integrity` not `byte_conflict`, restricted by the existing filters (`project`, `paper_ids`, `source_kind`).
-   - When the RAGFlow leg answered, digests that have an `indexed` document in the queried dataset are excluded. Their passages come from RAGFlow, and a second copy would only duplicate hits.
-   - When the RAGFlow leg failed or was skipped, nothing is excluded: native search is then the fallback for every PDF, and the envelope says so in `note` and `legs`.
-   - The allowed set is passed to the side database as a temporary table, not as a post-filter, so a narrow filter cannot be starved by over-fetching.
-2. **Match.** FTS5 query with the same term rules as the snapshot leg (OR of up to 64 terms, `bm25` rank), over-fetching `max(30, 4 × top_k)` rows.
-3. **Materialize.** For each distinct digest, the served candidate (`native_text.candidates`, first entry) must have the row's generation and `published_at`; otherwise the rows are stale and dropped (counted in `legs.native.stale`). The body is `page_text(page)[start:end]`, so only the hit pages are read, each through the per-page BLAKE2b check of one-page reads. A page that fails its check drops its hits.
-4. **Map.** Map digests to versions (one hit per version that has the bytes) and give each hit:
-   - `text_source: "native"` and `locator: "p. N"`, with page, region and offset;
-   - `chunk_id: native:<version_id>:<page>:<start>`;
-   - the generation, and `legs.native.rank`.
-5. **Merge.** The legs are merged by reciprocal rank, as `text` and `pdf` are today. Each leg keeps its own rank, so one leg cannot crowd out the others merely by having more rows. The per-paper cap and `level=paper` grouping are unchanged.
+How the races resolve:
+- **Delayed writer.** Worker A loads publication A; A is revoked; B is published and indexed. When A's writer gets the lock, `winner` is B, so it indexes B (a no-op) and never A.
+- **Delayed revoke cleanup.** It deletes only A's rows.
+- **Writer that checked A just before revoke renamed A.** It commits A's rows. The cleanup, which was waiting on the side lock, then deletes them. The query-time check covers the interval in between.
 
-A RAGFlow failure no longer raises when the native leg (or the snapshot leg) produced results; it degrades with a note, as the snapshot leg already does. With FTS5 unavailable the native leg reports `unavailable` and search behaves as today.
+### 1.4 Query path
 
-### Contract and prompts
+`search_local` gains a `native` leg next to `text` (snapshots) and `pdf` (RAGFlow), on the primary dataset only, as for snapshots. It also gains a `local_only` flag, described after the steps.
 
-- Tool help and `skills/ordinary-research-survey/evidence.md` step 1: a hit with `text_source: native` comes from an archived PDF whose index is not ready (or from a fallback while RAGFlow is unavailable). It is lexical, not semantic. It is a lead: read the pinned page (`read_paper(source=native, page=N)`) before relying on it. No new polling: absence from search says nothing about a version still being extracted.
-- `get_progress` items gain `native.searchable` (an `entries` row for the served generation exists), as observed at call time.
+1. **Scope.** One registry read snapshot gives the eligible tuples `(digest, paper_id, version_id)`: PDF versions with a digest and integrity other than `byte_conflict`.
+   - They are restricted by `project`, `paper_ids` and `source_kind`, with the same scope definition as the RAGFlow leg (`_doc_ids_for`, refactored into a shared scope function).
+   - All eligible PDF versions are searched natively **whether or not RAGFlow has indexed them**. A successful RAGFlow top-N answer does not prove coverage, and parser page positions are not calibrated physical pages.
+   - Distinct digests go to the side database as a temporary table. Hits expand **only** through these tuples, so shared bytes never reintroduce a filtered or conflicting version.
+2. **Match.** The term rules are those of the snapshot leg (`text_index` terms): casefolded words, CJK bigrams, at most 64 distinct quoted OR terms, ranked by `bm25` and then rowid. One side read transaction fetches passage rows, with their entry's publication, in batches of `max(30, 4 × top_k)` and at most 4 batches.
+3. **Materialize.** Rows are processed in rank order, with one `winner` lookup per distinct digest per query.
+   - A row whose publication is not the winner's is stale and dropped (`legs.native.stale`).
+   - The body is `winner.page_text(page)[start:end]`. Only hit pages are read, each through the same per-page BLAKE2b check the one-page read applies. A page that fails drops its hits.
+   - Fetching continues until `top_k` distinct passages remain after drops, or until the batch bound is reached (`legs.native.truncated: true`).
+   - **Observation point.** After materializing, each used digest's winner publication is read again, and hits of changed publications are dropped. A returned hit was therefore being served at the end of the query.
+4. **Map.** Each passage expands to its eligible versions, at most 8 per passage, and the expansions share the passage's rank. Each hit has:
+   - `text_source: "native"` and `media_type: application/pdf`;
+   - `page`, `locator: "p. N"`, `region`, and `offset` (= `start`, in normalized page text);
+   - `publication`, `generation`, and `chunk_id: native:<version_id>:<page>:<start>`;
+   - `model: null`, because it is local lexical, not the envelope's embedding model.
+5. **Merge.**
+   - When several corpora (`text`, `native`, `pdf`) have hits, each corpus is ranked once and scored `1/(RRF_K + rank)`. Today, whenever no snapshot hit exists, a PDF hit keeps its two-leg RRF score, which biases the merge against a single local leg. This removes that case.
+   - When only `pdf` has hits, its internal dense + lexical RRF score is kept, as today.
+   - Ties break by corpus order (`pdf`, `text`, `native`), then rank, then `chunk_id`.
+   - A version indexed in RAGFlow can appear in both the `pdf` and `native` corpora. Both hits are kept with their own provenance, under the existing per-paper cap and `level=paper` grouping. Spans are not deduplicated by page, because a RAGFlow page is not a calibrated physical page.
 
-### Tests and gate
+**`local_only`** (library; CLI `search --local-only`; MCP `search_local(local_only=true)`):
+- It runs only the `text` and `native` legs. It never calls `ensure_dataset`, the embedding probe or RAGFlow, and it reports `legs.pdf = {status: skipped, reason: local_only}`.
+- It is the path the latency target covers. Hybrid search keeps its configured remote timeouts and is not part of the target.
+- The skills use it right after intake and whenever RAGFlow is known to be unavailable.
+
+**Degradation contract.** A RAGFlow failure normally raises. It degrades instead to `legs.pdf.status: error` with a note when any local leg covers a non-empty corpus in scope: the snapshot index has rows (today's rule), or the native leg is available and has an entry for at least one eligible digest.
+- The failures covered are `ragflow_unavailable`, `embedding_unavailable`, `missing_secret` and a failure of both legs.
+- Results may then be empty. The note says that absence from search is not absence from the library.
+- Otherwise the error is raised as today. Ownership, fingerprint and drift errors are never treated as outages.
+
+**Other states.** Without FTS5, the native leg reports `unavailable` and search behaves as today. `legs.native.not_indexed` counts eligible digests that are not yet searchable: they have no entry for their current winner.
+
+**Export.** `export/model.py` warns per failed or skipped leg and names the legs that remain. Today it assumes exactly one remaining leg.
+
+### 1.5 Contract and prompts
+
+- **Tool help and `skills/ordinary-research-survey/evidence.md` step 1:**
+  - A hit with `text_source: native` is a lexical lead from an archived PDF's native text. Read it before relying on it: `read_paper(paper_id=…, version_id=…, source="native", page=N, offset=<offset>, project=…)`.
+  - Absence from search says nothing about versions still being extracted (`legs.native.not_indexed`).
+  - Use `local_only` after intake or during a RAGFlow outage.
+- **`get_progress` items** gain `native.searchable` (an entry exists for the current winner's publication) and `native.passages`, as observed at call time.
+- Search and progress never record observations, change evidence, launch extraction or change index state.
+
+### 1.6 Tests and gates
 
 - **Lifecycle.**
-  - A PDF accepted with the index lane blocked is found by `search_local` once native text is published, with page and locator, while the RAGFlow fake would fail any call for that version.
-  - After the version is indexed, its hits come from the `pdf` leg only (no duplicates).
-  - With RAGFlow down, native hits for indexed versions return with a note instead of an error.
+  - The index lane is blocked, the RAGFlow fake fails on any call, and a PDF with a unique marker is accepted. `search_local(local_only=True)` finds it, naming the new `version_id`, the expected physical page and `text_source=native`, with no remote call.
+  - After indexing, both corpora may return it, within the per-paper cap.
+  - With RAGFlow down, native hits return with a note instead of an error.
+  - With `dense: ok, count 0` and `lexical: error`, native hits still return.
 - **Consistency.**
-  - Revoke: no hits.
-  - A new generation: rows replaced, and old rows never served.
-  - Deleted cache directory or corrupted page file: hits dropped.
-  - Deleted `search.sqlite3` followed by `native backfill`: restored.
-- **Filters and text.** The `project`, `paper_ids` and `source_kind` filters with a narrow allowed set; a CJK query; FTS5 unavailable (the leg is skipped).
-- **Concurrency.** Indexing racing a revoke: no stale hit is served.
-- **Gate (extends `scripts/native_gate_latency.py`).** Accepted single-PDF intake → first native search hit, with the index lane blocked (hung and refused), 20 trials: p95 ≤15 s. Native search query p95 ≤300 ms on the 108-page PDF plus 50 other indexed entries.
+  - Same-second revoke and re-extract: the save-time fence refuses, and old rows are never served.
+  - A paused writer and a paused cleanup, as in 1.3.
+  - A new build; a deleted cache directory; corruption of a non-hit page versus a hit page.
+  - A kill after the rename, then replay; repair after old files are deleted.
+  - A side-database failure during extraction: the job succeeds and the evidence recheck still runs.
+  - Terms found only in the old text versus only in the new text after a replacement; rowid reuse.
+- **Scope.** Two papers sharing one digest, one indexed and one only archived: both are found. Filter intersections, `byte_conflict` exclusion, the expansion bound.
+- **Text and merge.** A CJK query; an unbroken 825-character CJK run (cutting advances and no bigram is lost); gap and truncated pages; ties, both result levels, caps; FTS5 unavailable.
+- **Gate (extends `scripts/native_gate_latency.py`).**
+  - Setup: an unrelated **indexed** primary PDF, ten queued index jobs, and health and retrieval hung or refused, independently of upload. Each trial uses a unique marker.
+  - Accepted single-PDF intake to the first `local_only` hit that names the new version, its expected page and `text_source=native`: p95 ≤15 s over ≥20 trials. The target is provisional, as in CP.
+  - The original quote and queue-drain gates are kept.
+  - Native query p95 ≤300 ms over the 108-page PDF plus 50 other entries, for rare and common terms.
+  - Report side-file size per page, WAL growth, backfill time and peak memory.
+- **Muon spot check** on read-only copies of the five pilot PDFs: rare-term queries built from sampled sentences find their page natively. This is not CP's Gate B workflow measurement and is not reported as such.
 
-## Item 2. One command for a survey/inventory pair
+## Item 2. One command for a draft survey/inventory pair
 
-### Command
+### 2.1 Machine-readable base declaration
+
+The inventory names its base survey in exactly one line:
+
+```text
+Base survey: <label> <64-hex survey digest>
+```
+
+- The structured pin (`dossier_pins`) remains the authority for the revision. The text never names a revision, so it stays valid when confirmation stores the same survey bytes as a new revision.
+- A missing, duplicated or malformed declaration, another label, or a digest other than the survey's is refused (`base_survey_undeclared`, `base_survey_contradicts`).
+- `dossier save` of an inventory applies the same check when a declaration is present: one that contradicts the pin is refused with `base_survey_contradicts`. Legacy text without a declaration is accepted, as today.
+- Digests are the ones `dossier save` stores and that `audit` and `dossier save` report: BLAKE2b-256 over the canonical text (UTF-8, universal newlines), not over the raw file.
+
+### 2.2 Command
 
 ```sh
 research-library dossier save-pair "$label" --survey survey.md --inventory problem_inventory.md \
   --cutoff "$cutoff" --task-id "$run" --expected-survey "$survey_head" \
   --expected-inventory "$inventory_head" [--review-id "$review"] --checkpoint --json
-# after explicit owner approval of both exact files:
-research-library dossier save-pair ... --confirmed --checkpoint \
-  --survey-digest "$approved_survey_digest" --inventory-digest "$approved_inventory_digest"
 ```
 
-Library function: `dossiers.save_pair(lib, label, survey_text, inventory_text, …)`. It is CLI-only like `dossier save`; the MCP surface stays read-only for dossiers.
+The library function is `dossiers.save_pair`, CLI-only like `dossier save`. It saves **unconfirmed** revisions only: there is no `--confirmed`. Both expected heads are required.
 
-### Semantics
+### 2.3 Semantics
 
-1. **Validate both files** as `save_dossier` does (label, cut-off, size, mode, `checkpoint` with `confirmed`).
-   - The inventory must name its base survey by digest: it must contain the survey file's 64-hex digest. Otherwise `base_survey_undeclared`; the structured pin and the text cannot disagree.
-   - With `--confirmed`, `--survey-digest` and `--inventory-digest` must equal the files' digests, otherwise `approval_mismatch`. The command can only confirm the bytes the owner approved.
-2. **Audit both files** outside any transaction, exactly as `save_dossier` audits each, with a checkpoint when asked.
-3. **One registry write transaction for both rows**:
-   - **Survey.** Reuse an identical stored revision of sufficient strength (the existing duplicate rule); otherwise check `--expected-survey` and the survey audit's stale checks (index, native entries, resolution facts), then insert the survey revision.
-   - **Inventory.** The same for the inventory, with `base_survey = (survey revision, survey digest)` validated by the existing `_pinned_survey`. A confirmed inventory needs the confirmed survey row, which this transaction just wrote or reused.
-   - **Review.** Link the review to both rows.
-   - **Commit or roll back both.** No half-saved pair can exist.
-4. **Return** both rows (revision, digest, duplicate flag, audit summary) and the inventory's `pair_state`.
+1. **Validate.** Labels, cut-off, sizes and mode are checked as in `save_dossier`, plus the declaration (2.1). Each file is read once. Nothing is written.
+2. **Exact replay.** In a read snapshot, the call returns the stored pair if all of these hold:
+   - The latest survey row has the survey's digest and cut-off, and its revision is the expected head or the one after it.
+   - The latest inventory row has the inventory's digest and cut-off, its revision is the expected head or the one after it, and its structured pin names exactly that survey row.
+   - Both stored audits are at least as strong as requested.
 
-**Replay.**
-- After a lost acknowledgement, the same call returns the stored pair (both duplicates).
-- After the old two-command flow stopped between saves, the survey is reused and only the inventory is written.
-- `stale_head`, `base_survey_*`, `checkpoint_incomplete`, `stale_checkpoint`, `audit_failed` and `approval_mismatch` stop the call with nothing written.
+   A write transaction then re-verifies this and links the review if one is named (idempotently). This covers a lost acknowledgement, even while the index is down. Anything else is new work.
+3. **Audit both texts.** One `_Resolver`, one `IndexCache` and, with `--checkpoint`, one checkpoint deadline cover the pair, as in `audit_files`. Strict problems refuse the save, as in `save_dossier`. Nothing is written.
+4. **One registry write transaction:**
+   - Each head must equal its expected head exactly (`stale_head`). An interrupted legacy flow resumes by passing the observed survey head.
+   - Both audits must still be fresh: resolution facts for any save (`stale_audit` or `stale_checkpoint`), and index rows and native publications for a checkpoint. This holds **even when the survey row is reused**, because a new inventory is being pinned to it.
+   - **Survey.** The latest survey row is reused if it has the same digest and cut-off and its stored audit is at least as strong as requested. Otherwise a new survey revision is inserted.
+   - **Inventory.** It is inserted with `base_survey = (survey revision, survey digest)`, validated by `_pinned_survey`, together with its citations and pin.
+   - **Review.** It is linked to both rows.
+   - **Commit or roll back everything.** No half-saved pair, review link or citation set can exist.
+5. **Return** both rows (revision, digest, `reused`/`duplicate`, audit summary) and the inventory's `pair_state`.
 
-**Implementation.** Split `save_dossier` into `_prepare` (validation, duplicate detection, audit) and `_commit(c, prepared, pin)` (the checks and insert inside a write transaction). `save_dossier` becomes `_prepare` plus one `_commit`; `save_pair` is two `_prepare` calls and two `_commit` calls in one transaction. Every existing `save_dossier` test must pass unchanged.
+**Implementation.** `save_dossier` is split into three parts:
+- `_prepare`: validation and audit, without writes;
+- `_fresh(c, result, checkpoint)`: the freshness checks;
+- `_insert(c, …)`: the row, citations, pin and link.
 
-### Decision D2: confirming the pair in one step
+`save_dossier` keeps its exact behavior, and every existing test passes unchanged. `save_pair` composes the same parts.
 
-Today a confirming survey save may create a new survey revision (r2, the same bytes as draft r1). The inventory must then be repinned, its references regenerated, the owner asked again, and the inventory confirmed separately. The regeneration exists only because the inventory text names the survey **revision**.
+### 2.4 Confirmation (contract unchanged; decision deferred)
 
-This plan changes two things:
-- The inventory names the survey by label and **digest** only (the revision is assigned at save and stored in the structured pin).
-- `save-pair --confirmed` writes the confirmed survey row and the confirmed inventory pinned to it in one transaction.
+Confirmation remains CP's procedure: two `dossier save … --confirmed --checkpoint` calls, each with its own explicit approval.
+1. Confirm the survey. This may create r2 with the same bytes.
+2. Repin the inventory explicitly to the confirmed revision (`--base-survey r2:digest`).
+3. Obtain approval of that exact inventory.
+4. Confirm the inventory.
 
-Consent stays byte-exact and explicit. The owner approves two digests, and the command refuses any other bytes. The inventory is pinned to the confirmed survey row, never to a draft. The existing rule "identical bytes in another revision do not transfer consent" keeps holding for `dossier save`: an inventory pinned to draft r1 is still refused as confirmed. **Review question:** is a single approval of both digests an acceptable form of "approval of the exact inventory", given that the inventory bytes cannot change between survey confirmation and inventory confirmation?
+Because the declaration names the digest, repinning no longer changes the inventory text. For new-format inventories, "regenerate affected references" is empty. Legacy inventories that name a revision still need conversion and renewed approval.
 
-### Prompt change
+**Deferred owner decision.** One explicit approval of a pair binding could confirm both rows in one transaction. The binding would cover label, cut-off, both digests, expected heads and the atomic repin rule. The review accepts this only as an explicit owner change to CP Release B item 3, so it is not implemented here.
 
-Replace the two commands, the read-back of the survey revision and the repin/regenerate/re-approve loop in `skills/deep-research/SKILL.md` §4 with `save-pair`. In §3, the inventory header names the survey by label and digest, not by revision number.
+### 2.5 Prompt change
 
-### Tests
+- `skills/deep-research/SKILL.md` §3: the inventory starts with the `Base survey:` line instead of label/revision/digest.
+- §4: drafts are saved with `save-pair`, without reading back the survey revision.
+  - After an interruption, rerun the same command; the exact replay returns the stored pair.
+  - On `stale_head`, read, rebase and refreeze.
+  - Confirmation keeps the 2.4 steps, without regeneration.
 
-- Both rows or neither, including a failure in the inventory's commit after the survey's checks passed.
-- Replay after a lost acknowledgement; resume after a stopped two-command flow.
-- `base_survey_undeclared` and `approval_mismatch`.
-- `--confirmed` from an unconfirmed draft pair: survey r2 and inventory r2 confirmed, `latest_confirmed_pair` = the new pair; the old two-command refusal (an inventory pinned to draft r1) is unchanged.
-- Stale head for each kind.
-- A checkpoint incomplete on either file: nothing written.
-- The review linked to both rows.
-- CLI exit codes and JSON.
+### 2.6 Tests
+
+- **Atomicity.** Both rows or neither, including a failure in the inventory's insert after the survey row was written in the same transaction. Links, citations and pins roll back as well.
+- **Replay and resume.** Replay after a lost acknowledgement with the index down. Resume after a stopped legacy two-command flow, with the observed head.
+- **The review's probes.**
+  - A→B→A with a stale expected head gives `stale_head`, not a duplicate.
+  - A reused survey whose fresh checkpoint now reports `quote_not_found` is refused, and nothing is written.
+- **Concurrency and replay checks.** A peer writer during the audit. Missing or wrong pin fields on replay.
+- **Declarations.** Missing, duplicate, wrong-label, wrong-digest and legacy revision declarations. CRLF input yields the canonical digest.
+- **Unchanged behavior.** `save_dossier` behaves as before. An inventory pinned to draft r1 is still refused as confirmed.
+- **CLI.** Exit codes and JSON.
 
 ## Item 3. Refresh plan
 
-### Command
+### 3.1 Command
 
-`research-library refresh plan "$label" --run "$run" --cutoff "$new_cutoff" --json`, plus an MCP tool `plan_refresh(label, run, cutoff_date)`. Both are read-only: no writes, no network.
-
-### Inputs and algorithm
-
-The input is the label's host receipts (`search_runs`, `mode='host'`, `purpose='survey'`), excluding the new run's own tasks.
-
-1. **Group.** Group by (normalized query text `ledger.qkey`, source). For each group take the latest attempt and the latest answered attempt; ok means status `ok`, failed means `failed` or `not_run`. The covered-through year is the answered attempt's `window_to`, or the year of its `cutoff_date` when unbounded.
-2. **Replay** each group whose source answered: window from the covered-through year (that year is searched again: windows have year granularity, so the overlap is the boundary year) to the year of the new cut-off.
-3. **Retry** each group whose latest attempt failed or did not run: window from that attempt's original start year (or unbounded start) to the year of the new cut-off. This covers the original hole and the new interval in one attempt.
-4. **Task ids.** A task id maps to the new run by replacing its first path segment: `R1/RQ2/negative` → `<run>/RQ2/negative`. An id without a segment becomes `<run>/<id>`.
-5. **Receipt ids** are content-derived: `<run>-<blake2b(task_id|qkey|source|window)[:12]>`. A second plan call yields the same ids, and items already recorded under the new run are marked `recorded: true`. The plan therefore doubles as resume state, and `record_search_receipts` deduplicates a resent attempt.
-6. **Cited versions to check.** From the latest confirmed pair's `dossier_citations` and audit selectors: every cited arXiv identifier with its pinned label and the newest label archived in the library, for the host to compare with the source (the library cannot know unarchived versions).
-
-### Output
-
-```json
-{
-  "label": "...", "run": "...", "cutoff_date": "...",
-  "base_pair": {"survey": {...}, "inventory": {...}, "cutoff_date": "..."},
-  "items": [{"receipt_id": "...", "kind": "replay|retry", "task_id": "...", "query": "...",
-             "source": "...", "purpose": "survey", "cutoff_date": "...",
-             "window_from": 2026, "window_to": 2026,
-             "origin": {"task_id": "...", "latest": "ok|failed|not_run",
-                        "covered_through": 2026, "last_ok": "YYYY-MM-DD"},
-             "recorded": false}],
-  "cited_versions": [{"selector": "...", "paper_id": "...", "version_id": "...",
-                      "arxiv": "...", "pinned_label": "v2", "newest_archived_label": "v3"}],
-  "left_to_the_model": ["back-search of new terms", "screening, synthesis and ranking"],
-  "counts": {"replay": 0, "retry": 0, "recorded": 0}
-}
+```sh
+research-library refresh plan "$label" --run "$run" --cutoff "$new_cutoff" \
+  [--project P] [--from-run R ...] [--out plan.json] --json
 ```
 
-Each item is a receipt template. The host runs the query, fills `status`, `count`, `hits` (and `detail` on failure) and records it with `record_search_receipts`. Items are paged at 200 per call, with a keyset cursor over the receipt id.
+- It is read-only: one explicit registry read transaction, no writes, no network.
+- It is CLI-only. The host that saves dossiers already has the CLI, and receipts are recorded with the existing `record_search_receipts`.
+- The full plan is returned, or written to `--out` for the host to keep in its run directory. There is no paging, so there is no cursor to invalidate.
 
-### Prompt change
+### 3.2 Scope (frozen and reported)
 
-`skills/deep-research/SKILL.md` §1 "Refresh" points to `plan_refresh` for replay, retry and the version check list. Back-search of new terms stays model work, recorded as ordinary receipts.
+- **Base pair:** `_latest_confirmed_pair(c, label)`. Without one, the call fails with `no_confirmed_pair`.
+- **Cut-offs:** C1 is the base pair's cut-off. The new cut-off C2 must not be earlier than C1.
+- **Project:** the base survey's `project`, or `--project`. The flag is required if the row has no project.
+- **Base runs:** the first task-id segments of all survey and inventory revisions of the label up to the base pair, plus any `--from-run`. The new run must not be one of them.
+- **Receipts in scope:** host rows (`mode='host'`) with purpose `survey` under that project whose task id's **first segment** equals a base run, so `R1` never matches `R10`.
+  - Rows with a cut-off later than C2 are excluded and counted as `ignored.later_cutoff`.
+  - Rows of the new run are used only for item status.
+- **`plan_id`:** a BLAKE2b fingerprint of the scope: the base pair IDs, C2, the run and the sorted `run_id`s in scope. A host resuming from a saved plan compares it with a fresh call to detect changed inputs.
 
-### Tests
+### 3.3 Obligations
 
-- Replay and retry windows, including unbounded and same-year cut-offs.
-- Task id mapping, and stable receipt ids across calls and across ledger growth.
-- `recorded` marking after `record_search_receipts`.
-- The new run's tasks are excluded; legacy imported rows are ignored.
-- The cited-version list with a newer archived label.
-- Read-only: no writes, no remote calls, via a spy.
-- Paging.
+Attempts are grouped by **(lineage, exact query, source)**.
+- The lineage is the task id without its first segment (`R1/RQ2/negative` → `RQ2/negative`). An id without a segment is its own lineage.
+- Query text is compared exactly, never case- or space-folded.
+- Every origin attempt is kept in its item's `origins`.
+
+An attempt's interval runs from `window_from` (or an open start) to its effective end: `window_to`, or the year of its cut-off when open.
+
+1. **Retry.** A failed or `not_run` attempt is unresolved unless an `ok` attempt in the same group covers its interval; an `ok` with a count of zero counts. Each distinct unresolved interval becomes a retry item **with exactly that window**, never widened.
+2. **Replay.** A group whose `ok` attempts reached their run's cut-off year (or were open) tracks the frontier.
+   - Its covered-through year is the largest effective end among its `ok` attempts.
+   - Its replay item spans the covered-through year to the year of C2. Windows have year granularity, so the boundary year is searched again; the screening date stays C2.
+   - A group whose answered windows all ended before their run's cut-off year was deliberately bounded. It is listed under `bounded` and not replayed.
+3. **Coalesce.** Identical requests become one item that carries all reasons (`replay`, `retry`) and all origins.
+4. **Task ids.** The new task id is `<run>/<lineage>`. Ids over 128 characters are reported under `errors`, never truncated.
+
+### 3.4 Items, receipts and status
+
+Each item has this shape:
+
+```json
+{"item_id": "<20 hex>", "reasons": ["replay"], "origins": [{"run_id": "...", "task_id": "...",
+ "receipt_id": "...", "status": "ok", "window_from": null, "window_to": null,
+ "cutoff_date": "...", "count": 12}],
+ "receipt": {"receipt_id": "<run>/<item_id>/1", "task_id": "<run>/RQ2/negative",
+             "query": "...", "source": "...", "purpose": "survey",
+             "cutoff_date": "<C2>", "window_from": 2026, "window_to": 2026},
+ "status": "pending", "attempts": []}
+```
+
+- **Receipt template.** `receipt` holds only `SearchReceipt` request fields. The host adds `status`, plus `count` and `hits` for `ok`, or `detail` for `failed`/`not_run`. It records at most 100 per batch with `record_search_receipts`. The test fills templates and records them through the in-process MCP client.
+- **Item identity.** `item_id` is BLAKE2b-80 over the JSON array of the full request: new task id, exact query, source, purpose, window and cut-off.
+- **Attempt identity** is separate from item identity.
+  - `receipt.receipt_id` is `<run>/<item_id>/<n>`, where n is one more than the highest attempt number already stored for the item under the project.
+  - The host writes each completed attempt to its run directory before flushing.
+  - It resends the same ID only with an identical payload. A duplicate is accepted only for identical content.
+  - Re-executing after a recorded failure takes the next n.
+- **Status.** `status` and `attempts` come from the new run's stored receipts whose request fields equal the item's. They are matched by fields, not by ID.
+  - `pending`: none. `answered`: an `ok` exists. `failed`: attempts, but none `ok`.
+  - A stored receipt that uses the item's ID prefix with other request fields is listed in `conflicts`.
+- **Order** is deterministic: by new task id, query, source, then window.
+
+### 3.5 Cited versions to check
+
+The plan reads the stored `dossier_citations` (`ref`, `paper_id`, `version_id`, `detail_json`) of both rows of the base pair. The stored `audit_json` holds no selector list. Each cited arXiv paper is listed with:
+- its pinned version label and version ID;
+- the newest **archived** arXiv label: `source='arxiv'`, non-null digest, ordered by revision number (v10 after v9), never by ingestion date;
+- flags for conflicting copies of one label and for unresolved or legacy citations.
+
+The host checks the source for newer unarchived versions, which the library cannot know.
+
+### 3.6 Prompt change and tests
+
+**Prompt.** `skills/deep-research/SKILL.md` §1 "Refresh":
+- Run `refresh plan`, keep the file, run the items and record receipts as each task completes.
+- On resume, rerun the plan and compare `plan_id`.
+- Back-search of new terms stays model work, recorded as ordinary receipts.
+
+**Tests:**
+- **Windows and grouping.** Disjoint failures; reverse recording order; several tasks in one lineage; query variants differing in case or spacing kept apart; unbounded starts; an identical replay and retry coalesced; zero counts; `R1` versus `R10`; bounded groups; an earlier C2 refused; later-cutoff rows ignored.
+- **Identities and status.** `item_id` and `plan_id` stable across calls; a cut-off change within the same year yields different items; status matched by fields; the next attempt number; conflicts; a lost acknowledgement versus a new attempt; long ids; an MCP round trip.
+- **Cited versions.** v10 versus v9; an older version ingested last; a DOI alias; a missing base; an unarchived pinned label.
+- **Read-only.** No writes and no remote calls (spies).
 
 ## Order, review and rollout
 
-1. Item 1, then item 2, then item 3. Each is tested and committed separately on `critical-path`.
-2. After all three: full offline suite, ruff, the extended latency gate, and the Muon search spot check: for the five pilot PDFs, a sampled sentence's rare terms find its page natively.
-3. One cross-model code review cycle (AGENTS.md: at most two rounds), then update the critical-path design doc's implementation status.
-4. Rollout as in the critical-path operations: stop workers and servers of the older build, upgrade, `native backfill` (which now also builds the search index), then start the local and index lanes. Rollback: run the older build. `search.sqlite3` is ignored, and no registry migration is involved.
+1. 1.1 (publication identity), then item 1, item 2 and item 3. Each is tested and committed separately on `critical-path`.
+2. The full offline suite, ruff, the extended latency gate and the Muon spot check.
+3. One cross-model code review cycle (AGENTS.md: at most two rounds), then an update of CP's implementation status.
+4. **Rollout**, as in CP:
+   - Stop the workers and servers of the older build, upgrade, and run `native backfill`, which also builds the search index. Then start the local and index lanes.
+   - Rollback is running the older build, which ignores `search.sqlite3` and the manifests' `publication` field. Rows and receipts written in the meantime stay.
+   - The skill changes ship with the code.
 
-## Review questions
+## Review round 1 dispositions
 
-1. Side database for native search versus a registry migration (item 1, Data): is the derived-file argument sound, and is the query-time staleness check enough given that revoke cannot delete side rows inside the registry transaction?
-2. Excluding indexed versions from the native leg when RAGFlow answered (item 1, Query path step 1): does this lose lexical hits that RAGFlow's hybrid rank misses, and should both legs be kept with deduplication by page instead?
-3. Decision D2 (item 2): one approval of two digests for a confirmed pair.
-4. Year-granular refresh windows (item 3): is replaying the boundary year the right overlap, or should receipts gain a day-level window first?
+| Finding | Disposition |
+|---|---|
+| H1 remote wait on the fast path | Accepted. `local_only` mode, which the target covers explicitly. The gate uses an unrelated indexed PDF, hung or refused health and retrieval, unique markers, and an exact version, page and source. |
+| M1 digest exclusion | Accepted. Native search over all eligible versions. Hits expand only through scoped tuples. One rank per corpus. Both provenances are kept. The export warning is fixed. |
+| H2 contentless FTS | Accepted. Ordinary token-storing FTS5, the registry's journal policy, a versioned side schema, and no file deletion while open. |
+| H3 publication fence | Accepted. A publication identity (a nonce inside the checked manifest); the writer revalidates under the side lock; cleanup is conditioned on withdrawn publications; checks at query time and at the end of the query; repair reconciles. This also fixes the existing same-second checkpoint hole. |
+| H4 per-row dedupe | Accepted. Only an exact pair is replayed. Both heads are required. Both audits must be fresh, even on reuse. One cache and deadline. Preparation has no side effects. |
+| H5 digest in text is not approval | Accepted. One fixed declaration line and canonical digests. D2 is not implemented, and the confirmation contract is unchanged. |
+| H6 refresh grouping | Accepted. Groups by exact query and lineage; every origin kept; retries keep their exact windows; replay is separate; bounded groups are listed; the scope is frozen. |
+| H7 receipt validity and resume | Accepted. Valid receipt templates, at most 100 per flush, item IDs over the full request, separate attempt IDs, status matched by fields, the full plan without paging, and a `plan_id`. |
+| Q4 year windows | Kept. The boundary year is replayed inclusively. |
