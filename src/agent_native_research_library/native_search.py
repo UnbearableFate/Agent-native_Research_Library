@@ -492,9 +492,14 @@ def _pool(
                     (match, allowed, batch, offset),
                 ).fetchall()
                 batches += 1
-                offset += len(rows)
                 exhausted = len(rows) < batch
+                have = _count(pool, level, cap)
+                consumed = 0
                 for digest, page, region, start, end, pub in rows:
+                    if have >= top_k:  # full: later rows wait for a refill (same snapshot)
+                        exhausted = False
+                        break
+                    consumed += 1
                     if final.get(digest) is False:
                         stale += 1
                         continue
@@ -526,6 +531,8 @@ def _pool(
                             "versions": versions[digest],
                         }
                     )
+                    have = _count(pool, level, cap)
+                offset += consumed
             # final check of each digest new to the pool: still the entry the read path serves
             for digest in dict.fromkeys(p["digest"] for p in pool):
                 if digest not in final:

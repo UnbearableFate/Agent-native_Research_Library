@@ -394,3 +394,20 @@ def test_mcp_and_cli_offer_local_only(
     res = runner.invoke(cli.app, ["native", "search-repair", "--rebuild", "--json"])
     assert res.exit_code == 0 and json.loads(res.output)["indexed"] == 1
     assert calls == []
+
+
+def test_a_withdrawal_seen_at_the_final_check_is_refilled(
+    lib: Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    heavy = ingest(lib, pdf_of("rockcap rockcap rockcap rockcap"), "arxiv:2402.10018v1")
+    light = ingest(
+        lib, pdf_of("A page that mentions rockcap once among other words."), "arxiv:2402.10019v1"
+    )
+    gone = version(lib, heavy["version_id"])["digest"]
+    real = native_search._publication_of
+    monkeypatch.setattr(
+        native_search, "_publication_of", lambda lib_, d: "gone" if d == gone else real(lib_, d)
+    )
+    env = retrieval.search_local(lib, "rockcap", local_only=True, top_k=1)
+    assert [h["paper_id"] for h in env["results"]] == [light["paper_id"]]
+    assert env["legs"]["native"]["stale"] == 1 and env["results"][0]["legs"]["native"]["rank"] == 1

@@ -143,6 +143,34 @@ def _base_survey(value: str | None) -> tuple[int, str] | None:
     return int(m.group(1)), m.group(2)
 
 
+_DECLARATION = re.compile(r"^Base survey:(.*)$", re.MULTILINE)
+
+
+def _declared_base(text: str, label: str) -> str | None:
+    """The survey digest an inventory declares in its one ``Base survey: <label> <digest>``
+    line, or None when it has none. Two lines, a malformed one or another label are refused: the
+    text and the structured pin must not be able to disagree. The revision is never named in
+    the text (the structured pin holds it)."""
+    lines = _DECLARATION.findall(text)
+    if not lines:
+        return None
+    if len(lines) > 1:
+        raise LibraryError("base_survey_contradicts", "the inventory has several Base survey lines")
+    m = re.fullmatch(r"[ \t]*(\S+)[ \t]+([0-9a-f]{64})[ \t]*", lines[0])
+    if m is None:
+        raise LibraryError(
+            "base_survey_contradicts",
+            "the Base survey line must be exactly 'Base survey: <label> <64-hex survey digest>' "
+            "(no revision)",
+        )
+    if m.group(1) != label:
+        raise LibraryError(
+            "base_survey_contradicts",
+            f"the inventory declares a survey of {m.group(1)!r}, not of {label!r}",
+        )
+    return m.group(2)
+
+
 def _pinned_survey(
     c: Any, label: str, cutoff: str, pin: tuple[int, str], confirmed: bool
 ) -> dict[str, Any]:
@@ -246,6 +274,14 @@ def save_dossier(
         )
     if knd == "survey" and pin is not None:
         raise LibraryError("invalid_argument", "base_survey applies to a problem inventory")
+    if pin is not None:
+        declared = _declared_base(text, lab)  # legacy text without a declaration is accepted
+        if declared is not None and declared != pin[1]:
+            raise LibraryError(
+                "base_survey_contradicts",
+                f"the inventory declares base survey digest {declared}, but base_survey pins "
+                f"{pin[1]}",
+            )
     if expected_latest is not None and (isinstance(expected_latest, bool) or expected_latest < 0):
         raise LibraryError("invalid_argument", "expected_latest is a revision number (0: none)")
     rid = str(review_id).strip() if review_id else None
@@ -268,12 +304,56 @@ def save_dossier(
         evidence_mode=mode,
         checkpoint=checkpoint,
     )
+    _refuse_strict(result, strict, checkpoint)
+    now = utcnow()
+    with lib.registry.write() as c:
+        dup = _duplicate(c, lab, knd, digest, cut, confirmed, pin, want)
+        if dup is not None:
+            link = _link(c, rid, dup, now) if rid is not None else None
+            return {**_meta(dup), "duplicate": True, **({"review_link": link} if link else {})}
+        cur = _head(c, lab, knd)
+        if expected_latest is not None and cur != expected_latest:
+            raise _stale_head(knd, lab, cur, expected_latest)
+        _fresh(lib, c, result, checkpoint)
+        survey = _pinned_survey(c, lab, cut, pin, confirmed) if pin is not None else None
+        review = research_reviews.review_inputs(c, rid) if rid is not None else None
+        row = _insert(
+            c,
+            lab,
+            knd,
+            cur + 1,
+            text,
+            digest,
+            cut,
+            confirmed,
+            note,
+            agent,
+            model,
+            proj,
+            task,
+            result,
+            mode,
+            checkpoint,
+            survey,
+            now,
+        )
+        if review is not None:
+            _link(c, rid, row, now)
+    out = {**_meta(row), "duplicate": False, "audit": result["summary"]}
+    out["problems"] = result["problems"]
+    if survey is not None:
+        out["base_survey"] = _pin_view(survey)
+    return out
+
+
+def _refuse_strict(result: dict[str, Any], strict: bool, checkpoint: bool) -> None:
     summary = result["summary"]
     if strict and summary["strict_problems"]:
         kinds = {p["kind"] for p in result["problems"] if p["strict"]}
         raise LibraryError(
             "checkpoint_incomplete" if kinds == {"checkpoint_incomplete"} else "audit_failed",
-            f"the strict audit failed ({summary['strict_problems']} problems): "
+            f"the strict audit of {result['file']} failed ({summary['strict_problems']} "
+            "problems): "
             + "; ".join(f"line {p['line']} {p['kind']}" for p in result["problems"] if p["strict"])[
                 :600
             ]
@@ -283,116 +363,135 @@ def save_dossier(
                 else ""
             ),
         )
-    cites = _citations(result)
+
+
+def _head(c: Any, label: str, kind: str) -> int:
+    return int(
+        c.execute(
+            "SELECT COALESCE(MAX(revision), 0) FROM dossiers WHERE label=? AND kind=?",
+            (label, kind),
+        ).fetchone()[0]
+    )
+
+
+def _stale_head(kind: str, label: str, cur: int, expected: int) -> LibraryError:
+    return LibraryError(
+        "stale_head",
+        f"{kind} {label} is at revision {cur}, not {expected}: read it, rebase the changes and "
+        "save again",
+    )
+
+
+def _fresh(lib: Library, c: Any, result: dict[str, Any], checkpoint: bool) -> None:
+    """Refuse a save whose audit observed facts that changed before this write transaction: the
+    records citations resolved against, and for a checkpoint the index rows it read and every
+    native publication it used (revoke holds this write lock)."""
+    seen = result["resolution_observed"]
+    if audit.resolution_facts(c, seen["keys"]) != {k: seen[k] for k in ("ids", "papers")}:
+        # a cited identifier, version, label, digest, index row or abstract changed after
+        # the audit started: its outcomes may name another version than the text now does
+        raise LibraryError(
+            "stale_checkpoint" if checkpoint else "stale_audit",
+            "the records the audit resolved its citations against changed while it ran "
+            "(a new or conflicting version, an index change); run it again",
+        )
+    if not checkpoint:
+        return
+    changed = _stale_clearance(c, result["index_observed"])
+    if changed:
+        raise LibraryError(
+            "stale_checkpoint",
+            "the index of " + ", ".join(changed[:5]) + " changed while the checkpoint ran; run it "
+            "again",
+        )
+    withdrawn = [
+        e["digest"]
+        for e in result.get("native_observed") or []
+        if not native_text.served(lib, e["digest"], e["generation"], e["publication"])
+    ]
+    if withdrawn:  # revoked or republished meanwhile (revoke holds this write lock)
+        raise LibraryError(
+            "stale_checkpoint",
+            "native text the checkpoint used was withdrawn or replaced while it ran: "
+            + ", ".join(x[:12] for x in withdrawn[:5])
+            + "; run it again",
+        )
+
+
+def _insert(
+    c: Any,
+    lab: str,
+    knd: str,
+    rev: int,
+    text: str,
+    digest: str,
+    cut: str,
+    confirmed: bool,
+    note: str | None,
+    agent: str | None,
+    model: str | None,
+    proj: str | None,
+    task: str | None,
+    result: dict[str, Any],
+    mode: str,
+    checkpoint: bool,
+    survey: dict[str, Any] | None,
+    now: str,
+) -> dict[str, Any]:
+    """Insert one revision with its stored audit, citations and survey pin (caller's write
+    transaction, after its head and freshness checks)."""
     did = new_id()
-    now = utcnow()
     stored = {
-        "summary": summary,
+        "summary": result["summary"],
         "problems": result["problems"],
         "evidence_mode": mode,
         "checkpoint": checkpoint,
     }
     if checkpoint:
         stored["index_observed"] = result["index_observed"]
-    with lib.registry.write() as c:
-        dup = _duplicate(c, lab, knd, digest, cut, confirmed, pin, want)
-        if dup is not None:
-            link = _link(c, rid, dup, now) if rid is not None else None
-            return {**_meta(dup), "duplicate": True, **({"review_link": link} if link else {})}
-        cur = int(
-            c.execute(
-                "SELECT COALESCE(MAX(revision), 0) FROM dossiers WHERE label=? AND kind=?",
-                (lab, knd),
-            ).fetchone()[0]
-        )
-        if expected_latest is not None and cur != expected_latest:
-            raise LibraryError(
-                "stale_head",
-                f"{knd} {lab} is at revision {cur}, not {expected_latest}: read it, rebase the "
-                "changes and save again",
-            )
-        seen = result["resolution_observed"]
-        if audit.resolution_facts(c, seen["keys"]) != {k: seen[k] for k in ("ids", "papers")}:
-            # a cited identifier, version, label, digest, index row or abstract changed after
-            # the audit started: its outcomes may name another version than the text now does
-            raise LibraryError(
-                "stale_checkpoint" if checkpoint else "stale_audit",
-                "the records the audit resolved its citations against changed while it ran "
-                "(a new or conflicting version, an index change); run it again",
-            )
-        if checkpoint:
-            changed = _stale_clearance(c, result["index_observed"])
-            if changed:
-                raise LibraryError(
-                    "stale_checkpoint",
-                    "the index of "
-                    + ", ".join(changed[:5])
-                    + " changed while the checkpoint ran; run it again",
-                )
-            withdrawn = [
-                e["digest"]
-                for e in result.get("native_observed") or []
-                if not native_text.served(lib, e["digest"], e["generation"], e["publication"])
-            ]
-            if withdrawn:  # revoked or republished meanwhile (revoke holds this write lock)
-                raise LibraryError(
-                    "stale_checkpoint",
-                    "native text the checkpoint used was withdrawn or replaced while it ran: "
-                    + ", ".join(x[:12] for x in withdrawn[:5])
-                    + "; run it again",
-                )
-        survey = _pinned_survey(c, lab, cut, pin, confirmed) if pin is not None else None
-        review = research_reviews.review_inputs(c, rid) if rid is not None else None
-        rev = cur + 1
+    c.execute(
+        "INSERT INTO dossiers (dossier_id,label,kind,revision,text,digest,cutoff_date,"
+        "confirmed,note,agent,model,project,task_id,audit_json,created_at) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (
+            did,
+            lab,
+            knd,
+            rev,
+            text,
+            digest,
+            cut,
+            1 if confirmed else 0,
+            (note or "").strip()[:2000] or None,
+            agent,
+            model,
+            proj,
+            task,
+            json.dumps(stored),
+            now,
+        ),
+    )
+    for ct in _citations(result):
         c.execute(
-            "INSERT INTO dossiers (dossier_id,label,kind,revision,text,digest,cutoff_date,"
-            "confirmed,note,agent,model,project,task_id,audit_json,created_at) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO dossier_citations (dossier_id,ref,paper_id,version_id,detail_json) "
+            "VALUES (?,?,?,?,?)",
+            (did, ct["ref"], ct["paper_id"], ct["version_id"], json.dumps(ct["detail"])),
+        )
+    if survey is not None:
+        c.execute(
+            "INSERT INTO dossier_pins (dossier_id,survey_id,label,revision,digest,cutoff_date,"
+            "created_at) VALUES (?,?,?,?,?,?,?)",
             (
                 did,
+                survey["dossier_id"],
                 lab,
-                knd,
-                rev,
-                text,
-                digest,
-                cut,
-                1 if confirmed else 0,
-                (note or "").strip()[:2000] or None,
-                agent,
-                model,
-                proj,
-                task,
-                json.dumps(stored),
+                survey["revision"],
+                survey["digest"],
+                survey["cutoff_date"],
                 now,
             ),
         )
-        for ct in cites:
-            c.execute(
-                "INSERT INTO dossier_citations (dossier_id,ref,paper_id,version_id,detail_json) "
-                "VALUES (?,?,?,?,?)",
-                (did, ct["ref"], ct["paper_id"], ct["version_id"], json.dumps(ct["detail"])),
-            )
-        if survey is not None:
-            c.execute(
-                "INSERT INTO dossier_pins (dossier_id,survey_id,label,revision,digest,cutoff_date,"
-                "created_at) VALUES (?,?,?,?,?,?,?)",
-                (
-                    did,
-                    survey["dossier_id"],
-                    lab,
-                    survey["revision"],
-                    survey["digest"],
-                    survey["cutoff_date"],
-                    now,
-                ),
-            )
-        row = dict(c.execute("SELECT * FROM dossiers WHERE dossier_id=?", (did,)).fetchone())
-        if review is not None:
-            _link(c, rid, row, now)
-    out = {**_meta(row), "duplicate": False, "audit": summary, "problems": result["problems"]}
-    if survey is not None:
-        out["base_survey"] = _pin_view(survey)
-    return out
+    return dict(c.execute("SELECT * FROM dossiers WHERE dossier_id=?", (did,)).fetchone())
 
 
 def _strength(mode: str, checkpoint: bool, strict: bool) -> tuple[int, bool]:
