@@ -1,0 +1,154 @@
+{
+ "gate": "B (live, critical path + native search + save-pair)",
+ "commit": "afe9a4f",
+ "run_home": "/home/yu/.local/share/muon-gateb-ofodn4aw",
+ "dataset": "muon-gateb-ofodn4aw",
+ "agent": "pi gpt-6.3-astra, thinking high (same as the pilot), herdr pane, one prompt, no owner turns during the run",
+ "sessions": {
+  "gate_b": "~/.pi/agent/sessions/--home-yu-.local-share-muon-gateb-ofodn4aw-repo--/2026-12-14T16-28-44-288Z_01a27562-937f-715a-80f5-1cb3e7433b73.jsonl",
+  "pilot": "~/.pi/agent/sessions/--home-yu-workspace-Agent-native_Research_Library--/2026-12-14T09-41-12-268Z_01a273ed-77ca-70e4-81ee-40305813d9d1.jsonl"
+ },
+ "windows": {
+  "gate_b": "16:29:30Z prompt to 16:46:54Z stop (includes strict checkpoint, save-pair and read-back)",
+  "pilot": "09:41:54Z-09:45:26Z and 09:45:26Z-10:06:10Z (pre-review; the forced intake pause excluded; no dossier save)"
+ },
+ "metrics": {
+  "pilot_pre_review": {
+   "active_seconds": 1116.7,
+   "assistant_messages": 72,
+   "tool_calls": 185,
+   "library_calls": 90,
+   "by_name": {
+    "read": 37,
+    "bash": 35,
+    "mcp_muon_library_record_search_receipt": 21,
+    "mcp_muon_library_get_paper": 21,
+    "mcp_muon_library_read_paper": 18,
+    "write": 10,
+    "web_search": 6,
+    "edit": 6,
+    "mcp_muon_library_get_survey_status": 5,
+    "mcp_muon_library_record_access": 5,
+    "mcp_muon_library_get_dossier": 4,
+    "mcp_muon_library_search_local": 3,
+    "mcp_muon_library_get_search_receipts": 3,
+    "mcp_muon_library_get_ingestion_status": 3,
+    "mcp_muon_library_search_annotations": 2,
+    "mcp_muon_library_submit_survey": 2,
+    "mcp_connect": 1,
+    "mcp_muon_library_get_research_policy": 1,
+    "web_enable": 1,
+    "mcp_muon_library_list_dossiers": 1
+   },
+   "tokens": {
+    "input": 150041,
+    "output": 40339,
+    "cacheRead": 5830144,
+    "reasoning": 1167,
+    "totalTokens": 6020524
+   },
+   "cost": 5.146
+  },
+  "gate_b": {
+   "active_seconds": 1039.3,
+   "assistant_messages": 70,
+   "tool_calls": 197,
+   "library_calls": 67,
+   "by_name": {
+    "read": 71,
+    "bash": 34,
+    "mcp_muon_library_get_paper": 15,
+    "mcp_muon_library_read_paper": 14,
+    "write": 12,
+    "mcp_muon_library_record_access": 8,
+    "mcp_muon_library_record_search_receipts": 7,
+    "web_search": 6,
+    "edit": 6,
+    "mcp_muon_library_search_local": 4,
+    "mcp_muon_library_submit_survey": 4,
+    "mcp_muon_library_get_progress": 4,
+    "mcp_muon_library_list_dossiers": 2,
+    "mcp_muon_library_search_annotations": 2,
+    "mcp_muon_library_get_survey_status": 2,
+    "mcp_muon_library_get_dossier": 2,
+    "mcp_connect": 1,
+    "mcp_muon_library_get_research_policy": 1,
+    "web_enable": 1,
+    "mcp_muon_library_get_search_receipts": 1
+   },
+   "tokens": {
+    "input": 210868,
+    "output": 29624,
+    "cacheRead": 7569152,
+    "reasoning": 888,
+    "totalTokens": 7809644
+   },
+   "cost": 5.9
+  }
+ },
+ "derived": {
+  "active_seconds": [
+   1116.7,
+   1039.3
+  ],
+  "seconds_to_frozen_drafts_gate_b": 928,
+  "library_calls": [
+   90,
+   67
+  ],
+  "receipt_writes": [
+   21,
+   7
+  ],
+  "status_polls": [
+   "5 get_survey_status + 3 get_ingestion_status",
+   "2 get_survey_status + 4 get_progress"
+  ],
+  "page_image_views": [
+   7,
+   62
+  ],
+  "tool_calls_without_page_image_views": [
+   178,
+   135
+  ]
+ },
+ "timeline_gate_b_utc": {
+  "start": "16:29:31",
+  "first_intake_acknowledged": "16:31:14",
+  "first_native_extraction": "16:31:16",
+  "first_native_read": "~16:31:30 (index still parsing)",
+  "first_indexed_search_hit": "~16:32:35",
+  "drafts_frozen": "16:44:58",
+  "strict_checkpoints": "16:44:59 / 16:45:00 (complete, 0 problems)",
+  "pair_saved": "16:45:48 (save-pair, heads 0/0, duplicate=false, inventory_draft)"
+ },
+ "latency_per_pdf_job_seconds": {
+  "native_extract": {
+   "min": 0,
+   "median": 1,
+   "max": 2
+  },
+  "index": {
+   "min": 52,
+   "median": 137,
+   "max": 215
+  }
+ },
+ "library_state": {
+  "versions": "7 arXiv PDFs + 1 Markdown snapshot (blog)",
+  "receipts": "19 (18 ok, 1 failed control)",
+  "jobs": "8 survey_import, 7 native_extract, 7 index, all succeeded",
+  "dossiers": "survey r1 + problem_inventory r1, unconfirmed, one pin, pair_state inventory_draft"
+ },
+ "caveats": [
+  "One run each; the model's choices vary between runs.",
+  "Different sources: Gate B 16 searches, 7 PDFs + 1 blog; the pilot 18 searches, 5 PDFs + 3 snapshots.",
+  "The pilot started with 'RAGFlow unreachable' and got it restored at 09:42:41; Gate B had RAGFlow from the start.",
+  "Gate B's window includes the checkpoint, the pair save and the read-back; the pilot's pre-review window has no save.",
+  "Gate B viewed 62 rendered page images (figure and table checks); the pilot viewed 7.",
+  "The agent read library source (audit.py, identifiers.py) once to learn the URL citation format: a prompt gap.",
+  "No review, confirmation, refresh replay or novelty step was exercised."
+ ],
+ "setup_incident": "While starting the workers, an index worker started without its config for about 10 s, opened the production registry with this build and applied migration 0015 there (three empty tables). It leased no job and wrote nothing else; owner decision pending on keeping or reverting it."
+}
