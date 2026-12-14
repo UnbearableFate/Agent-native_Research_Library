@@ -203,6 +203,76 @@ def test_attempt_numbers_skip_occupied_ids_and_conflicts_are_listed(lib: Library
     assert item["receipt"]["receipt_id"].endswith("/3")  # a re-execution is a new attempt
 
 
+def test_status_matches_fields_and_numbers_order_numerically(lib: Library) -> None:
+    confirmed_pair(lib)
+    record(lib, rec("a1", "R1/RQ1/main"))
+    [item] = make(lib)["items"]
+    req = {k: v for k, v in item["receipt"].items() if k != "receipt_id"}
+    prefix = item["receipt"]["receipt_id"][:-1]
+    record(lib, {**req, "receipt_id": f"{prefix}9", "status": "failed", "detail": "x"})
+    [item] = make(lib)["items"]
+    assert item["receipt"]["receipt_id"] == f"{prefix}10"  # 10 follows 9, not "1" + "0"
+    record(lib, {**req, "receipt_id": f"{prefix}10", "status": "failed", "detail": "y"})
+    record(lib, {**req, "receipt_id": f"{prefix}3", "status": "failed", "detail": "z"})  # late
+    [item] = make(lib)["items"]
+    assert item["receipt"]["receipt_id"] == f"{prefix}11" and len(item["attempts"]) == 3
+    record(lib, {**req, "receipt_id": "host-chosen-id", "status": "ok", "count": 0, "hits": []})
+    [item] = make(lib)["items"]
+    assert item["status"] == "answered"  # matched by its request fields, not its id
+    assert item["receipt"]["receipt_id"] == f"{prefix}11"
+
+
+def test_zero_counts_disjoint_failures_and_order_independence(lib: Library) -> None:
+    confirmed_pair(lib)
+    batch = [
+        rec("f1", "R1/RQ2/neg", "failed", 2010, 2012),
+        rec("f2", "R1/RQ2/neg", "not_run", 2018, 2019),
+        rec("f3", "R1/RQ2/neg", "failed", 2014, 2015),
+        {**rec("z1", "R1/RQ2/neg", "ok", 2014, 2015), "count": 0, "hits": []},  # discharges f3
+        rec("o1", "R1/RQ2/neg", "ok", 2020, None),
+    ]
+    record(lib, *batch)
+    first = make(lib)
+    assert windows(first) == [
+        ("Muon optimizer", ["retry"], 2010, 2012),
+        ("Muon optimizer", ["retry"], 2018, 2019),
+        ("Muon optimizer", ["replay"], 2025, 2026),
+    ]
+    other = make(lib)  # the same inputs: the same ids
+    assert other["plan_id"] == first["plan_id"]
+    assert [i["item_id"] for i in other["items"]] == [i["item_id"] for i in first["items"]]
+
+
+def test_reversed_recording_order_gives_the_same_items(lib: Library, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    from agent_native_research_library.config import Config
+
+    batch = [
+        rec("f1", "R1/RQ2/neg", "failed", 2010, 2012),
+        rec("o1", "R1/RQ2/neg", "ok", 2020, None),
+        rec("o2", "R1/RQ2/neg", "ok", 2015, 2021),
+    ]
+    confirmed_pair(lib)
+    record(lib, *batch)
+    lib2 = Library(Config.model_validate({"library": {"home": str(tmp_path / "h2")}}))
+    confirmed_pair(lib2)
+    for b in reversed(batch):
+        search_receipts.record_many(lib2, LABEL, [b])
+    a, b2 = make(lib), refresh.plan(lib2, LABEL, run="R2", cutoff_date=C2)
+    assert [i["item_id"] for i in a["items"]] == [i["item_id"] for i in b2["items"]]
+    assert windows(a) == [
+        ("Muon optimizer", ["retry"], 2010, 2012),
+        ("Muon optimizer", ["replay"], 2025, 2026),
+    ]
+
+
+def test_a_cutoff_change_within_a_year_is_a_new_item(lib: Library) -> None:
+    confirmed_pair(lib)
+    record(lib, rec("a1", "R1/RQ1/main"))
+    a, b = make(lib, cutoff_date="2026-11-01"), make(lib)
+    assert windows(a) == windows(b)
+    assert a["items"][0]["item_id"] != b["items"][0]["item_id"] and a["plan_id"] != b["plan_id"]
+
+
 def test_ids_that_cannot_fit_block_before_anything_runs(lib: Library) -> None:
     confirmed_pair(lib)
     record(lib, rec("a1", "R1/RQ1/main"))
@@ -242,6 +312,10 @@ def test_cited_versions_order_numerically_and_change_the_plan_id(lib: Library) -
     assert paper["newest_archived_label"] == "v10" and paper["newer_archived"]
     assert [p["label"] for p in paper["pinned"]] == ["v1"]
     assert after["plan_id"] != before["plan_id"]  # no receipt changed
+    ingest(lib, F.lines_pdf([["a conflicting copy of version nine, other bytes"]]), f"{ARX}v9")
+    conflict = make(lib)
+    assert conflict["cited_versions"][0]["conflicting_labels"] == ["v9"]
+    assert conflict["plan_id"] != after["plan_id"]
 
 
 def test_the_plan_is_read_only(lib: Library, monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:  # type: ignore[no-untyped-def]

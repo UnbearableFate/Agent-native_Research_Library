@@ -323,11 +323,15 @@ def _origin(a: dict[str, Any]) -> dict[str, Any]:
 
 
 def _new_run_receipts(c: Any, project: str, run: str) -> list[dict[str, Any]]:
+    """Receipts of the new run (by task id: status is matched by request fields) and receipts
+    holding an id under the run (attempt numbers and conflicts), whatever their request."""
     out = []
+    n, prefix = len(run) + 1, f"{run}/"
     for r in c.execute(
         "SELECT receipt_id, top_hits_json, created_at FROM search_runs "
-        "WHERE project=? AND mode='host' AND substr(receipt_id, 1, ?)=? ORDER BY created_at, rowid",
-        (project, len(run) + 1, f"{run}/"),
+        "WHERE project=? AND mode='host' AND (substr(receipt_id, 1, ?)=? OR substr(task_id, 1, ?)=?) "
+        "ORDER BY created_at, rowid",
+        (project, n, prefix, n, prefix),
     ):
         out.append({"receipt_id": r["receipt_id"], **json.loads(r["top_hits_json"])})
     return out

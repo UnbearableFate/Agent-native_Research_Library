@@ -1,6 +1,6 @@
 # Native PDF search and scripted save/refresh steps
 
-**Plan, revised after review rounds 1 and 2** (`reports/DOING/code_review/gpt-6.3-astra_ca6eb4c_261214-1438.md` and `gpt-6.3-astra_546200a_261214-1451.md`; dispositions at the end). Branch `critical-path`, base 25e5e2f, which carries the critical-path work (`docs/design/doing/research-skills-critical-path.md`, "CP" below). Scope: the three research skills and the library's search, dossier and receipt surfaces. CP's constraints apply: no scheduler, task database, workflow engine, reviewer launcher, Scout dispatch or general `prepare`/`finalize`. Each item is a bounded, deterministic operation. It either replaces a procedure the model now carries out or removes a remaining wait.
+**Implemented on `critical-path` (see [Implementation status](#implementation-status-2026-12-14)); plan revised after review rounds 1 and 2** (`reports/DOING/code_review/gpt-6.3-astra_ca6eb4c_261214-1438.md` and `gpt-6.3-astra_546200a_261214-1451.md`; dispositions at the end). Branch `critical-path`, base 25e5e2f, which carries the critical-path work (`docs/design/doing/research-skills-critical-path.md`, "CP" below). Scope: the three research skills and the library's search, dossier and receipt surfaces. CP's constraints apply: no scheduler, task database, workflow engine, reviewer launcher, Scout dispatch or general `prepare`/`finalize`. Each item is a bounded, deterministic operation. It either replaces a procedure the model now carries out or removes a remaining wait.
 
 ## Why
 
@@ -108,7 +108,7 @@ How the races resolve:
 5. **Merge.**
    - When several corpora (`text`, `native`, `pdf`) have hits, each corpus is ranked once and scored `1/(RRF_K + rank)`. Today, whenever no snapshot hit exists, a PDF hit keeps its two-leg RRF score, which biases the merge against a single local leg. This removes that case.
    - When only `pdf` has hits, its internal dense + lexical RRF score is kept, as today.
-   - Ties break by corpus order (`pdf`, `text`, `native`), then rank, then `chunk_id`.
+   - Ties break by corpus order (`text`, `pdf`, `native`; implemented so, keeping today's text-before-PDF order), then rank, then `chunk_id`.
    - A version indexed in RAGFlow can appear in both the `pdf` and `native` corpora. Both hits are kept with their own provenance, under the existing per-paper cap and `level=paper` grouping. Spans are not deduplicated by page, because a RAGFlow page is not a calibrated physical page.
 
 **`local_only`** (library; CLI `search --local-only`; MCP `search_local(local_only=true)`):
@@ -169,6 +169,38 @@ How the races resolve:
   - Native query p95 ≤300 ms over the 108-page PDF plus 50 other entries, for rare and common terms.
   - Report side-file size per page, WAL growth, backfill time, peak memory and work per whole call, for zero-hit queries, stale prefixes, large pages and a contended writer.
 - **Muon spot check** on read-only copies of the five pilot PDFs: rare-term queries built from sampled sentences find their page natively. This is not CP's Gate B workflow measurement and is not reported as such.
+
+## Implementation status (2026-12-14)
+
+Commits on `critical-path`: f071e09 (1.1 publication identity), 2ca1275 and 34dce62 (item 1 and the `save_dossier` split), 88cecab (item 2), 9cef309 (item 3), then the doc and test follow-up. Offline suite: see the latest commit message; `ruff` clean. Not merged and not deployed.
+
+**Deviations from the text.**
+- Merge ties: `text`, `pdf`, `native` (see 1.5), not `pdf` first.
+- The query pool stops materializing once it holds what the envelope selects. It does not read every match of a common term. After that, the per-digest final check runs, and withdrawals trigger a refill (at most 4 batches).
+- The Muon spot check is its own script: `scripts/native_search_spot_muon.py`.
+- Refresh plan output adds `counts` (per reason and status) and `scope` (`receipts` in scope, `ignored.later_cutoff`). `errors` entries carry the item id, the task id, the reasons and the validation message.
+- New-run status reads receipts whose task id or receipt id lies under the run.
+- Cited versions list every cited paper with an arXiv identity, whether the citation used the arXiv id or another alias. `newer_archived` compares against the highest pinned arXiv label, archived or not.
+
+**Gate results** (AMD EPYC 9354P, ext4, warm page cache; the 108-page Muon PDF read directly from the pilot archive; 20 trials per mode):
+
+| Check | Hung upload | Refused | Target |
+|---|---|---|---|
+| accepted intake → first `local_only` native hit (version, page 2, `text_source=native`), p95 | 0.17 s | 0.15 s | ≤15 s |
+| search failures, remote calls during `local_only` | 0, 0 | 0, 0 | 0 |
+| native query p95: quote terms / common term / zero hits (57 entries, 25 257 passages) | 0.098 / 0.053 / 0.004 s | 0.088 / 0.047 / 0.003 s | ≤0.3 s |
+| intake → first quote positive, p95 (CP gate kept) | 0.86 s | 0.87 s | ≤15 s |
+| side file: bytes per page with text, WAL after the run | 3.6 KB, 0 | 3.6 KB, 0 | reported |
+| peak RSS of the gate process | 79.5 MiB | 82.5 MiB | reported |
+
+Extraction p95 0.70 s and cached page read p95 13 ms (CP gate kept). Report: `reports/native_search_gate_latency.json`. Before the pool stopped early, the quote-term query p95 was 0.16 to 0.24 s. Not measured by the gate: backfill time of the side index, stale prefixes, large pages, and a contended writer. The contended writer and stale entries are covered by unit tests.
+
+**Muon spot check** (seed 20261214, 12 sentences per PDF sampled from the PyMuPDF page text, query = the sentence's 4 rarest words by page frequency, `local_only`, top 10):
+- The expected version and page were found for **59/60** queries, 54 of them at rank 1. Query p95 was 0.021 s. All five side-index entries were complete.
+- The miss is a query made only of common words (`present figure results ablation`): it found pages 8, 14, 40, 47 and 55 of the same paper, not page 46.
+- Report: `reports/native_search_spot_muon.json`. This is a retrieval spot check, not CP's Gate B workflow measurement.
+
+**Not done.** The live Gate B rerun and production rollout (owner decisions). The pair-confirmation change (2.4, deferred owner decision).
 
 ## Item 2. One command for a draft survey/inventory pair
 

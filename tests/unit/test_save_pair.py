@@ -68,6 +68,18 @@ def test_a_pair_is_saved_together_and_replayed_without_an_audit(
     assert counts(lib)["dossiers"] == 2
 
 
+def test_a_replay_needs_the_pin_to_name_the_stored_survey_row(lib: Library) -> None:
+    out = save(lib)
+    with lib.registry.write() as c:  # a tampered pin: the pair no longer replays
+        c.execute(
+            "UPDATE dossier_pins SET digest=? WHERE dossier_id=?",
+            ("e" * 64, out["inventory"]["dossier_id"]),
+        )
+    with pytest.raises(LibraryError) as e:
+        save(lib)
+    assert e.value.code == "stale_head" and counts(lib)["dossiers"] == 2
+
+
 def test_a_failure_in_the_second_row_rolls_back_the_first(
     lib: Library, monkeypatch: pytest.MonkeyPatch
 ) -> None:
