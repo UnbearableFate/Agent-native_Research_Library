@@ -78,6 +78,7 @@ def get_progress(
             items = [_item(lib, c, proj, r) for r in rows[:PAGE]]
         finally:
             c.execute("ROLLBACK")
+    _observe_native(lib, items)  # filesystem and search index: after the registry snapshot
     out: dict[str, Any] = {
         "project": proj,
         "items": items,
@@ -93,6 +94,36 @@ def get_progress(
         out["task_prefix"] = prefix
         out["search_receipts"] = receipts
     return out
+
+
+def _observe_native(lib: Library, items: list[dict[str, Any]]) -> None:
+    """The native cache and search state of each PDF item, observed now: outside the registry
+    snapshot, with one search-index read for the page (an optional, derived file must not hold
+    the registry's read lock while it waits)."""
+    natives = [i["native"] for i in items if i["native"] is not None]
+    searches = native_search.entry_states(lib, [n["digest"] for n in natives])
+    for n in natives:
+        digest, latest = n.pop("digest"), n.pop("latest_job_state")
+        cached = native_text.load(lib, digest)
+        if cached is not None:
+            state, reason = "ready", None
+        elif latest is None:
+            state, reason = "missing", "native_text_not_requested"
+        elif latest == "permanent_failure":
+            state, reason = "failed", "native_extraction_failed"
+        elif latest == "succeeded":
+            state, reason = "missing", "native_cache_missing"
+        else:
+            state, reason = "pending", "native_text_not_ready"
+        search = searches[digest]
+        n.update(
+            state=state,
+            reason=reason,
+            # whether search_local can find its passages now (complete, partial, empty, missing)
+            search=search["search"],
+            passages=search.get("passages"),
+            build_current=cached.current if cached is not None else None,
+        )
 
 
 def _item(lib: Library, c: Any, project: str, r: Any) -> dict[str, Any]:
@@ -127,25 +158,10 @@ def _item(lib: Library, c: Any, project: str, r: Any) -> dict[str, Any]:
         current = _job_by_key(c, native_text.job_key(vid, gen))
         latest = current or _latest_native_job(c, vid)
         first = _job(c, result.get("native_job_id"))
-        cached = native_text.load(lib, version["digest"])  # the cache, observed now
-        if cached is not None:
-            state, reason = "ready", None
-        elif latest is None:
-            state, reason = "missing", "native_text_not_requested"
-        elif latest["state"] == "permanent_failure":
-            state, reason = "failed", "native_extraction_failed"
-        elif latest["state"] == "succeeded":
-            state, reason = "missing", "native_cache_missing"
-        else:
-            state, reason = "pending", "native_text_not_ready"
-        search = native_search.entry_state(lib, version["digest"])
         item["native"] = {
-            "state": state,
-            "reason": reason,
-            # whether search_local can find its passages now (complete, partial, empty, missing)
-            "search": search["search"],
-            "passages": search.get("passages"),
-            "build_current": cached.current if cached is not None else None,
+            # state, reason, search, passages and build_current: filled by _observe_native
+            "digest": version["digest"],
+            "latest_job_state": latest["state"] if latest else None,
             "cache_observed": "filesystem, at the time of this call (not part of the snapshot)",
             # the job of the current build (or the newest one), and the one the import queued
             "job_id": latest["job_id"] if latest else None,

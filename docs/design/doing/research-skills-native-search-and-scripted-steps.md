@@ -172,7 +172,7 @@ How the races resolve:
 
 ## Implementation status (2026-12-14)
 
-Commits on `critical-path`: f071e09 (1.1 publication identity), 2ca1275 and 13724b3 (item 1 and the `save_dossier` split), 88cecab (item 2), 9cef309 (item 3), then the doc and test follow-up (1ffebd2) and the fixes from implementation review round 1 (`reports/DOING/code_review/gpt-6.3-astra_1ffebd2_261214-1536.md`; dispositions in `reports/DOING/code_review/response_native_search_round1.md`). Offline suite: see the latest commit message; `ruff` clean. Not merged and not deployed.
+Commits on `critical-path`: f071e09 (1.1 publication identity), 2ca1275 and 13724b3 (item 1 and the `save_dossier` split), 88cecab (item 2), 9cef309 (item 3), then the doc and test follow-up (1ffebd2) and the fixes from implementation review round 1 (`reports/DOING/code_review/gpt-6.3-astra_1ffebd2_261214-1536.md`; dispositions in `reports/DOING/code_review/response_native_search_round1.md`), then the fixes from round 2, the last one AGENTS.md allows (`reports/DOING/code_review/gpt-6.3-astra_0a8d5dd_261214-1554.md`; dispositions in `reports/DOING/code_review/response_native_search_round2.md`). Offline suite: see the latest commit message; `ruff` clean. Not merged and not deployed.
 
 **Deviations from the text.**
 - Merge ties: `text`, `pdf`, `native` (see 1.5), not `pdf` first.
@@ -184,8 +184,12 @@ Commits on `critical-path`: f071e09 (1.1 publication identity), 2ca1275 and 1372
   - `pins` holds each selector's written pin and its resolution, including a written label with no archived copy.
   - `unpinned` holds fallback selections of unpinned or legacy citations. They are never promoted to pins.
   - `newer_archived` compares the newest archived arXiv label with the highest written arXiv pin. It is `null` when no arXiv revision was pinned.
+  - Each entry is one distinct resolution of a selector. `in` names the documents (`survey`, `inventory`) that saved it, because the two documents are audited at different times.
 - `reconcile` clears or snapshots the side index before reading the registry. An orphan is removed only while its row still describes the observed publication and the registry still lacks its bytes.
 - When RAGFlow fails, validated native hits prove a local corpus. A zero-hit leg counts only if it worked, and coverage pages through every scoped entry. Read errors of the side file are `unavailable` everywhere: search, progress and coverage.
+- The empty passage that marks a whitespace-only snapshot as indexed is no local corpus. A native entry counts only with a passage outside the pages the query just found unreadable.
+- The side schema is ready only when every table and index exists. Readers report anything less as `unavailable`; writers, including repair, recreate it. A file that is not a database is reported by `reconcile` as `damaged`, with offline recovery steps, and `native search-repair` then exits 1. `native backfill` keeps its own counts.
+- `get_progress` reads the native cache and search state after releasing its registry snapshot, with one side-index read per page. The optional file never holds the registry's read lock while it waits.
 
 **Gate results** (AMD EPYC 9354P, ext4, warm page cache; the 108-page Muon PDF read directly from the pilot archive; 20 trials per mode):
 

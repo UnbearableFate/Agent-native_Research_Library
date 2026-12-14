@@ -143,10 +143,11 @@ def search_local(
         else:
             legs["pdf"] = {"status": "skipped", "reason": "no indexed PDF documents match filters"}
     native_hits: list[dict[str, Any]] = []
+    failed: set[tuple[str, int]] = set()
     if primary:  # after the remote legs: its final publication check follows any remote wait
         from . import native_search
 
-        native_hits, legs["native"] = native_search.matches(
+        native_hits, legs["native"], failed = native_search.matches(
             lib, query, eligible, top_k=top_k, level=level, per_paper_cap=per_paper_cap
         )
     if pdf_error is not None:
@@ -159,7 +160,7 @@ def search_local(
         if not (
             text_in_scope
             or native_hits
-            or (native_ok and native_search.covers(lib, sorted({e[0] for e in eligible})))
+            or (native_ok and native_search.covers(lib, sorted({e[0] for e in eligible}), failed))
         ):
             raise pdf_error
         legs["pdf"] = {"status": "error", "error": redact(str(pdf_error))}

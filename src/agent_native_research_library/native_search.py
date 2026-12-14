@@ -67,15 +67,23 @@ def _connect(lib: Library) -> sqlite3.Connection:
     return conn
 
 
+_REQUIRED = {
+    ("table", "meta"),
+    ("table", "entries"),
+    ("table", "passages"),
+    ("table", "passages_fts"),
+    ("index", "passages_digest"),
+}
+
+
 def _schema_ok(conn: sqlite3.Connection) -> bool:
-    """Whether the tables describe this schema and segmenter. A missing table is ``False``; a
-    damaged file raises (``sqlite3.DatabaseError``)."""
-    try:
-        meta = dict(conn.execute("SELECT key, value FROM meta").fetchall())
-    except sqlite3.OperationalError as e:
-        if "no such table" not in str(e):
-            raise
+    """Whether every object of this schema exists and the tables describe this schema and
+    segmenter. A missing object is ``False`` (a writer recreates the schema); a damaged file,
+    a lock or an I/O error raises (``sqlite3.Error``), so nothing is reset on such errors."""
+    have = set(conn.execute("SELECT type, name FROM sqlite_master").fetchall())
+    if not _REQUIRED.issubset(have):
         return False
+    meta = dict(conn.execute("SELECT key, value FROM meta").fetchall())
     return meta.get("schema") == SCHEMA and meta.get("segmenter") == SEGMENTER
 
 
@@ -336,6 +344,13 @@ def reconcile(
                 counts["orphans_removed"] = counts.get("orphans_removed", 0) + 1
     except Unavailable as e:
         return {"status": "unavailable", "reason": e.reason}
+    except sqlite3.Error as e:  # e.g. not a database: never reset in place beside live writers
+        return {
+            "status": "damaged",
+            "error": f"{type(e).__name__}: {e}"[:200],
+            "recovery": f"stop the workers, move {path(lib)} aside, then run "
+            "`research-library native search-repair --rebuild` (the index is derived data)",
+        }
     for d in digests:
         status = index_quietly(lib, d)["status"]
         counts[status] = counts.get(status, 0) + 1
@@ -384,26 +399,48 @@ def entry_state(lib: Library, digest: str | None) -> dict[str, Any]:
     publication served now); ``unavailable`` without a usable index."""
     if not digest:
         return {"search": "missing", "passages": 0}
+    return entry_states(lib, [digest])[digest]
+
+
+def entry_states(lib: Library, digests: list[str]) -> dict[str, dict[str, Any]]:
+    """``entry_state`` of many digests with one side connection and one query (one bounded
+    lock wait for the whole batch). Call it outside any registry transaction."""
+    want = sorted(set(digests))
+    if not want:
+        return {}
     try:
         with _reader(lib) as conn:
-            row = conn.execute(
-                "SELECT publication, passages, skipped_pages FROM entries WHERE digest=?",
-                (digest,),
-            ).fetchone()
+            rows = {
+                r[0]: r[1:]
+                for r in conn.execute(
+                    "SELECT digest, publication, passages, skipped_pages FROM entries "
+                    "WHERE digest IN (SELECT value FROM json_each(?))",
+                    (json.dumps(want),),
+                )
+            }
     except Unavailable as e:
-        return {"search": "unavailable", "reason": e.reason}
-    if row is None or row[0] != _publication_of(lib, digest):
-        return {"search": "missing", "passages": 0}
-    state = "partial" if row[2] else "empty" if not row[1] else "complete"
-    return {"search": state, "passages": row[1], "skipped_pages": row[2]}
+        return {d: {"search": "unavailable", "reason": e.reason} for d in want}
+    out: dict[str, dict[str, Any]] = {}
+    for d in want:
+        row = rows.get(d)
+        if row is None or row[0] != _publication_of(lib, d):
+            out[d] = {"search": "missing", "passages": 0}
+            continue
+        state = "partial" if row[2] else "empty" if not row[1] else "complete"
+        out[d] = {"search": state, "passages": row[1], "skipped_pages": row[2]}
+    return out
 
 
-def covers(lib: Library, digests: list[str]) -> bool:
+def covers(lib: Library, digests: list[str], failed: set[tuple[str, int]] | None = None) -> bool:
     """Whether some of these bytes have searchable rows for the publication served now (a local
     corpus in scope exists). Pages through the scoped entries until one is served or none is
-    left; an unusable index covers nothing."""
+    left; an unusable index covers nothing. ``failed`` holds ``(digest, page)`` pages a query
+    just found unreadable: an entry counts only with a passage on another page."""
     if not digests:
         return False
+    bad: dict[str, list[int]] = {}
+    for d, page in failed or ():
+        bad.setdefault(d, []).append(page)
     scope = json.dumps(sorted(set(digests)))
     after = ""
     while True:
@@ -414,10 +451,20 @@ def covers(lib: Library, digests: list[str]) -> bool:
                     "AND digest IN (SELECT value FROM json_each(?)) ORDER BY digest LIMIT ?",
                     (after, scope, COVERAGE_PROBE),
                 ).fetchall()
+                for d, pub in rows:
+                    if _publication_of(lib, d) != pub:
+                        continue
+                    if (
+                        d not in bad
+                        or conn.execute(
+                            "SELECT 1 FROM passages WHERE digest=? AND page NOT IN "
+                            "(SELECT value FROM json_each(?)) LIMIT 1",
+                            (d, json.dumps(bad[d])),
+                        ).fetchone()
+                    ):
+                        return True
         except Unavailable:
             return False
-        if any(_publication_of(lib, d) == pub for d, pub in rows):
-            return True
         if len(rows) < COVERAGE_PROBE:
             return False
         after = rows[-1][0]
@@ -446,10 +493,11 @@ def matches(
     top_k: int,
     level: str,
     per_paper_cap: int,
-) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+) -> tuple[list[dict[str, Any]], dict[str, Any], set[tuple[str, int]]]:
     """Ranked native hits for ``query`` among ``eligible`` ``(digest, paper_id, version_id)``
-    tuples (already restricted by the caller's filters; hits expand only through them), and the
-    leg's report. Raises nothing for a missing or unusable index: the leg is ``unavailable``."""
+    tuples (already restricted by the caller's filters; hits expand only through them), the
+    leg's report and the ``(digest, page)`` pages found unreadable. Raises nothing for a missing
+    or unusable index: the leg is ``unavailable``."""
     versions: dict[str, list[tuple[str, str]]] = {}
     for digest, pid, vid in eligible:
         versions.setdefault(digest, []).append((pid, vid))
@@ -466,12 +514,12 @@ def matches(
                 (allowed,),
             ).fetchone()[0]
             if not terms or not versions:
-                return [], leg
-            pool, stale, corrupt, truncated = _pool(
+                return [], leg, set()
+            pool, stale, failed, truncated = _pool(
                 lib, conn, terms, allowed, versions, top_k, level, per_paper_cap
             )
     except Unavailable as e:
-        return [], {"status": "unavailable", "reason": e.reason}
+        return [], {"status": "unavailable", "reason": e.reason}, set()
     hits: list[dict[str, Any]] = []
     for rank, p in enumerate(pool, 1):  # the survivors, ranked 1..n
         for pid, vid in p["versions"]:
@@ -493,8 +541,8 @@ def matches(
                     "legs": {"native": {"rank": rank, "method": "fts5"}},
                 }
             )
-    leg.update(count=len(pool), stale=stale, corrupt_pages=corrupt, truncated=truncated)
-    return hits, leg
+    leg.update(count=len(pool), stale=stale, corrupt_pages=len(failed), truncated=truncated)
+    return hits, leg, failed
 
 
 def _pool(
@@ -506,14 +554,15 @@ def _pool(
     top_k: int,
     level: str,
     cap: int,
-) -> tuple[list[dict[str, Any]], int, int, bool]:
+) -> tuple[list[dict[str, Any]], int, set[tuple[str, int]], bool]:
     batch = max(30, 4 * top_k)
     match = " OR ".join(f'"{t}"' for t in terms)
     winners: dict[str, native_text.NativeText | None] = {}
     final: dict[str, bool] = {}  # digest -> still the winner at its final check
     checked: dict[str, int] = {}  # digest -> its passages in the pool at its last positive check
     pool: list[dict[str, Any]] = []
-    stale = corrupt = 0
+    stale = 0
+    failed: set[tuple[str, int]] = set()  # (digest, page) pages that failed their check
     offset = batches = 0
     exhausted = False
     conn.execute("BEGIN")  # one read snapshot of the side index for every batch
@@ -551,10 +600,10 @@ def _pool(
                             raise native_text.NativeCorrupt("page beyond the entry")
                         text = win.page_text(page)  # checked against its hash (once per page)
                     except native_text.NativeCorrupt:
-                        corrupt += 1
+                        failed.add((digest, page))
                         continue
                     if text is None or end > len(text):
-                        corrupt += 1
+                        failed.add((digest, page))
                         continue
                     pool.append(
                         {
@@ -592,13 +641,14 @@ def _pool(
     finally:
         conn.execute("COMMIT")
     truncated = not exhausted and batches >= BATCHES and _count(pool, level, cap) < top_k
-    return pool, stale, corrupt, truncated
+    return pool, stale, failed, truncated
 
 
 __all__ = [
     "Unavailable",
     "covers",
     "entry_state",
+    "entry_states",
     "forget",
     "index_digest",
     "index_quietly",

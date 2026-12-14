@@ -397,42 +397,48 @@ def _cited_versions(c: Any, pair: dict[str, Any]) -> list[dict[str, Any]]:
     selections of unpinned (legacy) citations, never promoted to pins, and the newest archived
     arXiv version in numeric order, compared with the highest written arXiv pin. Plus arXiv
     citations that resolved to no paper."""
+    owner = {pair["survey"]["dossier_id"]: "survey", pair["inventory"]["dossier_id"]: "inventory"}
     cites = c.execute(
-        "SELECT ref, paper_id, version_id, detail_json FROM dossier_citations "
-        "WHERE dossier_id IN (?, ?) ORDER BY ref",
+        "SELECT dossier_id, ref, paper_id, version_id, detail_json FROM dossier_citations "
+        "WHERE dossier_id IN (?, ?) ORDER BY ref, dossier_id",
         (pair["survey"]["dossier_id"], pair["inventory"]["dossier_id"]),
     ).fetchall()
     papers: dict[str, dict[str, Any]] = {}
-    unresolved: set[str] = set()
+    unresolved: dict[str, set[str]] = {}
+
+    def observe(bucket: dict[str, dict[str, Any]], obs: dict[str, Any], who: str) -> None:
+        """One entry per distinct resolution of a selector; ``in`` names the documents that
+        saved it (the survey and the inventory are audited at different times)."""
+        key = json.dumps(obs, sort_keys=True)
+        bucket.setdefault(key, {**obs, "in": []})["in"].append(who)
+
     for r in cites:
+        who = owner[r["dossier_id"]]
         if r["paper_id"] is None:
             if r["ref"].lower().startswith("arxiv:"):
-                unresolved.add(r["ref"])
+                unresolved.setdefault(r["ref"], set()).add(who)
             continue
         detail = json.loads(r["detail_json"] or "{}")
         p = papers.setdefault(r["paper_id"], {"refs": set(), "pins": {}, "unpinned": {}})
         p["refs"].add(r["ref"])
         if "pinned" not in detail:  # a row stored before selectors were recorded
-            p["unpinned"][r["ref"]] = {
-                "selector": r["ref"],
-                "version_id": r["version_id"],
-                "selection_reason": "legacy_row",
-            }
+            obs = {"selector": r["ref"], "version_id": r["version_id"],
+                   "selection_reason": "legacy_row"}  # fmt: skip
+            observe(p["unpinned"], obs, who)
         elif detail["pinned"]:
             pin = detail.get("pin") or {}
-            p["pins"][r["ref"]] = {
+            obs = {
                 "selector": r["ref"],
                 "label": pin.get("label"),  # an arXiv vN as written
                 "written_version_id": pin.get("version_id"),
                 "version_id": r["version_id"],  # what the pin resolved to, if anything
                 "error": detail.get("pin_error"),
             }
+            observe(p["pins"], obs, who)
         else:
-            p["unpinned"][r["ref"]] = {
-                "selector": r["ref"],
-                "version_id": r["version_id"],
-                "selection_reason": detail.get("selection_reason"),
-            }
+            obs = {"selector": r["ref"], "version_id": r["version_id"],
+                   "selection_reason": detail.get("selection_reason")}  # fmt: skip
+            observe(p["unpinned"], obs, who)
     out: list[dict[str, Any]] = []
     for pid in sorted(papers):
         p = papers[pid]
@@ -461,8 +467,8 @@ def _cited_versions(c: Any, pair: dict[str, Any]) -> list[dict[str, Any]]:
         numbered = sorted((n, lbl) for lbl in by_label if (n := _arxiv_number(lbl)) is not None)
         pins = []
         written: list[int] = []
-        for sel in sorted(p["pins"]):
-            pin = dict(p["pins"][sel])
+        for key in sorted(p["pins"]):
+            pin = {**p["pins"][key], "in": sorted(p["pins"][key]["in"])}
             v = versions.get(pin["version_id"] or "")
             pin["source"] = v["source"] if v else None
             pin["resolved_label"] = v["version_label"] if v else None
@@ -480,7 +486,10 @@ def _cited_versions(c: Any, pair: dict[str, Any]) -> list[dict[str, Any]]:
                 "arxiv_ids": ids,
                 "refs": refs,
                 "pins": pins,
-                "unpinned": [p["unpinned"][k] for k in sorted(p["unpinned"])],
+                "unpinned": [
+                    {**p["unpinned"][k], "in": sorted(p["unpinned"][k]["in"])}
+                    for k in sorted(p["unpinned"])
+                ],
                 "highest_pinned_label": f"v{highest}" if highest is not None else None,
                 "archived_arxiv_labels": [lbl for _, lbl in numbered],
                 "newest_archived_label": numbered[-1][1] if numbered else None,
@@ -492,7 +501,9 @@ def _cited_versions(c: Any, pair: dict[str, Any]) -> list[dict[str, Any]]:
             }
         )
     for ref in sorted(unresolved):
-        out.append({"paper_id": None, "refs": [ref], "unresolved": True})
+        out.append(
+            {"paper_id": None, "refs": [ref], "unresolved": True, "in": sorted(unresolved[ref])}
+        )
     return out
 
 

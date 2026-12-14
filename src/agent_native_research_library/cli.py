@@ -1031,6 +1031,8 @@ def native_search_repair(
 
     out = native_search.reconcile(_lib(), rebuild=rebuild)
     _emit(out, json_out, json.dumps(out, ensure_ascii=False))
+    if out.get("status") == "damaged":  # needs the offline step in out["recovery"]
+        raise typer.Exit(1)
 
 
 @native_app.command("status")

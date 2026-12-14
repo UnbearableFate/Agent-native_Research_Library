@@ -365,3 +365,64 @@ def test_a_reused_survey_is_checked_fresh_when_a_new_inventory_is_pinned(
         save(lib, survey, inventory_of(survey, extra="P02.\n"), expected_survey=1,
              expected_inventory=1, checkpoint=True)  # fmt: skip
     assert e.value.code == "stale_checkpoint" and counts(lib) == before
+
+
+def test_the_skill_commands_run_as_written(
+    lib: Library, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The deep-research skill's own save, confirm and refresh commands, with its variables
+    filled in: a skill edit that drops an argument the chain needs fails here."""
+    import re
+    import shlex
+
+    from agent_native_research_library import search_receipts
+
+    skill = (Path(__file__).resolve().parents[2] / "skills/deep-research/SKILL.md").read_text()
+    pair_cmd = re.search(r"^research-library dossier save-pair .*$", skill, re.M)
+    confirm_cmd = re.search(
+        r'`(research-library dossier save "\$label" --kind survey [^`]*)`', skill
+    )
+    refresh_cmd = re.search(r"`(research-library refresh plan [^`]*)`", skill)
+    assert pair_cmd and confirm_cmd and refresh_cmd
+    monkeypatch.setattr(cli, "_lib", lambda: lib)
+    monkeypatch.chdir(tmp_path)
+    Path("survey.md").write_text(SURVEY)
+    Path("problem_inventory.md").write_text(inventory_of(SURVEY))
+    env = {"label": LABEL, "cutoff": DAY, "run": "R1", "run_dir": str(tmp_path),
+           "survey_head": "0", "inventory_head": "0"}  # fmt: skip
+
+    def run(command: str, drop: tuple[str, ...] = ()) -> dict[str, Any]:
+        args = shlex.split(re.sub(r"\$(\w+)", lambda m: env[m.group(1)], command))
+        assert args[0] == "research-library"
+        args = args[1:]
+        for flag in drop:  # an optional flag the skill says to omit here
+            i = args.index(flag)
+            del args[i : i + 2]
+        res = runner.invoke(cli.app, args)
+        assert res.exit_code == 0, (args, res.output)
+        return json.loads(res.output)
+
+    out = run(pair_cmd.group(0).replace('--review-id "$review" ', ""))
+    env["survey_head"] = str(out["survey"]["revision"])  # as the skill says: the returned heads
+    env["inventory_head"] = str(out["inventory"]["revision"])
+    s2 = run(confirm_cmd.group(1))
+    inv_cmd = (
+        confirm_cmd.group(1)
+        .replace(
+            "--kind survey --file survey.md", "--kind problem_inventory --file problem_inventory.md"
+        )
+        .replace('"$survey_head"', '"$inventory_head"')
+        + f" --base-survey {s2['revision']}:{s2['digest']}"
+    )
+    i2 = run(inv_cmd)
+    assert dossiers.get_dossier(lib, LABEL, "problem_inventory")["pair_state"] == "confirmed_pair"
+    assert i2["revision"] == 2
+    search_receipts.record_many(
+        lib,
+        LABEL,
+        [{"receipt_id": "a1", "task_id": "R1/RQ1/main", "query": "Muon", "source": "arxiv",
+          "purpose": "survey", "cutoff_date": DAY, "status": "ok", "count": 0, "hits": []}],
+    )  # fmt: skip
+    env["run"] = "R2"
+    plan = run(refresh_cmd.group(1))
+    assert plan["base_runs"] == ["R1"] and plan["counts"]["pending"] == 1

@@ -6,9 +6,11 @@ scope."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import sqlite3
+import time
 from pathlib import Path
 from typing import Any
 
@@ -556,3 +558,106 @@ def test_a_cjk_query_matches_through_the_fts_table(lib: Library) -> None:
                 "SELECT rowid FROM passages_fts WHERE passages_fts MATCH ?", (match,)
             )
             assert bool(got.fetchall()) is hit, query
+
+
+# -- implementation review round 2 ------------------------------------------------------------
+def test_progress_never_holds_the_registry_while_the_side_index_is_locked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agent_native_research_library import registry as registry_mod
+    from agent_native_research_library.config import Config
+
+    cfg = Config.model_validate(
+        {
+            "library": {
+                "home": str(tmp_path / "home"),
+                "import_dirs": [str(tmp_path / "inbox")],
+                "journal_mode": "delete",  # readers block commits, as on a network filesystem
+            }
+        }
+    )
+    lib = Library(cfg)
+    sids = []
+    for i in range(3):
+        data = pdf_of(f"The lockwort{i} line.")
+        r = submit_pdf(lib, f"arxiv:2402.1008{i}v1", data=data)
+        Worker(lib, types=["survey_import"]).run_once([r["job_id"]])
+        jid = lib.registry.get_job(r["job_id"])["result"]["native_job_id"]
+        Worker(lib, types=["native_extract"]).run_once([jid])
+        sids.append(f"test-2402.1008{i}-v1-{hashlib.blake2b(data, digest_size=16).hexdigest()}")
+    monkeypatch.setattr(native_search, "BUSY_TIMEOUT_MS", 300)
+    monkeypatch.setattr(registry_mod, "BUSY_TIMEOUT_MS", 300)
+    real = native_search._reader
+    commits: list[str] = []
+
+    def reader_after_a_registry_commit(lib_: Library) -> Any:
+        with lib.registry.write() as c:  # an unrelated registry writer, while progress waits
+            c.execute("UPDATE jobs SET state=state WHERE rowid=(SELECT MIN(rowid) FROM jobs)")
+        commits.append("ok")
+        return real(lib_)
+
+    monkeypatch.setattr(native_search, "_reader", reader_after_a_registry_commit)
+    side = sqlite3.connect(native_search.path(lib), isolation_level=None)
+    side.execute("BEGIN EXCLUSIVE")  # a side writer holding its lock (e.g. a cache spill)
+    try:
+        t0 = time.monotonic()
+        snap = progress.get_progress(lib, "fixture", submission_ids=sids)
+        elapsed = time.monotonic() - t0
+    finally:
+        side.execute("ROLLBACK")
+        side.close()
+    assert commits == ["ok"]  # one side read for the page, and the registry was free
+    assert [i["native"]["search"] for i in snap["items"]] == ["unavailable"] * 3
+    assert [i["native"]["state"] for i in snap["items"]] == ["ready"] * 3
+    assert elapsed < 2.0  # one bounded wait, not one per item
+
+
+def test_a_missing_table_is_unavailable_to_readers_and_rebuilt_by_repair(
+    lib: Library, fake_rf: FakeRagflow, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    r = indexed_only(lib, fake_rf, pdf_of("The fanwort marker line."), "arxiv:2402.10090v1")
+    Worker(lib, types=["native_extract"]).run_once([r["native_job_id"]])
+    digest = version(lib, r["version_id"])["digest"]
+    monkeypatch.setattr(cli, "_lib", lambda: lib)
+    for args in (
+        ["native", "search-repair", "--json"],
+        ["native", "search-repair", "--rebuild", "--json"],
+    ):
+        with contextlib.closing(sqlite3.connect(native_search.path(lib))) as c:
+            c.execute("DROP TABLE passages_fts")  # postings gone, metadata intact
+            c.commit()
+        assert native_search.entry_state(lib, digest)["search"] == "unavailable"
+        assert not native_search.covers(lib, [digest])
+        env = retrieval.search_local(lib, "!!!", local_only=True)  # no lexical terms
+        assert env["legs"]["native"]["status"] == "unavailable"
+        res = runner.invoke(cli.app, args)
+        assert res.exit_code == 0 and json.loads(res.output)["indexed"] == 1, res.output
+        [hit] = native_hits(retrieval.search_local(lib, "fanwort", local_only=True))
+        assert hit["version_id"] == r["version_id"]
+    native_search.path(lib).write_bytes(b"not a database at all" * 100)
+    res = runner.invoke(cli.app, ["native", "search-repair", "--json"])
+    assert res.exit_code == 1 and json.loads(res.output)["status"] == "damaged", res.output
+    res = runner.invoke(cli.app, ["native", "backfill", "--json"])  # its own counts survive
+    out = json.loads(res.output)
+    assert res.exit_code == 0 and out["search_index"]["status"] == "damaged" and "queued" in out
+
+
+def test_known_empty_or_unreadable_content_is_no_local_corpus(
+    lib: Library, fake_rf: FakeRagflow, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import_snapshot(lib, tmp_path / "inbox", "   \n", "r1")  # the empty indexing sentinel only
+    one = indexed_only(lib, fake_rf, pdf_of("The quillmoss marker."), "arxiv:2402.10091v1")
+    offline(fake_rf, monkeypatch)
+    with pytest.raises(LibraryError):
+        retrieval.search_local(lib, "quillmoss")
+    Worker(lib, types=["native_extract"]).run_once([one["native_job_id"]])
+    win = native_text.winner(lib, version(lib, one["version_id"])["digest"])
+    assert win is not None
+    page = win.root / win.manifest["pages"][0]["file"]
+    page.chmod(0o600)
+    page.write_bytes(bytes(b ^ 1 for b in page.read_bytes()))  # its only page fails its check
+    with pytest.raises(LibraryError):
+        retrieval.search_local(lib, "quillmoss")
+    ingest(lib, pdf_of("Other text.", "A healthy page."), "arxiv:2402.10092v1")  # native only
+    env = retrieval.search_local(lib, "quillmoss")  # a readable corpus exists: degrade
+    assert env["results"] == [] and env["legs"]["pdf"]["status"] == "error"

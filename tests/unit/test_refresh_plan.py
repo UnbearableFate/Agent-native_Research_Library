@@ -333,6 +333,46 @@ def test_written_pins_and_fallback_selections_stay_apart(lib: Library) -> None:
     assert paper["archived_arxiv_labels"] == ["v1", "v3"]
 
 
+def test_both_documents_keep_their_own_resolution(lib: Library) -> None:
+    ingest(lib, F.paper_pdf("v1"), f"{ARX}v1")
+    text = f"We build on {ARX} and on {ARX}v3.\n"
+    s = dossiers.save_dossier(
+        lib,
+        LABEL,
+        "survey",
+        text,
+        cutoff_date=C1,
+        confirmed=True,
+        checkpoint=True,
+        project=LABEL,
+        task_id="R1/survey",
+    )  # v3 is not archived yet: the bare id falls back to v1, the v3 pin is unresolved
+    v3 = ingest(lib, F.paper_pdf("v3"), f"{ARX}v3")
+    inv = f"Base survey: {LABEL} {s['digest']}\n\n# Inventory\n\n{text}"
+    dossiers.save_dossier(
+        lib,
+        LABEL,
+        "problem_inventory",
+        inv,
+        cutoff_date=C1,
+        confirmed=True,
+        checkpoint=True,
+        base_survey=f"{s['revision']}:{s['digest']}",
+        project=LABEL,
+        task_id="R1/survey",
+    )  # the same selectors now resolve to v3
+    record(lib, rec("a1", "R1/RQ1/main"))
+    first = make(lib)
+    [paper] = first["cited_versions"]
+    pins = {(p["in"][0], p["version_id"], p["error"]) for p in paper["pins"]}
+    assert pins == {("survey", None, "version_not_archived"), ("inventory", v3["version_id"], None)}
+    assert sorted(u["in"][0] for u in paper["unpinned"]) == ["inventory", "survey"]
+    assert len({u["version_id"] for u in paper["unpinned"]}) == 2  # v1 and v3 selections
+    assert all(len(x["in"]) == 1 for x in paper["pins"] + paper["unpinned"])
+    assert paper["highest_pinned_label"] == "v3" and paper["newer_archived"] is False
+    assert make(lib) == first  # stable on repeat
+
+
 def test_an_arxiv_alias_registered_later_lists_the_paper(lib: Library) -> None:
     from agent_native_research_library.schemas import Namespace, PaperIdentifier, PaperRecord
 

@@ -108,10 +108,11 @@ def index_version(lib: Library, version_id: str, *, if_needed: bool = False) -> 
 
 
 def in_scope(conn: sqlite3.Connection, filters: dict[str, Any]) -> bool:
-    """Whether a snapshot passage passes these search filters (a local corpus in scope)."""
+    """Whether a snapshot passage with text passes these search filters (a local corpus in
+    scope). The empty passage that marks a whitespace-only snapshot as indexed is no corpus."""
     sql = (
         "SELECT 1 FROM text_passages t JOIN versions v ON v.version_id=t.version_id "
-        "JOIN papers p ON p.paper_id=v.paper_id WHERE 1=1 "
+        "JOIN papers p ON p.paper_id=v.paper_id WHERE t.body <> '' "
     )
     args: list[Any] = []
     if filters.get("project"):
