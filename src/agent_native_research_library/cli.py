@@ -810,6 +810,79 @@ def dossier_save(
     _emit(out, json_out, human)
 
 
+@dossier_app.command("save-pair")
+@_guard
+def dossier_save_pair(
+    label: Annotated[str, typer.Argument(help="domain label, e.g. domain-b.video-world-models")],
+    survey: Annotated[Path, typer.Option("--survey", help="the survey Markdown")],
+    inventory: Annotated[
+        Path,
+        typer.Option(
+            "--inventory",
+            help="the problem inventory Markdown; it names its survey in one line "
+            "'Base survey: <label> <survey digest>'",
+        ),
+    ],
+    cutoff: Annotated[str, typer.Option("--cutoff", help="search cut-off date YYYY-MM-DD")],
+    expected_survey: Annotated[
+        int, typer.Option("--expected-survey", help="the latest survey revision you read (0: none)")
+    ],
+    expected_inventory: Annotated[
+        int,
+        typer.Option(
+            "--expected-inventory", help="the latest inventory revision you read (0: none)"
+        ),
+    ],
+    note: Annotated[str | None, typer.Option()] = None,
+    agent: Annotated[str | None, typer.Option()] = None,
+    model: Annotated[str | None, typer.Option()] = None,
+    project: Annotated[str | None, typer.Option(help="project of the run that wrote it")] = None,
+    task_id: Annotated[str | None, typer.Option("--task-id")] = None,
+    strict: Annotated[bool, typer.Option(help="refuse to save when a strict audit fails")] = False,
+    evidence_mode: ModeOpt = "available_index",
+    checkpoint: Annotated[
+        bool,
+        typer.Option(help="run the strict available_index checkpoint on both texts (one deadline)"),
+    ] = False,
+    review_id: Annotated[
+        str | None,
+        typer.Option("--review-id", help="link both revisions to this review record"),
+    ] = None,
+    json_out: JsonOpt = False,
+) -> None:
+    """Store an unconfirmed survey and its problem inventory together: both revisions or
+    neither. Rerunning the same command after an interruption returns the stored pair.
+    Confirmation stays two `dossier save --confirmed` calls."""
+    from . import dossiers
+
+    out = dossiers.save_pair(
+        _lib(),
+        label,
+        survey.read_text(encoding="utf-8"),  # strict UTF-8, universal newlines (as `save`)
+        inventory.read_text(encoding="utf-8"),
+        cutoff_date=cutoff,
+        expected_survey=expected_survey,
+        expected_inventory=expected_inventory,
+        note=note,
+        agent=agent,
+        model=model,
+        project=project,
+        task_id=task_id,
+        strict=strict,
+        evidence_mode=evidence_mode,
+        checkpoint=checkpoint,
+        review_id=review_id,
+    )
+    s, i = out["survey"], out["inventory"]
+    human = (
+        f"{out['label']} survey revision {s['revision']}"
+        + (" (reused)" if s["reused"] else "")
+        + f", problem_inventory revision {i['revision']} pinned to it; {out['pair_state']}"
+        + (" (unchanged: the stored pair)" if out["duplicate"] else "")
+    )
+    _emit(out, json_out, human)
+
+
 @dossier_app.command("show")
 @_guard
 def dossier_show(

@@ -346,6 +346,230 @@ def save_dossier(
     return out
 
 
+def save_pair(
+    lib: Library,
+    label: str,
+    survey_text: str,
+    inventory_text: str,
+    *,
+    cutoff_date: str,
+    expected_survey: int,
+    expected_inventory: int,
+    note: str | None = None,
+    agent: str | None = None,
+    model: str | None = None,
+    project: str | None = None,
+    task_id: str | None = None,
+    strict: bool = False,
+    evidence_mode: str = "available_index",
+    checkpoint: bool = False,
+    review_id: str | None = None,
+) -> dict[str, Any]:
+    """Store an unconfirmed survey and the problem inventory derived from it in one write
+    transaction: both revisions or neither. The inventory declares its base survey in one line
+    ``Base survey: <label> <survey digest>``; the structured pin names the exact survey row.
+
+    A repeat of a stored pair (both latest rows with these bytes, cut-off and pin, at the
+    expected heads or one after them, audits at least as strong) returns it without an audit.
+    Otherwise both texts are audited with one cache (and one checkpoint deadline), both heads
+    must equal the expected ones, both audits must still be fresh, the latest survey row is
+    reused when it has these bytes and a strong enough audit, and a new inventory revision is
+    pinned to it. Confirmation stays two separate ``save_dossier`` calls."""
+    lab, cut = _label(label), _cutoff(cutoff_date)
+    for name, text in (("survey", survey_text), ("problem inventory", inventory_text)):
+        if not isinstance(text, str) or not text.strip():
+            raise LibraryError("invalid_argument", f"the {name} text is empty")
+        if len(text) > MAX_TEXT:
+            raise LibraryError("too_large", f"a dossier is at most {MAX_TEXT} characters")
+    mode = check_mode(evidence_mode)
+    if checkpoint and mode != "available_index":
+        raise LibraryError("invalid_argument", "a checkpoint needs evidence_mode=available_index")
+    heads = {"survey": expected_survey, "problem_inventory": expected_inventory}
+    for kind, head in heads.items():
+        if not isinstance(head, int) or isinstance(head, bool) or head < 0:
+            raise LibraryError(
+                "invalid_argument", f"the expected {kind} head is a revision number (0: none)"
+            )
+    strict = strict or checkpoint
+    rid = str(review_id).strip() if review_id else None
+    task = optional_task_label(task_id)
+    proj = project_label(project) if project is not None and str(project).strip() else None
+    agent, model = _plain_label("agent", agent), _plain_label("model", model)
+    sd, di = _digest(survey_text), _digest(inventory_text)
+    declared = _declared_base(inventory_text, lab)
+    if declared is None:
+        raise LibraryError(
+            "base_survey_undeclared",
+            f"the inventory must name its survey in one line 'Base survey: {lab} {sd}'",
+        )
+    if declared != sd:
+        raise LibraryError(
+            "base_survey_contradicts",
+            f"the inventory declares base survey digest {declared}, but the survey text has {sd}",
+        )
+    want = _strength(mode, checkpoint, strict)
+    with lib.registry.read() as c:
+        stored = _stored_pair(c, lab, cut, sd, di, heads, want)
+        if rid is not None:
+            research_reviews.review_inputs(c, rid)
+    if stored is not None:  # a repeat (e.g. a lost acknowledgement): no audit, no new rows
+        now = utcnow()
+        with lib.registry.write() as c:
+            again = _stored_pair(c, lab, cut, sd, di, heads, want)
+            if again is None or [r["dossier_id"] for r in again] != [
+                r["dossier_id"] for r in stored
+            ]:
+                raise LibraryError(
+                    "stale_head", f"the dossiers of {lab} changed meanwhile: save again"
+                )
+            links = [_link(c, rid, r, now) for r in again] if rid is not None else None
+            state = pair_state(c, again[1])[0]
+        return _pair_out(again[0], again[1], state, True, True, None, None, links)
+    resolver = audit._Resolver(lib)
+    cache = IndexCache(
+        lib,
+        mode=mode,
+        deadline_s=CHECKPOINT_DEADLINE_S if checkpoint else None,
+        checkpoint=checkpoint,
+    )
+    results = [
+        audit.audit_text(
+            lib,
+            text,
+            name=f"{lab}/{kind}",
+            project=lab,
+            resolver=resolver,
+            cache=cache,
+            evidence_mode=mode,
+            checkpoint=checkpoint,
+        )
+        for kind, text in (("survey", survey_text), ("problem_inventory", inventory_text))
+    ]
+    for result in results:
+        _refuse_strict(result, strict, checkpoint)
+    rs, ri = results
+    now = utcnow()
+    with lib.registry.write() as c:
+        for kind, head in heads.items():
+            cur = _head(c, lab, kind)
+            if cur != head:
+                raise _stale_head(kind, lab, cur, head)
+        # both audits, also when the survey row is reused: a new inventory is pinned to it
+        _fresh(lib, c, rs, checkpoint)
+        _fresh(lib, c, ri, checkpoint)
+        review = research_reviews.review_inputs(c, rid) if rid is not None else None
+        last = _row(c, lab, "survey", "latest")
+        reused = last is not None and _reusable(last, sd, cut, want)
+        survey = last if reused else None
+        if survey is None:
+            survey = _insert(
+                c,
+                lab,
+                "survey",
+                heads["survey"] + 1,
+                survey_text,
+                sd,
+                cut,
+                False,
+                note,
+                agent,
+                model,
+                proj,
+                task,
+                rs,
+                mode,
+                checkpoint,
+                None,
+                now,
+            )
+        pinned = _pinned_survey(c, lab, cut, (survey["revision"], sd), False)
+        inventory = _insert(
+            c,
+            lab,
+            "problem_inventory",
+            heads["problem_inventory"] + 1,
+            inventory_text,
+            di,
+            cut,
+            False,
+            note,
+            agent,
+            model,
+            proj,
+            task,
+            ri,
+            mode,
+            checkpoint,
+            pinned,
+            now,
+        )
+        links = [_link(c, rid, r, now) for r in (survey, inventory)] if review is not None else None
+        state = pair_state(c, inventory)[0]
+    return _pair_out(survey, inventory, state, False, reused, rs, ri, links)
+
+
+def _reusable(row: dict[str, Any], digest: str, cutoff: str, want: tuple[int, bool]) -> bool:
+    """Whether a stored revision answers a request for these bytes with this audit strength."""
+    if row["digest"] != digest or row["cutoff_date"] != cutoff:
+        return False
+    level, clean = _stored_strength(row)
+    return level >= want[0] and (clean or not want[1])
+
+
+def _stored_pair(
+    c: Any,
+    label: str,
+    cutoff: str,
+    sd: str,
+    di: str,
+    heads: dict[str, int],
+    want: tuple[int, bool],
+) -> tuple[dict[str, Any], dict[str, Any]] | None:
+    """The stored pair a repeated ``save_pair`` returns: both latest rows have these bytes,
+    cut-off and audit strength, sit at the expected head or the one after it, and the
+    inventory's structured pin names exactly that survey row (by dossier id)."""
+    s = _row(c, label, "survey", "latest")
+    i = _row(c, label, "problem_inventory", "latest")
+    if s is None or i is None:
+        return None
+    if s["revision"] not in (heads["survey"], heads["survey"] + 1):
+        return None
+    if i["revision"] not in (heads["problem_inventory"], heads["problem_inventory"] + 1):
+        return None
+    if not (_reusable(s, sd, cutoff, want) and _reusable(i, di, cutoff, want)):
+        return None
+    state, base = pair_state(c, i)
+    if state == "invalid_pin" or base is None or base["dossier_id"] != s["dossier_id"]:
+        return None
+    return s, i
+
+
+def _pair_out(
+    survey: dict[str, Any],
+    inventory: dict[str, Any],
+    state: str,
+    duplicate: bool,
+    reused: bool,
+    rs: dict[str, Any] | None,
+    ri: dict[str, Any] | None,
+    links: list[dict[str, Any]] | None,
+) -> dict[str, Any]:
+    out: dict[str, Any] = {
+        "label": survey["label"],
+        "duplicate": duplicate,
+        "survey": {**_meta(survey), "reused": reused},
+        "inventory": {**_meta(inventory), "base_survey": _pin_view(survey)},
+        "pair_state": state,
+    }
+    if rs is not None and ri is not None:
+        out["survey"]["audit"] = rs["summary"]
+        out["inventory"]["audit"] = ri["summary"]
+        out["problems"] = {"survey": rs["problems"], "inventory": ri["problems"]}
+    if links is not None:
+        out["review_links"] = links
+    return out
+
+
 def _refuse_strict(result: dict[str, Any], strict: bool, checkpoint: bool) -> None:
     summary = result["summary"]
     if strict and summary["strict_problems"]:
