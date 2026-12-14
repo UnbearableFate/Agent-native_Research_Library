@@ -64,6 +64,10 @@ def _excerpt(text: str, limit: int = MAX_EXCERPT_CHARS) -> str:
     return text if len(text) <= limit else text[:limit].rstrip() + " …"
 
 
+DEGRADABLE = ("ragflow_unavailable", "embedding_unavailable", "missing_secret")
+CORPUS_ORDER = {"text": 0, "pdf": 1, "native": 2}  # ties: today's text-before-PDF order first
+
+
 def search_local(
     lib: Library,
     query: str,
@@ -73,7 +77,12 @@ def search_local(
     filters: dict[str, Any] | None = None,
     dataset: str | None = None,
     per_paper_cap: int | None = None,
+    local_only: bool = False,
 ) -> dict[str, Any]:
+    """Search the library: text snapshots (local full text), the native text of archived PDFs
+    (local lexical, primary dataset only) and the RAGFlow PDF index (hybrid). ``local_only``
+    never contacts RAGFlow or the embedding service. A native hit is a lead to read, not a
+    read."""
     if not query.strip():
         raise LibraryError("invalid_query", "query is empty")
     if level not in ("passage", "paper"):
@@ -81,17 +90,20 @@ def search_local(
     top_k = max(1, min(top_k, 50))
     reg = lib.registry
     name = dataset or lib.cfg.ragflow.primary_dataset
-    if name != lib.cfg.ragflow.primary_dataset and reg.get_dataset(name) is None:
+    primary = name == lib.cfg.ragflow.primary_dataset
+    if not primary and reg.get_dataset(name) is None:
         # a read-only tool must not create datasets (or adopt a foreign one by name)
         raise LibraryError("not_found", f"unknown dataset {name!r}")
     filters = filters or {}
     category = filters.get("source_kind")
     if category and category not in text_index.SOURCE_KINDS:
         raise LibraryError("invalid_argument", f"unknown source_kind {category!r}")
-    # Explicit secondary datasets have no local snapshot index.
+    if per_paper_cap is None:
+        per_paper_cap = PER_PAPER_CAP if level == "passage" else MATCHES_PER_PAPER
+    # Explicit secondary datasets have no local snapshot or native index.
     hits, text_method = (
         text_index.matches(lib, query, filters, max(30, top_k * 4))
-        if name == lib.cfg.ragflow.primary_dataset
+        if primary
         else ([], "unavailable")
     )
     ds = reg.get_dataset(name) or {}
@@ -101,47 +113,82 @@ def search_local(
         else {}
     )
     pdf_hits: list[dict[str, Any]] = []
+    pdf_error: Exception | None = None
     note = None
     with reg.read() as c:
-        has_docs = c.execute(
-            "SELECT 1 FROM index_documents WHERE dataset_name=? AND state='indexed' LIMIT 1",
-            (name,),
-        ).fetchone()
-        has_text = (
-            c.execute("SELECT 1 FROM text_passages LIMIT 1").fetchone()
-            if text_method != "unavailable"
-            else None
+        has_docs = (
+            None
+            if local_only
+            else c.execute(
+                "SELECT 1 FROM index_documents WHERE dataset_name=? AND state='indexed' LIMIT 1",
+                (name,),
+            ).fetchone()
         )
-    restricted = any(filters.get(k) for k in ("paper_ids", "project", "source_kind"))
-    doc_ids = _doc_ids_for(lib, name, filters) if restricted and has_docs else None
-    if has_docs and doc_ids != []:
-        try:
-            ds = lib.ensure_dataset(name)
-            pdf_hits, pdf_legs = _pdf_matches(lib, query, name, top_k, ds, doc_ids)
-            legs.update(pdf_legs)
-        except (LibraryError, RagflowError) as exc:
-            if (
-                not has_text
-                or isinstance(exc, LibraryError)
-                and exc.code
-                not in ("ragflow_unavailable", "embedding_unavailable", "missing_secret")
-            ):
-                raise
-            legs["pdf"] = {"status": "error", "error": redact(str(exc))}
-            note = "PDF index unavailable; returning local text matches."
+        eligible = _native_scope(c, filters) if primary else []
+        text_in_scope = text_method != "unavailable" and text_index.in_scope(c, filters)
+    if local_only:
+        legs["pdf"] = {"status": "skipped", "reason": "local_only"}
     else:
-        legs["pdf"] = {"status": "skipped", "reason": "no indexed PDF documents match filters"}
-        if not hits:
-            note = "no indexed documents match filters"
+        restricted = any(filters.get(k) for k in ("paper_ids", "project", "source_kind"))
+        doc_ids = _doc_ids_for(lib, name, filters) if restricted and has_docs else None
+        if has_docs and doc_ids != []:
+            try:
+                ds = lib.ensure_dataset(name)
+                pdf_hits, pdf_legs = _pdf_matches(lib, query, name, top_k, ds, doc_ids)
+                legs.update(pdf_legs)
+            except (LibraryError, RagflowError) as exc:
+                if isinstance(exc, LibraryError) and exc.code not in DEGRADABLE:
+                    raise
+                pdf_error = exc
+        else:
+            legs["pdf"] = {"status": "skipped", "reason": "no indexed PDF documents match filters"}
+    native_hits: list[dict[str, Any]] = []
+    if primary:  # after the remote legs: its final publication check follows any remote wait
+        from . import native_search
 
-    # Preserve the rank of each independently scored corpus. Two RAGFlow legs per PDF must
-    # not automatically outweigh every text match from the single local FTS index.
-    for rank, hit in enumerate(hits, 1):
-        hit["score"] = round(1 / (RRF_K + rank), 5)
-    if hits and pdf_hits:
-        for rank, hit in enumerate(pdf_hits, 1):
-            hit["score"] = round(1 / (RRF_K + rank), 5)
-    matches = sorted([*hits, *pdf_hits], key=lambda m: -m["score"])
+        native_hits, legs["native"] = native_search.matches(
+            lib, query, eligible, top_k=top_k, level=level, per_paper_cap=per_paper_cap
+        )
+    if pdf_error is not None:
+        # degrade only when a local corpus in scope exists (a filtered-out snapshot or a scan
+        # without searchable passages is no corpus); ownership and drift errors never degrade
+        from . import native_search
+
+        if not (text_in_scope or native_search.covers(lib, sorted({e[0] for e in eligible}))):
+            raise pdf_error
+        legs["pdf"] = {"status": "error", "error": redact(str(pdf_error))}
+        note = (
+            "PDF index unavailable; returning local matches (absence from these results is not "
+            "absence from the library)."
+        )
+    elif (
+        legs.get("pdf", {}).get("status") == "skipped"
+        and not (hits or native_hits)
+        and not local_only
+    ):
+        note = "no indexed documents match filters"
+
+    # Rank each independently scored corpus once. Two RAGFlow legs per PDF must not
+    # automatically outweigh every match from a single local index; a PDF result alone keeps its
+    # dense + lexical fusion score.
+    corpora = {"text": hits, "pdf": pdf_hits, "native": native_hits}
+    active = [k for k, v in corpora.items() if v]
+    rank_of: dict[int, int] = {}
+    for kind, items in corpora.items():
+        for i, hit in enumerate(items, 1):
+            r = hit["legs"]["native"]["rank"] if kind == "native" else i
+            rank_of[id(hit)] = r
+            if active != ["pdf"]:
+                hit["score"] = round(1 / (RRF_K + r), 5)
+    matches = sorted(
+        (h for k in corpora for h in corpora[k]),
+        key=lambda m: (
+            -m["score"],
+            CORPUS_ORDER[_corpus(m)],
+            rank_of[id(m)],
+            m["chunk_id"],
+        ),
+    )
     return _envelope(
         lib,
         name,
@@ -154,6 +201,45 @@ def search_local(
         per_paper_cap=per_paper_cap,
         note=note,
     )
+
+
+def _corpus(m: dict[str, Any]) -> str:
+    if m.get("text_source") == "native":
+        return "native"
+    return "text" if m["chunk_id"].startswith("text:") else "pdf"
+
+
+def _paper_filter(filters: dict[str, Any]) -> tuple[str, list[Any]]:
+    """The scope a search filter selects, as a predicate over ``papers p`` (the same for every
+    leg: a project means papers observed under it)."""
+    sql, args = "", []
+    if filters.get("project"):
+        sql += (
+            " AND EXISTS (SELECT 1 FROM observations o WHERE o.paper_id=p.paper_id AND o.project=?)"
+        )
+        args.append(filters["project"])
+    if filters.get("paper_ids"):
+        pids = list(filters["paper_ids"])
+        sql += f" AND p.paper_id IN ({','.join('?' for _ in pids)})"
+        args.extend(pids)
+    if filters.get("source_kind"):
+        sql += " AND p.source_kind=?"
+        args.append(filters["source_kind"])
+    return sql, args
+
+
+def _native_scope(c: Any, filters: dict[str, Any]) -> list[tuple[str, str, str]]:
+    """``(digest, paper_id, version_id)`` of the archived PDFs a search may return from native
+    text: one registry snapshot, the caller's filters applied, byte conflicts excluded."""
+    where, args = _paper_filter(filters)
+    base = (
+        "SELECT v.digest, v.paper_id, v.version_id FROM versions v "
+        "JOIN papers p ON p.paper_id=v.paper_id "
+        "WHERE v.media_type='application/pdf' AND v.digest IS NOT NULL "
+        "AND v.integrity != 'byte_conflict'"
+    )
+    rows = c.execute(base + where, args).fetchall()  # noqa: S608 -- fixed predicates
+    return [(r[0], r[1], r[2]) for r in rows]
 
 
 def _pdf_matches(
@@ -223,33 +309,15 @@ def _pdf_matches(
 
 
 def _doc_ids_for(lib: Library, dataset: str, filters: dict[str, Any]) -> list[str]:
-    reg = lib.registry
-    paper_ids = set(filters.get("paper_ids") or [])
-    with reg.read() as c:
-        if filters.get("project"):
-            rows = c.execute(
-                "SELECT DISTINCT paper_id FROM observations WHERE project=? AND paper_id IS NOT NULL",
-                (filters["project"],),
-            )
-            project_ids = {r["paper_id"] for r in rows}
-            paper_ids = paper_ids & project_ids if filters.get("paper_ids") else project_ids
-        if filters.get("source_kind"):
-            rows = c.execute(
-                "SELECT paper_id FROM papers WHERE source_kind=?", (filters["source_kind"],)
-            )
-            kind_ids = {r["paper_id"] for r in rows}
-            paper_ids = (
-                paper_ids & kind_ids
-                if filters.get("paper_ids") or filters.get("project")
-                else kind_ids
-            )
-    out: list[str] = []
-    for pid in paper_ids:
-        for v in reg.versions_of(pid):
-            for d in reg.index_documents_for_version(v["version_id"]):
-                if d["dataset_name"] == dataset and d["state"] == "indexed" and d["ragflow_doc_id"]:
-                    out.append(d["ragflow_doc_id"])
-    return out
+    where, args = _paper_filter(filters)
+    with lib.registry.read() as c:
+        base = (
+            "SELECT d.ragflow_doc_id FROM index_documents d "
+            "JOIN versions v ON v.version_id=d.version_id JOIN papers p ON p.paper_id=v.paper_id "
+            "WHERE d.dataset_name=? AND d.state='indexed' AND d.ragflow_doc_id IS NOT NULL"
+        )
+        rows = c.execute(base + where, [dataset, *args]).fetchall()  # noqa: S608 -- fixed predicates
+    return [r[0] for r in rows]
 
 
 def _envelope(
@@ -319,7 +387,8 @@ def _envelope(
         "dataset": name,
         "model": MODEL_ID,
         "fingerprint_id": ds.get("fingerprint_id"),
-        "method": "local full-text rank and PDF hybrid rank (dense + lexical RRF)",
+        "method": "local full-text rank (snapshots and native PDF text) and PDF hybrid rank "
+        "(dense + lexical RRF); one rank per corpus when several answer",
         "legs": legs,
         "results": results,
         "note": note,

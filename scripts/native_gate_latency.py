@@ -8,6 +8,12 @@
    stuck in an upload that hangs (a TCP server that accepts and never answers) or is refused,
    with ten more index jobs queued behind it: target <= 15 s. Also a batch of five at once
    (reported separately), and afterwards the index lane is released and must drain.
+4. In the same setting (plus an unrelated PDF already indexed in the primary dataset), accepted
+   single-PDF intake to the first ``search_local(local_only=True)`` hit that names the new
+   version, the expected physical page and ``text_source=native`` (a unique marker per trial):
+   target p95 <= 15 s. The search library's remote client and embedding probe refuse every call
+   (counted). Then native query latency over all entries (rare and common terms): target p95
+   <= 300 ms, with the side-index size and peak memory.
 
 Everything runs in a temporary library home; the remote side of the index lane is the test fake
 except for the upload, which goes to a real local socket. The source PDF is only read.
@@ -22,8 +28,10 @@ import argparse
 import contextlib
 import json
 import random
+import resource
 import shutil
 import socket
+import sqlite3
 import statistics
 import sys
 import tempfile
@@ -44,6 +52,7 @@ from agent_native_research_library.library import Library  # noqa: E402
 from agent_native_research_library.quotes import IndexCache, check_in_version  # noqa: E402
 from agent_native_research_library.ragflow import RagflowClient  # noqa: E402
 from agent_native_research_library.worker import Worker  # noqa: E402
+from tests import native_fixtures as F  # noqa: E402
 from tests.conftest import PINNED, FakeRagflow  # noqa: E402
 
 
@@ -225,6 +234,73 @@ def first_positive(
     return float("inf")
 
 
+class Refuse:
+    """A remote client for the search library: every call is counted and refused."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def __getattr__(self, name: str) -> Any:
+        self.calls += 1
+        raise RuntimeError(f"local-only search called the remote client ({name})")
+
+
+class SearchLibrary(Library):
+    """The library a local-only search runs in: the embedding probe and dataset use refuse."""
+
+    remote_calls = 0
+
+    def embedding_health(self, **kw: Any) -> dict[str, Any]:  # type: ignore[override]
+        SearchLibrary.remote_calls += 1
+        raise RuntimeError("local-only search probed the embedding service")
+
+    def ensure_dataset(self, name: str, *, claim: bool = True) -> dict[str, Any]:
+        SearchLibrary.remote_calls += 1
+        raise RuntimeError("local-only search touched the RAGFlow dataset")
+
+
+def marker_pdf() -> tuple[bytes, str]:
+    word = "mk" + "".join(random.choice("bcdfghjklmnpqrstvwxz") for _ in range(10))  # noqa: S311 -- a test marker
+    filler = "This sentence pads the page beyond the sparse-page threshold of the extractor."
+    pages = [
+        ["Front matter of the trial paper.", filler],
+        [f"The {word} marker.", filler],
+        [filler],
+    ]
+    return F.lines_pdf(pages), word
+
+
+def first_native_hit(
+    search: Library, lib: Library, job_id: str, word: str, deadline_s: float = 120.0
+) -> float:
+    """Seconds from now until a local-only search finds ``word`` on page 2 of the job's version,
+    from native text."""
+    t0 = time.monotonic()
+    while time.monotonic() - t0 < deadline_s:
+        vid = (lib.registry.get_job(job_id).get("result") or {}).get("version_id")
+        if vid:
+            env = retrieval.search_local(search, word, local_only=True)
+            if any(
+                h["version_id"] == vid and h["page"] == 2 and h.get("text_source") == "native"
+                for h in env["results"]
+            ):
+                return time.monotonic() - t0
+        time.sleep(0.01)
+    return float("inf")
+
+
+def query_latency(search: Library, quote: str, runs: int = 20) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for name, q in (("quote_terms", quote), ("common_term", "the"), ("zero_hit", "zzqxjv")):
+        xs = []
+        for _ in range(runs):
+            t = time.monotonic()
+            env = retrieval.search_local(search, q, local_only=True, top_k=10)
+            xs.append(time.monotonic() - t)
+        out[name] = {**stats(xs), "results": len(env["results"]), "leg": env["legs"]["native"]}
+    return out
+
+
 def intake(pdf: Path, quote: str, trials: int, work: Path, mode: str) -> dict[str, Any]:
     inbox = work / f"inbox-{mode}"
     inbox.mkdir()
@@ -233,6 +309,12 @@ def intake(pdf: Path, quote: str, trials: int, work: Path, mode: str) -> dict[st
     Library.embedding_health = lambda self, **kw: {"status": "ok", "fingerprint": dict(PINNED)}  # type: ignore[method-assign]
     data = pdf.read_bytes()
     setup = Library(cfg, ragflow=fake)  # type: ignore[arg-type]
+    # an unrelated PDF already indexed in the primary dataset (a hybrid search would go remote)
+    jid = submit(setup, inbox, unique(data), "indexed-0")
+    Worker(setup).run_until([jid], 60, poll_s=0.01)
+    ijob = setup.registry.get_job(jid)["result"]["index_job_id"]
+    Worker(setup, types=["native_extract", "index"]).run_until([ijob], 60, poll_s=0.01)
+    assert setup.registry.get_job(ijob)["state"] == "succeeded"
     for i in range(11):  # eleven archived PDFs whose index jobs wait; their native text is done
         jid = submit(setup, inbox, unique(data), f"queued-{i}")
         w = Worker(setup, types=["survey_import", "native_extract"])
@@ -279,6 +361,15 @@ def intake(pdf: Path, quote: str, trials: int, work: Path, mode: str) -> dict[st
         for i in range(trials):
             jid = submit(local_lib, inbox, unique(data), f"single-{i}")
             singles.append(first_positive(local_lib, jid, quote))
+        refuse = Refuse()
+        search_lib = SearchLibrary(cfg, ragflow=refuse)  # type: ignore[arg-type]
+        SearchLibrary.remote_calls = 0
+        searches = []
+        for i in range(trials):
+            body, word = marker_pdf()
+            jid = submit(local_lib, inbox, body, f"search-{i}")
+            searches.append(first_native_hit(search_lib, local_lib, jid, word))
+        queries = query_latency(search_lib, quote)
         t0 = time.monotonic()  # each batch latency counts from the start of the batch submit
         jobs = [submit(local_lib, inbox, unique(data), f"batch-{i}") for i in range(5)]
         batch = [first_positive(local_lib, j, quote, t0) for j in jobs]
@@ -314,6 +405,12 @@ def intake(pdf: Path, quote: str, trials: int, work: Path, mode: str) -> dict[st
         "upload_attempts_total": remote.upload_attempts,
         "single_intake_to_first_positive_seconds": stats(singles),
         "single_failures": sum(1 for s in singles if s == float("inf")),
+        "single_intake_to_first_native_search_hit_seconds": stats(searches),
+        "search_failures": sum(1 for s in searches if s == float("inf")),
+        "remote_calls_during_local_only_search": refuse.calls + SearchLibrary.remote_calls,
+        "native_query_seconds": queries,
+        "side_index": side_index(local_lib),
+        "peak_rss_mib": round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024, 1),
         "batch_of_5_per_item_seconds_from_submit": stats(batch),
         "batch_of_5_all_positive_seconds": round(batch_all, 3),
         "index_lane_after_release": {
@@ -323,6 +420,27 @@ def intake(pdf: Path, quote: str, trials: int, work: Path, mode: str) -> dict[st
             "note": "retry_wait jobs were forced due; not production back-off latency",
         },
         "worker_errors": errors[:10],
+    }
+
+
+def side_index(lib: Library) -> dict[str, Any]:
+    from agent_native_research_library import native_search
+
+    path = native_search.path(lib)
+    with contextlib.closing(sqlite3.connect(path)) as c:
+        entries, pages_with_text = c.execute(
+            "SELECT COUNT(*), (SELECT COUNT(DISTINCT digest || ':' || page) FROM passages) "
+            "FROM entries"
+        ).fetchone()
+        passages = c.execute("SELECT COUNT(*) FROM passages").fetchone()[0]
+    size = path.stat().st_size
+    wal = Path(f"{path}-wal")
+    return {
+        "entries": entries,
+        "passages": passages,
+        "bytes": size,
+        "wal_bytes": wal.stat().st_size if wal.exists() else 0,
+        "bytes_per_page_with_text": round(size / max(1, pages_with_text)),
     }
 
 

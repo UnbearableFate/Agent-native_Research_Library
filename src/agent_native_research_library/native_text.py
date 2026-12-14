@@ -598,7 +598,12 @@ def handle_native_extract(lib: Library, job: dict[str, Any]) -> dict[str, Any]:
         raise Retry("native_cache_io", f"{type(exc).__name__}: {exc}"[:200], 30.0) from exc
     if guard is not None and guard.lost:
         raise LeaseLost(job["job_id"])
-    result["rechecked"] = recheck_after_publication(lib, version["digest"])
+    result["rechecked"] = recheck_after_publication(lib, version["digest"])  # evidence first
+    from . import native_search
+
+    # the passages of the entry served now (also after ``reused``: a crash may have come between
+    # publication and indexing); optional, never fails the job
+    result["search_index"] = native_search.index_quietly(lib, version["digest"])
     return result
 
 
@@ -710,19 +715,29 @@ def revoke(lib: Library, digest: str) -> dict[str, Any]:
         raise LibraryError("invalid_argument", "digest must be a BLAKE2b-256 hex digest")
     base = _digest_dir(lib, digest)
     moved = []
+    withdrawn: list[str] = []  # the publications taken out of service
     # under the registry's write lock: a save that cleared a quote with one of these entries
     # validates, in its own write transaction, that the entry is still served (``served``), so a
     # withdrawal either precedes that validation (the save is refused) or follows the commit
     with lib.registry.write(), contextlib.suppress(FileNotFoundError):
         for entry in base.iterdir():
             if _GEN.fullmatch(entry.name):
+                with contextlib.suppress(OSError, ValueError, AttributeError):
+                    check = json.loads((entry / "manifest.json").read_text()).get("check")
+                    if isinstance(check, str):
+                        withdrawn.append(check)
                 # unique: a second withdrawal in the same second must not collide with the first
                 stamp = f"{time.strftime('%Y%m%dT%H%M%S')}-{secrets.token_hex(4)}"
                 os.rename(entry, base / f"{entry.name}.revoked-{stamp}")
                 moved.append(entry.name)
         if moved:
             _fsync_path(base)
-    return {"digest": digest, "revoked": moved}
+    from . import native_search
+
+    # outside the registry lock; only rows of the withdrawn publications (a later publication's
+    # rows stay); a failure is harmless: queries drop rows of publications no longer served
+    removed = native_search.forget(lib, digest, withdrawn)
+    return {"digest": digest, "revoked": moved, "search_rows_removed": removed}
 
 
 def publication(text: NativeText) -> str:

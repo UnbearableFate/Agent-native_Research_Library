@@ -1,0 +1,396 @@
+"""Native passage search (plan item 1): a newly archived PDF is searchable from its native text
+without RAGFlow; rows describe one publication and are never served stale; the leg keeps a pool
+counted the way the envelope selects; RAGFlow failures degrade only with a local corpus in
+scope."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import sqlite3
+from pathlib import Path
+from typing import Any
+
+import pytest
+from fastmcp import Client
+from typer.testing import CliRunner
+
+from agent_native_research_library import (
+    cli,
+    mcp_server,
+    native_search,
+    native_text,
+    progress,
+    retrieval,
+)
+from agent_native_research_library.library import Library, LibraryError
+from agent_native_research_library.ragflow import RagflowError
+from agent_native_research_library.worker import Worker
+from tests import native_fixtures as F
+from tests.conftest import FakeRagflow, submit_pdf
+from tests.unit.test_native_extraction import ingest, version
+from tests.unit.test_text_snapshots import import_snapshot
+
+runner = CliRunner()
+
+
+FILLER = "This sentence pads the page beyond the sparse-page threshold of the extractor."
+
+
+def pdf_of(*pages: str) -> bytes:
+    """One page per string, each padded so that it is not a sparse (gap) page."""
+    return F.lines_pdf([[line, FILLER] for line in pages])
+
+
+def no_remote(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    calls: list[str] = []
+
+    def refuse(*a: Any, **k: Any) -> Any:
+        calls.append("remote")
+        raise AssertionError("a local-only search contacted a remote service")
+
+    monkeypatch.setattr(Library, "ragflow", refuse)
+    monkeypatch.setattr(Library, "embedding_health", refuse)
+    monkeypatch.setattr(Library, "ensure_dataset", refuse)
+    return calls
+
+
+def native_hits(env: dict[str, Any]) -> list[dict[str, Any]]:
+    return [r for r in env["results"] if r.get("text_source") == "native"]
+
+
+def rows(lib: Library) -> int:
+    with sqlite3.connect(native_search.path(lib)) as c:
+        return c.execute("SELECT COUNT(*) FROM passages").fetchone()[0]
+
+
+# -- lifecycle --------------------------------------------------------------------------------
+def test_a_new_pdf_is_found_from_native_text_without_any_remote_call(
+    lib: Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data = pdf_of("Front matter of the paper.", "The quillwort marker appears on page two.")
+    r = ingest(lib, data, "arxiv:2402.10001v1")  # import + native extraction; no index job runs
+    calls = no_remote(monkeypatch)
+    env = retrieval.search_local(lib, "quillwort", local_only=True)
+    [hit] = env["results"]
+    assert (hit["version_id"], hit["page"], hit["text_source"]) == (r["version_id"], 2, "native")
+    assert hit["locator"] == "p. 2" and "quillwort" in hit["text"]
+    assert hit["media_type"] == "application/pdf" and hit["model"] is None
+    assert env["legs"]["pdf"] == {"status": "skipped", "reason": "local_only"}
+    assert env["legs"]["native"]["status"] == "ok" and calls == []
+    # the hit reopens at its page and offset
+    out = retrieval.read_paper(
+        lib,
+        r["paper_id"],
+        version_id=r["version_id"],
+        source="native",
+        page=2,
+        offset=hit["offset"],
+        record=False,
+    )
+    assert out["text"].startswith(hit["text"][:20])
+
+
+def test_an_indexed_pdf_answers_from_both_corpora_and_survives_an_outage(
+    lib: Library, fake_rf: FakeRagflow, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data = pdf_of("Intro text.", "The hornwort result on page two.")
+    r = submit_pdf(lib, "arxiv:2402.10002v1", data=data, project="survey")
+    Worker(lib).run_until([r["job_id"]], 10, poll_s=0.01)
+    result = lib.registry.get_job(r["job_id"])["result"]
+    Worker(lib, types=["native_extract", "index"]).run_until(
+        [result["native_job_id"], result["index_job_id"]], 10, poll_s=0.01
+    )
+    doc = next(iter(fake_rf.docs))
+    fake_rf.retrieve_results = [
+        {"id": "c1", "document_id": doc, "content": "hornwort", "positions": [[2, 0, 0, 0, 0]]}
+    ]
+    env = retrieval.search_local(lib, "hornwort")
+    assert {retrieval._corpus(h) for h in env["results"]} == {"pdf", "native"}
+    assert all(h["paper_id"] == result["paper_id"] for h in env["results"])
+
+    def half(question: str, ids: list[str], **kw: Any) -> dict[str, Any]:
+        if kw.get("keywords_similarity_weight") == 1.0:
+            raise RagflowError("lexical leg down", retryable=True)
+        return {"chunks": []}
+
+    monkeypatch.setattr(fake_rf, "retrieve", half)  # dense ok with zero hits, lexical failed
+    env = retrieval.search_local(lib, "hornwort")
+    assert env["legs"]["dense"]["status"] == "ok" and env["legs"]["lexical"]["status"] == "error"
+    assert [h["text_source"] for h in env["results"]] == ["native"]
+
+    def down(*a: Any, **k: Any) -> Any:
+        raise RagflowError("offline", retryable=True)
+
+    monkeypatch.setattr(fake_rf, "retrieve", down)
+    env = retrieval.search_local(lib, "hornwort", filters={"project": "survey"})
+    assert env["legs"]["pdf"]["status"] == "error" and "absence" in env["note"]
+    assert [h["text_source"] for h in env["results"]] == ["native"]
+
+
+def test_two_papers_sharing_bytes_are_both_found_and_filters_apply(lib: Library) -> None:
+    data = pdf_of("A shared spleenwort sentence.")
+    a = ingest(lib, data, "arxiv:2402.10003v1")
+    b = ingest(lib, data, "arxiv:2402.10004v1", extract=False)
+    assert a["paper_id"] != b["paper_id"]
+    assert version(lib, a["version_id"])["digest"] == version(lib, b["version_id"])["digest"]
+    env = retrieval.search_local(lib, "spleenwort", local_only=True)
+    assert {h["version_id"] for h in env["results"]} == {a["version_id"], b["version_id"]}
+    assert len({h["legs"]["native"]["rank"] for h in env["results"]}) == 1  # one shared rank
+    only = retrieval.search_local(
+        lib, "spleenwort", local_only=True, filters={"paper_ids": [b["paper_id"]]}
+    )
+    assert [h["version_id"] for h in only["results"]] == [b["version_id"]]
+    with lib.registry.write() as c:
+        c.execute(
+            "UPDATE versions SET integrity='byte_conflict' WHERE version_id=?", (b["version_id"],)
+        )
+    env = retrieval.search_local(lib, "spleenwort", local_only=True)
+    assert [h["version_id"] for h in env["results"]] == [a["version_id"]]
+
+
+def test_the_pool_counts_papers_the_way_the_envelope_selects(lib: Library) -> None:
+    heavy = ingest(lib, pdf_of(*["moonwort moonwort moonwort moonwort"] * 5), "arxiv:2402.10005v1")
+    light = ingest(
+        lib,
+        pdf_of("A long page that mentions moonwort once among many other words."),
+        "arxiv:2402.10006v1",
+    )
+    env = retrieval.search_local(lib, "moonwort", local_only=True, level="paper", top_k=2)
+    assert [r["paper_id"] for r in env["results"]] == [heavy["paper_id"], light["paper_id"]]
+    env = retrieval.search_local(lib, "moonwort", local_only=True, top_k=2, per_paper_cap=1)
+    assert [r["paper_id"] for r in env["results"]] == [heavy["paper_id"], light["paper_id"]]
+
+
+def test_cjk_queries_match_and_unbroken_runs_are_cut_without_losing_a_bigram() -> None:
+    run = "".join(chr(0x4E00 + (i * 7) % 2000) for i in range(825))
+    cuts = list(native_search.windows(run))
+    assert cuts[0][0] == 0 and cuts[-1][1] == len(run)
+    assert all(b - a <= native_search.WINDOW for a, b in cuts)
+    assert all(nxt[0] == prev[1] - 1 for prev, nxt in zip(cuts, cuts[1:], strict=False))
+    covered = {run[i : i + 2] for a, b in cuts for i in range(a, b - 1)}
+    assert covered == {run[i : i + 2] for i in range(len(run) - 1)}
+    words = " ".join(["word"] * 400)
+    cuts = list(native_search.windows(words))
+    assert all(words[b] == " " for _, b in cuts[:-1]) and cuts[-1][1] == len(words)
+
+
+# -- consistency ------------------------------------------------------------------------------
+def test_revocation_and_replacement_never_serve_old_rows(
+    lib: Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    r = ingest(lib, pdf_of("The adderstongue line."), "arxiv:2402.10007v1")
+    v = version(lib, r["version_id"])
+    old = native_hits(retrieval.search_local(lib, "adderstongue", local_only=True))[0]
+    out = native_text.revoke(lib, v["digest"])
+    assert out["search_rows_removed"] and rows(lib) == 0
+    assert retrieval.search_local(lib, "adderstongue", local_only=True)["results"] == []
+    # a cleanup that did not run: the rows stay, but are never served
+    monkeypatch.setattr(native_text, "utcnow", lambda: "2026-12-14T00:00:00Z")
+    native_text.extract(lib, v)
+    native_search.index_digest(lib, v["digest"])
+    monkeypatch.setattr(native_search, "forget", lambda *a, **k: False)
+    native_text.revoke(lib, v["digest"])
+    native_text.extract(lib, v)  # same second, same build: only the publication differs
+    env = retrieval.search_local(lib, "adderstongue", local_only=True)
+    assert env["results"] == [] and env["legs"]["native"]["stale"] == 1
+    native_search.index_digest(lib, v["digest"])
+    [hit] = retrieval.search_local(lib, "adderstongue", local_only=True)["results"]
+    assert hit["publication"] != old["publication"]
+    assert hit["publication"] == native_text.publication(native_text.winner(lib, v["digest"]))
+
+
+def test_a_cleanup_never_removes_a_later_publication(lib: Library) -> None:
+    r = ingest(lib, pdf_of("The clubmoss line."), "arxiv:2402.10008v1")
+    digest = version(lib, r["version_id"])["digest"]
+    assert not native_search.forget(lib, digest, ["0" * 32])  # a withdrawn, older publication
+    assert rows(lib) == 1
+
+
+def test_a_writer_whose_entry_changes_meanwhile_indexes_the_new_one(
+    lib: Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    r = ingest(lib, pdf_of("The quillwort line."), "arxiv:2402.10009v1")
+    digest = version(lib, r["version_id"])["digest"]
+    pub = native_text.publication(native_text.winner(lib, digest))
+    assert native_search.forget(lib, digest, [pub]) and rows(lib) == 0
+    real = native_search._publication_of
+    seen: list[int] = []
+
+    def changing(lib_: Library, d: str) -> str | None:
+        seen.append(1)
+        return "changed" if len(seen) == 1 else real(lib_, d)
+
+    monkeypatch.setattr(native_search, "_publication_of", changing)
+    out = native_search.index_digest(lib, digest)
+    assert out["status"] == "indexed" and len(seen) == 2  # rolled back once, then committed
+    assert rows(lib) == 1
+
+
+def test_a_partial_entry_is_repaired_by_ordinary_reconciliation(lib: Library) -> None:
+    r = ingest(lib, pdf_of("Page one horsetail.", "Page two horsetail."), "arxiv:2402.10010v1")
+    digest = version(lib, r["version_id"])["digest"]
+    win = native_text.winner(lib, digest)
+    assert win is not None
+    page = win.root / win.manifest["pages"][1]["file"]
+    good = page.read_bytes()
+    page.chmod(0o600)
+    page.write_bytes(bytes(b ^ 1 for b in good))  # same size, wrong hash
+    assert native_search.forget(lib, digest, [native_text.publication(win)])  # index anew
+    assert native_search.index_digest(lib, digest)["skipped_pages"] == 1
+    assert native_search.entry_state(lib, digest)["search"] == "partial"
+    page.write_bytes(good)  # restored exactly: the publication did not change
+    out = native_search.reconcile(lib)
+    assert (
+        out.get("indexed") == 1 and native_search.entry_state(lib, digest)["search"] == "complete"
+    )
+    env = retrieval.search_local(lib, "horsetail", local_only=True)
+    assert sorted(h["page"] for h in env["results"]) == [1, 2]
+
+
+def test_a_hit_page_that_fails_its_check_drops_its_hits(lib: Library) -> None:
+    r = ingest(lib, pdf_of("Page one firmoss.", "Page two firmoss."), "arxiv:2402.10011v1")
+    digest = version(lib, r["version_id"])["digest"]
+    win = native_text.winner(lib, digest)
+    assert win is not None
+    page = win.root / win.manifest["pages"][0]["file"]
+    page.chmod(0o600)
+    page.write_bytes(bytes(b ^ 1 for b in page.read_bytes()))
+    env = retrieval.search_local(lib, "firmoss", local_only=True)
+    assert [h["page"] for h in env["results"]] == [2]
+    assert env["legs"]["native"]["corrupt_pages"] == 1
+
+
+def test_a_side_index_failure_never_fails_the_extraction_job(
+    lib: Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(*a: Any, **k: Any) -> Any:
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(native_search, "index_digest", broken)
+    r = submit_pdf(lib, "arxiv:2402.10012v1", data=pdf_of("Ground pine."))
+    Worker(lib, types=["survey_import"]).run_once([r["job_id"]])
+    jid = lib.registry.get_job(r["job_id"])["result"]["native_job_id"]
+    Worker(lib, types=["native_extract"]).run_once([jid])
+    job = lib.registry.get_job(jid)
+    assert job["state"] == "succeeded"
+    assert job["result"]["search_index"]["status"] == "error" and "rechecked" in job["result"]
+
+
+def test_without_fts5_or_with_another_schema_the_leg_is_unavailable(
+    lib: Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ingest(lib, pdf_of("The bracken line."), "arxiv:2402.10013v1")
+    with sqlite3.connect(native_search.path(lib)) as c:
+        c.execute("UPDATE meta SET value='older' WHERE key='segmenter'")
+        before = c.execute("SELECT COUNT(*) FROM passages").fetchone()[0]
+    env = retrieval.search_local(lib, "bracken", local_only=True)
+    assert env["legs"]["native"] == {"status": "unavailable", "reason": "search_index_schema"}
+    assert rows(lib) == before  # a reader never resets the tables
+    native_search.path(lib).unlink()
+    create = list(native_search._CREATE)
+    create[-1] = create[-1].replace("fts5(", "fts5_missing(")
+    monkeypatch.setattr(native_search, "_CREATE", tuple(create))
+    assert native_search.index_quietly(lib, "a" * 64)["status"] == "unavailable"
+    env = retrieval.search_local(lib, "bracken", local_only=True)
+    assert env["legs"]["native"]["status"] == "unavailable" and env["results"] == []
+
+
+# -- degradation ------------------------------------------------------------------------------
+def indexed_only(lib: Library, fake_rf: FakeRagflow, data: bytes, ident: str) -> dict[str, Any]:
+    """A PDF indexed in RAGFlow whose native text was never extracted."""
+    r = submit_pdf(lib, ident, data=data, project="survey")
+    Worker(lib, types=["survey_import"]).run_once([r["job_id"]])
+    result = lib.registry.get_job(r["job_id"])["result"]
+    Worker(lib, types=["index"]).run_until([result["index_job_id"]], 10, poll_s=0.01)
+    return result
+
+
+def offline(fake_rf: FakeRagflow, monkeypatch: pytest.MonkeyPatch) -> None:
+    def down(*a: Any, **k: Any) -> Any:
+        raise RagflowError("offline", retryable=True)
+
+    monkeypatch.setattr(fake_rf, "retrieve", down)
+
+
+def test_an_outage_is_not_hidden_by_a_corpus_outside_the_scope(
+    lib: Library, fake_rf: FakeRagflow, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import_snapshot(lib, tmp_path / "inbox", "a snapshot about moonwort", "r1")
+    pdf = indexed_only(lib, fake_rf, pdf_of("Indexed moonwort text."), "arxiv:2402.10014v1")
+    offline(fake_rf, monkeypatch)
+    with pytest.raises(LibraryError) as e:
+        retrieval.search_local(lib, "moonwort", filters={"paper_ids": [pdf["paper_id"]]})
+    assert e.value.code == "ragflow_unavailable"
+
+
+def test_a_scan_without_searchable_passages_is_no_local_corpus(
+    lib: Library, fake_rf: FakeRagflow, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    r = indexed_only(lib, fake_rf, F.image_only_pdf(), "arxiv:2402.10015v1")
+    Worker(lib, types=["native_extract"]).run_once([r["native_job_id"]])
+    digest = version(lib, r["version_id"])["digest"]
+    assert native_search.entry_state(lib, digest)["search"] == "empty"
+    offline(fake_rf, monkeypatch)
+    with pytest.raises(LibraryError):
+        retrieval.search_local(lib, "anything")
+
+
+def test_a_wrong_marker_after_marking_is_an_ownership_error(
+    lib: Library, fake_rf: FakeRagflow
+) -> None:
+    row = lib.ensure_dataset("papers-old")
+    fake_rf.datasets[row["ragflow_id"]]["description"] = ""  # unmarked, as before 0008
+    real = fake_rf.update_dataset
+
+    def foreign(dataset_id: str, **kw: Any) -> Any:
+        out = real(dataset_id, **kw)
+        fake_rf.datasets[dataset_id]["description"] = "library:" + "f" * 32
+        return out
+
+    fake_rf.update_dataset = foreign  # type: ignore[method-assign]
+    again = Library(lib.cfg, ragflow=fake_rf)  # type: ignore[arg-type]
+    with pytest.raises(LibraryError) as e:
+        again.ensure_dataset("papers-old")
+    assert e.value.code == "dataset_ownership_unverified"
+    assert e.value.code not in retrieval.DEGRADABLE
+
+
+# -- surfaces ---------------------------------------------------------------------------------
+def test_progress_reports_whether_the_version_is_searchable(lib: Library) -> None:
+    data = pdf_of("The polypody line.")
+    r = submit_pdf(lib, "arxiv:2402.10016v1", data=data)
+    Worker(lib, types=["survey_import"]).run_once([r["job_id"]])
+    sid = f"test-2402.10016-v1-{hashlib.blake2b(data, digest_size=16).hexdigest()}"
+    snap = progress.get_progress(lib, "fixture", submission_ids=[sid])
+    assert snap["items"][0]["native"]["search"] in ("missing", "unavailable")
+    jid = lib.registry.get_job(r["job_id"])["result"]["native_job_id"]
+    Worker(lib, types=["native_extract"]).run_once([jid])
+    snap = progress.get_progress(lib, "fixture", submission_ids=[sid])
+    native = snap["items"][0]["native"]
+    assert native["search"] == "complete" and native["passages"] == 1
+
+
+def test_mcp_and_cli_offer_local_only(
+    lib: Library, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    ingest(lib, pdf_of("The wall rue line."), "arxiv:2402.10017v1")
+    calls = no_remote(monkeypatch)
+    monkeypatch.setattr(mcp_server, "lib", lambda: lib)
+
+    async def go() -> Any:
+        async with Client(mcp_server.mcp) as c:
+            return (
+                await c.call_tool("search_local", {"query": "wall rue", "local_only": True})
+            ).data
+
+    out = asyncio.run(go())
+    assert out["results"][0]["text_source"] == "native"
+    monkeypatch.setattr(cli, "_lib", lambda: lib)
+    res = runner.invoke(cli.app, ["search", "wall rue", "--local-only", "--json"])
+    assert res.exit_code == 0, res.output
+    assert json.loads(res.output)["local"]["results"][0]["text_source"] == "native"
+    res = runner.invoke(cli.app, ["native", "search-repair", "--rebuild", "--json"])
+    assert res.exit_code == 0 and json.loads(res.output)["indexed"] == 1
+    assert calls == []

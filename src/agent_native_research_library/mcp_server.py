@@ -155,8 +155,16 @@ def search_local_tool(
     project: str | None = None,
     dataset: str | None = None,
     source_kind: str | None = None,
+    local_only: StrictBool = False,
 ) -> dict[str, Any]:
-    """Search the local library (passage or paper level). Returns excerpts with provenance."""
+    """Search the local library (passage or paper level). Returns excerpts with provenance.
+
+    Text snapshots and the native text of archived PDFs are searched locally; the PDF index
+    (RAGFlow) adds hybrid hits. A hit with text_source="native" is a lexical lead, not a read:
+    open it with read_paper(paper_id, version_id, source="native", page, offset) before relying
+    on it. legs.native.without_entry counts archived PDFs not yet searchable, so absence here
+    is not absence from the library. local_only=true never contacts RAGFlow or the embedding
+    service (use it right after intake or while the index is unavailable)."""
     return search_local(
         lib(),
         query,
@@ -164,6 +172,7 @@ def search_local_tool(
         level=level,
         dataset=dataset,
         filters={"project": project, "source_kind": source_kind},
+        local_only=local_only,
     )
 
 

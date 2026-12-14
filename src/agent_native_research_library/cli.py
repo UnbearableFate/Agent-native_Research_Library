@@ -138,13 +138,26 @@ def search(
     source_kind: Annotated[
         str | None, typer.Option(help="paper | blog | repo_doc | web_doc")
     ] = None,
+    local_only: Annotated[
+        bool,
+        typer.Option(
+            "--local-only",
+            help="search only local text (snapshots and native PDF text); never contacts RAGFlow "
+            "or the embedding service",
+        ),
+    ] = False,
     json_out: JsonOpt = False,
 ) -> None:
-    """Search material in the local library."""
+    """Search material in the local library. A hit with text_source=native is a lexical lead
+    from an archived PDF: read the page before relying on it."""
     filters = {
         key: value for key, value in (("project", project), ("source_kind", source_kind)) if value
     }
-    out = {"local": search_local(_lib(), query, top_k=top_k, level=level, filters=filters)}
+    out = {
+        "local": search_local(
+            _lib(), query, top_k=top_k, level=level, filters=filters, local_only=local_only
+        )
+    }
     lines: list[str] = []
     for r in (out.get("local") or {}).get("results", []):
         loc = f"p.{r['page']}" if r.get("page") else "p.?"
@@ -916,10 +929,29 @@ def native_backfill(
     json_out: JsonOpt = False,
 ) -> None:
     """Queue native extraction for archived PDFs without current native text (resumable: run it
-    again to continue). A worker running native_extract does the work."""
-    from . import native_text
+    again to continue; a worker running native_extract does the work), and bring the native
+    search index in line with the cache (reads pages, never re-extracts)."""
+    from . import native_search, native_text
 
-    out = native_text.backfill(_lib(), limit=limit, retry_failed=retry_failed, version_ids=version)
+    lib = _lib()
+    out = native_text.backfill(lib, limit=limit, retry_failed=retry_failed, version_ids=version)
+    out["search_index"] = native_search.reconcile(lib, version_ids=version)
+    _emit(out, json_out, json.dumps(out, ensure_ascii=False))
+
+
+@native_app.command("search-repair")
+@_guard
+def native_search_repair(
+    rebuild: Annotated[
+        bool, typer.Option("--rebuild", help="clear the search index first, then rebuild it")
+    ] = False,
+    json_out: JsonOpt = False,
+) -> None:
+    """Reconcile the native search index with the cache: index missing, replaced or partial
+    entries and remove rows nothing serves. No extraction jobs."""
+    from . import native_search
+
+    out = native_search.reconcile(_lib(), rebuild=rebuild)
     _emit(out, json_out, json.dumps(out, ensure_ascii=False))
 
 

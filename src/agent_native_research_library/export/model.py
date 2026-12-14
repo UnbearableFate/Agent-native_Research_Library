@@ -536,8 +536,15 @@ def select_candidates(lib: Library, params: SelectionParams) -> Selection:
             "note": env.get("note"),
             "result_count": len(env["results"]),
         }
-        if any(v.get("status") != "ok" for v in env["legs"].values()):
-            warnings.append("one retrieval leg failed; results come from the remaining leg only")
+        down = sorted(k for k, v in env["legs"].items() if v.get("status") != "ok")
+        if down:
+            left = sorted(k for k, v in env["legs"].items() if v.get("status") == "ok")
+            warnings.append(
+                "retrieval legs not answering: "
+                + ", ".join(f"{k} ({env['legs'][k].get('status')})" for k in down)
+                + "; results come from "
+                + (", ".join(left) if left else "no leg")
+            )
         for rank, res in enumerate(env["results"], start=1):
             pid = res["paper_id"]
             if pid in cands:

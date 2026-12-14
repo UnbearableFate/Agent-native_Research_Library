@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from . import native_text
+from . import native_search, native_text
 from .errors import LibraryError
 from .labels import task_label
 from .library import Library
@@ -138,9 +138,13 @@ def _item(lib: Library, c: Any, project: str, r: Any) -> dict[str, Any]:
             state, reason = "missing", "native_cache_missing"
         else:
             state, reason = "pending", "native_text_not_ready"
+        search = native_search.entry_state(lib, version["digest"])
         item["native"] = {
             "state": state,
             "reason": reason,
+            # whether search_local can find its passages now (complete, partial, empty, missing)
+            "search": search["search"],
+            "passages": search.get("passages"),
             "build_current": cached.current if cached is not None else None,
             "cache_observed": "filesystem, at the time of this call (not part of the snapshot)",
             # the job of the current build (or the newest one), and the one the import queued

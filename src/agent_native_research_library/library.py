@@ -220,8 +220,10 @@ class Library:
                 mark = dataset_marker(me)
                 rf.update_dataset(dataset_id, description=f"{old}\n{mark}" if old else mark)
                 if dataset_owner(rf.get_dataset(dataset_id)) != me:
+                    # an observed wrong or missing marker is an ownership question, not an
+                    # outage: never degraded to a local-only search result
                     raise LibraryError(
-                        "ragflow_unavailable",
+                        "dataset_ownership_unverified",
                         f"dataset {name!r}: the library marker did not read back after the update",
                     )
             elif owner != me:
