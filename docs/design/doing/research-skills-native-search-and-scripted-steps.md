@@ -172,7 +172,7 @@ How the races resolve:
 
 ## Implementation status (2026-12-14)
 
-Commits on `critical-path`: f071e09 (1.1 publication identity), 2ca1275 and 34dce62 (item 1 and the `save_dossier` split), 88cecab (item 2), 9cef309 (item 3), then the doc and test follow-up. Offline suite: see the latest commit message; `ruff` clean. Not merged and not deployed.
+Commits on `critical-path`: f071e09 (1.1 publication identity), 2ca1275 and 13724b3 (item 1 and the `save_dossier` split), 88cecab (item 2), 9cef309 (item 3), then the doc and test follow-up (1ffebd2) and the fixes from implementation review round 1 (`reports/DOING/code_review/gpt-6.3-astra_1ffebd2_261214-1536.md`; dispositions in `reports/DOING/code_review/response_native_search_round1.md`). Offline suite: see the latest commit message; `ruff` clean. Not merged and not deployed.
 
 **Deviations from the text.**
 - Merge ties: `text`, `pdf`, `native` (see 1.5), not `pdf` first.
@@ -180,7 +180,12 @@ Commits on `critical-path`: f071e09 (1.1 publication identity), 2ca1275 and 34dc
 - The Muon spot check is its own script: `scripts/native_search_spot_muon.py`.
 - Refresh plan output adds `counts` (per reason and status) and `scope` (`receipts` in scope, `ignored.later_cutoff`). `errors` entries carry the item id, the task id, the reasons and the validation message.
 - New-run status reads receipts whose task id or receipt id lies under the run.
-- Cited versions list every cited paper with an arXiv identity, whether the citation used the arXiv id or another alias. `newer_archived` compares against the highest pinned arXiv label, archived or not.
+- Cited versions are listed per paper with an arXiv identity: a registered arXiv identifier, archived arXiv bytes or an arXiv citation.
+  - `pins` holds each selector's written pin and its resolution, including a written label with no archived copy.
+  - `unpinned` holds fallback selections of unpinned or legacy citations. They are never promoted to pins.
+  - `newer_archived` compares the newest archived arXiv label with the highest written arXiv pin. It is `null` when no arXiv revision was pinned.
+- `reconcile` clears or snapshots the side index before reading the registry. An orphan is removed only while its row still describes the observed publication and the registry still lacks its bytes.
+- When RAGFlow fails, validated native hits prove a local corpus. A zero-hit leg counts only if it worked, and coverage pages through every scoped entry. Read errors of the side file are `unavailable` everywhere: search, progress and coverage.
 
 **Gate results** (AMD EPYC 9354P, ext4, warm page cache; the 108-page Muon PDF read directly from the pilot archive; 20 trials per mode):
 

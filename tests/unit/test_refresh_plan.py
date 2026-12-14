@@ -310,12 +310,53 @@ def test_cited_versions_order_numerically_and_change_the_plan_id(lib: Library) -
     [paper] = after["cited_versions"]
     assert paper["archived_arxiv_labels"] == ["v1", "v9", "v10"]
     assert paper["newest_archived_label"] == "v10" and paper["newer_archived"]
-    assert [p["label"] for p in paper["pinned"]] == ["v1"]
+    assert [p["label"] for p in paper["pins"]] == ["v1"] and paper["highest_pinned_label"] == "v1"
     assert after["plan_id"] != before["plan_id"]  # no receipt changed
     ingest(lib, F.lines_pdf([["a conflicting copy of version nine, other bytes"]]), f"{ARX}v9")
     conflict = make(lib)
     assert conflict["cited_versions"][0]["conflicting_labels"] == ["v9"]
     assert conflict["plan_id"] != after["plan_id"]
+
+
+def test_written_pins_and_fallback_selections_stay_apart(lib: Library) -> None:
+    ingest(lib, F.paper_pdf("v1"), f"{ARX}v1")
+    text = f"We build on {ARX}v9 and on {ARX}.\n"  # v9 is not archived; the bare id falls back
+    confirmed_pair(lib, survey=text)
+    record(lib, rec("a1", "R1/RQ1/main"))
+    ingest(lib, F.paper_pdf("v3"), f"{ARX}v3")
+    [paper] = make(lib)["cited_versions"]
+    [pin] = paper["pins"]
+    assert (pin["label"], pin["version_id"], pin["error"]) == ("v9", None, "version_not_archived")
+    [fallback] = paper["unpinned"]
+    assert fallback["selection_reason"] == "latest_archived" and fallback["version_id"]
+    assert paper["highest_pinned_label"] == "v9" and paper["newer_archived"] is False
+    assert paper["archived_arxiv_labels"] == ["v1", "v3"]
+
+
+def test_an_arxiv_alias_registered_later_lists_the_paper(lib: Library) -> None:
+    from agent_native_research_library.schemas import Namespace, PaperIdentifier, PaperRecord
+
+    doi = "10.5555/refresh.alias"
+    rec_ = PaperRecord(
+        identifiers=[PaperIdentifier(namespace=Namespace.DOI, value=doi)], source="crossref"
+    )
+    pid = lib.registry.upsert_paper(rec_, "t").paper_id
+    confirmed_pair(lib, survey=f"We build on doi:{doi}.\n")
+    record(lib, rec("a1", "R1/RQ1/main"))
+    before = make(lib)
+    assert before["cited_versions"] == []
+    both = PaperRecord(
+        identifiers=[
+            PaperIdentifier(namespace=Namespace.DOI, value=doi),
+            PaperIdentifier(namespace=Namespace.ARXIV, value="2402.54321"),
+        ],
+        source="crossref",
+    )
+    assert lib.registry.upsert_paper(both, "t").paper_id == pid
+    after = make(lib)
+    [paper] = after["cited_versions"]
+    assert paper["paper_id"] == pid and paper["arxiv_ids"] == ["2402.54321"]
+    assert paper["newer_archived"] is None and after["plan_id"] != before["plan_id"]
 
 
 def test_the_plan_is_read_only(lib: Library, monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:  # type: ignore[no-untyped-def]

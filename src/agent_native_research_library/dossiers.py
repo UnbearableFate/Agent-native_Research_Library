@@ -565,6 +565,14 @@ def _pair_out(
         out["survey"]["audit"] = rs["summary"]
         out["inventory"]["audit"] = ri["summary"]
         out["problems"] = {"survey": rs["problems"], "inventory": ri["problems"]}
+    else:  # a replay: the audits stored with the rows (nothing was audited now)
+        for key, row in (("survey", survey), ("inventory", inventory)):
+            saved = json.loads(row.get("audit_json") or "{}")
+            out[key]["audit_at_save"] = {
+                "summary": saved.get("summary"),
+                "evidence_mode": saved.get("evidence_mode"),
+                "checkpoint": bool(saved.get("checkpoint")),
+            }
     if links is not None:
         out["review_links"] = links
     return out

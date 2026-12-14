@@ -154,7 +154,13 @@ def search_local(
         # without searchable passages is no corpus); ownership and drift errors never degrade
         from . import native_search
 
-        if not (text_in_scope or native_search.covers(lib, sorted({e[0] for e in eligible}))):
+        # validated native hits prove a usable corpus; an unusable native leg proves nothing
+        native_ok = legs.get("native", {}).get("status") == "ok"
+        if not (
+            text_in_scope
+            or native_hits
+            or (native_ok and native_search.covers(lib, sorted({e[0] for e in eligible})))
+        ):
             raise pdf_error
         legs["pdf"] = {"status": "error", "error": redact(str(pdf_error))}
         note = (

@@ -411,3 +411,148 @@ def test_a_withdrawal_seen_at_the_final_check_is_refilled(
     env = retrieval.search_local(lib, "rockcap", local_only=True, top_k=1)
     assert [h["paper_id"] for h in env["results"]] == [light["paper_id"]]
     assert env["legs"]["native"]["stale"] == 1 and env["results"][0]["legs"]["native"]["rank"] == 1
+
+
+# -- implementation review round 1 ------------------------------------------------------------
+def test_a_refill_rechecks_a_digest_whose_pages_were_read_after_its_check(
+    lib: Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    a = ingest(
+        lib,
+        pdf_of(
+            "bladderwort bladderwort bladderwort bladderwort", "One bladderwort in a long line."
+        ),
+        "arxiv:2402.10031v1",
+    )
+    b = ingest(lib, pdf_of("bladderwort bladderwort twice here"), "arxiv:2402.10032v1")
+    va, vb = version(lib, a["version_id"]), version(lib, b["version_id"])
+    ranked = native_hits(retrieval.search_local(lib, "bladderwort", local_only=True, top_k=3))
+    assert [(h["version_id"], h["page"]) for h in ranked] == [
+        (va["version_id"], 1),
+        (vb["version_id"], 1),
+        (va["version_id"], 2),
+    ]
+    real = native_search._publication_of
+    checks: list[str] = []
+
+    def at_check(lib_: Library, d: str) -> str | None:
+        checks.append(d)
+        if d == vb["digest"] and checks.count(d) == 1:  # A passed; now A and B are withdrawn
+            monkeypatch.setattr(native_search, "forget", lambda *x, **k: False)
+            native_text.revoke(lib, va["digest"])
+            native_text.revoke(lib, vb["digest"])
+            native_text.extract(lib, va)  # same build: only the publication differs
+        return real(lib_, d)
+
+    monkeypatch.setattr(native_search, "_publication_of", at_check)
+    env = retrieval.search_local(lib, "bladderwort", local_only=True, top_k=2)
+    served = native_text.publication(native_text.winner(lib, va["digest"]))
+    assert all(h["publication"] == served for h in native_hits(env))  # no withdrawn publication
+    assert checks.count(va["digest"]) >= 2  # A was checked again after the refill read page 2
+
+
+def test_repair_beside_a_worker_keeps_a_newly_indexed_pdf(
+    lib: Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = native_search._registry_digests
+    added: list[str] = []
+
+    def then_import(lib_: Library, version_ids: Any) -> list[str]:
+        out = real(lib_, version_ids)  # the registry is read; then a worker binds and indexes
+        r = ingest(
+            lib, pdf_of(f"The pipewort{len(added)} marker."), f"arxiv:2402.1004{len(added)}v1"
+        )
+        added.append(r["version_id"])
+        return out
+
+    monkeypatch.setattr(native_search, "_registry_digests", then_import)
+    for rebuild, n in ((False, 0), (True, 1)):
+        out = native_search.reconcile(lib, rebuild=rebuild)
+        assert out.get("orphans_removed", 0) == 0, out
+        env = retrieval.search_local(lib, f"pipewort{n}", local_only=True)
+        assert [h["version_id"] for h in native_hits(env)] == [added[n]], (rebuild, env["legs"])
+
+
+def test_an_orphan_is_removed_only_if_the_registry_still_lacks_its_bytes(lib: Library) -> None:
+    r = ingest(lib, pdf_of("The waterwort line."), "arxiv:2402.10050v1")
+    digest = version(lib, r["version_id"])["digest"]
+    with lib.registry.write() as c:  # the bytes leave the registry: the rows are orphans
+        c.execute(
+            "UPDATE versions SET media_type='text/plain' WHERE version_id=?", (r["version_id"],)
+        )
+    assert native_search.reconcile(lib)["orphans_removed"] == 1
+    with lib.registry.write() as c:
+        c.execute(
+            "UPDATE versions SET media_type='application/pdf' WHERE version_id=?",
+            (r["version_id"],),
+        )
+    native_search.index_digest(lib, digest)
+    pub = native_search._publication_of(lib, digest)
+    assert pub is not None and not native_search._drop_orphan(lib, digest, pub)  # registered
+    assert native_search.entry_state(lib, digest)["search"] == "complete"
+
+
+def test_an_outage_decision_trusts_the_leg_not_a_prefix(
+    lib: Library, fake_rf: FakeRagflow, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    r = indexed_only(lib, fake_rf, pdf_of("The mudwort marker line."), "arxiv:2402.10060v1")
+    Worker(lib, types=["native_extract"]).run_once([r["native_job_id"]])
+    digest = version(lib, r["version_id"])["digest"]
+    offline(fake_rf, monkeypatch)
+    stale = [f"{i:064x}" for i in range(250)]  # earlier in digest order, none served
+    with sqlite3.connect(native_search.path(lib)) as c:
+        c.executemany("INSERT INTO entries VALUES (?, 'g', 'p', 1, 0, 'x')", [(d,) for d in stale])
+    real_scope = retrieval._native_scope
+    monkeypatch.setattr(
+        retrieval,
+        "_native_scope",
+        lambda c, f: [*real_scope(c, f), *((d, "p", "v") for d in stale)],
+    )
+    env = retrieval.search_local(lib, "mudwort")  # a validated native hit proves the corpus
+    assert native_hits(env) and env["legs"]["pdf"]["status"] == "error"
+    env = retrieval.search_local(lib, "nohitword")  # no hit: coverage pages past the prefix
+    assert env["results"] == [] and env["legs"]["pdf"]["status"] == "error"
+    assert native_search.covers(lib, [*stale, digest])
+    assert not native_search.covers(lib, stale)
+    with sqlite3.connect(native_search.path(lib)) as c:  # postings unusable, metadata intact
+        c.execute("DROP TABLE passages_fts")
+    with pytest.raises(LibraryError) as e:
+        retrieval.search_local(lib, "mudwort")
+    assert e.value.code == "ragflow_unavailable"
+
+
+def test_a_damaged_side_file_is_unavailable_everywhere(
+    lib: Library, fake_rf: FakeRagflow, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data = pdf_of("The seawort marker line.")
+    r = indexed_only(lib, fake_rf, data, "arxiv:2402.10070v1")
+    Worker(lib, types=["native_extract"]).run_once([r["native_job_id"]])
+    sid = f"test-2402.10070-v1-{hashlib.blake2b(data, digest_size=16).hexdigest()}"
+    snap = progress.get_progress(lib, "survey", submission_ids=[sid])
+    assert snap["items"][0]["native"]["search"] == "complete"
+    native_search.path(lib).write_bytes(b"not a database at all" * 100)
+    snap = progress.get_progress(lib, "survey", submission_ids=[sid])
+    assert snap["items"][0]["native"]["search"] == "unavailable"
+    env = retrieval.search_local(lib, "seawort", local_only=True)
+    assert env["legs"]["native"]["status"] == "unavailable"
+    offline(fake_rf, monkeypatch)
+    with pytest.raises(LibraryError) as e:  # the primary outage, not the side file's error
+        retrieval.search_local(lib, "seawort")
+    assert e.value.code == "ragflow_unavailable"
+
+
+def test_a_cjk_query_matches_through_the_fts_table(lib: Library) -> None:
+    from agent_native_research_library.text_index import _terms
+
+    body = "本文提出一种新的矩阵优化器，并在大规模语言模型上验证其收敛性。"
+    with native_search._writer(lib) as conn:
+        conn.execute(
+            "INSERT INTO passages_fts (rowid, tokens) VALUES (1, ?)", (" ".join(_terms(body)),)
+        )
+    with native_search._reader(lib) as conn:
+        for query, hit in (("矩阵优化器", True), ("收敛性", True), ("图像分割", False)):
+            match = " OR ".join(f'"{t}"' for t in dict.fromkeys(_terms(query)))
+            got = conn.execute(
+                "SELECT rowid FROM passages_fts WHERE passages_fts MATCH ?", (match,)
+            )
+            assert bool(got.fetchall()) is hit, query

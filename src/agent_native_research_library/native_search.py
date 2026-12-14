@@ -39,7 +39,7 @@ MIN_CUT = 350  # a passage is cut at its last whitespace after this many charact
 BUSY_TIMEOUT_MS = 5000
 BATCHES = 4  # match batches per query at most
 EXPAND = 8  # versions one passage expands to at most (shared bytes)
-COVERAGE_PROBE = 200  # entries checked at most when deciding whether a local corpus exists
+COVERAGE_PROBE = 200  # entries read per page when deciding whether a local corpus exists
 
 
 class Unavailable(Exception):
@@ -68,9 +68,13 @@ def _connect(lib: Library) -> sqlite3.Connection:
 
 
 def _schema_ok(conn: sqlite3.Connection) -> bool:
+    """Whether the tables describe this schema and segmenter. A missing table is ``False``; a
+    damaged file raises (``sqlite3.DatabaseError``)."""
     try:
         meta = dict(conn.execute("SELECT key, value FROM meta").fetchall())
-    except sqlite3.OperationalError:
+    except sqlite3.OperationalError as e:
+        if "no such table" not in str(e):
+            raise
         return False
     return meta.get("schema") == SCHEMA and meta.get("segmenter") == SEGMENTER
 
@@ -148,6 +152,8 @@ def _reader(lib: Library) -> Iterator[sqlite3.Connection]:
         if not _schema_ok(conn):
             raise Unavailable("search_index_schema")
         yield conn
+    except sqlite3.Error as e:  # damage found while reading (the file is derived and optional)
+        raise Unavailable("search_index_unreadable") from e
     finally:
         conn.close()
 
@@ -308,43 +314,67 @@ def reconcile(
     lib: Library, *, rebuild: bool = False, version_ids: list[str] | None = None
 ) -> dict[str, Any]:
     """Bring the index in line with the cache: index digests whose entry is missing, of another
-    publication or partial; remove rows of digests nothing serves or the registry no longer
-    holds. Reads pages, never re-extracts. ``rebuild`` clears every table first; ``version_ids``
-    reconciles only their bytes (no orphan pass)."""
+    publication or partial; remove rows of digests the registry no longer holds. Reads pages,
+    never re-extracts. ``rebuild`` clears every table first; ``version_ids`` reconciles only
+    their bytes (no orphan pass). Safe beside running workers: the registry is read after the
+    side index is cleared or snapshotted, and an orphan is removed only if its row still
+    describes the observed publication and the registry still lacks its bytes."""
+    counts: dict[str, int] = {}
+    try:
+        side: dict[str, str] = {}
+        with _writer(lib) as conn:
+            if rebuild:
+                conn.execute("BEGIN IMMEDIATE")
+                for name in ("passages_fts", "passages", "entries"):
+                    conn.execute(f"DELETE FROM {name}")  # noqa: S608 -- fixed table names
+                conn.execute("COMMIT")
+            elif version_ids is None:
+                side = dict(conn.execute("SELECT digest, publication FROM entries").fetchall())
+        digests = _registry_digests(lib, version_ids)
+        for d in sorted(set(side) - set(digests)):  # candidates: no archived PDF has these bytes
+            if _drop_orphan(lib, d, side[d]):
+                counts["orphans_removed"] = counts.get("orphans_removed", 0) + 1
+    except Unavailable as e:
+        return {"status": "unavailable", "reason": e.reason}
+    for d in digests:
+        status = index_quietly(lib, d)["status"]
+        counts[status] = counts.get(status, 0) + 1
+    return {"digests": len(digests), **counts}
+
+
+def _registry_digests(lib: Library, version_ids: list[str] | None) -> list[str]:
     sql = "SELECT digest FROM versions WHERE media_type='application/pdf' AND digest IS NOT NULL"
     args: list[Any] = []
     if version_ids is not None:
         sql += " AND version_id IN (SELECT value FROM json_each(?))"
         args.append(json.dumps(version_ids))
     with lib.registry.read() as c:
-        digests = sorted({r[0] for r in c.execute(sql, args)})
-    counts: dict[str, int] = {}
-    try:
-        return _reconcile(lib, digests, counts, rebuild, version_ids is None)
-    except Unavailable as e:
-        return {"digests": len(digests), "status": "unavailable", "reason": e.reason}
+        return sorted({r[0] for r in c.execute(sql, args)})
 
 
-def _reconcile(
-    lib: Library, digests: list[str], counts: dict[str, int], rebuild: bool, orphans: bool
-) -> dict[str, Any]:
+def _drop_orphan(lib: Library, digest: str, publication: str) -> bool:
+    """Remove the rows of ``digest`` if they still describe ``publication`` and no archived PDF
+    has these bytes now (checked under the side write lock)."""
     with _writer(lib) as conn:
-        if rebuild:
-            conn.execute("BEGIN IMMEDIATE")
-            for name in ("passages_fts", "passages", "entries"):
-                conn.execute(f"DELETE FROM {name}")  # noqa: S608 -- fixed table names
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            row = conn.execute(
+                "SELECT publication FROM entries WHERE digest=?", (digest,)
+            ).fetchone()
+            with lib.registry.read() as c:
+                held = c.execute(
+                    "SELECT 1 FROM versions WHERE media_type='application/pdf' AND digest=? "
+                    "LIMIT 1",
+                    (digest,),
+                ).fetchone()
+            hit = row is not None and row[0] == publication and held is None
+            if hit:
+                _delete(conn, digest)
             conn.execute("COMMIT")
-        indexed = [r[0] for r in conn.execute("SELECT digest FROM entries")] if orphans else []
-    for d in sorted(set(indexed) - set(digests)):  # orphans: no archived PDF has these bytes
-        with _writer(lib) as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            _delete(conn, d)
-            conn.execute("COMMIT")
-        counts["orphans_removed"] = counts.get("orphans_removed", 0) + 1
-    for d in digests:
-        status = index_quietly(lib, d)["status"]
-        counts[status] = counts.get(status, 0) + 1
-    return {"digests": len(digests), **counts}
+            return hit
+        except BaseException:
+            conn.execute("ROLLBACK")
+            raise
 
 
 # -- reading the index ------------------------------------------------------------------------
@@ -370,19 +400,27 @@ def entry_state(lib: Library, digest: str | None) -> dict[str, Any]:
 
 def covers(lib: Library, digests: list[str]) -> bool:
     """Whether some of these bytes have searchable rows for the publication served now (a local
-    corpus in scope exists). Checks at most ``COVERAGE_PROBE`` entries."""
+    corpus in scope exists). Pages through the scoped entries until one is served or none is
+    left; an unusable index covers nothing."""
     if not digests:
         return False
-    try:
-        with _reader(lib) as conn:
-            rows = conn.execute(
-                "SELECT digest, publication FROM entries WHERE passages > 0 "
-                "AND digest IN (SELECT value FROM json_each(?)) ORDER BY digest LIMIT ?",
-                (json.dumps(sorted(set(digests))), COVERAGE_PROBE),
-            ).fetchall()
-    except Unavailable:
-        return False
-    return any(_publication_of(lib, d) == pub for d, pub in rows)
+    scope = json.dumps(sorted(set(digests)))
+    after = ""
+    while True:
+        try:
+            with _reader(lib) as conn:
+                rows = conn.execute(
+                    "SELECT digest, publication FROM entries WHERE passages > 0 AND digest > ? "
+                    "AND digest IN (SELECT value FROM json_each(?)) ORDER BY digest LIMIT ?",
+                    (after, scope, COVERAGE_PROBE),
+                ).fetchall()
+        except Unavailable:
+            return False
+        if any(_publication_of(lib, d) == pub for d, pub in rows):
+            return True
+        if len(rows) < COVERAGE_PROBE:
+            return False
+        after = rows[-1][0]
 
 
 def _count(pool: list[dict[str, Any]], level: str, cap: int) -> int:
@@ -434,8 +472,6 @@ def matches(
             )
     except Unavailable as e:
         return [], {"status": "unavailable", "reason": e.reason}
-    except sqlite3.Error as e:
-        return [], {"status": "unavailable", "reason": "search_index_error", "error": str(e)[:200]}
     hits: list[dict[str, Any]] = []
     for rank, p in enumerate(pool, 1):  # the survivors, ranked 1..n
         for pid, vid in p["versions"]:
@@ -475,6 +511,7 @@ def _pool(
     match = " OR ".join(f'"{t}"' for t in terms)
     winners: dict[str, native_text.NativeText | None] = {}
     final: dict[str, bool] = {}  # digest -> still the winner at its final check
+    checked: dict[str, int] = {}  # digest -> its passages in the pool at its last positive check
     pool: list[dict[str, Any]] = []
     stale = corrupt = 0
     offset = batches = 0
@@ -533,13 +570,19 @@ def _pool(
                     )
                     have = _count(pool, level, cap)
                 offset += consumed
-            # final check of each digest new to the pool: still the entry the read path serves
-            for digest in dict.fromkeys(p["digest"] for p in pool):
-                if digest not in final:
+            # final check of each digest with passages read since its last check (a refill reads
+            # pages after an earlier positive check): still the entry the read path serves
+            held: dict[str, int] = {}
+            for p in pool:
+                held[p["digest"]] = held.get(p["digest"], 0) + 1
+            for digest, n in held.items():
+                if checked.get(digest, 0) < n:
                     win = winners[digest]
                     final[digest] = win is not None and _publication_of(
                         lib, digest
                     ) == native_text.publication(win)
+                    if final[digest]:
+                        checked[digest] = n
             dropped = [p for p in pool if not final[p["digest"]]]
             if dropped:
                 stale += len(dropped)

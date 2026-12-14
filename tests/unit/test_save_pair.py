@@ -64,6 +64,9 @@ def test_a_pair_is_saved_together_and_replayed_without_an_audit(
     monkeypatch.setattr(audit, "audit_text", no_audit)
     again = save(lib)  # the same call after a lost acknowledgement
     assert again["duplicate"] and again["survey"]["dossier_id"] == out["survey"]["dossier_id"]
+    for key in ("survey", "inventory"):  # the stored audits, since nothing was audited now
+        stored = again[key]["audit_at_save"]
+        assert stored["summary"] == out[key]["audit"] and stored["checkpoint"] is False
     assert again["inventory"]["dossier_id"] == out["inventory"]["dossier_id"]
     assert counts(lib)["dossiers"] == 2
 
@@ -95,6 +98,26 @@ def test_a_failure_in_the_second_row_rolls_back_the_first(
     with pytest.raises(LibraryError):
         save(lib, review_id=rid)
     assert counts(lib) == before
+
+
+def test_a_failure_in_the_second_review_link_rolls_back_everything(
+    lib: Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rid = review(lib, dossiers._digest(SURVEY))["review_id"]
+    before = counts(lib)
+    real = dossiers._link
+    calls: list[str] = []
+
+    def second_fails(c: Any, rid_: str, row: dict[str, Any], now: str) -> Any:
+        calls.append(row["kind"])
+        if len(calls) == 2:
+            raise LibraryError("invalid_argument", "injected at the inventory's link")
+        return real(c, rid_, row, now)
+
+    monkeypatch.setattr(dossiers, "_link", second_fails)
+    with pytest.raises(LibraryError):
+        save(lib, review_id=rid)
+    assert calls == ["survey", "problem_inventory"] and counts(lib) == before
 
 
 def test_a_stopped_two_command_flow_resumes_with_the_observed_head(lib: Library) -> None:
@@ -272,3 +295,73 @@ def test_the_cli_saves_canonical_text_and_refuses_invalid_utf8(
     s.write_text(SURVEY + "more\n")
     res = runner.invoke(cli.app, [*base[:-4], "1", "--expected-inventory", "1", "--json"])
     assert res.exit_code != 0 and "base_survey_undeclared" in res.output
+
+
+def test_the_documented_cli_sequence_reaches_a_refresh_plan(
+    lib: Library, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The skill's commands in order: save-pair, confirm the survey, repin and confirm the
+    inventory (two approvals), record a receipt, plan the refresh."""
+    from agent_native_research_library import search_receipts
+
+    monkeypatch.setattr(cli, "_lib", lambda: lib)
+    s, i = tmp_path / "survey.md", tmp_path / "problem_inventory.md"
+    s.write_text(SURVEY)
+    i.write_text(inventory_of(SURVEY))
+    common = ["--cutoff", DAY, "--project", LABEL, "--task-id", "R1/survey", "--json"]
+
+    def run(*args: str) -> dict[str, Any]:
+        res = runner.invoke(cli.app, [*args, *common])
+        assert res.exit_code == 0, res.output
+        return json.loads(res.output)
+
+    out = run("dossier", "save-pair", LABEL, "--survey", str(s), "--inventory", str(i),
+              "--expected-survey", "0", "--expected-inventory", "0")  # fmt: skip
+    survey_head, inventory_head = out["survey"]["revision"], out["inventory"]["revision"]
+    s2 = run("dossier", "save", LABEL, "--kind", "survey", "--file", str(s),
+             "--expected-latest", str(survey_head), "--confirmed", "--checkpoint")  # fmt: skip
+    i2 = run("dossier", "save", LABEL, "--kind", "problem_inventory", "--file", str(i),
+             "--base-survey", f"{s2['revision']}:{s2['digest']}",
+             "--expected-latest", str(inventory_head), "--confirmed", "--checkpoint")  # fmt: skip
+    assert (s2["revision"], i2["revision"]) == (2, 2)
+    search_receipts.record_many(
+        lib,
+        LABEL,
+        [{"receipt_id": "a1", "task_id": "R1/RQ1/main", "query": "Muon", "source": "arxiv",
+          "purpose": "survey", "cutoff_date": DAY, "status": "ok", "count": 0, "hits": []}],
+    )  # fmt: skip
+    res = runner.invoke(
+        cli.app,
+        ["refresh", "plan", LABEL, "--run", "R2", "--cutoff", DAY, "--project", LABEL, "--json"],
+    )
+    assert res.exit_code == 0, res.output
+    plan = json.loads(res.output)
+    assert plan["base_runs"] == ["R1"] and plan["counts"]["pending"] == 1
+
+
+def test_a_reused_survey_is_checked_fresh_when_a_new_inventory_is_pinned(
+    lib: Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agent_native_research_library import native_text
+    from tests.unit.test_native_extraction import version
+
+    r = ingest(lib, F.paper_pdf("v3"))  # native text only
+    survey = cite(F.PRESENT[1][0], f"{ARX}v3")
+    first = save(lib, survey, checkpoint=True)
+    assert first["survey"]["audit"]["strict_problems"] == 0
+    real = audit.audit_text
+
+    def withdraw_after_survey(lib_: Library, text: str, **k: Any) -> Any:
+        out = real(lib_, text, **k)
+        if k["name"].endswith("/survey"):  # between the two audits of one save
+            v = version(lib, r["version_id"])
+            native_text.revoke(lib, v["digest"])
+            native_text.extract(lib, v)
+        return out
+
+    monkeypatch.setattr(audit, "audit_text", withdraw_after_survey)
+    before = counts(lib)
+    with pytest.raises(LibraryError) as e:
+        save(lib, survey, inventory_of(survey, extra="P02.\n"), expected_survey=1,
+             expected_inventory=1, checkpoint=True)  # fmt: skip
+    assert e.value.code == "stale_checkpoint" and counts(lib) == before

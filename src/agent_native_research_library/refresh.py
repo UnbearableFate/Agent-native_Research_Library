@@ -386,9 +386,17 @@ def _status(
         item["conflicts"] = conflicts
 
 
+def _arxiv_number(label: str | None) -> int | None:
+    m = _ARXIV_LABEL.match(label or "")
+    return int(m.group(1)) if m else None
+
+
 def _cited_versions(c: Any, pair: dict[str, Any]) -> list[dict[str, Any]]:
-    """Per cited paper with an arXiv identity: the pinned versions and the newest archived arXiv
-    version (numeric revision order), conflicting copies of one label, unresolved selectors."""
+    """Per cited paper with an arXiv identity (a registered arXiv identifier, archived arXiv
+    bytes or an arXiv citation): each selector's written pin and its resolution, fallback
+    selections of unpinned (legacy) citations, never promoted to pins, and the newest archived
+    arXiv version in numeric order, compared with the highest written arXiv pin. Plus arXiv
+    citations that resolved to no paper."""
     cites = c.execute(
         "SELECT ref, paper_id, version_id, detail_json FROM dossier_citations "
         "WHERE dossier_id IN (?, ?) ORDER BY ref",
@@ -401,49 +409,84 @@ def _cited_versions(c: Any, pair: dict[str, Any]) -> list[dict[str, Any]]:
             if r["ref"].lower().startswith("arxiv:"):
                 unresolved.add(r["ref"])
             continue
-        p = papers.setdefault(r["paper_id"], {"refs": set(), "pinned": set()})
+        detail = json.loads(r["detail_json"] or "{}")
+        p = papers.setdefault(r["paper_id"], {"refs": set(), "pins": {}, "unpinned": {}})
         p["refs"].add(r["ref"])
-        if r["version_id"]:
-            p["pinned"].add(r["version_id"])
+        if "pinned" not in detail:  # a row stored before selectors were recorded
+            p["unpinned"][r["ref"]] = {
+                "selector": r["ref"],
+                "version_id": r["version_id"],
+                "selection_reason": "legacy_row",
+            }
+        elif detail["pinned"]:
+            pin = detail.get("pin") or {}
+            p["pins"][r["ref"]] = {
+                "selector": r["ref"],
+                "label": pin.get("label"),  # an arXiv vN as written
+                "written_version_id": pin.get("version_id"),
+                "version_id": r["version_id"],  # what the pin resolved to, if anything
+                "error": detail.get("pin_error"),
+            }
+        else:
+            p["unpinned"][r["ref"]] = {
+                "selector": r["ref"],
+                "version_id": r["version_id"],
+                "selection_reason": detail.get("selection_reason"),
+            }
     out: list[dict[str, Any]] = []
     for pid in sorted(papers):
-        versions = c.execute(
-            "SELECT version_id, source, version_label, digest FROM versions WHERE paper_id=?",
-            (pid,),
-        ).fetchall()
-        arxiv = [v for v in versions if v["source"] == "arxiv" and v["digest"]]
-        refs = sorted(papers[pid]["refs"])
-        if not arxiv and not any(x.lower().startswith("arxiv:") for x in refs):
+        p = papers[pid]
+        ids = [
+            row[0]
+            for row in c.execute(
+                "SELECT value FROM identifiers WHERE paper_id=? AND namespace='arxiv' "
+                "ORDER BY value",
+                (pid,),
+            )
+        ]
+        versions = {
+            v["version_id"]: dict(v)
+            for v in c.execute(
+                "SELECT version_id, source, version_label, digest FROM versions WHERE paper_id=?",
+                (pid,),
+            )
+        }
+        arxiv = [v for v in versions.values() if v["source"] == "arxiv" and v["digest"]]
+        refs = sorted(p["refs"])
+        if not ids and not arxiv and not any(x.lower().startswith("arxiv:") for x in refs):
             continue
         by_label: dict[str, set[str]] = {}
         for v in arxiv:
             by_label.setdefault(v["version_label"], set()).add(v["digest"])
-        numbered = sorted(
-            (int(m.group(1)), lbl) for lbl in by_label if (m := _ARXIV_LABEL.match(lbl))
-        )
-        pinned = sorted(
-            (
-                {"version_id": v["version_id"], "source": v["source"], "label": v["version_label"]}
-                for v in versions
-                if v["version_id"] in papers[pid]["pinned"]
-            ),
-            key=lambda x: x["version_id"],
-        )
-        pinned_numbers = [
-            int(m.group(1))
-            for x in pinned
-            if x["source"] == "arxiv" and (m := _ARXIV_LABEL.match(x["label"]))
-        ]
-        newest = numbered[-1][1] if numbered else None
+        numbered = sorted((n, lbl) for lbl in by_label if (n := _arxiv_number(lbl)) is not None)
+        pins = []
+        written: list[int] = []
+        for sel in sorted(p["pins"]):
+            pin = dict(p["pins"][sel])
+            v = versions.get(pin["version_id"] or "")
+            pin["source"] = v["source"] if v else None
+            pin["resolved_label"] = v["version_label"] if v else None
+            # the arXiv revision the author chose: a written vN, else an id pin to an arXiv copy
+            n = _arxiv_number(pin["label"])
+            if n is None and v is not None and v["source"] == "arxiv":
+                n = _arxiv_number(v["version_label"])
+            if n is not None:
+                written.append(n)
+            pins.append(pin)
+        highest = max(written) if written else None
         out.append(
             {
                 "paper_id": pid,
+                "arxiv_ids": ids,
                 "refs": refs,
-                "pinned": pinned,
+                "pins": pins,
+                "unpinned": [p["unpinned"][k] for k in sorted(p["unpinned"])],
+                "highest_pinned_label": f"v{highest}" if highest is not None else None,
                 "archived_arxiv_labels": [lbl for _, lbl in numbered],
-                "newest_archived_label": newest,
-                "newer_archived": bool(
-                    numbered and (not pinned_numbers or numbered[-1][0] > max(pinned_numbers))
+                "newest_archived_label": numbered[-1][1] if numbered else None,
+                # None: no arXiv revision was pinned, so there is nothing to compare (check it)
+                "newer_archived": (
+                    None if highest is None else bool(numbered and numbered[-1][0] > highest)
                 ),
                 "conflicting_labels": sorted(k for k, d in by_label.items() if len(d) > 1),
             }
