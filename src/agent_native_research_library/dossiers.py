@@ -330,9 +330,9 @@ def save_dossier(
                     + " changed while the checkpoint ran; run it again",
                 )
             withdrawn = [
-                d
-                for d, e in (result.get("native_observed") or {}).items()
-                if not native_text.served(lib, d, e["generation"], e["created_at"])
+                e["digest"]
+                for e in result.get("native_observed") or []
+                if not native_text.served(lib, e["digest"], e["generation"], e["publication"])
             ]
             if withdrawn:  # revoked or republished meanwhile (revoke holds this write lock)
                 raise LibraryError(

@@ -9,8 +9,8 @@ which it hashes itself; the parent publishes the page files and a manifest atomi
                                                     p00001.txt ...
 
 ``generation`` is a BLAKE2b key of the engine, its build and the settings that change the output.
-A directory whose name is not a generation key (``<generation>.revoked-<time>``,
-``<generation>.corrupt-<time>``) is never served. An entry is served only after every page file
+A directory whose name is not a generation key (``<generation>.revoked-<time>-<random>``,
+``<generation>.corrupt-<time>-<pid>-<random>``) is never served. An entry is served only after every page file
 matched its manifest hash (``load``); a corrupt entry is skipped in favour of an intact one of
 another build, and repair (``extract``, ``backfill``) re-extracts it. A build change does not
 invalidate an intact entry: it is served with its real build in its provenance until the new
@@ -34,6 +34,7 @@ import json
 import logging
 import os
 import re
+import secrets
 import shutil
 import signal
 import subprocess
@@ -528,6 +529,8 @@ def _manifest(
         "bytes": total,
         "seconds": round(seconds, 3),
         "created_at": utcnow(),
+        # unique per publication, inside the checked body: ``check`` identifies this publication
+        "publication": secrets.token_hex(16),
     }
     manifest["check"] = _check(manifest)
     return manifest
@@ -560,7 +563,11 @@ def _publish(
             if there is not None and there.verify():
                 return None
             # a damaged entry under the name: keep it for inspection, never serve it
-            os.rename(final, base / f"{gen}.corrupt-{time.strftime('%Y%m%dT%H%M%S')}-{os.getpid()}")
+            os.rename(
+                final,
+                base
+                / f"{gen}.corrupt-{time.strftime('%Y%m%dT%H%M%S')}-{os.getpid()}-{secrets.token_hex(4)}",
+            )
             continue
         _fsync_path(base)
         return final
@@ -709,23 +716,45 @@ def revoke(lib: Library, digest: str) -> dict[str, Any]:
     with lib.registry.write(), contextlib.suppress(FileNotFoundError):
         for entry in base.iterdir():
             if _GEN.fullmatch(entry.name):
-                os.rename(entry, base / f"{entry.name}.revoked-{time.strftime('%Y%m%dT%H%M%S')}")
+                # unique: a second withdrawal in the same second must not collide with the first
+                stamp = f"{time.strftime('%Y%m%dT%H%M%S')}-{secrets.token_hex(4)}"
+                os.rename(entry, base / f"{entry.name}.revoked-{stamp}")
                 moved.append(entry.name)
         if moved:
             _fsync_path(base)
     return {"digest": digest, "revoked": moved}
 
 
-def served(lib: Library, digest: str, gen: str, created_at: str | None) -> bool:
-    """Whether the entry a check used (this generation, published at ``created_at``) is still
-    the one served: not revoked, not replaced by a republication. Reads one small manifest."""
-    if not _DIGEST.fullmatch(digest or "") or not _GEN.fullmatch(gen or ""):
+def publication(text: NativeText) -> str:
+    """The identity of one publication of an entry: its manifest's ``check``. A manifest of this
+    build carries a random ``publication`` token inside the checked body, so a republication of
+    the same bytes and build (even within the same second) has another identity; two legacy
+    manifests share it only when every page file hashes identically."""
+    return str(text.manifest["check"])
+
+
+def winner(lib: Library, digest: str | None) -> NativeText | None:
+    """The entry a one-page native read serves for a page that passes its hash check: the best
+    candidate (the current build, else the newest). Page files are not verified here."""
+    found = candidates(lib, digest)
+    return found[0] if found else None
+
+
+def served(lib: Library, digest: str, gen: str, publication: str | None) -> bool:
+    """Whether the publication a check used is still the one served at ``<digest>/<gen>``: not
+    revoked, not replaced by a republication, and a manifest whose body matches its ``check``.
+    Reads one manifest."""
+    if not publication or not _DIGEST.fullmatch(digest or "") or not _GEN.fullmatch(gen or ""):
         return False
     try:
         manifest = json.loads((_digest_dir(lib, digest) / gen / "manifest.json").read_text())
     except (OSError, ValueError):
         return False
-    return isinstance(manifest, dict) and manifest.get("created_at") == created_at
+    return (
+        isinstance(manifest, dict)
+        and manifest.get("check") == publication
+        and _check(manifest) == publication
+    )
 
 
 __all__ = [
@@ -738,8 +767,10 @@ __all__ = [
     "generation",
     "handle_native_extract",
     "load",
+    "publication",
     "recheck_after_publication",
     "revoke",
     "served",
     "status",
+    "winner",
 ]

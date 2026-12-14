@@ -804,7 +804,7 @@ def audit_text(
         "quotes": quotes,
         "web_links": web,
         "index_observed": cache.observed,
-        "native_observed": cache.native_observed,
+        "native_observed": [dict(e) for e in cache.native_observed],  # a copy: the cache grows
         "resolution_observed": resolution,
     }
 

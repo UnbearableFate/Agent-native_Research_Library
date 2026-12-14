@@ -406,8 +406,10 @@ class IndexCache:
         self.incomplete: dict[str, str] = {}  # version_id -> why its advertised index was not read
         self._seen: dict[str, tuple[str, Any]] = {}
         self._native: dict[str, tuple[str, Any]] = {}
-        # digest -> the native entry a check of this run used (generation, publication time)
-        self.native_observed: dict[str, dict[str, Any]] = {}
+        # every distinct native publication a check of this run used, in order of first use:
+        # two versions may share bytes and read different publications if one is replaced
+        # between their reads, so an observation is never overwritten (the save fences each)
+        self.native_observed: list[dict[str, Any]] = []
         self._versions: dict[str, dict[str, Any] | None] = {}
         # the index rows each looked-up PDF version had when it was checked (stale-clearance test)
         self.observed: dict[str, list[list[Any]]] = {}
@@ -460,10 +462,13 @@ class IndexCache:
                 else:
                     try:
                         out = "pages", (text.chunks(), text.provenance())
-                        self.native_observed[version["digest"]] = {
+                        seen = {
+                            "digest": version["digest"],
                             "generation": text.generation,
-                            "created_at": text.manifest.get("created_at"),
+                            "publication": native_text.publication(text),
                         }
+                        if seen not in self.native_observed:
+                            self.native_observed.append(seen)
                     except native_text.NativeCorrupt as e:
                         out = "corrupt", {"reason": "native_cache_corrupt", "error": str(e)}
             self._native[vid] = out
