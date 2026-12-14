@@ -209,7 +209,7 @@ Extraction p95 0.65 s and cached page read p95 9.7 ms (CP gate kept). Report: `r
 - The miss is a query made only of common words (`present figure results ablation`): it found pages 8, 14, 40, 47 and 55 of the same paper, not page 46.
 - Report: `reports/native_search_spot_muon.json`. This is a retrieval spot check, not CP's Gate B workflow measurement.
 
-**Not done.** The live Gate B rerun and production rollout (owner decisions). The pair-confirmation change (2.4, deferred owner decision).
+**Not done.** The live Gate B rerun and production rollout (owner decisions). The pair-confirmation change (2.4): the owner chose on 2026-12-14 to keep two separate approvals for now.
 
 ## Item 2. One command for a draft survey/inventory pair
 
@@ -273,7 +273,7 @@ Confirmation remains CP's procedure: two `dossier save … --confirmed --checkpo
 
 Because the declaration names the digest, repinning no longer changes the inventory text. For new-format inventories, "regenerate affected references" is empty. Legacy inventories that name a revision still need conversion and renewed approval.
 
-**Deferred owner decision.** One explicit approval of a pair binding could confirm both rows in one transaction. The binding would cover label, cut-off, both digests, expected heads and the atomic repin rule. The review accepts this only as an explicit owner change to CP Release B item 3, so it is not implemented here.
+**Deferred owner decision.** One explicit approval of a pair binding could confirm both rows in one transaction. The binding would cover label, cut-off, both digests, expected heads and the atomic repin rule. The review accepts this only as an explicit owner change to CP Release B item 3, so it is not implemented here. **Owner decision (2026-12-14): keep the two separate approvals for now.**
 
 ### 2.5 Prompt change
 
