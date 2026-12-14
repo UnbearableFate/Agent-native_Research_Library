@@ -1,5 +1,17 @@
 # Copy to ~/.config/research-library/config.yaml (or set RESEARCH_LIBRARY_CONFIG).
 # Secrets are NEVER put here; they live in ~/.config/research-library/secrets.env (mode 0600).
+# The host selects the first authorized, available candidate; [] disables a role.
+# Synthesis stays with the current main agent. Review targets are model@CLI.
+agents:
+  scout:
+    max_parallel: 5  # Independent per caller (main and reviewer).
+    models: [gpt-6-luna, haiku-5.5]
+    effort: xhigh
+  review:
+    mode: non-interactive
+    allow_scout: true
+    models: [opus-5.5@claude, gpt-6.3-astra@pi]
+    effort: high
 library:
   home: ~/.local/share/research-library   # registry, archive, metadata, logs
   import_dirs: []                          # source directories allowed for survey submissions and local PDF import

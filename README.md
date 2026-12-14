@@ -2,6 +2,14 @@
 
 A shared local research library for agents. An ordinary survey searches existing material first, delegates web discovery to the host agent, and submits selected originals and structured reading notes in one batch. The agent answers from the evidence it has read as soon as the library acknowledges receipt. A worker handles archival and indexing in the background.
 
+## Choose the research workflow
+
+- `ordinary-research-survey`: answer a focused question and queue selected sources.
+- `deep-research`: build, refresh or patch a domain survey and a version-linked problem inventory. See the [Muon live acceptance scenario](tests/scenarios/deep-research-muon.md).
+- `novelty-check`: compare a proposal claim by claim and return public corrections for domain review. A domain search is not a novelty search.
+
+Install all three together with `integrations/install.sh`. Configure `agents` as in `config.example.yaml`. `get_research_policy` returns ordered host dispatch hints, not a process launcher. Review targets use `model@CLI`; prefer a verified different model family. The main agent synthesizes. Main and reviewer each have their own Scout limit. `record_search_receipt` and `get_search_receipts` preserve host-reported attempts, not independently verified coverage. Use the CLI against the same library to audit and save dossiers; drafts are not confirmed knowledge.
+
 ## Run an ordinary survey
 
 1. Run `uv sync`. Copy [config.example.yaml](config.example.yaml) to `~/.config/research-library/config.yaml`. Set `library.import_dirs` to existing directories shared by the MCP server and your agent. The default list is empty. Set `RESEARCH_LIBRARY_CONFIG` to use a different config. Service credentials belong in `~/.config/research-library/secrets.env` (mode 0600).
@@ -19,9 +27,9 @@ A shared local research library for agents. An ordinary survey searches existing
 | `get_survey_status`, `get_ingestion_status` | Recover a receipt or inspect import and indexing outcomes later. A worker can resume a queued import after restart. |
 | `record_access`, `save_annotation` | Record a citation or read observation and store an attributed note with its evidence basis. Dossier and novelty records remain accessible. |
 
-Classify sources as `paper`, `blog`, `repo_doc` or `web_doc`. Archive a PDF as `application/pdf` or readable text as `text/markdown` or `text/plain`. PDF jobs use RAGFlow, MinerU and SPECTER3. Text snapshots retain the archived wording and use a local searchable index. A full-text note identifies the exact archived version. Distinguish material read directly from results it quotes. See the [design and cutover scope](docs/design/doing/ordinary-research-survey.md).
+Classify sources as `paper`, `blog`, `repo_doc` or `web_doc`. Archive a PDF as `application/pdf` or readable text as `text/markdown` or `text/plain`. PDF jobs use RAGFlow, MinerU and SPECTER3. Text snapshots retain the archived wording and use a local searchable index. A full-text note identifies the exact archived version. Distinguish material read directly from results it quotes. See the [shared evidence protocol](skills/ordinary-research-survey/evidence.md).
 
-The previous [research-library](skills/research-library/DISABLED.md) and [novelty-check-lib](skills/novelty-check-lib/DISABLED.md) workflows are disabled. Back up an existing library before upgrading, stop its previous worker and restart its clients on the same version. The migration marks unfinished legacy fetch jobs as retired. To archive these sources, obtain their originals and submit them through the ordinary survey workflow.
+The previous `research-library` and `novelty-check-lib` skills are retired. Back up an existing library before upgrading, stop its previous worker and restart its clients on the same version. The migration marks unfinished legacy fetch jobs as retired. To archive these sources, obtain their originals and submit them through the ordinary survey workflow.
 
 ### Choosing and moving a library
 

@@ -9,6 +9,10 @@
 5. 可以自行安排model = sonnet-5.5 (或gpt-6.2-sol) , effort = high 的subagent协助主agent工作.
 6. 在一项完整的开发任务进行到需要review时, 使用 `$herdr` 在右侧pane启用claude ,调用模型 opus 5.5 xhigh,按照docs/review_prompt.md规则进行review,并且与reviewer沟通以解决问题. 每一轮最多允许2次review回合,直到所有中等以上问题解决,或编写者一方认为没必要review为止. 需要新一轮reivew时,应当复用当前已经存在的review agnet窗口, 使用`/new`刷新reviewer的上下文并请求review.
 
+## Research language policy
+
+Write all project skill and agent prompts, templates, and persistent agent-authored research content in English. This includes domain dossiers, problem inventories, reading notes, novelty assessments, review records, experiment plans, and handoffs. Preserve original source text, verbatim quotations, bibliographic metadata, identifiers, and actual search queries as recorded. Communicate with the user in their preferred language without changing the language of the stored research artifacts.
+
 ## 关于miyabi
 
 1. 设计,实现或测试过程中如果需要访问miyabi,可以通过 `pi-env-mcp`对`miyabi-g{*}`进行访问. 通过`miyabi-mcp`调用miyabi计算资源

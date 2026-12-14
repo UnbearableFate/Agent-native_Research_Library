@@ -13,7 +13,7 @@ from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
 
 from . import annotations as notes
-from . import dossiers, novelty, service, survey_intake
+from . import dossiers, novelty, research_policy, search_receipts, service, survey_intake
 from .config import load_config
 from .library import Library, LibraryError
 from .ragflow import RagflowError
@@ -74,6 +74,29 @@ def _wrap(fn):  # type: ignore[no-untyped-def]
             raise _mask(fn.__name__, e) from None
 
     return inner
+
+
+@mcp.tool
+@_wrap
+def get_research_policy(main_model: str) -> dict[str, Any]:
+    """Host dispatch hints, cross-family first. Verify permissions and actual models before use.
+    Each caller gets its own scout limit. No agent is launched or packet sent by this tool."""
+    return research_policy.research_policy(lib().cfg.agents, main_model)
+
+
+@mcp.tool
+@_wrap
+def record_search_receipt(project: str, receipt: search_receipts.SearchReceipt) -> dict[str, Any]:
+    """Record one host-reported public search attempt. Retry the same payload with the same ID.
+    Supply claim_id and claim_revision together for novelty, neither for domain research."""
+    return search_receipts.record(lib(), project, receipt)
+
+
+@mcp.tool
+@_wrap
+def get_search_receipts(project: str, task_prefix: str, offset: int = 0) -> dict[str, Any]:
+    """Replay host-reported searches by task prefix; follow next_offset until null."""
+    return search_receipts.history(lib(), project, task_prefix, offset)
 
 
 @mcp.tool(name="search_local")
@@ -356,10 +379,13 @@ def save_review(
     reason: str | None = None,
     unresolved: list[str] | None = None,
     proposal_id: str | None = None,
+    claim_revisions: dict[str, int] | None = None,
+    proposal_revision: int | None = None,
 ) -> dict[str, Any]:
     """Record the cross-family review of one proposal (proposal_id; default ""). status =
     "completed" needs both families (claude | gpt | gemini | other), the reviewer model and
     effort, and the families must differ; otherwise record "not_completed" with the reason.
+    Completed reviews require proposal_revision and claim_revisions from the packet. A subset only covers its own claims.
     Include the disagreements that still affect the conclusion."""
     return novelty.save_review(
         lib(),
@@ -371,6 +397,8 @@ def save_review(
         reviewer_effort=reviewer_effort,
         reason=reason,
         unresolved=unresolved,
+        claim_revisions=claim_revisions,
+        proposal_revision=proposal_revision,
         proposal_id=proposal_id,
     )
 

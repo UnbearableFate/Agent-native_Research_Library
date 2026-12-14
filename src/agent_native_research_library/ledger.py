@@ -56,7 +56,7 @@ def query_ledger(
     search (the oldest of their latest answered runs; ``None`` while one never answered): resume
     from there."""
     sql = (
-        "SELECT query, mode, purpose, claim_id, task_id, window_from, window_to, cutoff_date, "
+        "SELECT query, mode, purpose, claim_id, claim_revision, task_id, window_from, window_to, cutoff_date, "
         "sources_json, created_at FROM search_runs WHERE project=?"
     )
     args: list[Any] = [project]
@@ -87,12 +87,17 @@ def query_ledger(
             r["window_from"],
             r["window_to"],
             legacy,
+            r["mode"],
+            r["claim_revision"],
+            (r["cutoff_date"], r["purpose"], r["query"]) if r["mode"] == "host" else None,
         )
         day = r["created_at"][:10]
         e = ledger.setdefault(
             key,
             {
                 "claim_id": r["claim_id"],
+                "claim_revision": r["claim_revision"],
+                "mode": r["mode"],
                 "task_id": r["task_id"],
                 "query": r["query"],
                 "window_from": r["window_from"],
@@ -123,6 +128,10 @@ def query_ledger(
                 name, {"latest": None, "last_ok": None, "runs_ok": 0, "runs_failed": 0}
             )
             st["latest"] = "ok" if name in ok else "failed"
+            if r["mode"] == "host":
+                st["count"] = sources[0]["count"]
+                if sources[0]["status"] == "unavailable":
+                    st["latest"] = "not_run"
             if name in ok:
                 st["last_ok"] = day
                 st["runs_ok"] += 1
@@ -132,7 +141,7 @@ def query_ledger(
         srcs = e["sources"]
         e["purposes"] = sorted(e["purposes"])
         e["sources_ok"] = sorted(n for n, st in srcs.items() if st["latest"] == "ok")
-        e["sources_failed"] = sorted(n for n, st in srcs.items() if st["latest"] == "failed")
+        e["sources_failed"] = sorted(n for n, st in srcs.items() if st["latest"] != "ok")
         oks = [st["last_ok"] for st in srcs.values()]
         e["last_full_run"] = min(oks) if oks and None not in oks else None
     return list(ledger.values())

@@ -270,6 +270,7 @@ def test_doctor_names_the_library(lib: Library, fake_rf: FakeRagflow) -> None:
     assert "relocation" not in checks
 
 
+@pytest.mark.usefixtures("lib")  # Stub embedding health for the manually constructed libraries too.
 def test_a_pre_upgrade_backup_upgraded_again_still_owns_its_dataset(
     tmp_path: Path, fake_rf: FakeRagflow
 ) -> None:

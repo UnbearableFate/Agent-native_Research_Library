@@ -56,4 +56,5 @@ def test_existing_config_loads_without_provider_options(tmp_path: Path) -> None:
     )
     cfg = load_config(cfg_file)
     assert cfg.home == Path("/tmp/old-library")
-    assert "agents" not in cfg.model_dump() and "search" not in cfg.model_dump()
+    assert "max_parallel_search" not in cfg.agents.model_dump() and "search" not in cfg.model_dump()
+    assert cfg.agents.scout.max_parallel == 5

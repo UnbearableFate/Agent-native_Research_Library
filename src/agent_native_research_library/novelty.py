@@ -19,7 +19,7 @@ from typing import Any
 
 from . import retrieval
 from .dates import PUBLIC_KINDS, latest_possible
-from .ledger import qkey, query_ledger, source_names
+from .ledger import qkey, query_ledger
 from .library import Library, LibraryError
 from .quotes import IndexCache, check_in_version, find_in_text
 from .registry import new_id
@@ -675,11 +675,20 @@ def _assessment_warnings(
             "legacy_key FROM novelty_evidence WHERE project=? AND claim_id=?",
             (proj, cid),
         ).fetchall()
-        runs = c.execute(
-            "SELECT window_from, window_to, sources_json FROM search_runs "
-            "WHERE project=? AND claim_id=? AND mode='online'",
-            (proj, cid),
-        ).fetchall()
+        runs = (
+            [
+                q
+                for q in query_ledger(c, proj, claim_id=cid)
+                if (q["mode"] == "online" and claim["revision"] == 1)
+                or (
+                    q["mode"] == "host"
+                    and q["claim_revision"] == claim["revision"]
+                    and q["cutoff_date"] == cutoff
+                )
+            ]
+            if verdict == "no_equivalent_found"
+            else []
+        )
     # imported rows are unverified paraphrases and rows of an older revision describe another claim
     mine_all = [e for e in ev if e["paper_id"] == closest] if closest else []
     current = [
@@ -732,13 +741,30 @@ def _assessment_warnings(
                     f"after the cut-off {cutoff}"
                 )
     if verdict == "no_equivalent_found":
-        answered = [r for r in runs if source_names(json.loads(r["sources_json"] or "[]"), ok=True)]
+        answered = [r for r in runs if r["sources_ok"]]
+        host = [r for r in runs if r["mode"] == "host"]
+        if host:
+            answered = [r for r in host if r["sources_ok"]]
+            if any(r["sources_failed"] for r in host):
+                warnings.append(
+                    "host search failed or not run for one or more sources; check receipts"
+                )
+            year = int(cutoff[:4])
+            if not any(
+                r["last_purpose"] == "window"
+                and r["window_from"] is not None
+                and r["window_from"] <= year - 1
+                and (r["window_to"] or year) == year
+                for r in answered
+            ):
+                warnings.append("no answered recent two-year window reaching the cut-off")
         if not answered:
             warnings.append(
                 "no online search in which at least one source answered is recorded for this claim"
             )
         elif not any(
-            r["window_from"] is None
+            (r["mode"] != "host" or r["last_purpose"] == "unbounded")
+            and r["window_from"] is None
             and (r["window_to"] is None or r["window_to"] >= int(cutoff[:4]))
             for r in answered
         ):
@@ -854,6 +880,32 @@ def _family(name: str | None, field: str) -> str | None:
     return f
 
 
+def _review_scope(c: Any, project: str, pid: str) -> dict[str, Any]:
+    rev = c.execute(
+        "SELECT MAX(revision) FROM novelty_proposals WHERE project=? AND proposal_id=?",
+        (project, pid),
+    ).fetchone()[0]
+    claims = c.execute(
+        "SELECT claim_id, MAX(revision) FROM novelty_claims WHERE project=? AND proposal_id=? "
+        "GROUP BY claim_id ORDER BY claim_id",
+        (project, pid),
+    )
+    return {"proposal_revision": rev or 0, "claim_revisions": dict(claims)}
+
+
+def _review_binding(saved: dict[str, Any], current: dict[str, Any]) -> str:
+    if saved == current:
+        return "current"
+    revisions = saved.get("claim_revisions")
+    if (
+        saved.get("proposal_revision") == current["proposal_revision"]
+        and revisions
+        and revisions.items() < current["claim_revisions"].items()
+    ):
+        return "partial"
+    return "stale"
+
+
 def save_review(
     lib: Library,
     *,
@@ -866,6 +918,8 @@ def save_review(
     reason: str | None = None,
     unresolved: list[str] | None = None,
     proposal_id: str | None = None,
+    claim_revisions: dict[str, int] | None = None,
+    proposal_revision: int | None = None,
 ) -> dict[str, Any]:
     """Record the cross-family review of one proposal (default ``""``). A review by the session's
     own family cannot be ``completed`` (same-family reviewers share blind spots); say
@@ -905,11 +959,37 @@ def save_review(
     items = _strings("unresolved", unresolved, max_items=20, max_len=1000)
     rid = new_id()
     with lib.registry.write() as c:
+        scope = _review_scope(c, proj, pid)
+        if status == "completed" and (not claim_revisions or proposal_revision is None):
+            raise LibraryError(
+                "invalid_argument",
+                "completed review needs packet claim_revisions and proposal_revision",
+            )
+        if claim_revisions is not None or proposal_revision is not None:
+            saved = {"claim_revisions": claim_revisions, "proposal_revision": proposal_revision}
+            if _review_binding(saved, scope) == "stale":
+                raise LibraryError(
+                    "conflict", "review packet no longer matches current claims or proposal"
+                )
+            scope = saved
         c.execute(
             "INSERT INTO novelty_reviews (review_id,project,proposal_id,session_family,"
             "reviewer_family,reviewer_model,reviewer_effort,status,reason,unresolved_json,"
-            "created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-            (rid, proj, pid, sf, rf, model, effort, status, why, _dumps(items), utcnow()),
+            "created_at,scope_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                rid,
+                proj,
+                pid,
+                sf,
+                rf,
+                model,
+                effort,
+                status,
+                why,
+                _dumps(items),
+                utcnow(),
+                _dumps(scope),
+            ),
         )
     return {"review_id": rid, "project": proj, "proposal_id": pid, "status": status}
 
@@ -929,33 +1009,26 @@ def _proposal_index(c: Any, project: str) -> list[dict[str, Any]]:
     }
     out: list[dict[str, Any]] = []
     for pid in sorted(ids):
-        rev = c.execute(
-            "SELECT MAX(revision) FROM novelty_proposals WHERE project=? AND proposal_id=?",
-            (project, pid),
-        ).fetchone()[0]
-        claim_ids = [
-            r[0]
-            for r in c.execute(
-                "SELECT DISTINCT claim_id FROM novelty_claims WHERE project=? AND proposal_id=? "
-                "ORDER BY claim_id",
-                (project, pid),
-            )
-        ]
+        scope = _review_scope(c, project, pid)
+        rev = scope["proposal_revision"] or None
+        claim_ids = list(scope["claim_revisions"])
         verdicts = {
             r["claim_id"]: r["verdict"]
             for r in c.execute(
-                "SELECT a.claim_id, a.verdict FROM novelty_assessments a WHERE a.project=? AND "
+                "SELECT a.claim_id, a.verdict, a.claim_revision FROM novelty_assessments a WHERE a.project=? AND "
                 "a.claim_id IN (SELECT claim_id FROM novelty_claims WHERE project=? AND "
                 "proposal_id=?) AND a.revision=(SELECT MAX(revision) FROM novelty_assessments x "
                 "WHERE x.project=a.project AND x.claim_id=a.claim_id)",
                 (project, project, pid),
             )
+            if r["claim_revision"] == scope["claim_revisions"].get(r["claim_id"])
         }
         review = c.execute(
-            "SELECT status FROM novelty_reviews WHERE project=? AND proposal_id=? "
+            "SELECT status,scope_json FROM novelty_reviews WHERE project=? AND proposal_id=? "
             "ORDER BY created_at DESC, rowid DESC LIMIT 1",
             (project, pid),
         ).fetchone()
+        binding = _review_binding(json.loads(review[1] or "{}"), scope) if review else None
         out.append(
             {
                 "proposal_id": pid,
@@ -963,7 +1036,7 @@ def _proposal_index(c: Any, project: str) -> list[dict[str, Any]]:
                 "claims": len(claim_ids),
                 "claim_ids": claim_ids,
                 "verdicts": verdicts,
-                "review": review[0] if review else None,
+                "review": review[0] if binding == "current" else binding,
             }
         )
     return out
@@ -1021,6 +1094,7 @@ def get_novelty_state(lib: Library, project: str, proposal_id: str | None = None
         ]
         queries = query_ledger(c, proj, claim_ids=set(ids), include_unattributed=pid == "")
         index = _proposal_index(c, proj)
+        current_scope = _review_scope(c, proj, pid)
     evidence: list[dict[str, Any]] = []
     unattached: dict[str, dict[str, Any]] = {}
     papers: dict[str, dict[str, Any]] = {}
@@ -1096,7 +1170,15 @@ def get_novelty_state(lib: Library, project: str, proposal_id: str | None = None
     per_claim: list[dict[str, Any]] = []
     for cid, cl in claims.items():
         mine = [e for e in evidence if e["claim_id"] == cid]
-        qs = [q for q in queries if q["claim_id"] == cid]
+        qs = []
+        for q in queries:
+            if q["claim_id"] != cid:
+                continue
+            q["stale"] = (q["claim_revision"] or 1) != cl["revision"]
+            if not q["stale"] and (
+                q["mode"] != "host" or any(s["latest"] != "not_run" for s in q["sources"].values())
+            ):
+                qs.append(q)
         per_claim.append(
             {
                 "claim_id": cid,
@@ -1150,19 +1232,27 @@ def get_novelty_state(lib: Library, project: str, proposal_id: str | None = None
         ],
         "reviews": [
             {
-                k: r[k]
-                for k in (
-                    "review_id",
-                    "status",
-                    "session_family",
-                    "reviewer_family",
-                    "reviewer_model",
-                    "reviewer_effort",
-                    "reason",
-                    "created_at",
-                )
+                **saved,
+                "stale": binding == "stale",
+                "partial": binding == "partial",
+                "unresolved": json.loads(r["unresolved_json"]),
+                **{
+                    k: r[k]
+                    for k in (
+                        "review_id",
+                        "status",
+                        "session_family",
+                        "reviewer_family",
+                        "reviewer_model",
+                        "reviewer_effort",
+                        "reason",
+                        "created_at",
+                    )
+                },
             }
             for r in reviews
+            for saved in [json.loads(r["scope_json"] or "{}")]
+            for binding in [_review_binding(saved, current_scope)]
         ],
         "notes": [
             'records are those of proposal_id ("" = the default proposal); proposals indexes every proposal of the project (latest revision, claims, latest verdicts, review status). Pass proposal_id to read another one.',
@@ -1226,7 +1316,7 @@ def export_review_packet(
     with reg.read() as c:
         claims = _latest_claims(c, proj, pid)
         prop = c.execute(
-            "SELECT text FROM novelty_proposals WHERE project=? AND proposal_id=? "
+            "SELECT text, revision FROM novelty_proposals WHERE project=? AND proposal_id=? "
             "ORDER BY revision DESC LIMIT 1",
             (proj, pid),
         ).fetchone()
@@ -1252,6 +1342,12 @@ def export_review_packet(
             f"project {proj} has no claims"
             + (f" in proposal {pid}" if pid else " in its default proposal"),
         )
+    ev = [
+        e
+        for e in ev
+        if e["claim_id"] in claims
+        and (e["claim_revision"] or 1) == claims[e["claim_id"]]["revision"]
+    ]
     lines = ["# Novelty review packet", ""]
     if prop and include_proposal:
         lines += ["## Proposal", prop["text"], ""]
@@ -1290,6 +1386,8 @@ def export_review_packet(
                 f"- {p.get('title') or e['paper_id']} [{what}; {kind}; {loc}; "
                 f"checked {e['verified_on'] or 'date unknown'}; text check: {check}]"
             )
+            if e["legacy_key"]:
+                lines.append("  Imported, unverified lead only; consult the original.")
             lines.append(f"  > {e['excerpt']}")
     lines += [
         "",
@@ -1310,6 +1408,8 @@ def export_review_packet(
         + ("" if include_proposal else "; the proposal text"),
         "contains_proposal": bool(prop) and include_proposal,
         "text": text,
+        "proposal_revision": prop["revision"] if prop else 0,
+        "claim_revisions": {k: v["revision"] for k, v in claims.items()},
     }
 
 
@@ -1333,7 +1433,11 @@ def _report_part(lib: Library, proj: str, pid: str) -> dict[str, Any]:
     warnings: list[str] = []
     for cl in state["claims"]:
         a = ass.get(cl["claim_id"])
-        if a is None:
+        if a is None or a["claim_revision"] != cl["revision"]:
+            if a:
+                warnings.append(
+                    f"{cl['claim_id']}: the assessment is for claim revision {a['claim_revision']}, now {cl['revision']}"
+                )
             rows.append([cl["claim_id"], "(not assessed)", "", "", "", ""])
             continue
         paper = reg.get_paper(a["closest_paper_id"]) if a["closest_paper_id"] else None
@@ -1351,15 +1455,26 @@ def _report_part(lib: Library, proj: str, pid: str) -> dict[str, Any]:
         current = next((x for x in state["assessments"] if x["claim_id"] == cl["claim_id"]), None)
         for w in current["warnings"] if current else json.loads(a["warnings_json"]):
             warnings.append(f"{cl['claim_id']}: {w}")
-        if a["claim_revision"] < cl["revision"]:
-            warnings.append(
-                f"{cl['claim_id']}: the assessment is for claim revision {a['claim_revision']}, now {cl['revision']}"
-            )
+    revisions = {cl["claim_id"]: cl["revision"] for cl in state["claims"]}
+    ass = {k: a for k, a in ass.items() if a["claim_revision"] == revisions[k]}
     lines: list[str] = []
     cutoffs = sorted({a["cutoff_date"] for a in ass.values()})
     lines.append(f"- Cut-off date(s): {', '.join(cutoffs) or 'none recorded'}")
     by_claim: dict[Any, list[dict[str, Any]]] = {}
     for q in state["queries"]:
+        if q.get("stale"):
+            continue
+        a = ass.get(q["claim_id"])
+        if q["mode"] == "host":
+            if a and q["cutoff_date"] != a["cutoff_date"]:
+                lines.append(
+                    f"- {q['claim_id']}: {q['runs']} host attempt(s) at {q['cutoff_date']} excluded (different cut-off)"
+                )
+                continue
+            for name, s in q["sources"].items():
+                lines.append(
+                    f"- Host-reported {q['claim_id']} r{q['claim_revision']} {q['cutoff_date']} {q['window']} {name}: {s['latest']} (count={s['count']})"
+                )
         by_claim.setdefault(q["claim_id"], []).append(q)
     failed: list[str] = []
     for cl in state["claims"]:
@@ -1394,6 +1509,10 @@ def _report_part(lib: Library, proj: str, pid: str) -> dict[str, Any]:
     rv = state["reviews"][0] if state["reviews"] else None
     if rv is None:
         lines.append("- Cross-family review: not recorded")
+    elif rv["stale"]:
+        lines.append("- Cross-family review: stale or unbound; repeat review")
+    elif rv["partial"]:
+        lines.append("- Cross-family review: partial packet only; repeat for the full proposal")
     elif rv["status"] == "completed":
         lines.append(
             f"- Cross-family review: completed by {rv['reviewer_family']} / {rv['reviewer_model']} "
@@ -1401,6 +1520,8 @@ def _report_part(lib: Library, proj: str, pid: str) -> dict[str, Any]:
         )
     else:
         lines.append(f"- Cross-family review: NOT COMPLETED — {rv['reason']}")
+    if rv and not rv["stale"]:
+        warnings.extend(f"Unresolved review issue: {issue}" for issue in rv["unresolved"])
     flagged = [e for e in state["evidence"] if e["flags"]]
     if flagged:
         lines.append(

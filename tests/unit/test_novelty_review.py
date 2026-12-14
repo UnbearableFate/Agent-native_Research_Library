@@ -763,7 +763,7 @@ def test_a_registry_built_by_migrations_1_to_5_upgrades_to_the_current_schema(
     with reg.read() as c:
         assert [
             r[0] for r in c.execute("SELECT version FROM schema_migrations ORDER BY 1")
-        ] == list(range(1, 14))
+        ] == list(range(1, 15))
         run = dict(c.execute("SELECT * FROM search_runs").fetchone())
         tables = {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     assert run["project"] is None and run["window_from"] is None and run["claim_id"] is None

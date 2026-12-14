@@ -35,7 +35,7 @@ def test_migrations_idempotent(tmp_path: Path) -> None:
     r = Registry(p)
     with r.read() as c:
         assert (
-            c.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 13
+            c.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 14
         )  # migrations 0001..0012
 
 

@@ -14,7 +14,7 @@ for a in "$@"; do case "$a" in
 [ -x "$bin" ] || { echo "missing $bin (run: uv sync)" >&2; exit 2; }
 run() { if [ "$dry" = 1 ]; then echo "DRY: $*"; else "$@"; fi; }
 link_skill() {
-  local dir="$1" skill=ordinary-research-survey
+  local dir="$1" skill="$2"
   if [ -e "$dir/$skill" ] || [ -L "$dir/$skill" ]; then
     if [ "$(realpath -m "$dir/$skill")" != "$repo/skills/$skill" ]; then
       echo "Keeping existing $dir/$skill; this checkout's skill is $repo/skills/$skill" >&2
@@ -24,17 +24,23 @@ link_skill() {
   run mkdir -p "$dir"
   run ln -s "$repo/skills/$skill" "$dir/$skill"
 }
+link_skills() {
+  local skill
+  for skill in ordinary-research-survey deep-research novelty-check; do
+    link_skill "$1" "$skill"
+  done
+}
 if [ "$do_claude" = 1 ]; then
   if claude mcp get research-library >/dev/null 2>&1; then echo "claude: MCP already registered"
   elif [ -f "$cfg" ]; then run claude mcp add --scope user --env "RESEARCH_LIBRARY_CONFIG=$cfg" research-library -- "$bin"
   else run claude mcp add --scope user research-library -- "$bin"; fi
-  link_skill "$HOME/.claude/skills"
+  link_skills "$HOME/.claude/skills"
   echo "claude: optional policy in integrations/claude/CLAUDE.example.md"
 fi
 if [ "$do_codex" = 1 ]; then
   if codex mcp get research-library >/dev/null 2>&1; then echo "codex: MCP already registered"
   elif [ -f "$cfg" ]; then run codex mcp add --env "RESEARCH_LIBRARY_CONFIG=$cfg" research-library -- "$bin"
   else run codex mcp add research-library -- "$bin"; fi
-  link_skill "$HOME/.agents/skills"
+  link_skills "$HOME/.agents/skills"
   echo "codex: optional policy in integrations/codex/AGENTS.example.md"
 fi

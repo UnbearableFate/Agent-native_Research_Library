@@ -1,0 +1,25 @@
+# Copy this section into the library config.yaml. Skills use get_research_policy.
+# Shared by all research skills. The host selects the first available,
+# authorized model in list order, preferring cross-family review. Targets are model@CLI.
+# The current main agent owns synthesis and final decisions.
+agents:
+  # Search, skim PDFs, and extract grounded summaries. Scouts cannot delegate.
+  scout:
+    max_parallel: 5  # Per caller: up to 5 for the main agent and 5 for the reviewer.
+    models:
+      - gpt-6-luna
+      - haiku-5.5
+    effort: xhigh
+
+  # One independent reviewer from a different model family than the main agent.
+  review:
+    mode: non-interactive # an isolated, non-interactive review.
+    allow_scout: true  # The reviewer has its own independent scout quota.
+    models:
+      - opus-5.5@claude
+      - gpt-6.3-astra@pi
+    effort: high
+
+# If no scout qualifies, the requesting agent may perform the search directly.
+# If no independent reviewer qualifies, record not_completed and the reason.
+# Record the actual model ID used, not the first candidate or its alias.

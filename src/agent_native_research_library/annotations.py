@@ -1,7 +1,7 @@
 """Agent-authored paper notes (ADR 0009): validation, storage, search, and the fetch-time hint.
 
 The library never writes a note and never calls an LLM. A subagent of the host (a cheap model,
-configured in ``agents.search_model``) reads the archived PDF and calls ``save_annotation``. Every
+selected from ``agents.scout.models``) reads the archived PDF and calls ``save_annotation``. Every
 note is ``generated``: it is a model's reading, not evidence, and it is returned with its ``basis``
 (what it was written from) and ``model`` exactly as declared by its author.
 """

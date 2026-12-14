@@ -640,6 +640,8 @@ def test_review_states_and_unresolved(lib: Library, project: str) -> None:
     novelty.save_review(lib, project=project, status="not_completed", reason="codex not installed")
     novelty.save_review(
         lib,
+        claim_revisions={"C1": 1, "C2": 1},
+        proposal_revision=0,
         project=project,
         status="completed",
         session_family="claude",
@@ -796,6 +798,8 @@ def test_report_draft_covers_table_coverage_and_warnings(lib: Library, project: 
 def test_report_names_a_completed_review(lib: Library, project: str) -> None:
     novelty.save_review(
         lib,
+        claim_revisions={"C1": 1, "C2": 1},
+        proposal_revision=0,
         project=project,
         status="completed",
         session_family="claude",
@@ -928,12 +932,17 @@ def test_migration_0007_on_a_populated_registry(tmp_path: Any) -> None:
         ).fetchone()
         assert (row["query"], row["project"], row["claim_id"]) == ("an old query", None, None)
         assert c.execute("SELECT COUNT(*) FROM novelty_claims").fetchone()[0] == 0
-        assert c.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 13
+        assert c.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 14
     again.record_search_run("new", "online", [], project="p", claim_id="C1", purpose="window")
 
 
 def undo_0008(c: Any) -> None:
     """Turn a registry back into one at version 7 (what a backup taken before 0008 holds)."""
+    c.execute("DROP INDEX search_receipt")
+    c.execute("ALTER TABLE search_runs DROP COLUMN receipt_id")
+    c.execute("ALTER TABLE search_runs DROP COLUMN claim_revision")
+    c.execute("ALTER TABLE novelty_reviews DROP COLUMN scope_json")
+    c.execute("DELETE FROM schema_migrations WHERE version=14")
     for t in ("dossier_citations", "dossiers", "library_meta", "search_run_papers"):
         c.execute(f"DROP TABLE {t}")
     c.execute("DROP INDEX search_runs_task")
@@ -981,6 +990,6 @@ def test_retired_skills_are_not_discoverable() -> None:
     skills = ROOT / "skills"
     for name in ("research-library", "novelty-check-lib"):
         assert not (skills / name / "SKILL.md").exists()
-        assert (skills / name / "DISABLED.md").is_file()
-    assert (skills / "novelty-check-lib" / "LICENSE").read_text().startswith("MIT License")
-    assert (skills / "ordinary-research-survey" / "SKILL.md").is_file()
+    for name in ("ordinary-research-survey", "deep-research", "novelty-check"):
+        assert (skills / name / "SKILL.md").is_file()
+    assert (skills / "novelty-check" / "LICENSE").read_text().startswith("MIT License")

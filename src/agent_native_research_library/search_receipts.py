@@ -1,0 +1,135 @@
+"""Host-reported search attempts. Never fetch results or infer searches from library intake."""
+
+from __future__ import annotations
+
+import json
+from datetime import date
+from typing import Annotated, Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from .errors import LibraryError
+from .labels import task_label
+from .library import Library
+from .novelty import check_claim_id, project_label, today
+from .registry import new_id
+from .schemas import utcnow
+
+
+class SearchReceipt(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    receipt_id: str
+    task_id: str
+    query: str = Field(min_length=1, max_length=1500)
+    source: str = Field(min_length=1, max_length=100)
+    purpose: Literal["survey", "window", "unbounded", "rephrase", "citation"]
+    cutoff_date: str
+    window_from: int | None = Field(default=None, ge=1)
+    window_to: int | None = Field(default=None, ge=1)
+    status: Literal["ok", "failed", "not_run"]
+    count: int | None = Field(default=None, ge=0)
+    detail: str = Field(default="", max_length=1000)
+    hits: list[Annotated[str, Field(min_length=1, max_length=500)]] = Field(
+        default_factory=list, max_length=50
+    )
+    claim_id: str | None = None
+    claim_revision: int | None = Field(default=None, ge=1)
+
+    @model_validator(mode="after")
+    def validate_scope(self) -> SearchReceipt:
+        try:
+            self.receipt_id = task_label(self.receipt_id, name="receipt_id")
+            self.task_id = task_label(self.task_id)
+            if self.claim_id is not None:
+                self.claim_id = check_claim_id(self.claim_id)
+        except LibraryError as error:
+            raise ValueError(f"invalid_argument: {error}") from error
+        if not self.query.strip() or not self.source.strip():
+            raise ValueError("query and source are required")
+        cut = date.fromisoformat(self.cutoff_date)
+        if cut.isoformat() != self.cutoff_date or self.cutoff_date > today():
+            raise ValueError("expected YYYY-MM-DD no later than today")
+        if (self.window_from or 1) > (self.window_to or cut.year) or (
+            self.window_to or 1
+        ) > cut.year:
+            raise ValueError("invalid year window")
+        if self.purpose == "unbounded" and self.window_from is not None:
+            raise ValueError("unbounded searches have no start year")
+        if (self.claim_id is None) != (self.claim_revision is None):
+            raise ValueError("claim_id and claim_revision must be supplied together")
+        if self.claim_id is not None and self.purpose == "survey":
+            raise ValueError("survey searches cannot establish claim coverage")
+        if self.purpose == "window" and self.window_from is None:
+            raise ValueError("window searches require a start year")
+        if self.status == "ok":
+            if self.count is None or self.count < len(self.hits):
+                raise ValueError("report the number of results observed, including zero")
+        elif self.count is not None or self.hits or not self.detail.strip():
+            raise ValueError("failed or unexecuted searches need a reason and no results")
+        return self
+
+
+def record(lib: Library, project: str, receipt: SearchReceipt) -> dict[str, Any]:
+    project = project_label(project)
+    r = receipt
+    payload = receipt.model_dump_json()
+    source = {
+        "source": r.source,
+        "status": "unavailable" if r.status == "not_run" else r.status,
+        "count": r.count,
+    }
+    with lib.registry.write() as c:
+        previous = c.execute(
+            "SELECT run_id, top_hits_json FROM search_runs WHERE project=? AND receipt_id=?",
+            (project, r.receipt_id),
+        ).fetchone()
+        if previous:
+            if json.loads(previous[1]) != receipt.model_dump():
+                raise LibraryError("conflict", "receipt_id already used with different content")
+            return {"run_id": previous[0], "duplicate": True}
+        if r.claim_id:
+            revision = c.execute(
+                "SELECT MAX(revision) FROM novelty_claims WHERE project=? AND claim_id=?",
+                (project, r.claim_id),
+            ).fetchone()[0]
+            if revision != r.claim_revision:
+                raise LibraryError("conflict", "unknown claim or stale claim revision")
+        rid = new_id()
+        c.execute(
+            "INSERT INTO search_runs(run_id,project,mode,receipt_id,task_id,claim_id,claim_revision,"
+            "query,purpose,window_from,window_to,cutoff_date,sources_json,created_at,top_hits_json) "
+            "VALUES(?,?,'host',?,?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                rid,
+                project,
+                r.receipt_id,
+                r.task_id,
+                r.claim_id,
+                r.claim_revision,
+                r.query,
+                r.purpose,
+                r.window_from,
+                r.window_to,
+                r.cutoff_date,
+                json.dumps([source]),
+                utcnow(),
+                payload,
+            ),
+        )
+    return {"run_id": rid, "duplicate": False}
+
+
+def history(lib: Library, project: str, task_prefix: str, offset: int = 0) -> dict[str, Any]:
+    prefix = task_label(task_prefix)
+    if offset < 0:
+        raise LibraryError("invalid_argument", "negative offset")
+    with lib.registry.read() as c:
+        rows = c.execute(
+            "SELECT created_at,top_hits_json FROM search_runs WHERE project=? AND mode='host' "
+            "AND substr(task_id,1,?)=? ORDER BY rowid LIMIT 21 OFFSET ?",
+            (project_label(project), len(prefix), prefix, offset),
+        ).fetchall()
+    return {
+        "receipts": [{"recorded_at": row[0], "receipt": json.loads(row[1])} for row in rows[:20]],
+        "next_offset": offset + 20 if len(rows) > 20 else None,
+    }

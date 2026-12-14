@@ -8,6 +8,9 @@ from agent_native_research_library import mcp_server
 from agent_native_research_library.library import Library
 
 EXPECTED = {
+    "get_research_policy",
+    "record_search_receipt",
+    "get_search_receipts",
     "search_local",
     "submit_survey",
     "get_survey_status",

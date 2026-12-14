@@ -15,6 +15,7 @@ from __future__ import annotations
 import ipaddress
 import os
 from pathlib import Path
+from typing import Annotated, Literal
 from urllib.parse import urlparse
 
 import yaml
@@ -99,7 +100,41 @@ def _is_loopback_host(host: str) -> bool:
         return False
 
 
+Effort = Literal["low", "medium", "high", "xhigh", "max"]
+ModelName = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,63}$")]
+ReviewTarget = Annotated[
+    str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,63}@(claude|pi|codex)$")
+]
+
+
+class ScoutConfig(_Model):
+    max_parallel: int = Field(5, ge=1, strict=True)
+    models: list[ModelName] = Field(default_factory=lambda: ["gpt-6-luna", "haiku-5.5"])
+    effort: Effort = "xhigh"
+
+
+class ReviewConfig(_Model):
+    mode: Literal["non-interactive"] = "non-interactive"
+    allow_scout: bool = True
+    models: list[ReviewTarget] = Field(
+        default_factory=lambda: ["opus-5.5@claude", "gpt-6.3-astra@pi"]
+    )
+    effort: Effort = "high"
+
+    @model_validator(mode="after")
+    def check_effort(self) -> ReviewConfig:
+        if self.effort == "max" and any(m.endswith("@codex") for m in self.models):
+            raise ValueError("codex review supports effort through xhigh")
+        return self
+
+
+class AgentsConfig(_Model):
+    scout: ScoutConfig = Field(default_factory=ScoutConfig)
+    review: ReviewConfig = Field(default_factory=ReviewConfig)
+
+
 class Config(_Model):
+    agents: AgentsConfig = Field(default_factory=AgentsConfig)
     library: LibraryConfig = Field(default_factory=LibraryConfig)
     ragflow: RagflowConfig = Field(default_factory=RagflowConfig)
     embedding: EmbeddingServiceConfig = Field(default_factory=EmbeddingServiceConfig)
@@ -201,7 +236,10 @@ def load_config(path: Path | None = None) -> Config:
     # All remaining options still pass the ordinary strict schema validation.
     if isinstance(data, dict):
         data.pop("search", None)
-        data.pop("agents", None)
+        agents = data.get("agents")
+        if isinstance(agents, dict):
+            for key in ("search_model", "search_effort", "notes_enabled", "max_parallel_search"):
+                agents.pop(key, None)
         library = data.get("library")
         if isinstance(library, dict):
             for key in (
