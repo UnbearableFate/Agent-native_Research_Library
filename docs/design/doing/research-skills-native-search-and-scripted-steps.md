@@ -191,20 +191,20 @@ Commits on `critical-path`: f071e09 (1.1 publication identity), 2ca1275 and 1372
 - The side schema is ready only when every table and index exists. Readers report anything less as `unavailable`; writers, including repair, recreate it. A file that is not a database is reported by `reconcile` as `damaged`, with offline recovery steps, and `native search-repair` then exits 1. `native backfill` keeps its own counts.
 - `get_progress` reads the native cache and search state after releasing its registry snapshot, with one side-index read per page. The optional file never holds the registry's read lock while it waits.
 
-**Gate results** (AMD EPYC 9354P, ext4, warm page cache; the 108-page Muon PDF read directly from the pilot archive; 20 trials per mode):
+**Gate results** on the final code, 198a3ee (AMD EPYC 9354P, ext4, warm page cache; the 108-page Muon PDF read directly from the pilot archive; 20 trials per mode):
 
 | Check | Hung upload | Refused | Target |
 |---|---|---|---|
-| accepted intake → first `local_only` native hit (version, page 2, `text_source=native`), p95 | 0.17 s | 0.15 s | ≤15 s |
+| accepted intake → first `local_only` native hit (version, page 2, `text_source=native`), p95 | 0.11 s | 0.12 s | ≤15 s |
 | search failures, remote calls during `local_only` | 0, 0 | 0, 0 | 0 |
-| native query p95: quote terms / common term / zero hits (57 entries, 25 257 passages) | 0.098 / 0.053 / 0.004 s | 0.088 / 0.047 / 0.003 s | ≤0.3 s |
-| intake → first quote positive, p95 (CP gate kept) | 0.86 s | 0.87 s | ≤15 s |
+| native query p95: quote terms / common term / zero hits (57 entries, 25 257 passages) | 0.066 / 0.033 / 0.004 s | 0.067 / 0.034 / 0.003 s | ≤0.3 s |
+| intake → first quote positive, p95 (CP gate kept) | 0.77 s | 0.80 s | ≤15 s |
 | side file: bytes per page with text, WAL after the run | 3.6 KB, 0 | 3.6 KB, 0 | reported |
-| peak RSS of the gate process | 79.5 MiB | 82.5 MiB | reported |
+| peak RSS of the gate process | 80.0 MiB | 84.8 MiB | reported |
 
-Extraction p95 0.70 s and cached page read p95 13 ms (CP gate kept). Report: `reports/native_search_gate_latency.json`. Before the pool stopped early, the quote-term query p95 was 0.16 to 0.24 s. Not measured by the gate: backfill time of the side index, stale prefixes, large pages, and a contended writer. The contended writer and stale entries are covered by unit tests.
+Extraction p95 0.65 s and cached page read p95 9.7 ms (CP gate kept). Report: `reports/native_search_gate_latency.json`. Before the pool stopped early, the quote-term query p95 was 0.16 to 0.24 s. At 1ffebd2, before the review fixes, it was 0.09 to 0.10 s, and intake to the first hit was 0.15 to 0.17 s. Not measured by the gate: backfill time of the side index, stale prefixes, large pages, and a contended writer. The contended writer and stale entries are covered by unit tests.
 
-**Muon spot check** (seed 20261214, 12 sentences per PDF sampled from the PyMuPDF page text, query = the sentence's 4 rarest words by page frequency, `local_only`, top 10):
+**Muon spot check** (rerun on 198a3ee with the same result; seed 20261214, 12 sentences per PDF sampled from the PyMuPDF page text, query = the sentence's 4 rarest words by page frequency, `local_only`, top 10):
 - The expected version and page were found for **59/60** queries, 54 of them at rank 1. Query p95 was 0.021 s. All five side-index entries were complete.
 - The miss is a query made only of common words (`present figure results ablation`): it found pages 8, 14, 40, 47 and 55 of the same paper, not page 46.
 - Report: `reports/native_search_spot_muon.json`. This is a retrieval spot check, not CP's Gate B workflow measurement.
