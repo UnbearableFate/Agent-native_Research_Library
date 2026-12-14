@@ -103,3 +103,28 @@ def test_racing_scouts_keep_one_version_per_digest_and_surface_the_conflict(
     assert not metric["lease_threshold_met"] and not metric["enough_attempts"]
     excluded = gate_c_downloads.measure(lib.cfg.registry_file, exclude_tasks=("R1/RQ1/scout-b",))
     assert excluded["successful_downloads"] == 3 and excluded["redundant_downloads"] == 1
+
+
+def test_local_imports_are_not_downloads_and_conflicts_follow_the_measured_scope(
+    lib: Library,
+) -> None:
+    stage = lib.cfg.library.import_dirs[0] / "local"
+    stage.mkdir(parents=True, exist_ok=True)
+    path = stage / "own.pdf"
+    path.write_bytes(make_pdf("a file the user already had"))
+    service.import_pdf(lib, str(path), project="domain-b.gate-c", task_id="R1/RQ1/local")
+    item = scout_item(lib, "scout-a", make_pdf("one download"))
+    survey_intake.submit_survey(lib, "sub-a", "domain-b.gate-c", [item])
+    w = Worker(lib, types=["survey_import", "native_extract"])
+    while w.run_once():
+        pass
+    metric = gate_c_downloads.measure(lib.cfg.registry_file, project="domain-b.gate-c")
+    assert metric["successful_downloads"] == 1  # the local import is not a download
+    assert metric["measure"].startswith("receipt-based proxy")
+    with lib.registry.write() as c:  # a conflict of a paper outside the measured downloads
+        c.execute(
+            "UPDATE versions SET integrity='byte_conflict' WHERE version_id IN (SELECT version_id "
+            "FROM observations WHERE event_id LIKE 'fetched:import:%')"
+        )
+    metric = gate_c_downloads.measure(lib.cfg.registry_file, project="domain-b.gate-c")
+    assert metric["byte_conflicts"] == [] and metric["byte_conflicts_in_registry"] == 1

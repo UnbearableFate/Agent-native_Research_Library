@@ -32,7 +32,7 @@ Write `survey.md`: frozen scope and cutoff; per RQ a synthesis of aliases, equiv
 
 Write `problem_inventory.md`: survey label/revision/digest, same scope and cutoff, then stable cards `P01`, `P02`, …: status and change reason; affected setting and baseline; measured symptom and scale trend; workaround and cost; original teams/experiments, locations, counterexamples, uncertainty and falsifier. Main problems need quantitative symptoms and independent evidence from at least two teams. Single-team or unquantified evidence is exploratory. Exclude unsupported problems; an empty inventory is valid. Preserve mitigated, closed and reopened IDs with reasons. Never turn a failed search into a problem.
 
-Include actual paper_id, version_id, dates and page/table/section or snapshot lines in both files. Cite the version you read, inline and in References: an arXiv label (`[arxiv:2401.00001v3, p. 1]`) or, for other aliases or an ambiguous label, an explicit token (`[doi:10.1/x, version_id=<id>, p. 4]`). An unpinned citation is checked against an index-dependent version and warned. Manually verify web links and reasoning.
+Include actual paper_id, version_id, dates and page/table/section or snapshot lines in both files. Cite the version you read, inline and in References: an arXiv label (`[arxiv:2401.00001v3, p. 1]`) or, for other aliases or an ambiguous label, an explicit token (`[doi:10.5555/example.2024.1, version_id=<32-hex version id>, p. 4]`). A malformed pin or two different pins is a strict error, never "no pin". An unpinned citation is checked against an index-dependent version and warned. Manually verify web links and reasoning.
 
 ## 4. Review, save and hand off
 

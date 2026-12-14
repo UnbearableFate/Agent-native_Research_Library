@@ -618,9 +618,14 @@ def novelty_verify(
             help="also re-check full-text rows the index did not contain (only a match changes them)",
         ),
     ] = False,
+    limit: Annotated[
+        int | None, typer.Option(help="check at most this many rows (default: all)")
+    ] = None,
+    after: Annotated[str | None, typer.Option(help="continue after this next_after value")] = None,
     json_out: JsonOpt = False,
 ) -> None:
-    """Re-check evidence quotes that are still pending against the native text and the index."""
+    """Re-check evidence quotes that are still pending against the native text and the index
+    (every candidate row, in batches; with --limit, print next_after to continue)."""
     from . import novelty
 
     _emit(
@@ -629,6 +634,8 @@ def novelty_verify(
             project=project,
             evidence_mode=evidence_mode,
             states=("pending", "not_found") if not_found else ("pending",),
+            limit=limit,
+            after=after,
         ),
         json_out,
     )

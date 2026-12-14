@@ -260,6 +260,8 @@ def intake(pdf: Path, quote: str, trials: int, work: Path, mode: str) -> dict[st
         t0 = time.monotonic()
         while remote.upload_attempts == 0 and time.monotonic() - t0 < 30:
             time.sleep(0.01)  # the index worker is now inside its first upload
+        if remote.upload_attempts == 0:
+            raise RuntimeError("the index worker never started an upload: nothing was blocked")
         tl.start()
         queued_index = _count(local_lib, "index", ("queued", "retry_wait", "leased"))
         singles = []
@@ -270,7 +272,9 @@ def intake(pdf: Path, quote: str, trials: int, work: Path, mode: str) -> dict[st
         jobs = [submit(local_lib, inbox, unique(data), f"batch-{i}") for i in range(5)]
         batch = [first_positive(local_lib, j, quote, t0) for j in jobs]
         batch_all = max(batch)
-        # release the index lane and check that index work resumes and drains
+        blocked_attempts = remote.upload_attempts  # before release: attempts at the blocked server
+        # release the index lane and check that index work resumes and drains (retries are
+        # forced due here, so the drain time is not production back-off latency)
         remote.released = True
         release.set()
         with local_lib.registry.write() as c:
@@ -295,7 +299,8 @@ def intake(pdf: Path, quote: str, trials: int, work: Path, mode: str) -> dict[st
     return {
         "mode": mode,
         "index_jobs_waiting_at_start": queued_index,
-        "upload_attempts_while_blocked": remote.upload_attempts,
+        "upload_attempts_while_blocked": blocked_attempts,
+        "upload_attempts_total": remote.upload_attempts,
         "single_intake_to_first_positive_seconds": stats(singles),
         "single_failures": sum(1 for s in singles if s == float("inf")),
         "batch_of_5_per_item_seconds_from_submit": stats(batch),
@@ -304,6 +309,7 @@ def intake(pdf: Path, quote: str, trials: int, work: Path, mode: str) -> dict[st
             "left": left,
             "succeeded": succeeded,
             "seconds_to_drain": round(drained, 2),
+            "note": "retry_wait jobs were forced due; not production back-off latency",
         },
         "worker_errors": errors[:10],
     }

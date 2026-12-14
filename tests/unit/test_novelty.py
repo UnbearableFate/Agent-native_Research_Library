@@ -464,8 +464,16 @@ def test_verify_pending_is_limited_to_its_project(
     ev(lib, pid)
     ev(lib, pid, project="second")
     index_version(lib, fake_rf, vid)
-    assert novelty.verify_pending(lib, project="demo") == {"checked": 1, "states": {"verified": 1}}
-    assert novelty.verify_pending(lib) == {"checked": 1, "states": {"verified": 1}}
+    assert novelty.verify_pending(lib, project="demo") == {
+        "checked": 1,
+        "states": {"verified": 1},
+        "next_after": None,
+    }
+    assert novelty.verify_pending(lib) == {
+        "checked": 1,
+        "states": {"verified": 1},
+        "next_after": None,
+    }
 
 
 def test_finishing_an_index_job_verifies_pending_quotes(lib: Library, fake_rf: FakeRagflow) -> None:

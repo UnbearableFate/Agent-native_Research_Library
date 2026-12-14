@@ -110,11 +110,16 @@ class Worker:
     def _priority(self) -> list[str]:
         """Lane order for the next lease (see ``IMPORT_RUN_CAP`` and ``LOCAL_RUN_CAP``)."""
         others = [t for t in self.handlers if t not in LOCAL_TYPES]
+        # the import cap orders the local lane in every case, also when other types are owed a
+        # turn but none is due (otherwise imports could run on and starve native work)
+        local = (
+            [NATIVE, "survey_import"]
+            if self._imports_in_row >= IMPORT_RUN_CAP
+            else ["survey_import", NATIVE]
+        )
         if self._local_in_row >= LOCAL_RUN_CAP and others:
-            return [*others, "survey_import", NATIVE]
-        if self._imports_in_row >= IMPORT_RUN_CAP:
-            return [NATIVE, "survey_import", *others]
-        return ["survey_import", NATIVE, *others]
+            return [*others, *local]
+        return [*local, *others]
 
     def _count(self, job_type: str) -> None:
         if job_type == "survey_import":

@@ -207,6 +207,35 @@ def sparse_pdf() -> bytes:
     return buf.getvalue()
 
 
+def lines_pdf(pages: list[list[str]]) -> bytes:
+    """One column of lines per page, top to bottom (an empty page list entry: an empty page)."""
+    font = _font()
+    buf = io.BytesIO()
+    c = _canvas(buf)
+    for lines in pages:
+        c.setFont(font, 11)
+        y = 760.0
+        for line in lines:
+            c.drawString(72, y, line)
+            y -= 16
+        c.showPage()
+    c.save()
+    return buf.getvalue()
+
+
+# a sentence whose number a page character limit can cut ("37" -> "3")
+TRUNCATION_PAGE = [
+    "Results on the held out split are summarised below for every model size.",
+    "The observed error rate decreased by 37 percent.",
+]
+# a negation whose middle part is on a sparse page: the elided quote must not join pages 1 and 3
+SPARSE_GAP_PAGES = [
+    ["On the training set our method"],
+    ["does not"],
+    ["improve the average accuracy."],
+]
+
+
 def corrupt_pdf() -> bytes:
     return b"%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >>\nendobj\n" + b"\x00garbage" * 64
 

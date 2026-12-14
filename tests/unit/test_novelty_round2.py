@@ -246,10 +246,10 @@ def test_a_version_that_cannot_be_read_does_not_block_the_others(
     index_version(lib, fake_rf, v2)
     real = retrieval.fetch_chunks
 
-    def picky(lib_: Library, doc: dict[str, Any]) -> Any:
+    def picky(lib_: Library, doc: dict[str, Any], timeout: float | None = None) -> Any:
         if doc["version_id"] == v1:
             raise RagflowError("dataset is not registered", retryable=False)
-        return real(lib_, doc)
+        return real(lib_, doc, timeout)
 
     index_version(lib, fake_rf, v1)
     monkeypatch.setattr(retrieval, "fetch_chunks", picky)
@@ -275,14 +275,14 @@ def test_the_document_is_tokenised_once_for_many_rows(
             [1 + i // 5, 50 + 260 * col, 290 + 260 * col, (i % 5) * 40, (i % 5) * 40 + 30]
         ]
     wide = {"n": 0}
-    real = quotes.streams
+    real = quotes.hays
 
-    def counting(texts: list[str]) -> Any:
+    def counting(texts: list[str], hard: bool = False) -> Any:
         if len(texts) > 10:
             wide["n"] += 1
-        return real(texts)
+        return real(texts, hard)
 
-    monkeypatch.setattr(quotes, "streams", counting)
+    monkeypatch.setattr(quotes, "hays", counting)
     novelty.verify_pending_for_version(lib, vid)
     assert wide["n"] == 2  # the two reading orders, once, for all 12 rows
     with lib.registry.read() as c:

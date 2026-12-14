@@ -14,6 +14,7 @@ leg(s) found it, the dataset and the model.
 
 from __future__ import annotations
 
+import threading
 import time
 import uuid
 from typing import Any
@@ -23,7 +24,7 @@ from .embedding.model import MODEL_ID, Role, prompt_for
 from .errors import LibraryMoved
 from .labels import optional_task_label
 from .library import Library, LibraryError
-from .ragflow import RagflowError
+from .ragflow import DeadlineExhausted, RagflowError
 from .schemas import ReadScope
 from .security import redact
 
@@ -373,13 +374,39 @@ def fetch_chunks(
     """All parsed chunks of one indexed document as ``(chunks, complete)``.
 
     ``complete`` is False when RAGFlow returned fewer chunks than were indexed. Raises
-    ``RagflowError`` when the index cannot be read. With ``timeout`` the whole listing must finish
-    within that many seconds (each request gets what is left)."""
+    ``RagflowError`` when the index cannot be read. With ``timeout`` the whole listing is bounded
+    in wall-clock time: it runs in a daemon thread that the caller waits for at most that long,
+    each request gets what is left, and a page that arrives after the deadline is discarded
+    (``DeadlineExhausted``): a slow responder can neither hold the caller nor deliver a late
+    result."""
     ds = lib.registry.get_dataset(doc["dataset_name"])
     if ds is None:
         raise RagflowError(f"dataset {doc['dataset_name']} is not registered", retryable=False)
     rf = lib.ragflow()
-    deadline = None if timeout is None else time.monotonic() + timeout
+    if timeout is None:
+        return _list_chunks(rf, ds, doc, None)
+    deadline = time.monotonic() + timeout
+    box: dict[str, Any] = {}
+
+    def run() -> None:
+        try:
+            box["result"] = _list_chunks(rf, ds, doc, deadline)
+        except BaseException as e:  # noqa: BLE001 - handed to the caller
+            box["error"] = e
+
+    worker = threading.Thread(target=run, name="chunk-listing", daemon=True)
+    worker.start()
+    worker.join(max(0.0, deadline - time.monotonic()))
+    if worker.is_alive() or time.monotonic() > deadline:
+        raise DeadlineExhausted("chunk listing: deadline exhausted")
+    if "error" in box:
+        raise box["error"]
+    return box["result"]
+
+
+def _list_chunks(
+    rf: Any, ds: dict[str, Any], doc: dict[str, Any], deadline: float | None
+) -> tuple[list[dict[str, Any]], bool]:
     chunks: list[dict[str, Any]] = []
     pg = 1
     while True:
@@ -387,11 +414,13 @@ def fetch_chunks(
         if deadline is not None:
             left = deadline - time.monotonic()
             if left <= 0:
-                raise RagflowError("chunk listing: deadline exhausted", retryable=True)
+                raise DeadlineExhausted("chunk listing: deadline exhausted")
             extra["timeout"] = left
         batch, total = rf.list_chunks(
             ds["ragflow_id"], doc["ragflow_doc_id"], page=pg, page_size=100, **extra
         )
+        if deadline is not None and time.monotonic() > deadline:
+            raise DeadlineExhausted("chunk listing: a page arrived after the deadline")
         chunks += batch
         if len(chunks) >= total or not batch:
             break
@@ -478,7 +507,7 @@ def read_paper(
         return out
     if line_start is not None or line_end is not None:
         raise LibraryError("invalid_argument", "line ranges apply to text snapshots")
-    native = native_text.status(lib, v)
+    native = native_text.status(lib, v, verify=False)  # a native read verifies what it serves
     out = {
         "paper_id": paper_id,
         "media_type": "application/pdf",
@@ -586,14 +615,38 @@ def _native_read(
     record: bool,
 ) -> dict[str, Any]:
     """The native text of one pinned version: page text from the cache, with physical page
-    offsets and gaps. No usable text means no text and no read, never a simulated one."""
-    text = native_text.load(lib, v["digest"])
-    pages: list[tuple[int, str | None, str | None]] = []
-    if text is not None:
+    offsets and gaps. Only the pages that overlap the requested window are read (their sizes come
+    from the manifest), each checked against its hash; an entry that fails is skipped for an
+    intact one of another build. No usable text means no text and no read, never a simulated
+    one."""
+    text: native_text.NativeText | None = None
+    pages: list[tuple[int, str | None, str | None, int | None]] = []
+    count = 0
+    corrupt = False
+    for cand in native_text.candidates(lib, v["digest"]):
         try:
-            pages = [(p["page"], text.page_text(p["page"]), p["gap"]) for p in text.pages]
+            count = cand.manifest["page_count"]
+            if page is not None and page > count:
+                raise LibraryError(
+                    "invalid_argument", f"page {page} is beyond the document ({count} pages)"
+                )
+            pages = _native_window(cand, page, offset, max_chars)
         except native_text.NativeCorrupt:
-            text, native = None, {**native, "state": "corrupt", "reason": "native_cache_corrupt"}
+            corrupt = True
+            continue
+        text = cand
+        break
+    if text is None and corrupt:
+        native = {**native, "state": "corrupt", "reason": "native_cache_corrupt"}
+    elif text is not None:  # what was actually served (maybe an intact entry of another build)
+        native = {
+            **{k: x for k, x in native.items() if k not in ("reason", "next_action")},
+            "state": "ready",
+            **text.provenance(),
+        }
+        if not text.current:
+            native["next_action"] = "an earlier build is served; `research-library native backfill`"
+    out["readiness"]["native"] = native["state"]
     if text is None:
         out.update(
             text=None,
@@ -606,38 +659,44 @@ def _native_read(
             note="no native text for this version yet; read the archived PDF directly",
         )
         return out
-    count = len(pages)
-    if page is not None and page > count:
-        raise LibraryError(
-            "invalid_argument", f"page {page} is beyond the document ({count} pages)"
-        )
     chosen = [p for p in pages if page is None or p[0] == page]
-    parts: list[str] = []
     spans: list[dict[str, Any]] = []
     pos = 0
-    for n, body, gap in chosen:
-        if body is None:
+    for n, body, gap, size in chosen:
+        if size is None:
             continue
-        if parts:
+        if spans:
             pos += 2
-        spans.append({"page": n, "start": pos, "end": pos + len(body), "gap": gap})
-        parts.append(body)
-        pos += len(body)
-    full = "\n\n".join(parts)
-    window = full[offset : offset + max_chars]
-    end = offset + len(window)
-    in_window = [s for s in spans if s["start"] < end and s["end"] > offset] if window else []
+        spans.append({"page": n, "start": pos, "end": pos + size, "gap": gap, "body": body})
+        pos += size
+    total = pos
+    end = min(total, offset + max_chars)
+    in_window = [sp for sp in spans if sp["start"] < end and sp["end"] > offset]
+    pieces: list[str] = []
+    cursor = offset
+    for sp in in_window:
+        a, b = max(sp["start"], offset), min(sp["end"], end)
+        if a > cursor:  # the separator between two pages
+            pieces.append("\n\n"[: a - cursor])
+        pieces.append(sp["body"][a - sp["start"] : b - sp["start"]])
+        cursor = b
+    if in_window and end > cursor:
+        pieces.append("\n\n"[: end - cursor])
+    window = "".join(pieces) if in_window else ""
+    full_len = total
     usable = any(
-        s["gap"] in native_text.USABLE_GAPS
-        and full[max(s["start"], offset) : min(s["end"], end)].strip()
-        for s in in_window
+        sp["gap"] in native_text.USABLE_GAPS
+        and sp["body"][
+            max(sp["start"], offset) - sp["start"] : min(sp["end"], end) - sp["start"]
+        ].strip()
+        for sp in in_window
     )
-    gaps = [{"page": n, "reason": gap} for n, _, gap in chosen if gap is not None]
+    gaps = [{"page": n, "reason": gap} for n, _, gap, _ in chosen if gap is not None]
     whole = (
         page is None
         and offset == 0
-        and len(window) == len(full)
-        and not any(g for _, _, g in pages)
+        and len(window) == full_len
+        and not any(g for _, _, g, _ in pages)
     )
     scope = (
         ReadScope.FULL_TEXT
@@ -655,9 +714,9 @@ def _native_read(
         read_scope=scope.value,
         coverage={
             "chars_returned": len(window),
-            "chars_available": len(full),
+            "chars_available": full_len,
             "offset": offset,
-            "truncated": offset > 0 or len(full) > end,
+            "truncated": offset > 0 or full_len > end,
             "page_count": count,
             "pages_in_selection": [s["page"] for s in in_window] or None,
             "page_offsets": [
@@ -680,6 +739,34 @@ def _native_read(
         )
     if record and usable:
         _record_read(lib, out, project, agent, task_id)
+    return out
+
+
+def _native_window(
+    text: native_text.NativeText, page: int | None, offset: int, max_chars: int
+) -> list[tuple[int, str | None, str | None, int | None]]:
+    """``(page, text or None, gap, chars or None)`` for every page of the selection; the text is
+    read (and verified) only for pages that overlap ``offset .. offset + max_chars``."""
+    meta = [
+        (p["page"], p.get("gap"), p.get("chars") if p.get("file") else None)
+        for p in text.manifest["pages"]
+        if page is None or p["page"] == page
+    ]
+    out: list[tuple[int, str | None, str | None, int | None]] = []
+    pos = 0
+    started = False
+    end = offset + max_chars
+    for n, gap, size in meta:
+        if size is None:
+            out.append((n, None, gap, None))
+            continue
+        if started:
+            pos += 2
+        started = True
+        a, b = pos, pos + size
+        body = text.page_text(n) if a < end and b > offset else None
+        out.append((n, body if body is not None else "", gap, size))
+        pos = b
     return out
 
 

@@ -552,15 +552,37 @@ def test_missing_ambiguous_contradictory_and_unpinned_selectors(
     assert pinned["quotes"][0]["state"] == "verified"  # the token resolves the ambiguity
 
 
-def test_an_abstract_match_is_not_a_check_of_a_version(lib: Library) -> None:
-    from tests.unit.test_novelty import ABSTRACT, make_paper
+def test_an_abstract_match_is_not_a_check_of_a_version(
+    lib: Library, fake_rf: FakeRagflow, tmp_path: Path
+) -> None:
+    from tests.unit.test_novelty import ABSTRACT, index_version, make_paper
 
-    make_paper(lib, "2401.00001")
+    pid, vid = make_paper(lib, "2401.00001")
     quote = " ".join(ABSTRACT.split()[:8])
-    out = audit.audit_text(lib, cite(quote, "arxiv:2401.00001v1"), evidence_mode="local_only")
+    # no full text of the pinned version: pending, with the abstract match as context only
+    out = audit.audit_text(lib, cite(quote, "arxiv:2401.00001v1", 9), evidence_mode="local_only")
+    [q] = out["quotes"]
+    assert q["state"] == "pending" and q["detail"]["abstract_match"]["version_specific"] is False
+    assert q["checked_version_id"] is None  # selected, but no text of it was searched
+    # an unpinned legacy citation without any full-text result keeps the abstract fallback
+    out = audit.audit_text(lib, cite(quote, "arxiv:2401.00001", 9), evidence_mode="local_only")
     [q] = out["quotes"]
     assert q["state"] == "verified" and q["detail"]["source"] == "abstract"
     assert q["checked_version_id"] is None and q["detail"]["version_specific"] is False
+    # the complete index of the pinned version lacks it: the conclusive miss stands (strict)
+    index_version(lib, fake_rf, vid)
+    text = cite(quote, "arxiv:2401.00001v1", 9)
+    out = audit.audit_text(lib, text, checkpoint=True)
+    [q] = out["quotes"]
+    assert q["state"] == "not_found" and q["checked_version_id"] == vid
+    assert q["detail"]["abstract_match"]["state"] == "verified"
+    assert "quote_not_found" in {p["kind"] for p in out["problems"] if p["strict"]}
+    with pytest.raises(LibraryError) as e:
+        dossiers.save_dossier(
+            lib, "domain-b.abs", "survey", text, cutoff_date="2026-01-01",
+            confirmed=True, checkpoint=True,
+        )  # fmt: skip
+    assert e.value.code == "audit_failed"
 
 
 # -- stored results are monotone; both arrival orders ------------------------------------------------

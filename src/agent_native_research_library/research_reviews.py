@@ -171,6 +171,13 @@ def record_review(
     gaps = _strings("capability_gaps", capability_gaps, 20, 300)
     attempted = _strings("search_attempted", search_attempted, 50, 200)
     unavailable = _strings("search_unavailable", search_unavailable, 50, 200)
+    for name, flag in (
+        ("role_attributed", role_attributed),
+        ("allow_scout", allow_scout),
+        ("host_scout_permitted", host_scout_permitted),
+    ):
+        if not isinstance(flag, bool):  # "false" is a non-empty string, never a declaration
+            raise LibraryError("invalid_argument", f"{name} is true or false (a JSON boolean)")
     if not isinstance(scouts_used, int) or isinstance(scouts_used, bool) or scouts_used < 0:
         raise LibraryError("invalid_argument", "scouts_used is a count")
     if scouts_used and not (allow_scout and host_scout_permitted):

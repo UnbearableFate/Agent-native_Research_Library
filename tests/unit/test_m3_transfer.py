@@ -246,6 +246,31 @@ def test_the_copy_waits_for_every_version_to_be_indexed(source: Library, dest: L
         T.copy_rows(src, dest)
 
 
+def test_dossiers_with_version_id_pins_stop_the_copy_before_anything_is_written(
+    source: Library, dest: Library
+) -> None:
+    with source.registry.read() as c:
+        vid = c.execute("SELECT version_id FROM versions WHERE digest IS NOT NULL").fetchone()[0]
+    pinned = f'"{SENTENCE}" [arxiv:2402.12345, version_id={vid}, p. 2]'
+    dossiers.save_dossier(source, "domain-b.pinned", "survey", f"# S\n\n{pinned}\n",
+                          cutoff_date="2026-11-30")  # fmt: skip
+    src = src_conn(source)
+    assert T.plan(src, dest.cfg.registry_file)["dossiers_with_version_id_pins"] == [
+        {"label": "domain-b.pinned", "kind": "survey", "revision": 1, "pins": [vid]}
+    ]
+    T.transfer_papers(src, dest, "transfer:test")
+    T.transfer_versions(src, dest, 0, source_home=source.cfg.home)
+    drain(dest)
+    parsed_text(dest.ragflow())  # type: ignore[arg-type]
+    with dest.registry.read() as c:
+        before = c.execute("SELECT COUNT(*) FROM observations").fetchone()[0]
+    with pytest.raises(T.TransferError, match="pin versions by version_id"):
+        T.copy_rows(src, dest)
+    with dest.registry.read() as c:
+        assert c.execute("SELECT COUNT(*) FROM observations").fetchone()[0] == before
+        assert c.execute("SELECT COUNT(*) FROM dossiers").fetchone()[0] == 0
+
+
 def test_quotes_are_checked_against_the_destination_s_own_text(
     source: Library, dest: Library
 ) -> None:

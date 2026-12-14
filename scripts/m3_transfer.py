@@ -53,7 +53,7 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from agent_native_research_library import dossiers, novelty, survey_intake  # noqa: E402
+from agent_native_research_library import audit, dossiers, novelty, survey_intake  # noqa: E402
 from agent_native_research_library.config import Config, load_config  # noqa: E402
 from agent_native_research_library.library import Library  # noqa: E402
 from agent_native_research_library.schemas import (  # noqa: E402
@@ -574,7 +574,40 @@ def _insert(
     return inserted, present, new
 
 
+def pinned_dossiers(src: sqlite3.Connection) -> list[dict[str, Any]]:
+    """Dossier revisions whose text pins versions by version_id. Version ids differ in the
+    destination, and the reviewed bytes (with their digest and confirmation) cannot be rewritten,
+    so these revisions cannot be transferred: the copy is refused before anything is written."""
+    if not has_table(src, "dossiers"):
+        return []
+    out = []
+    for r in src.execute("SELECT label, kind, revision, text FROM dossiers ORDER BY label, kind"):
+        pins = sorted(
+            {
+                m.group(1).lower()
+                for m in audit._PIN.finditer(r["text"])
+                if audit._HEX32.fullmatch(m.group(1).lower())
+            }
+        )
+        if pins:
+            out.append(
+                {
+                    "label": r["label"],
+                    "kind": r["kind"],
+                    "revision": r["revision"],
+                    "pins": pins[:5],
+                }
+            )
+    return out
+
+
 def copy_rows(src: sqlite3.Connection, dest: Library) -> dict[str, Any]:
+    pinned = pinned_dossiers(src)
+    if pinned:
+        raise TransferError(
+            "dossier revisions pin versions by version_id, which this transfer cannot carry "
+            f"(ids change; the reviewed bytes cannot be rewritten): {pinned[:5]}"
+        )
     pmap = dest_paper_map(src, dest)
     missing_papers = [r[0] for r in src.execute("SELECT paper_id FROM papers") if r[0] not in pmap]
     if missing_papers:
@@ -740,6 +773,7 @@ def plan(src: sqlite3.Connection, dest_path: Path) -> dict[str, Any]:
         t: count_rows(src, t)
         for t in ("papers", "paper_dates", "versions", *(t for t, _, _ in TABLES))
     }
+    out["dossiers_with_version_id_pins"] = pinned_dossiers(src)  # `copy` refuses these
     with read_only(dest_path) as d:
         tables = {r[0] for r in d.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         pmap = paper_map(src, d)

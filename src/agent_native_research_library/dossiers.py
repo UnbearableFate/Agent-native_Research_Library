@@ -123,7 +123,7 @@ def _citations(result: dict[str, Any]) -> list[dict[str, Any]]:
                     "digest": sel.get("digest"),
                     "checked": checked,
                     "read_scope": sel.get("read_scope"),
-                    "occurrences": sel["occurrences"][:50],
+                    "occurrences": sel["occurrences"],  # all of them: nothing silently dropped
                 },
             }
         )
@@ -253,12 +253,13 @@ def save_dossier(
     proj = project_label(project) if project is not None and str(project).strip() else None
     agent, model = _plain_label("agent", agent), _plain_label("model", model)
     digest = _digest(text)
+    want = _strength(mode, checkpoint, strict)
     with lib.registry.read() as c:
-        dup = _duplicate(c, lab, knd, digest, cut, confirmed, pin)
+        dup = _duplicate(c, lab, knd, digest, cut, confirmed, pin, want)
         if rid is not None:
             _review_inputs(c, rid)
     if dup is not None:
-        return {**_meta(dup), "duplicate": True}
+        return _replay(lib, dup, rid, lab, knd, digest, cut, confirmed, pin, want)
     result = audit.audit_text(
         lib,
         text,
@@ -294,9 +295,10 @@ def save_dossier(
     if checkpoint:
         stored["index_observed"] = result["index_observed"]
     with lib.registry.write() as c:
-        dup = _duplicate(c, lab, knd, digest, cut, confirmed, pin)
+        dup = _duplicate(c, lab, knd, digest, cut, confirmed, pin, want)
         if dup is not None:
-            return {**_meta(dup), "duplicate": True}
+            link = _link(c, rid, dup, now) if rid is not None else None
+            return {**_meta(dup), "duplicate": True, **({"review_link": link} if link else {})}
         cur = int(
             c.execute(
                 "SELECT COALESCE(MAX(revision), 0) FROM dossiers WHERE label=? AND kind=?",
@@ -308,6 +310,15 @@ def save_dossier(
                 "stale_head",
                 f"{knd} {lab} is at revision {cur}, not {expected_latest}: read it, rebase the "
                 "changes and save again",
+            )
+        seen = result["resolution_observed"]
+        if audit.resolution_facts(c, seen["keys"]) != {k: seen[k] for k in ("ids", "papers")}:
+            # a cited identifier, version, label, digest, index row or abstract changed after
+            # the audit started: its outcomes may name another version than the text now does
+            raise LibraryError(
+                "stale_checkpoint" if checkpoint else "stale_audit",
+                "the records the audit resolved its citations against changed while it ran "
+                "(a new or conflicting version, an index change); run it again",
             )
         if checkpoint:
             changed = _stale_clearance(c, result["index_observed"])
@@ -363,20 +374,31 @@ def save_dossier(
                     now,
                 ),
             )
-        if review is not None:
-            relation = (
-                "reviewed_input" if digest in {i["digest"] for i in review} else "author_resolved"
-            )
-            c.execute(
-                "INSERT INTO research_review_links (review_id,dossier_id,relation,created_at) "
-                "VALUES (?,?,?,?)",
-                (rid, did, relation, now),
-            )
         row = dict(c.execute("SELECT * FROM dossiers WHERE dossier_id=?", (did,)).fetchone())
+        if review is not None:
+            _link(c, rid, row, now)
     out = {**_meta(row), "duplicate": False, "audit": summary, "problems": result["problems"]}
     if survey is not None:
         out["base_survey"] = _pin_view(survey)
     return out
+
+
+def _strength(mode: str, checkpoint: bool, strict: bool) -> tuple[int, bool]:
+    """How much a save's audit establishes: local-only draft (0), available index (1) or strict
+    checkpoint (2), and whether strict problems refuse it."""
+    return (2 if checkpoint else 1 if mode == "available_index" else 0), strict or checkpoint
+
+
+def _stored_strength(row: dict[str, Any]) -> tuple[int, bool]:
+    saved = json.loads(row["audit_json"] or "{}")
+    level = (
+        2
+        if saved.get("checkpoint")
+        else 1
+        if saved.get("evidence_mode", "available_index") == "available_index"
+        else 0
+    )
+    return level, not (saved.get("summary") or {}).get("strict_problems")
 
 
 def _duplicate(
@@ -387,9 +409,12 @@ def _duplicate(
     cutoff: str,
     confirmed: bool,
     pin: tuple[int, str] | None,
+    want: tuple[int, bool] = (0, False),
 ) -> dict[str, Any] | None:
-    """The latest revision when this save would repeat it (same bytes, cut-off and survey pin,
-    and not a confirmation of a draft)."""
+    """The latest revision when this save only repeats it: same bytes, cut-off and survey pin,
+    not a confirmation of a draft, and its stored audit at least as strong as the one requested
+    (a request for a checkpoint, an indexed audit or a strict save of bytes stored as a weaker
+    draft is new work, never answered by the old revision)."""
     last = _row(c, label, kind, "latest")
     if (
         last is None
@@ -398,6 +423,9 @@ def _duplicate(
         or (confirmed and not last["confirmed"])
     ):
         return None
+    level, clean = _stored_strength(last)
+    if level < want[0] or (want[1] and not clean):
+        return None
     if kind == "problem_inventory":
         p = c.execute(
             "SELECT revision, digest FROM dossier_pins WHERE dossier_id=?", (last["dossier_id"],)
@@ -405,6 +433,49 @@ def _duplicate(
         if (tuple(p) if p else None) != pin:
             return None
     return last
+
+
+def _link(c: Any, rid: str, row: dict[str, Any], now: str) -> dict[str, Any]:
+    """Link a revision to a review (idempotent): ``reviewed_input`` when its bytes were among
+    the reviewed inputs, else ``author_resolved``."""
+    review = _review_inputs(c, rid)
+    relation = (
+        "reviewed_input" if row["digest"] in {i["digest"] for i in review} else "author_resolved"
+    )
+    c.execute(
+        "INSERT OR IGNORE INTO research_review_links (review_id,dossier_id,relation,created_at) "
+        "VALUES (?,?,?,?)",
+        (rid, row["dossier_id"], relation, now),
+    )
+    stored = c.execute(
+        "SELECT relation FROM research_review_links WHERE review_id=? AND dossier_id=?",
+        (rid, row["dossier_id"]),
+    ).fetchone()[0]
+    return {"review_id": rid, "relation": stored}
+
+
+def _replay(
+    lib: Library,
+    dup: dict[str, Any],
+    rid: str | None,
+    lab: str,
+    knd: str,
+    digest: str,
+    cut: str,
+    confirmed: bool,
+    pin: tuple[int, str] | None,
+    want: tuple[int, bool],
+) -> dict[str, Any]:
+    """The stored revision for a repeated save; a review named in the request is linked to it
+    (in a write transaction that checks the revision is still the one to repeat)."""
+    if rid is None:
+        return {**_meta(dup), "duplicate": True}
+    with lib.registry.write() as c:
+        again = _duplicate(c, lab, knd, digest, cut, confirmed, pin, want)
+        if again is None or again["dossier_id"] != dup["dossier_id"]:
+            raise LibraryError("stale_head", f"{knd} {lab} changed meanwhile: save again")
+        link = _link(c, rid, again, utcnow())
+    return {**_meta(dup), "duplicate": True, "review_link": link}
 
 
 def _pin_view(survey: dict[str, Any]) -> dict[str, Any]:
@@ -442,13 +513,13 @@ def pair_state(c: Any, row: dict[str, Any]) -> tuple[str, dict[str, Any] | None]
         "digest": p["digest"],
         "cutoff_date": p["cutoff_date"],
     }
-    if s is None or (s["label"], s["revision"], s["digest"], s["cutoff_date"]) != (
-        row["label"],
-        p["revision"],
-        p["digest"],
-        row["cutoff_date"],
+    if (
+        s is None
+        or (p["label"], p["cutoff_date"]) != (row["label"], row["cutoff_date"])
+        or (s["label"], s["revision"], s["digest"], s["cutoff_date"])
+        != (row["label"], p["revision"], p["digest"], row["cutoff_date"])
     ):
-        return "invalid_pin", base
+        return "invalid_pin", base  # every stored field must agree with both rows
     base["confirmed"] = bool(s["confirmed"])
     if not row["confirmed"]:
         return "inventory_draft", base
@@ -691,11 +762,12 @@ def list_dossiers(lib: Library, prefix: str | None = None) -> dict[str, Any]:
 
 
 def _latest_confirmed_pair(c: Any, label: str) -> dict[str, Any] | None:
-    for r in c.execute(
-        "SELECT * FROM dossiers WHERE label=? AND kind='problem_inventory' AND confirmed=1 "
-        "ORDER BY revision DESC",
+    rows = c.execute(
+        "SELECT dossier_id, label, revision, digest, cutoff_date, confirmed FROM dossiers "
+        "WHERE label=? AND kind='problem_inventory' AND confirmed=1 ORDER BY revision DESC",
         (label,),
-    ).fetchall():
+    )
+    for r in list(rows):  # narrow rows (no text or audit), newest first, stop at the first pair
         row = dict(r)
         state, base = pair_state(c, row)
         if state == "confirmed_pair" and base is not None:

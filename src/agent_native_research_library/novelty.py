@@ -485,7 +485,10 @@ def save_evidence(
                 ),
             )
     if form == "verbatim":  # never raises: a failed check leaves it pending
-        verify_evidence_row(lib, evidence_id, cache=IndexCache(lib, mode=mode))
+        cache = IndexCache(
+            lib, mode=mode, deadline_s=None if mode == "local_only" else CHECKPOINT_DEADLINE_S
+        )
+        verify_evidence_row(lib, evidence_id, cache=cache)
     row = _evidence_row(lib, evidence_id)
     out = {
         "evidence_id": evidence_id,
@@ -551,16 +554,36 @@ def _check(lib: Library, row: dict[str, Any], cache: IndexCache) -> tuple[str, d
     return check_in_version(cache, row["version_id"], row["excerpt"], row["locator"].get("page"))
 
 
-def verify_evidence_row(lib: Library, evidence_id: str, *, cache: IndexCache | None = None) -> str:
+_RANK = {"verified": 2, "not_found": 1}  # anything else (pending, unverifiable) ranks 0
+
+
+def _network(detail: dict[str, Any] | None) -> bool:
+    """Whether the check needed the remote index and could not read it (what the read-path
+    back-off times), whatever reason is displayed first (e.g. ``native_miss``)."""
+    d = detail or {}
+    if d.get("reason") in NETWORK_REASONS:
+        return True
+    return any(
+        x.get("source") == "index" and x.get("result") in NETWORK_REASONS
+        for x in d.get("sources") or []
+    )
+
+
+def verify_evidence_row(
+    lib: Library, evidence_id: str, *, cache: IndexCache | None = None, positive_only: bool = False
+) -> str:
     """Check one verbatim evidence row against the text the library holds. Returns its state.
 
-    ``abstract`` evidence is checked against the stored abstract; ``fulltext`` evidence against the
-    parsed chunks of its version. A cause that can pass (no parsed text yet, a failed parse, a
-    RAGFlow outage, an incomplete chunk list) leaves the row ``pending`` with the reason, never a
-    failure. The write is conditional on the row not having changed since it was read, a
-    ``pending`` result never replaces a ``verified`` or ``not_found`` one, and a result equal to the
-    stored one is not written again (except a retry that needs RAGFlow: its timestamp is what the
-    read-path back-off uses). A failed check never raises; a database that cannot be written does."""
+    ``abstract`` evidence is checked against the stored abstract; ``fulltext`` evidence against
+    the text of its version. A cause that can pass leaves the row ``pending`` with the reason,
+    never a failure. The write merges by precedence inside one transaction, against the row as
+    it is then: ``verified`` > ``not_found`` > anything else. A stronger result always replaces a
+    weaker one (a positive is never lost to a concurrent negative); a weaker one never replaces a
+    stronger one; an equally strong one replaces it only when nobody wrote meanwhile; a verified
+    row is never written again. A result equal to the stored one is not written again (except a
+    check that failed to read the remote index: its timestamp is what the read-path back-off
+    uses). With ``positive_only`` only a ``verified`` result is written. A failed check never
+    raises; a database that cannot be written does."""
     row = _evidence_row(lib, evidence_id)
     if row["form"] != "verbatim":
         return str(row["quote_state"])
@@ -571,44 +594,56 @@ def verify_evidence_row(lib: Library, evidence_id: str, *, cache: IndexCache | N
     except Exception as e:  # noqa: BLE001 - a check must never fail the caller or the index job
         log.warning("evidence verification failed for %s", evidence_id, exc_info=True)
         state, detail = "pending", {"reason": "verification_error", "error": type(e).__name__}
-    if row["quote_state"] == "not_found" and state != "verified":
-        return "not_found"  # a later miss or a pending check never replaces a conclusive negative
-    if state == "verified" and row["quote_state"] == "not_found":
-        prev = row["quote_detail"] or {}
-        detail = {
-            **detail,
-            "previous": {
-                "state": "not_found",
-                "source": prev.get("source", "index"),
-                "against": prev.get("against"),
-            },
-        }
-    if (
-        state == row["quote_state"]
-        and detail == row["quote_detail"]
-        and detail.get("reason") not in NETWORK_REASONS
-    ):
+    if positive_only and state != "verified":
+        return str(row["quote_state"])
+    if _RANK.get(state, 0) < _RANK.get(row["quote_state"], 0):
+        return str(row["quote_state"])  # e.g. a later miss never replaces a conclusive negative
+    if state == row["quote_state"] and detail == row["quote_detail"] and not _network(detail):
         return state
     with lib.registry.write() as c:
         cur = c.execute(
+            "SELECT quote_state, quote_checked_at, quote_detail_json, version_id, excerpt, basis "
+            "FROM novelty_evidence WHERE evidence_id=?",
+            (evidence_id,),
+        ).fetchone()
+        if cur is None:
+            return str(row["quote_state"])
+        now_state = str(cur["quote_state"])
+        if (cur["version_id"], cur["excerpt"], cur["basis"]) != (
+            row["version_id"],
+            row["excerpt"],
+            row["basis"],
+        ):
+            return now_state  # not the evidence that was checked
+        if now_state == "verified":
+            return now_state
+        new_rank, cur_rank = _RANK.get(state, 0), _RANK.get(now_state, 0)
+        if new_rank < cur_rank:
+            return now_state
+        if new_rank == cur_rank and (now_state, cur["quote_checked_at"]) != (
+            row["quote_state"],
+            row["quote_checked_at"],
+        ):
+            return now_state  # another writer stored an equally strong result meanwhile
+        if state == "verified" and now_state == "not_found":
+            prev = json.loads(cur["quote_detail_json"] or "null") or {}
+            detail = {
+                **detail,
+                "previous": {
+                    "state": "not_found",
+                    "source": prev.get("source", "index"),
+                    "against": prev.get("against"),
+                },
+            }
+        c.execute(
             "UPDATE novelty_evidence SET quote_state=?, quote_checked_at=?, quote_detail_json=? "
-            "WHERE evidence_id=? AND quote_state IS ? AND quote_checked_at IS ? "
-            "AND quote_state IS NOT 'verified'",
-            (
-                state,
-                utcnow(),
-                _dumps(detail),
-                evidence_id,
-                row["quote_state"],
-                row["quote_checked_at"],
-            ),
+            "WHERE evidence_id=? AND quote_state IS NOT 'verified'",
+            (state, utcnow(), _dumps(detail), evidence_id),
         )
-        if cur.rowcount == 0:  # someone else wrote meanwhile (the worker hook): theirs stands
-            r = c.execute(
-                "SELECT quote_state FROM novelty_evidence WHERE evidence_id=?", (evidence_id,)
-            ).fetchone()
-            return str(r["quote_state"])
     return state
+
+
+BATCH = 200
 
 
 def verify_pending(
@@ -617,16 +652,20 @@ def verify_pending(
     project: str | None = None,
     version_id: str | None = None,
     claim_ids: list[str] | None = None,
-    limit: int = 200,
+    limit: int | None = 200,
     backoff_s: int = 0,
     states: tuple[str, ...] = ("pending",),
     evidence_mode: str = "available_index",
     deadline_s: float | None = None,
+    after: str | None = None,
 ) -> dict[str, Any]:
-    """Re-check evidence still ``pending`` (optionally of one project or version). Each version's
-    text is listed once, and the run stops asking RAGFlow after its first failure. With
-    ``backoff_s`` a row whose last check needed RAGFlow and failed less than that many seconds ago
-    is left alone (reads must not wait for a hung RAGFlow on every call).
+    """Re-check evidence still ``pending`` (optionally of one project or version), in stable
+    keyset batches (version, creation, id), so rows that stay unsettled never hide later ones.
+    ``limit`` caps the rows checked by this call (None: all of them); ``next_after`` continues
+    where it stopped (null when every candidate was reached). Each version's text is listed once
+    per call, and the call stops asking RAGFlow after its first failure. With ``backoff_s`` a row
+    whose last check could not read the remote index less than that many seconds ago is checked
+    locally only (only a native match changes it), so a hung RAGFlow is not asked on every read.
 
     ``states`` may add ``not_found``: full-text rows whose index found nothing are checked again
     (after native text is published) and only a match changes them. ``evidence_mode`` and
@@ -634,9 +673,9 @@ def verify_pending(
     mode = check_mode(evidence_mode)
     wanted = [st for st in states if st in ("pending", "not_found")] or ["pending"]
     sql = (
-        "SELECT evidence_id, quote_checked_at, quote_detail_json FROM novelty_evidence "  # noqa: S608 -- placeholders only
-        f"WHERE quote_state IN ({','.join('?' * len(wanted))}) AND form='verbatim' "
-        "AND (quote_state='pending' OR basis='fulltext')"
+        "SELECT evidence_id, COALESCE(version_id,'') AS vkey, created_at, quote_checked_at, "  # noqa: S608 -- placeholders only
+        f"quote_detail_json FROM novelty_evidence WHERE quote_state IN ({','.join('?' * len(wanted))}) "
+        "AND form='verbatim' AND (quote_state='pending' OR basis='fulltext')"
     )
     args: list[Any] = list(wanted)
     if project:
@@ -648,25 +687,57 @@ def verify_pending(
     if claim_ids is not None:
         sql += f" AND claim_id IN ({','.join('?' * len(claim_ids))})" if claim_ids else " AND 0"
         args += list(claim_ids)
-    sql += " ORDER BY version_id, created_at"
-    with lib.registry.read() as c:
-        rows = c.execute(sql, args).fetchall()
-    now = datetime.now(UTC)
-    ids = [r["evidence_id"] for r in rows if not _backed_off(r, now, backoff_s)]
-    ids = ids[: max(1, min(limit, 1000))]
+    cursor = _cursor(after)
+    cap = None if limit is None else max(1, min(int(limit), 100_000))
     counts: dict[str, int] = {}
+    checked = 0
     cache = IndexCache(lib, mode=mode, deadline_s=deadline_s)
-    for eid in ids:
-        st = verify_evidence_row(lib, eid, cache=cache)
-        counts[st] = counts.get(st, 0) + 1
-    return {"checked": len(ids), "states": counts}
+    local = IndexCache(lib, mode="local_only")
+    now = datetime.now(UTC)
+    more = True
+    while more and (cap is None or checked < cap):
+        q, qa = sql, list(args)
+        if cursor is not None:
+            q += " AND (COALESCE(version_id,''), created_at, evidence_id) > (?,?,?)"
+            qa += list(cursor)
+        size = BATCH if cap is None else min(BATCH, cap - checked)
+        with lib.registry.read() as c:
+            rows = c.execute(
+                q + " ORDER BY COALESCE(version_id,''), created_at, evidence_id LIMIT ?",
+                [*qa, size],
+            ).fetchall()
+        more = len(rows) == size
+        for r in rows:
+            cursor = (r["vkey"], r["created_at"], r["evidence_id"])
+            if _backed_off(r, now, backoff_s):
+                st = verify_evidence_row(lib, r["evidence_id"], cache=local, positive_only=True)
+            else:
+                st = verify_evidence_row(lib, r["evidence_id"], cache=cache)
+            counts[st] = counts.get(st, 0) + 1
+            checked += 1
+    return {
+        "checked": checked,
+        "states": counts,
+        "next_after": json.dumps(list(cursor)) if (more and cursor is not None) else None,
+    }
+
+
+def _cursor(after: str | None) -> tuple[str, str, str] | None:
+    if after is None:
+        return None
+    try:
+        v = json.loads(after)
+        if isinstance(v, list) and len(v) == 3 and all(isinstance(x, str) for x in v):
+            return v[0], v[1], v[2]
+    except ValueError:
+        pass
+    raise LibraryError("invalid_argument", "after is the next_after value of a previous call")
 
 
 def _backed_off(row: Any, now: datetime, backoff_s: int) -> bool:
     if backoff_s <= 0 or not row["quote_checked_at"]:
         return False
-    reason = (json.loads(row["quote_detail_json"] or "null") or {}).get("reason")
-    if reason not in NETWORK_REASONS:
+    if not _network(json.loads(row["quote_detail_json"] or "null")):
         return False
     try:
         at = datetime.fromisoformat(row["quote_checked_at"].replace("Z", "+00:00"))
@@ -679,7 +750,7 @@ def verify_pending_for_version(lib: Library, version_id: str) -> None:
     """Called when a version finishes indexing (on the index lane, which may read RAGFlow); never
     raises (it must not fail the index job)."""
     try:
-        verify_pending(lib, version_id=version_id)
+        verify_pending(lib, version_id=version_id, limit=None)  # every row of the version
     except Exception:  # noqa: BLE001
         log.warning("evidence verification after indexing failed", exc_info=True)
 

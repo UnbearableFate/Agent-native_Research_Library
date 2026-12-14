@@ -10,10 +10,15 @@ which it hashes itself; the parent publishes the page files and a manifest atomi
 
 ``generation`` is a BLAKE2b key of the engine, its build and the settings that change the output.
 A directory whose name is not a generation key (``<generation>.revoked-<time>``,
-``<generation>.corrupt-<time>``) is never served. An incomplete, corrupt or wrong-digest entry is
-rejected. A build change does not invalidate an intact entry: it is served with its real build in
-its provenance until the new generation is published (``research-library native backfill``).
-Deleting the cache only makes checks pending again; it never touches stored evidence.
+``<generation>.corrupt-<time>``) is never served. An entry is served only after every page file
+matched its manifest hash (``load``); a corrupt entry is skipped in favour of an intact one of
+another build, and repair (``extract``, ``backfill``) re-extracts it. A build change does not
+invalidate an intact entry: it is served with its real build in its provenance until the new
+generation is published (``research-library native backfill``). Deleting the cache only makes
+checks pending again; it never touches stored evidence.
+
+Each page carries the starts of its layout regions (``breaks``); quote matching treats regions,
+pages and gaps as hard borders.
 
 The cache is derived data. It is not a version, says nothing about ``versions.state`` or the
 semantic index, and a page that is not a gap is not proof of correct reading order.
@@ -41,7 +46,7 @@ from typing import Any
 
 from .errors import LibraryError
 from .library import Library
-from .native_child import GAP_MIN_CHARS, NORMALIZATION
+from .native_child import GAP_MIN_CHARS, NORMALIZATION, write_all
 from .schemas import JobState, utcnow
 from .storage import _fsync_path
 
@@ -49,16 +54,18 @@ log = logging.getLogger("research_library.native")
 
 ENGINE = "pypdfium2"
 JOB_TYPE = "native_extract"
-FORMAT = 1
+FORMAT = 2  # 2: per-page layout region starts (``breaks``)
 _GEN = re.compile(r"^[0-9a-f]{16}$")
 _DIGEST = re.compile(r"^[0-9a-f]{64}$")
 USABLE_GAPS = (None, "truncated")  # a truncated page still delivers text (partially)
-# One matcher token that no quote contains: placed where text is missing so that no match spans it.
-GAP_BARRIER = "nativetextgapbarrier"
 
 
 class NativeCorrupt(Exception):
     """A published entry failed verification while it was read."""
+
+
+class CacheIOError(OSError):
+    """The cache filesystem failed (in the parent or the extraction child): retried."""
 
 
 # -- identity of the engine and the settings --------------------------------------------------
@@ -121,6 +128,7 @@ class NativeText:
     current: bool
     manifest: dict[str, Any]
     root: Path
+    _texts: dict[int, str] | None = None  # verified page texts read so far
 
     @property
     def pages(self) -> list[dict[str, Any]]:
@@ -147,6 +155,8 @@ class NativeText:
         entry = self.manifest["pages"][n - 1]
         if not entry.get("file"):
             return None
+        if self._texts is not None and n in self._texts:
+            return self._texts[n]
         try:
             data = (self.root / entry["file"]).read_bytes()
         except OSError as exc:
@@ -155,25 +165,46 @@ class NativeText:
             hashlib.blake2b(data, digest_size=16).hexdigest() != entry["blake2b"]
         ):
             raise NativeCorrupt(f"page {n} does not match its manifest")
-        return data.decode("utf-8")
+        text = data.decode("utf-8")
+        if len(text) != entry.get("chars", len(text)):
+            raise NativeCorrupt(f"page {n} does not match its manifest")
+        if self._texts is None:
+            self._texts = {}
+        self._texts[n] = text
+        return text
+
+    def verify(self) -> bool:
+        """Whether every page file matches the manifest (reads and keeps them)."""
+        try:
+            for p in self.manifest["pages"]:
+                self.page_text(p["page"])
+        except NativeCorrupt:
+            return False
+        return True
+
+    def regions(self, n: int) -> list[str]:
+        """The layout regions of page ``n`` (empty for a page without text)."""
+        text = self.page_text(n)
+        if not text:
+            return []
+        entry = self.manifest["pages"][n - 1]
+        cuts = [0, *entry.get("breaks", []), len(text)]
+        return [text[a:b] for a, b in zip(cuts, cuts[1:], strict=False)]
 
     def chunks(self) -> list[dict[str, Any]]:
-        """Pages that delivered text, as matcher chunks with their physical page number. The
-        matcher reads consecutive pages as one stream (text flows across a page break); where text
-        is missing (a gap page, or the cut end of a truncated page) a barrier chunk keeps a quote
-        from matching across the hole."""
+        """The layout regions of the pages that delivered text, as matcher chunks with their
+        physical page number, in order. Every chunk border is a hard border for the matcher: a
+        quote never spans two regions, two pages, a gap page or the cut end of a truncated page
+        (that text is not in the cache)."""
         out: list[dict[str, Any]] = []
         for p in self.manifest["pages"]:
-            usable = p["gap"] in USABLE_GAPS and p.get("file")
-            if usable:
-                out.append(
-                    {
-                        "content": self.page_text(p["page"]) or "",
-                        "positions": [[p["page"], 0, 0, 0, 0]],
-                    }
-                )
-            if not usable or p["gap"] == "truncated":
-                out.append({"content": GAP_BARRIER, "positions": [[p["page"], 0, 0, 0, 0]]})
+            if p["gap"] not in USABLE_GAPS or not p.get("file"):
+                continue
+            for k, region in enumerate(self.regions(p["page"])):
+                if region.strip():
+                    out.append(
+                        {"content": region, "positions": [[p["page"], 0, 0, 0, 0]], "region": k}
+                    )
         return out
 
 
@@ -201,24 +232,32 @@ def _load_generation(path: Path, digest: str, gen: str, current: str) -> NativeT
     return NativeText(digest, gen, gen == current, manifest, path)
 
 
-def load(lib: Library, digest: str | None) -> NativeText | None:
-    """The entry to serve for these archived bytes: the current generation when it is intact,
-    else the newest intact entry of an earlier build, else None. Never writes."""
+def candidates(lib: Library, digest: str | None) -> list[NativeText]:
+    """Entries of these bytes whose manifest passes the cheap checks, best first (the current
+    build, then the newest). Their page files are verified only when read."""
     if not digest or not _DIGEST.fullmatch(digest):
-        return None
+        return []
     base = _digest_dir(lib, digest)
     current = generation(lib)
     try:
         names = [p.name for p in base.iterdir() if _GEN.fullmatch(p.name)]
     except OSError:
-        return None
+        return []
     found = [
         t for t in (_load_generation(base / n, digest, n, current) for n in names) if t is not None
     ]
-    if not found:
-        return None
     found.sort(key=lambda t: (t.current, t.manifest.get("created_at") or ""), reverse=True)
-    return found[0]
+    return found
+
+
+def load(lib: Library, digest: str | None) -> NativeText | None:
+    """The entry to serve for these archived bytes: the best candidate whose every page file
+    matches its manifest (the current generation when it is intact, else the newest intact
+    entry of an earlier build), else None. Never writes."""
+    for text in candidates(lib, digest):
+        if text.verify():
+            return text
+    return None
 
 
 def _job_for(lib: Library, version_id: str, gen: str) -> dict[str, Any] | None:
@@ -234,12 +273,18 @@ def _job_for(lib: Library, version_id: str, gen: str) -> dict[str, Any] | None:
     return lib.registry.get_job(r["job_id"]) if r else None
 
 
-def status(lib: Library, version: dict[str, Any] | None) -> dict[str, Any]:
+def status(lib: Library, version: dict[str, Any] | None, *, verify: bool = True) -> dict[str, Any]:
     """Whether native text exists for a version (``ready``), is coming (``pending``), failed
-    (``failed``), was never requested (``missing``) or does not apply (``not_applicable``)."""
+    (``failed``), was never requested (``missing``) or does not apply (``not_applicable``).
+    With ``verify=False`` (a read, which checks every page it serves) ``ready`` means an entry
+    passes the cheap manifest checks; its page files are not read here."""
     if not version or not version.get("digest") or version.get("media_type") != "application/pdf":
         return {"state": "not_applicable"}
-    text = load(lib, version["digest"])
+    text = (
+        load(lib, version["digest"])
+        if verify
+        else next(iter(candidates(lib, version["digest"])), None)
+    )
     gen = generation(lib)
     job = _job_for(lib, version["version_id"], gen)
     out: dict[str, Any] = {"job_id": job["job_id"] if job else None}
@@ -375,6 +420,10 @@ def extract(lib: Library, version: dict[str, Any]) -> dict[str, Any]:
             )
         if not summary.get("ok"):
             kind = summary.get("error", "failed")
+            if kind == "cache_io":
+                raise CacheIOError(
+                    f"the extraction could not write its pages: {summary.get('detail')}"
+                )
             code_name = {
                 "unreadable": "native_unreadable",
                 "resource_limit": "native_resource_limit",
@@ -430,6 +479,17 @@ def _manifest(
             raise ExtractionFailed("native_failed", "the extraction summary is inconsistent")
         entry: dict[str, Any] = {"page": i, "gap": p.get("gap"), "detail": p.get("detail")}
         if p.get("file"):
+            chars = p.get("chars")
+            breaks = p.get("breaks")
+            if (
+                not isinstance(chars, int)
+                or not isinstance(breaks, list)
+                or any(not isinstance(b, int) for b in breaks)
+                or breaks != sorted(set(breaks))
+                or any(not 0 < b < chars for b in breaks)
+                or p.get("layout") not in ("regions", "lines")
+            ):
+                raise ExtractionFailed("native_failed", f"page {i} has an invalid layout record")
             name = str(p["file"])
             if name != f"p{i:05d}.txt":
                 raise ExtractionFailed("native_failed", "unexpected page file name")
@@ -444,6 +504,8 @@ def _manifest(
                 chars=p.get("chars"),
                 word_chars=p.get("word_chars"),
                 images=p.get("images"),
+                breaks=p["breaks"],
+                layout=p["layout"],
             )
         out_pages.append(entry)
     if total > lib.cfg.native.max_output_bytes:
@@ -476,7 +538,7 @@ def _publish(
     when an intact entry was already there (another worker published it first)."""
     fd = os.open(work / "manifest.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
-        os.write(fd, json.dumps(manifest, sort_keys=True, ensure_ascii=True).encode())
+        write_all(fd, json.dumps(manifest, sort_keys=True, ensure_ascii=True).encode())
         os.fsync(fd)
     finally:
         os.close(fd)
@@ -492,7 +554,8 @@ def _publish(
         except OSError:
             if not final.exists():
                 raise
-            if _load_generation(final, digest, gen, gen) is not None:
+            there = _load_generation(final, digest, gen, gen)
+            if there is not None and there.verify():
                 return None
             # a damaged entry under the name: keep it for inspection, never serve it
             os.rename(final, base / f"{gen}.corrupt-{time.strftime('%Y%m%dT%H%M%S')}-{os.getpid()}")
@@ -547,7 +610,11 @@ def recheck_after_publication(lib: Library, digest: str) -> dict[str, int]:
             ]
         for vid in vids:
             out = novelty.verify_pending(
-                lib, version_id=vid, states=("pending", "not_found"), evidence_mode="local_only"
+                lib,
+                version_id=vid,
+                states=("pending", "not_found"),
+                evidence_mode="local_only",
+                limit=None,  # every row of the version, in batches
             )
             for k, v in out["states"].items():
                 counts[k] = counts.get(k, 0) + v

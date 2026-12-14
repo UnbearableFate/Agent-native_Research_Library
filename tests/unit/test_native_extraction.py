@@ -208,6 +208,59 @@ def test_page_and_output_limits_truncate_honestly(lib: Library, paper_bytes: byt
     assert out["read_scope"] == "sections"  # never full_text with missing pages
 
 
+def _local_state(lib: Library, vid: str, excerpt: str) -> tuple[str, dict[str, Any]]:
+    return quotes.check_in_version(quotes.IndexCache(lib, mode="local_only"), vid, excerpt, None)
+
+
+@pytest.mark.parametrize("limit", ["max_page_chars", "max_output_bytes"])
+def test_a_cut_page_never_ends_in_a_partial_word(lib: Library, limit: str) -> None:
+    r = ingest(lib, F.lines_pdf([F.TRUNCATION_PAGE]))
+    v = version(lib, r["version_id"])
+    full = native_text.load(lib, v["digest"])
+    assert full is not None
+    body = full.page_text(1) or ""
+    at = body.index("37") + 1  # just after the "3"
+    cut = at if limit == "max_page_chars" else len(body[:at].encode("utf-8"))
+    object.__setattr__(lib.cfg.native, limit, cut)
+    native_text.extract(lib, v)  # the new settings are a new generation
+    text = native_text.load(lib, v["digest"])
+    assert text is not None and text.current and text.pages[0]["gap"] == "truncated"
+    assert (text.page_text(1) or "").rstrip().endswith("decreased by")
+    state, detail = _local_state(lib, v["version_id"], "The observed error rate decreased by 3")
+    assert state == "pending" and detail["reason"] == "native_miss"  # "3" is not on the page
+    state, _ = _local_state(lib, v["version_id"], "The observed error rate decreased by")
+    assert state == "verified"
+
+
+def test_gaps_regions_and_pages_are_hard_borders(lib: Library, paper_bytes: bytes) -> None:
+    r = ingest(lib, F.lines_pdf(F.SPARSE_GAP_PAGES), "arxiv:2402.11111v1")
+    v = version(lib, r["version_id"])
+    text = native_text.load(lib, v["digest"])
+    assert text is not None and [p["gap"] for p in text.pages] == [None, "sparse", None]
+    for quote in (
+        "On the training set our method ... improve the average accuracy",
+        "On the training set our method does not improve the average accuracy",
+    ):
+        state, detail = _local_state(lib, v["version_id"], quote)
+        assert state == "pending" and detail["reason"] == "native_miss", quote
+    paper = ingest(lib, paper_bytes)
+    vid = paper["version_id"]
+    t = native_text.load(lib, version(lib, vid)["digest"])
+    assert t is not None
+    assert all(p["breaks"] for p in t.pages if p["gap"] is None)  # two columns: two regions
+    assert not [c for c in t.chunks() if c["positions"][0][0] == F.IMAGE_PAGE]
+    left, right = F.PAGES[1]
+    for quote in (
+        f"{left[-1]} {right[0]}",  # the end of the left column and the top of the right one
+        f"{right[-1]} {F.PAGES[2][0][0]}",  # the end of page 1 and the start of page 2
+        "nativetextgapbarrier nativetextgapbarrier",
+    ):
+        state, detail = _local_state(lib, vid, quote)
+        assert state == "pending" and detail["reason"] == "native_miss", quote
+    state, detail = _local_state(lib, vid, f"{left[3]} {left[4]}")
+    assert state == "verified" and detail["pages_found"] == [1]
+
+
 # -- publication, crashes and replay ---------------------------------------------------------------
 def test_a_crash_before_publication_leaves_no_cache_and_replay_repairs_it(
     lib: Library, paper_bytes: bytes, monkeypatch: pytest.MonkeyPatch
@@ -262,8 +315,11 @@ def test_corrupt_or_tampered_entries_are_rejected(lib: Library, paper_bytes: byt
     page.write_text(
         "forged text of the same length?"[: page.stat().st_size].ljust(page.stat().st_size)
     )
+    (fresh,) = native_text.candidates(lib, v["digest"])  # the manifest still passes
     with pytest.raises(native_text.NativeCorrupt):
-        text.page_text(1)
+        fresh.page_text(1)
+    assert native_text.load(lib, v["digest"]) is None  # never served
+    assert native_text.status(lib, v)["state"] != "ready"
     out = retrieval.read_paper(lib, r["paper_id"], version_id=r["version_id"], source="native")
     assert out["text"] is None and out["native"]["state"] == "corrupt"
     manifest = text.root / "manifest.json"

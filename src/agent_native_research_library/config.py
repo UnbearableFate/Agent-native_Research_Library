@@ -97,7 +97,9 @@ class NativeConfig(_Model):
 
     max_pages: int = Field(2000, ge=1, strict=True)
     max_page_chars: int = Field(200_000, ge=1000, strict=True)
-    max_output_bytes: int = Field(64 * 1024 * 1024, ge=4096, strict=True)
+    # the text of one document; quote checks hold it (and its token streams) in the caller's
+    # process, so this also bounds their memory per cited version
+    max_output_bytes: int = Field(16 * 1024 * 1024, ge=4096, strict=True)
     timeout_s: float = Field(60.0, gt=0)
     memory_mb: int = Field(1024, ge=64, strict=True)
 

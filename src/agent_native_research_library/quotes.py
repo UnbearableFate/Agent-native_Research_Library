@@ -9,19 +9,24 @@ elision rules and states.
 from __future__ import annotations
 
 import bisect
+import io
 import re
 import time
 import unicodedata
+from array import array
+from collections import OrderedDict
+from collections.abc import Iterable, Iterator
 from typing import Any
 
 from . import native_text, retrieval, text_index
 from .errors import LibraryError
 from .library import Library
-from .ragflow import RagflowError
+from .ragflow import DeadlineExhausted, RagflowError
 
 MIN_VERIFIABLE = 15  # normalised characters; a shorter excerpt cannot be told from a coincidence
 MIN_PIECE = 10  # the same, for each part of an excerpt that was elided with an ellipsis
 MAX_ELISION_TOKENS = 60  # the parts of an elided quote must lie this close together in the text
+MAX_MEMOS = 8  # token streams kept per verification run (the least recently used are dropped)
 
 # A quote is compared with the parsed text as a sequence of word tokens, so it must start and end
 # on token boundaries ("by 3" is not found in "by 37%"). Whitespace, case, ligatures, quote marks
@@ -36,49 +41,107 @@ _LINE_HYPHEN = re.compile(r"-[ \t]*\r?\n[ \t]*")
 _ELLIPSIS = re.compile(r"\s*(?:\[\s*(?:\.{3}|…)\s*\]|\(\s*(?:\.{3}|…)\s*\)|\.(?:\s*\.){2,}|…)\s*")
 
 
-def streams(texts: list[str]) -> tuple[list[tuple[str, int, int]], list[tuple[str, int, int]]]:
-    """Token streams of ``texts`` (one per chunk, read in the given order) as
-    ``(token, first_chunk, last_chunk)``: with line-end hyphens kept, and with them joined."""
-    folded = [unicodedata.normalize("NFKC", t).translate(_FOLD).casefold() for t in texts]
+def _fold_text(text: str) -> str:
+    return unicodedata.normalize("NFKC", text).translate(_FOLD).casefold()
+
+
+def _prepare(texts: list[str]) -> tuple[str, list[int]]:
+    """The folded chunks joined with line breaks, and the offset where each chunk starts."""
+    folded = [_fold_text(t) for t in texts]
     starts: list[int] = []
     pos = 0
     for f in folded:
         starts.append(pos)
         pos += len(f) + 1
-    text = "\n".join(folded)
-    ms = list(_TOKEN.finditer(text))
-    chunk = [bisect.bisect_right(starts, m.start()) - 1 for m in ms]
-    kept = [(m.group(), chunk[i], chunk[i]) for i, m in enumerate(ms)]
-    joined: list[tuple[str, int, int]] = []
-    i = 0
-    while i < len(ms):
-        tok, first, last = ms[i].group(), chunk[i], chunk[i]
-        while i + 1 < len(ms) and _LINE_HYPHEN.fullmatch(text[ms[i].end() : ms[i + 1].start()]):
-            i += 1
-            tok += ms[i].group()
-            last = chunk[i]
-        joined.append((tok, first, last))
-        i += 1
-    return kept, joined
+    return "\n".join(folded), starts
+
+
+def _tokens(text: str, starts: list[int]) -> Iterator[tuple[str, int, int, int]]:
+    """``(token, chunk, start, end)`` of every token of the joined text, in order."""
+    c = 0
+    nxt = starts[1] if len(starts) > 1 else len(text) + 1
+    for m in _TOKEN.finditer(text):
+        at = m.start()
+        while at >= nxt:
+            c += 1
+            nxt = starts[c + 1] if c + 1 < len(starts) else len(text) + 1
+        yield m.group(), c, at, m.end()
+
+
+def _joined(
+    text: str, toks: Iterator[tuple[str, int, int, int]], hard: bool
+) -> Iterator[tuple[str, int, int]]:
+    """Tokens with line-end hyphens joined (``optimi-\nzation`` -> ``optimization``), as
+    ``(token, first_chunk, last_chunk)``; with ``hard`` chunk borders, never across a border."""
+    cur: tuple[str, int, int, int] | None = None
+    for tok, c, at, end in toks:
+        if (
+            cur is not None
+            and _LINE_HYPHEN.fullmatch(text, cur[3], at)
+            and (not hard or c == cur[2])
+        ):
+            cur = (cur[0] + tok, cur[1], c, end)
+            continue
+        if cur is not None:
+            yield cur[0], cur[1], cur[2]
+        cur = (tok, c, c, end)
+    if cur is not None:
+        yield cur[0], cur[1], cur[2]
 
 
 class Hay:
-    """A token stream searchable for a token sequence (matches start and end on token borders)."""
+    """A token stream searchable for a token sequence (matches start and end on token borders),
+    held compactly: one string of the tokens and per token its offset and first/last chunk.
 
-    def __init__(self, stream: list[tuple[str, int, int]]) -> None:
-        self.stream = stream
-        self.s = " " + " ".join(t for t, _, _ in stream) + " "
-        self.offs: list[int] = []
+    With ``hard`` borders a match must lie inside one chunk: chunks are separate passages (the
+    layout regions of native PDF text), never one stream."""
+
+    __slots__ = ("first", "hard", "last", "offs", "s")
+
+    def __init__(self, toks: Iterable[tuple[str, int, int]], hard: bool = False) -> None:
+        buf = io.StringIO()
+        buf.write(" ")
+        offs, first, last = array("q"), array("q"), array("q")
         p = 1
-        for t, _, _ in stream:
-            self.offs.append(p)
-            p += len(t) + 1
+        for tok, a, b in toks:
+            buf.write(tok)
+            buf.write(" ")
+            offs.append(p)
+            first.append(a)
+            last.append(b)
+            p += len(tok) + 1
+        self.s = buf.getvalue()
+        self.offs, self.first, self.last, self.hard = offs, first, last, hard
+
+    def __len__(self) -> int:
+        return len(self.offs)
 
     def find(self, needle: list[str], from_tok: int = 0) -> int | None:
-        if from_tok >= len(self.offs):
-            return None
-        at = self.s.find(" " + " ".join(needle) + " ", self.offs[from_tok] - 1)
-        return None if at < 0 else bisect.bisect_left(self.offs, at + 1)
+        n = len(needle)
+        pat = " " + " ".join(needle) + " "
+        k = from_tok
+        while k < len(self.offs):
+            at = self.s.find(pat, self.offs[k] - 1)
+            if at < 0:
+                return None
+            i = bisect.bisect_left(self.offs, at + 1)
+            if not self.hard or self.first[i] == self.last[i + n - 1]:
+                return i
+            k = i + 1  # it crosses a hard border: look further
+        return None
+
+    def chunks(self, i: int, n: int) -> range:
+        """The chunks the ``n`` tokens from ``i`` lie in."""
+        return range(self.first[i], self.last[i + n - 1] + 1)
+
+
+def hays(texts: list[str], hard: bool = False) -> list[Hay]:
+    """The searchable streams of ``texts`` (one per chunk, in the given order): line-end
+    hyphens kept, and joined."""
+    text, starts = _prepare(texts)
+    kept = Hay(((t, c, c) for t, c, _, _ in _tokens(text, starts)), hard)
+    joined = Hay(_joined(text, _tokens(text, starts), hard), hard)
+    return [kept, joined]
 
 
 def _pieces(excerpt: str) -> list[str]:
@@ -92,9 +155,9 @@ def _needle_pieces(excerpt: str) -> tuple[list[list[str]], list[list[str]]] | No
     kept: list[list[str]] = []
     joined: list[list[str]] = []
     for part in parts:
-        k, j = streams([part])
-        kept.append([t for t, _, _ in k])
-        joined.append([t for t, _, _ in j])
+        text, starts = _prepare([part])
+        kept.append([t for t, _, _, _ in _tokens(text, starts)])
+        joined.append([t for t, _, _ in _joined(text, _tokens(text, starts), False)])
     sizes = [sum(len(t) for t in toks) for toks in kept]
     if not sizes or sum(sizes) < MIN_VERIFIABLE or (len(parts) > 1 and min(sizes) < MIN_PIECE):
         return None
@@ -121,8 +184,7 @@ def _match(haystacks: list[Hay], excerpt: str) -> tuple[bool, set[int], int, int
             hits = 0
             while i is not None:
                 hits += 1
-                for _, c0, c1 in hay.stream[i : i + len(toks)]:
-                    chunks.update(range(c0, c1 + 1))
+                chunks.update(hay.chunks(i, len(toks)))
                 i = hay.find(toks, i + 1)
             if hits:
                 return True, chunks, hits, 1
@@ -130,24 +192,24 @@ def _match(haystacks: list[Hay], excerpt: str) -> tuple[bool, set[int], int, int
         spans = _chain(hay, needles)  # elided quote: every part, in order, close together
         if spans:
             for i, n in spans:
-                for _, c0, c1 in hay.stream[i : i + n]:
-                    chunks.update(range(c0, c1 + 1))
+                chunks.update(hay.chunks(i, n))
             return True, chunks, 1, len(needles)
     return False, set(), 0, len(kept)
 
 
 def _chain(hay: Hay, needles: list[list[str]]) -> list[tuple[int, int]] | None:
     """``(start, length)`` of each part of an elided quote, or None. Each part must start within
-    ``MAX_ELISION_TOKENS`` tokens after the end of the previous one: an ellipsis hides a few
-    words, not a distance of pages."""
+    ``MAX_ELISION_TOKENS`` tokens after the end of the previous one (an ellipsis hides a few
+    words, not a distance of pages) and, with hard borders, in the same chunk as the first."""
     first = needles[0]
     i = hay.find(first)
     while i is not None:
         spans = [(i, len(first))]
         end = i + len(first)
+        region = hay.first[i]
         for toks in needles[1:]:
             j = hay.find(toks, end)
-            if j is None or j - end > MAX_ELISION_TOKENS:
+            if j is None or j - end > MAX_ELISION_TOKENS or (hay.hard and hay.first[j] != region):
                 break
             spans.append((j, len(toks)))
             end = j + len(toks)
@@ -204,23 +266,25 @@ def find_in_chunks(
     complete: bool,
     want_page: int | None,
     memo: dict[Any, Any] | None = None,
+    hard: bool = False,
 ) -> tuple[str, dict[str, Any]]:
     """Look for ``excerpt`` in the parsed chunks. Returns the quote state and detail.
 
-    A quote may cross a chunk boundary, so the search runs over the chunks joined in reading
-    order (two plausible orders are tried); the pages of the chunks it overlaps are where it was
-    found. ``memo`` keeps the reading orders and their token streams of this document, so a run
-    over many rows tokenises it once."""
+    A quote may cross a chunk boundary of the index, so the search runs over the chunks joined
+    in reading order (two plausible orders are tried); the pages of the chunks it overlaps are
+    where it was found. With ``hard`` borders (native text: each chunk is one layout region of
+    one page) a match lies inside one chunk. ``memo`` keeps the reading orders and their token
+    streams of this document, so a run over many rows tokenises it once."""
     memo = {} if memo is None else memo
     orders = memo.get("orders")
     if orders is None:
         orders = memo["orders"] = _orderings(chunks)
     found: tuple[set[int], int, int, list[dict[str, Any]]] | None = None
     for k, ordered in enumerate(orders):
-        hays = memo.get(k)
-        if hays is None:
-            hays = memo[k] = [Hay(s) for s in streams([c.get("content", "") for c in ordered])]
-        m = _match(hays, excerpt)
+        streams = memo.get(k)
+        if streams is None:
+            streams = memo[k] = hays([c.get("content", "") for c in ordered], hard)
+        m = _match(streams, excerpt)
         if m is None:
             return "unverifiable", {"reason": "excerpt_too_short"}
         if m[0]:
@@ -248,7 +312,7 @@ def find_in_chunks(
 
 
 def find_in_text(excerpt: str, text: str) -> tuple[str, dict[str, Any]]:
-    m = _match([Hay(s) for s in streams([text])], excerpt)
+    m = _match(hays([text]), excerpt)
     if m is None:
         return "unverifiable", {"reason": "excerpt_too_short"}
     return ("verified" if m[0] else "not_found"), {"against": "stored abstract"}
@@ -324,7 +388,17 @@ class IndexCache:
         self._versions: dict[str, dict[str, Any] | None] = {}
         # the index rows each looked-up PDF version had when it was checked (stale-clearance test)
         self.observed: dict[str, list[list[Any]]] = {}
-        self.memo: dict[str, dict[Any, Any]] = {}  # per version and source: orders and streams
+        # per version and source: reading orders and token streams, least recently used dropped
+        self._memos: OrderedDict[str, dict[Any, Any]] = OrderedDict()
+
+    def memo_for(self, key: str) -> dict[Any, Any]:
+        memo = self._memos.pop(key, None)
+        if memo is None:
+            memo = {}
+        self._memos[key] = memo
+        while len(self._memos) > MAX_MEMOS:
+            self._memos.popitem(last=False)
+        return memo
 
     def version(self, version_id: str) -> dict[str, Any] | None:
         if version_id not in self._versions:
@@ -398,6 +472,9 @@ class IndexCache:
                         **({} if remaining is None else {"timeout": remaining}),
                     ),
                 )
+            except DeadlineExhausted:
+                self.down = "deadline exhausted"
+                return "down", self.down
             except RagflowError as e:
                 if getattr(e, "retryable", True):
                     self.down = str(e)[:120]
@@ -481,7 +558,12 @@ def check_in_version(
     a disagreement); only a complete index can make it ``not_found``, and then for that
     extraction only; anything else (a native miss, no text yet, a local-only run, an unreadable
     index) is ``pending`` with the reason and the next action. A text snapshot is checked as
-    before (complete and conclusive)."""
+    before (complete and conclusive).
+
+    ``detail["examined"]`` lists the sources whose text was actually searched (none when no text
+    was available): selecting a version is not checking it. An advertised index that was not
+    read completely is recorded in ``cache.incomplete`` whatever the quote's state, so a positive
+    can never stand in for a required consultation."""
     version = cache.version(version_id)
     if version is None:
         return "unverifiable", {"reason": "unknown_version", "version_id": version_id}
@@ -490,15 +572,22 @@ def check_in_version(
     if _needle_pieces(excerpt) is None:
         return "unverifiable", {"reason": "excerpt_too_short"}
     base: dict[str, Any] = {"version_id": version_id, "digest": version["digest"]}
+    examined: list[dict[str, Any]] = []
     if version["media_type"] in text_index.TEXT_TYPES:
         kind, payload = cache.snapshot(version)
         if kind == "error":
-            return "pending", {**base, "reason": "index_unavailable", "error": payload}
+            return "pending", {
+                **base,
+                "reason": "index_unavailable",
+                "error": payload,
+                "examined": examined,
+            }
         chunks, complete = payload
         st, d = find_in_chunks(
-            excerpt, chunks, complete, want_page, cache.memo.setdefault(f"{version_id}:text", {})
+            excerpt, chunks, complete, want_page, cache.memo_for(f"{version_id}:text")
         )
-        return st, {**base, "source": "text_snapshot", **d}
+        examined.append({"source": "text_snapshot", "result": st, "complete": complete})
+        return st, {**base, "source": "text_snapshot", **d, "examined": examined}
     sources: list[dict[str, Any]] = []
     positive: dict[str, Any] | None = None
     native_said: str | None = None
@@ -506,7 +595,15 @@ def check_in_version(
     if nkind == "pages":
         chunks, prov = npay
         st, d = find_in_chunks(
-            excerpt, chunks, True, want_page, cache.memo.setdefault(f"{version_id}:native", {})
+            excerpt, chunks, True, want_page, cache.memo_for(f"{version_id}:native"), hard=True
+        )
+        examined.append(
+            {
+                "source": "native",
+                "result": "match" if st == "verified" else "miss",
+                "generation": prov["generation"],
+                "build_current": prov["build_current"],
+            }
         )
         if st == "verified":
             positive = {**d, "source": "native", "against": "native text", "extraction": prov}
@@ -525,18 +622,45 @@ def check_in_version(
         native_said = npay.get("reason")
         sources.append({"source": "native", "result": native_said, "state": npay.get("state")})
     if positive is not None and not cache.checkpoint:
-        return "verified", {**base, **positive}
+        return "verified", {**base, **positive, "examined": examined}
     ikind, ipay = cache.lookup(version_id)
-    index_said: str | None = None
     if ikind == "chunks":
         chunks, complete = ipay
+        index_said = "read" if complete else "chunk_list_incomplete"
+    else:
+        chunks, complete = [], False
+        index_said = _index_result(ikind, ipay)
+    if index_said in INDEX_UNREAD and cache.mode != "local_only":
+        # recorded before any hit is interpreted: a match does not complete a consultation
+        cache.incomplete.setdefault(version_id, index_said)
+    if ikind == "chunks":
         st, d = find_in_chunks(
-            excerpt, chunks, complete, want_page, cache.memo.setdefault(f"{version_id}:index", {})
+            excerpt, chunks, complete, want_page, cache.memo_for(f"{version_id}:index")
+        )
+        examined.append(
+            {
+                "source": "index",
+                "result": {"verified": "match", "not_found": "miss"}.get(st, "miss"),
+                "complete": complete,
+                "chunks": len(chunks),
+            }
         )
         if st == "verified":
             if positive is not None:
-                return "verified", {**base, **positive, "index": "verified"}
-            return "verified", {**base, **d, "source": "index", "against": "parsed text"}
+                return "verified", {
+                    **base,
+                    **positive,
+                    "index": "verified" if complete else "verified_in_incomplete_listing",
+                    "examined": examined,
+                }
+            return "verified", {
+                **base,
+                **d,
+                "source": "index",
+                "against": "parsed text",
+                "index_complete": complete,
+                "examined": examined,
+            }
         if st == "not_found":
             if (
                 positive is not None
@@ -546,6 +670,7 @@ def check_in_version(
                     **positive,
                     "index": "not_found",
                     "disagreement": "the complete index of this version does not contain the excerpt",
+                    "examined": examined,
                 }
             return "not_found", {
                 **base,
@@ -553,19 +678,16 @@ def check_in_version(
                 "against": "parsed text",
                 "conclusive_for": "this extraction only",
                 "sources": sources,
+                "examined": examined,
             }
-        index_said = "chunk_list_incomplete"
-    else:
-        index_said = _index_result(ikind, ipay)
     sources.append({"source": "index", "result": index_said})
     if positive is not None:
-        return "verified", {**base, **positive, "index": index_said}
+        return "verified", {**base, **positive, "index": index_said, "examined": examined}
     reason = _pending_reason(native_said, index_said)
-    if index_said in INDEX_UNREAD and cache.mode != "local_only":
-        cache.incomplete.setdefault(version_id, index_said)
     return "pending", {
         **base,
         "reason": reason,
         "sources": sources,
         "next_action": _NEXT.get(reason, ""),
+        "examined": examined,
     }

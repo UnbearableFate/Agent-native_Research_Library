@@ -120,14 +120,35 @@ def _item(lib: Library, c: Any, project: str, r: Any) -> dict[str, Any]:
     if v is None:
         return item
     version = dict(v)
+    if item["integrity"] is None:  # bound by paper/version id: the version row says it
+        item["integrity"] = version.get("integrity")
     if version["media_type"] == "application/pdf":
-        nat = native_text.status(lib, version)
-        job = _job(c, result.get("native_job_id"))
+        gen = native_text.generation(lib)
+        current = _job_by_key(c, native_text.job_key(vid, gen))
+        latest = current or _latest_native_job(c, vid)
+        first = _job(c, result.get("native_job_id"))
+        cached = native_text.load(lib, version["digest"])  # the cache, observed now
+        if cached is not None:
+            state, reason = "ready", None
+        elif latest is None:
+            state, reason = "missing", "native_text_not_requested"
+        elif latest["state"] == "permanent_failure":
+            state, reason = "failed", "native_extraction_failed"
+        elif latest["state"] == "succeeded":
+            state, reason = "missing", "native_cache_missing"
+        else:
+            state, reason = "pending", "native_text_not_ready"
         item["native"] = {
-            "state": nat["state"],
-            "reason": nat.get("reason"),
-            "job_state": job["state"] if job else None,
-            "job_error": job["error_code"] if job else None,
+            "state": state,
+            "reason": reason,
+            "build_current": cached.current if cached is not None else None,
+            "cache_observed": "filesystem, at the time of this call (not part of the snapshot)",
+            # the job of the current build (or the newest one), and the one the import queued
+            "job_id": latest["job_id"] if latest else None,
+            "job_state": latest["state"] if latest else None,
+            "job_error": latest["error_code"] if latest else None,
+            "import_job_id": first["job_id"] if first else None,
+            "import_job_state": first["state"] if first else None,
         }
         docs = [
             dict(d)
@@ -165,7 +186,24 @@ def _item(lib: Library, c: Any, project: str, r: Any) -> dict[str, Any]:
 def _job(c: Any, job_id: str | None) -> dict[str, Any] | None:
     if not job_id:
         return None
-    r = c.execute("SELECT state, error_code FROM jobs WHERE job_id=?", (job_id,)).fetchone()
+    r = c.execute("SELECT job_id, state, error_code FROM jobs WHERE job_id=?", (job_id,)).fetchone()
+    return dict(r) if r else None
+
+
+def _job_by_key(c: Any, key: str) -> dict[str, Any] | None:
+    r = c.execute(
+        "SELECT job_id, state, error_code FROM jobs WHERE idempotency_key=?", (key,)
+    ).fetchone()
+    return dict(r) if r else None
+
+
+def _latest_native_job(c: Any, vid: str) -> dict[str, Any] | None:
+    prefix = f"native:{vid}:"
+    r = c.execute(
+        "SELECT job_id, state, error_code FROM jobs WHERE type=? AND "
+        "substr(idempotency_key,1,?)=? ORDER BY created_at DESC, rowid DESC LIMIT 1",
+        (native_text.JOB_TYPE, len(prefix), prefix),
+    ).fetchone()
     return dict(r) if r else None
 
 

@@ -36,6 +36,14 @@ class RagflowError(Exception):
         self.retryable = retryable
 
 
+class DeadlineExhausted(RagflowError):
+    """A bounded operation (a checkpoint listing) ran out of its total time; a late answer is
+    discarded, never used."""
+
+    def __init__(self, message: str = "deadline exhausted") -> None:
+        super().__init__(message, retryable=True)
+
+
 @dataclass(frozen=True)
 class RemoteDoc:
     id: str
@@ -101,7 +109,8 @@ class RagflowClient:
                 json=json,
                 files=files,
                 headers=self._headers,
-                timeout=timeout,
+                # None means the client's configured timeout, never "no timeout"
+                timeout=httpx.USE_CLIENT_DEFAULT if timeout is None else timeout,
             )
         except (httpx.TimeoutException, httpx.TransportError) as e:
             raise RagflowError(f"{method} {path}: {type(e).__name__}", retryable=True) from e

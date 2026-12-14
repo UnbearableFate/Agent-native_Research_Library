@@ -109,6 +109,7 @@ def main(argv: list[str]) -> int:
         )
         lib = Library(cfg)
         rng = random.Random(args.seed)  # noqa: S311 - a reproducible sentence sample
+        render_rng = random.Random(args.seed + 1)  # noqa: S311 - never draws from the sample
         report: dict[str, Any] = {
             "seed": args.seed,
             "engine": native_text.engine_identity(),
@@ -135,20 +136,20 @@ def main(argv: list[str]) -> int:
                 job = lib.registry.get_job(imp["native_job_id"])
                 report["pdfs"].append({"pdf": v["name"], "error": job["error_code"]})
                 continue
-            chunks = text.chunks()
             ref = pymupdf_pages(v["pages"])
             pool = [(p, s) for p, body in sorted(ref.items()) for s in eligible(body)]
             sample = rng.sample(pool, min(args.per_pdf, len(pool)))
-            memo: dict[Any, Any] = {}
+            cache = quotes.IndexCache(lib, mode="local_only")  # the production check, offline
             results = []
             for page, sentence in sample:
-                state, detail = quotes.find_in_chunks(sentence, chunks, True, page, memo)
+                state, detail = quotes.check_in_version(cache, imp["version_id"], sentence, page)
                 found = detail.get("pages_found") or []
                 results.append(
                     {
                         "page": page,
                         "sentence": " ".join(sentence.split())[:300],
                         "state": state,
+                        "reason": detail.get("reason"),
                         "pages_found": found,
                         "page_agrees": (found == [page]) if len(found) == 1 else None,
                     }
@@ -177,13 +178,16 @@ def main(argv: list[str]) -> int:
                 }
             )
             if args.render:
-                _render(args.render, v, text, results, rng)
+                _render(args.render, v, text, results, render_rng)
         done = [p for p in report["pdfs"] if "sampled" in p]
         total = sum(p["sampled"] for p in done)
         hits = sum(p["matched"] for p in done)
         single = sum(p["single_page_matches"] for p in done)
         agree = sum(sum(1 for r in p["results"] if r["page_agrees"]) for p in done)
         report["overall"] = {
+            # every pinned PDF must have been extracted and sampled, or the gate is incomplete
+            "complete": len(done) == len(versions) and bool(versions),
+            "pdfs_missing": [p["pdf"] for p in report["pdfs"] if "sampled" not in p],
             "sampled": total,
             "matched": hits,
             "match_rate": round(hits / total, 3) if total else None,

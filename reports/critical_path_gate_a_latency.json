@@ -10,72 +10,76 @@
   "pdf_pages": 108,
   "extraction_seconds": {
    "n": 20,
-   "min": 0.2929,
-   "p50": 0.2951,
-   "p95": 0.3193,
-   "max": 0.3193
+   "min": 0.3865,
+   "p50": 0.3895,
+   "p95": 0.4026,
+   "max": 0.4026
   },
   "extraction_failures": [],
   "cached_page_read_seconds": {
    "n": 20,
-   "min": 0.0102,
-   "p50": 0.0103,
-   "p95": 0.0114,
-   "max": 0.0114
+   "min": 0.0085,
+   "p50": 0.0085,
+   "p95": 0.0097,
+   "max": 0.0097
   }
  },
  "intake": [
   {
    "mode": "hung",
    "index_jobs_waiting_at_start": 11,
-   "upload_attempts_while_blocked": 37,
+   "upload_attempts_while_blocked": 1,
+   "upload_attempts_total": 37,
    "single_intake_to_first_positive_seconds": {
     "n": 20,
-    "min": 0.3716,
-    "p50": 0.3824,
-    "p95": 0.3974,
-    "max": 0.3974
+    "min": 0.4772,
+    "p50": 0.5122,
+    "p95": 0.9837,
+    "max": 0.9837
    },
    "single_failures": 0,
    "batch_of_5_per_item_seconds_from_submit": {
     "n": 5,
-    "min": 0.3914,
-    "p50": 1.1344,
-    "p95": 1.7406,
-    "max": 1.7406
+    "min": 0.517,
+    "p50": 1.4483,
+    "p95": 2.2469,
+    "max": 2.2469
    },
-   "batch_of_5_all_positive_seconds": 1.741,
+   "batch_of_5_all_positive_seconds": 2.247,
    "index_lane_after_release": {
     "left": 0,
     "succeeded": 36,
-    "seconds_to_drain": 0.82
+    "seconds_to_drain": 0.81,
+    "note": "retry_wait jobs were forced due; not production back-off latency"
    },
    "worker_errors": []
   },
   {
    "mode": "refused",
    "index_jobs_waiting_at_start": 11,
-   "upload_attempts_while_blocked": 72,
+   "upload_attempts_while_blocked": 36,
+   "upload_attempts_total": 72,
    "single_intake_to_first_positive_seconds": {
     "n": 20,
-    "min": 0.3722,
-    "p50": 0.3874,
-    "p95": 0.4085,
-    "max": 0.4085
+    "min": 0.4732,
+    "p50": 0.4893,
+    "p95": 0.513,
+    "max": 0.513
    },
    "single_failures": 0,
    "batch_of_5_per_item_seconds_from_submit": {
     "n": 5,
-    "min": 0.4314,
-    "p50": 1.1575,
-    "p95": 1.7373,
-    "max": 1.7373
+    "min": 0.5709,
+    "p50": 1.4542,
+    "p95": 2.3076,
+    "max": 2.3076
    },
-   "batch_of_5_all_positive_seconds": 1.737,
+   "batch_of_5_all_positive_seconds": 2.308,
    "index_lane_after_release": {
     "left": 0,
     "succeeded": 36,
-    "seconds_to_drain": 0.81
+    "seconds_to_drain": 0.81,
+    "note": "retry_wait jobs were forced due; not production back-off latency"
    },
    "worker_errors": []
   }

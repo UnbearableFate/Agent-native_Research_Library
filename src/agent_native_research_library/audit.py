@@ -73,9 +73,18 @@ PIN_INVALID = frozenset(
         "pinned_version_not_archived",
         "contradictory_pin",
         "ambiguous_pin",
+        "malformed_pin",
+        "conflicting_pins",
     }
 )
-_VERSION_TOKEN = re.compile(r"\bversion(?:_id)?\s*[:=]\s*([0-9a-fA-F]{32})\b")
+# An explicit version pin as written after an identifier: ``version_id=<32 hex>`` or
+# ``version:<32 hex>``. Anything else written in that form is a malformed pin, never no pin.
+_PIN = re.compile(r"\bversion(?:_id)?[ \t]*[:=][ \t]*([^\s,;\[\]()]*)", re.IGNORECASE)
+_ADJACENT_PIN = re.compile(
+    r"[ \t]*[,;]?[ \t]*(version(?:_id)?[ \t]*[:=][^\s,;\[\]()]*)", re.IGNORECASE
+)
+_HEX32 = re.compile(r"[0-9a-f]{32}")
+_BRACKET = re.compile(r"\[([^\[\]\n]{1,300})\]")
 
 
 # -- parsing ------------------------------------------------------------------------------------
@@ -235,33 +244,68 @@ class _Resolver:
         return out
 
 
-def _token(text: str) -> str | None:
-    m = _VERSION_TOKEN.search(text)
-    return m.group(1).lower() if m else None
+def _pins(segment: str) -> list[str]:
+    """The explicit version pins written in one segment, as written (lower case, in order; a
+    sentence's closing punctuation is not part of a pin)."""
+    return list(
+        dict.fromkeys(m.group(1).lower().rstrip(".:!?\"'`") for m in _PIN.finditer(segment))
+    )
 
 
-def _selector_key(ident: PaperIdentifier, token: str | None) -> str:
-    """One citation selector: the paper key, an arXiv version label (``v3``) and an explicit
-    ``version_id`` token, as written."""
+def _tail_pins(
+    text: str, ids: list[tuple[PaperIdentifier, int, int]], k: int, end: int
+) -> list[str]:
+    """Pins written after identifier ``k`` and before the next identifier (or ``end``)."""
+    stop = ids[k + 1][1] if k + 1 < len(ids) and ids[k + 1][1] < end else end
+    return _pins(text[ids[k][2] : stop])
+
+
+def _pins_by_position(
+    text: str, ids: list[tuple[PaperIdentifier, int, int]]
+) -> dict[int, list[str]]:
+    """For each identifier (by its start), the pins that belong to it: inside a bracket, what is
+    written after it up to the next identifier or the bracket's end; in prose, a pin written
+    right after it."""
+    brackets = [(m.start(1), m.end(1)) for m in _BRACKET.finditer(text)]
+    out: dict[int, list[str]] = {}
+    for k, (_, a, b) in enumerate(ids):
+        box = next(((lo, hi) for lo, hi in brackets if lo <= a and b <= hi), None)
+        if box is not None:
+            out[a] = _tail_pins(text, ids, k, box[1])
+        else:
+            m = _ADJACENT_PIN.match(text, b)
+            out[a] = _pins(m.group(1)) if m else []
+    return out
+
+
+def _selector_key(ident: PaperIdentifier, pins: list[str]) -> str:
+    """One citation selector: the paper key, an arXiv version label (``v3``) and the explicit
+    pins, as written."""
     key = _key(ident)
     if ident.namespace is Namespace.ARXIV and ident.version:
         key += ident.version
-    if token:
-        key += f"@{token}"
+    if pins:
+        key += "@" + "|".join(pins)
     return key
 
 
-def _pin(lib: Library, pid: str, ident: PaperIdentifier, token: str | None) -> dict[str, Any]:
-    """The version a selector names (never a substitute): an explicit ``version_id`` token, else
-    an arXiv ``vN`` label among the archived versions, else (unpinned) the legacy selection."""
+def _pin(lib: Library, pid: str, ident: PaperIdentifier, pins: list[str]) -> dict[str, Any]:
+    """The version a selector names (never a substitute): an explicit ``version_id`` pin, else
+    an arXiv ``vN`` label among the archived versions, else (no pin written) the legacy
+    selection. A malformed pin or two different pins are errors, never "no pin"."""
     reg = lib.registry
     label = ident.version if ident.namespace is Namespace.ARXIV else None
     paper = reg.get_paper(pid) or {}
     archived = [v for v in paper.get("versions", []) if v.get("digest")]
+    token = pins[0] if pins else None
     out: dict[str, Any] = {
-        "pin": {"label": label, "version_id": token} if (label or token) else None,
+        "pin": {"label": label, "version_id": token, "written": pins} if (label or pins) else None,
         "newest_archived_version_id": archived[-1]["version_id"] if archived else None,
     }
+    if any(not _HEX32.fullmatch(x) for x in pins):
+        return {**out, "error": "malformed_pin"}
+    if len(pins) > 1:
+        return {**out, "error": "conflicting_pins"}
     if token:
         v = reg.get_version(token)
         if v is None:
@@ -378,14 +422,56 @@ def _check_quote(
     if state == "verified" or not abstract:
         return state, detail
     a_state, a_detail = find_in_text(excerpt, abstract)
-    if a_state == "verified":
-        return "verified", {
-            **a_detail,
-            "source": "abstract",
-            "version_specific": False,
-            "full_text": {"state": state, "reason": detail.get("reason"), "version_id": vid},
+    if a_state != "verified":
+        return state, detail
+    if sel.get("pinned") or state == "not_found":
+        # the paper-level abstract never discharges a pinned full-text check, and never a
+        # conclusive miss in the version's text: it is context, not a check of that version
+        return state, {**detail, "abstract_match": {"state": "verified", "version_specific": False}}
+    return "verified", {
+        **a_detail,
+        "source": "abstract",
+        "version_specific": False,
+        "full_text": {"state": state, "reason": detail.get("reason"), "version_id": vid},
+    }
+
+
+def resolution_facts(c: Any, keys: list[list[str]]) -> dict[str, Any]:
+    """What the resolution of these identifiers depends on, read on connection ``c``: the paper
+    each identifier names and, per paper, its versions (label, digest, integrity), its index rows
+    and its abstract. A save compares them again inside its write transaction."""
+    ids: dict[str, str | None] = {}
+    for ns, value in keys:
+        r = c.execute(
+            "SELECT paper_id FROM identifiers WHERE namespace=? AND value=?", (ns, value)
+        ).fetchone()
+        ids[f"{ns}:{value}"] = r[0] if r else None
+    papers: dict[str, Any] = {}
+    for pid in sorted({p for p in ids.values() if p}):
+        abstract = c.execute("SELECT abstract FROM papers WHERE paper_id=?", (pid,)).fetchone()
+        papers[pid] = {
+            "versions": [
+                list(r)
+                for r in c.execute(
+                    "SELECT version_id, version_label, digest, integrity, media_type FROM versions "
+                    "WHERE paper_id=? ORDER BY created_at, rowid",
+                    (pid,),
+                )
+            ],
+            "index": [
+                list(r)
+                for r in c.execute(
+                    "SELECT d.version_id, d.dataset_name, d.ragflow_doc_id, d.state, d.chunk_count "
+                    "FROM index_documents d JOIN versions v ON v.version_id=d.version_id "
+                    "WHERE v.paper_id=? ORDER BY d.rowid",
+                    (pid,),
+                )
+            ],
+            "abstract": hashlib.blake2b(
+                ((abstract[0] if abstract else None) or "").encode(), digest_size=8
+            ).hexdigest(),
         }
-    return state, detail
+    return {"ids": ids, "papers": papers}
 
 
 # -- the audit ----------------------------------------------------------------------------------
@@ -425,26 +511,39 @@ def audit_text(
     def problem(kind: str, line: int, **detail: Any) -> None:
         problems.append({"kind": kind, "line": line, "strict": kind in STRICT_KINDS, **detail})
 
-    # identifiers anywhere, and in reference entries once their wrapped lines are joined
+    # identifiers anywhere, and in reference entries once their wrapped lines are joined; each
+    # occurrence carries the pins written with it (absent, valid, malformed or conflicting)
     items = reference_lines(text)
+    all_ids = _ids_in(text)
+    pins_at = _pins_by_position(text, all_ids)
     quote_matches = []
     for m in _QUOTE.finditer(text):
-        found = _ids_in(m.group(3))
+        bracket = m.group(3)
+        found = _ids_in(bracket)
         if found:  # "…" [3] is not a quote citation in the audited form
-            quote_matches.append((m, found[0][0], _token(m.group(3))))
+            quote_matches.append((m, found[0][0], _tail_pins(bracket, found, 0, len(bracket))))
     spans = [m.span(3) for m, _, _ in quote_matches]
     ref_lines = {n for it in items for n in range(it["line"], it["end_line"] + 1)}
-    mentions = [(ident, a, _line_of(text, a)) for ident, a, _ in _ids_in(text)]
-    seen = [(ident, line, None, "mention") for ident, _, line in mentions]
-    seen += [
-        (ident, it["line"], _token(it["text"]), "reference")
-        for it in items
-        for ident, _, _ in _ids_in(it["text"])
+    mentions = [(ident, a, _line_of(text, a)) for ident, a, _ in all_ids]
+    seen = [(ident, line, [], "mention") for ident, _, line in mentions]
+    ref_ids: list[tuple[dict[str, Any], list[tuple[PaperIdentifier, int, int]]]] = [
+        (it, _ids_in(it["text"])) for it in items
     ]
+    seen += [
+        (ident, it["line"], _tail_pins(it["text"], ids, k, len(it["text"])), "reference")
+        for it, ids in ref_ids
+        for k, (ident, _, _) in enumerate(ids)
+    ]
+    keys = sorted({(i.namespace.value, i.value) for i, _, _, _ in seen})
+    with lib.registry.read() as c:  # before anything is resolved: a later change is detectable
+        resolution = {
+            "keys": [list(k) for k in keys],
+            **resolution_facts(c, [list(k) for k in keys]),
+        }
     # selector occurrences: an identifier inside a quote's bracket or a reference entry belongs
     # to that citation (with its version token), not to a separate prose mention
     occurrences = [
-        (ident, line, None, "mention")
+        (ident, line, pins_at.get(a, []), "mention")
         for ident, a, line in mentions
         if line not in ref_lines and not any(lo <= a < hi for lo, hi in spans)
     ] + [o for o in seen if o[3] == "reference"]
@@ -461,14 +560,14 @@ def audit_text(
     }
     selectors: dict[str, dict[str, Any]] = {}
 
-    def selector(ident: PaperIdentifier, token: str | None, line: int, kind: str) -> dict[str, Any]:
-        key = _selector_key(ident, token)
+    def selector(ident: PaperIdentifier, pins: list[str], line: int, kind: str) -> dict[str, Any]:
+        key = _selector_key(ident, pins)
         sel = selectors.get(key)
         if sel is None:
             pid = (idents.get(_key(ident)) or resolve(ident))["paper_id"]
             sel = {"selector": key, "ref": _key(ident), "paper_id": pid, "occurrences": []}
             if pid is not None:
-                pin = _pin(lib, pid, ident, token)
+                pin = _pin(lib, pid, ident, pins)
                 v = pin.pop("version", None)
                 sel.update(pin)
                 sel.update(
@@ -490,8 +589,8 @@ def audit_text(
             sel["occurrences"].append({"line": line, "kind": kind})
         return sel
 
-    for ident, line, token, kind in sorted(occurrences, key=lambda f: f[1]):
-        selector(ident, token, line, kind)
+    for ident, line, pins, kind in sorted(occurrences, key=lambda f: f[1]):
+        selector(ident, pins, line, kind)
 
     def record_of(ref: str) -> dict[str, Any] | None:
         r = idents.get(ref) or {}
@@ -501,7 +600,7 @@ def audit_text(
 
     # reference lines
     refs: list[dict[str, Any]] = []
-    for item in items:
+    for item, item_ids in ref_ids:
         parsed = parse_reference(item["text"])
         entry: dict[str, Any] = {
             "line": item["line"],
@@ -520,8 +619,9 @@ def audit_text(
             refs.append(entry)
             continue
         entry["kind"] = "paper"
-        first = _ids_in(item["text"])[0][0]
-        entry["selector"] = _selector_key(first, _token(item["text"]))
+        entry["selector"] = _selector_key(
+            item_ids[0][0], _tail_pins(item["text"], item_ids, 0, len(item["text"]))
+        )
         rec = record_of(entry["identifier"])
         if rec is not None:
             entry["paper_id"] = idents[entry["identifier"]].get("paper_id")
@@ -568,14 +668,14 @@ def audit_text(
     # quotes
     quotes: list[dict[str, Any]] = []
     abstracts: dict[str, str | None] = {}
-    for m, ident, token in quote_matches:
+    for m, ident, pins in quote_matches:
         excerpt = " ".join((m.group(1) or m.group(2)).split())
         bracket = m.group(3)
         ref = _key(ident)
         pm = _PAGE.search(bracket)
         page = int(pm.group(1)) if pm else None
         line = _line_of(text, m.start())
-        sel = selector(ident, token, line, "quote")
+        sel = selector(ident, pins, line, "quote")
         q: dict[str, Any] = {
             "line": line,
             "ref": ref,
@@ -591,16 +691,23 @@ def audit_text(
                 abstracts[pid] = (lib.registry.get_paper(pid) or {}).get("abstract")
             q["state"], q["detail"] = _check_quote(excerpt, page, sel, abstracts[pid], cache)
         d = q["detail"]
-        q["checked_version_id"] = d.get("version_id") if d.get("source") != "abstract" else None
+        examined = d.get("examined") or []
+        # checked only when a source actually searched this version's text (not when it was
+        # merely selected, e.g. while its native text is still being extracted)
+        q["checked_version_id"] = (
+            d.get("version_id") if examined and d.get("source") != "abstract" else None
+        )
         sel["occurrences"].append(
             {
                 "line": line,
                 "kind": "quote",
+                "page": page,
                 "state": q["state"],
                 "source": d.get("source"),
                 "checked_version_id": q["checked_version_id"],
                 "pages_found": d.get("pages_found"),
                 "reason": d.get("reason"),
+                "examined": examined,
             }
         )
         quotes.append(q)
@@ -661,6 +768,7 @@ def audit_text(
         "quotes": quotes,
         "web_links": web,
         "index_observed": cache.observed,
+        "resolution_observed": resolution,
     }
 
 
