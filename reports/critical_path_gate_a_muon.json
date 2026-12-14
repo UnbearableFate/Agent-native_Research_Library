@@ -1,0 +1,662 @@
+{
+ "seed": 20261214,
+ "engine": {
+  "engine": "pypdfium2",
+  "engine_version": "5.15.2",
+  "pdfium": "159.0.8149.0"
+ },
+ "host": {
+  "machine": "x86_64",
+  "cpu": "AMD EPYC 9354P 32-Core Processor",
+  "python": "3.13.14",
+  "storage": "ext4 (/dev/mapper/ubuntu--vg-ubuntu--lv)",
+  "cache": "warm (PDFs copied just before extraction)"
+ },
+ "pdfs": [
+  {
+   "pdf": "2502.16982v1",
+   "digest": "f84d64dce83443342b54171b894f3c65be47a22fd32e33fff6e0f0e4bc073813",
+   "pages": 19,
+   "gap_pages": [],
+   "extraction_seconds_in_worker": 0.923,
+   "eligible_sentences": 248,
+   "sampled": 12,
+   "matched": 12,
+   "match_rate": 1.0,
+   "single_page_matches": 12,
+   "page_agreement": 1.0,
+   "misses": [],
+   "results": [
+    {
+     "page": 2,
+     "state": "verified",
+     "pages_found": [
+      2
+     ],
+     "page_agrees": true,
+     "sentence_blake2b64": "4bf4379258a437e2"
+    },
+    {
+     "page": 5,
+     "state": "verified",
+     "pages_found": [
+      5
+     ],
+     "page_agrees": true,
+     "sentence_blake2b64": "9d2720a805b6df4d"
+    },
+    {
+     "page": 5,
+     "state": "verified",
+     "pages_found": [
+      5
+     ],
+     "page_agrees": true,
+     "sentence_blake2b64": "fdec474ee92f431f"
+    },
+    {
+     "page": 2,
+     "state": "verified",
+     "pages_found": [
+      2
+     ],
+     "page_agrees": true,
+     "sentence_blake2b64": "172a855da3fe40d8"
+    },
+    {
+     "page": 15,
+     "state": "verified",
+     "pages_found": [
+      15
+     ],
+     "page_agrees": true,
+     "sentence_blake2b64": "411624b55bcaa8cc"
+    },
+    {
+     "page": 2,
+     "state": "verified",
+     "pages_found": [
+      2
+     ],
+     "page_agrees": true,
+     "sentence_blake2b64": "f39181b6edb5366a"
+    },
+    {
+     "page": 4,
+     "state": "verified",
+     "pages_found": [
+      4
+     ],
+     "page_agrees": true,
+     "sentence_blake2b64": "b3f31147761436a7"
+    },
+    {
+     "page": 3,
+     "state": "verified",
+     "pages_found": [
+      3
+     ],
+     "page_agrees": true,
+     "sentence_blake2b64": "ef9751378164d2ec"
+    },
+    {
+     "page": 19,
+     "state": "verified",
+     "pages_found": [
+      19
+     ],
+     "page_agrees": true,
+     "sentence_blake2b64": "66ff7f1eb06e27aa"
+    },
+    {
+     "page": 16,
+     "state": "verified",
+     "pages_found": [
+      16
+     ],
+     "page_agrees": true,
+     "sentence_blake2b64": "20ff67b2fe6fea1e"
+    },
+    {
+     "page": 11,
+     "state": "verified",
+     "pages_found": [
+      11
+     ],
+     "page_agrees": true,
+     "sentence_blake2b64": "2d1566a0662be7ac"
+    },
+    {
+     "page": 2,
+     "state": "verified",
+     "pages_found": [
+      2
+     ],
+     "page_agrees": true,
+     "sentence_blake2b64": "66f5921c5b6f8a2d"
+    }
+   ]
+  },
+  {
+   "pdf": "2509.01440v1",
+   "digest": "636393bb857533ef4011bc47b0b6934813c2c7951edf7877a939da79eb76be5e",
+   "pages": 73,
+   "gap_pages": [],
+   "extraction_seconds_in_worker": 0.452,
+   "eligible_sentences": 801,
+   "sampled": 12,
+   "matched": 11,
+   "match_rate": 0.917,
+   "single_page_matches": 11,
+   "page_agreement": 1.0,
+   "misses": [
+    {
+     "page": 50,
+     "sentence": "Importantly, we always use Nesterov momentum, when running Muon-like methods. 1 5 10 20 Newton-Schulz Steps 3:3 3:4 3:5 3:6 Final Validation Loss Muon; Trained ",
+     "state": "not_found",
+     "pages_found": [],
+     "page_agrees": null
+    }
+   ],
+   "results": [
+    {
+     "page": 47,
+     "state": "verified",
+     "pages_found": [
+      47
+     ],
+     "page_agrees": true,
+     "sentence_blake2b64": "4f73f81707f44ad2"
+    },
+    {
+     "page": 5,
+     "state": "verified",
+     "pages_found": [
+      5
+     ],
+     "page_agrees": true,
+     "sentence_blake2b64": "25b86624b01a2076"
+    },
+    {
+     "page": 52,
+     "state": "verified",
+     "pages_found": [
+      52
+     ],
+     "page_agrees": true,
+     "sentence_blake2b64": "34c03cdda4954a37"
+    },
+    {
+     "page": 46,
+     "state": "verified",
+     "pages_found": [
+      46
+     ],
+     "page_agrees": true,
+     "sentence_blake2b64": "5be101c69e9a628c"
+    },
+    {
+     "page": 3,
+     "state": "verified",
+     "pages_found": [
+      3
+     ],
+     "page_agrees": true,
+     "sentence_blake2b64": "f31317532b2931ac"
+    },
+    {
+     "page": 8,
+     "state": "verified",
+     "pages_found": [
+      8
+     ],
+     "page_agrees": true,
+     "sentence_blake2b64": "a49fc58a9bc576ae"
+    },
+    {
+     "page": 7,
+     "state": "verified",
+     "pages_found": [
+      7
+     ],
+     "page_agrees": true,
+     "sentence_blake2b64": "76724e87f451b7f2"
+    },
+    {
+     "page": 50,
+     "sentence": "Importantly, we always use Nesterov momentum, when running Muon-like methods. 1 5 10 20 Newton-Schulz Steps 3:3 3:4 3:5 3:6 Final Validation Loss Muon; Trained on 2:1B Tokens (124M) Figure 37: Muon’s dependence on the number of Newton-Schulz iterations.",
+     "state": "not_found",
+     "pages_found": [],
+     "page_agrees": null
+    },
+    {
+     "page": 50,
+     "state": "verified",
+     "pages_found": [
+      50
+     ],
+     "page_agrees": true,
+     "sentence_blake2b64": "0f8280a367b7a3d5"
+    },
+    {
+     "page": 57,
+     "state": "verified",
+     "pages_found": [
+      57
+     ],
+     "page_agrees": true,
+     "sentence_blake2b64": "2c746c1ed6470359"
+    },
+    {
+     "page": 47,
+     "state": "verified",
+     "pages_found": [
+      47
+     ],
+     "page_agrees": true,
+     "sentence_blake2b64": "338e8830001c519a"
+    },
+    {
+     "page": 4,
+     "state": "verified",
+     "pages_found": [
+      4
+     ],
+     "page_agrees": true,
+     "sentence_blake2b64": "1fa4690e66892f63"
+    }
+   ]
+  },
+  {
+   "pdf": "2509.02046v3",
+   "digest": "ded9b4ca906b5fd0dbf021cdd6929e6d414837b54bb18fb792e20bbc1daf9a3b",
+   "pages": 108,
+   "gap_pages": [],
+   "extraction_seconds_in_worker": 0.298,
+   "eligible_sentences": 311,
+   "sampled": 12,
+   "matched": 11,
+   "match_rate": 0.917,
+   "single_page_matches": 11,
+   "page_agreement": 1.0,
+   "misses": [
+    {
+     "page": 8,
+     "sentence": "We calculate the corresponding data budget needed for AdamW to achieve this loss, denoted by DAdamW by finding the solution to the equation ˆLN(DAdamW) = Loptim",
+     "state": "not_found",
+     "pages_found": [],
+     "page_agrees": null
+    }
+   ],
+   "results": [
+    {
+     "page": 17,
+     "state": "verified",
+     "pages_found": [
+      17
+     ],
+     "page_agrees": true,
+     "sentence_blake2b64": "822d639036dca0fa"
+    },
+    {
+     "page": 8,
+     "state": "verified",
+     "pages_found": [
+      8
+     ],
+     "page_agrees": true,
+     "sentence_blake2b64": "3c9fa2db5d60e662"
+    },
+    {
+     "page": 3,
+     "state": "verified",
+     "pages_found": [
+      3
+     ],
+     "page_agrees": true,
+     "sentence_blake2b64": "3a2f1b7883b54cc8"
+    },
+    {
+     "page": 7,
+     "state": "verified",
+     "pages_found": [
+      7
+     ],
+     "page_agrees": true,
+     "sentence_blake2b64": "c5a044e842109a67"
+    },
+    {
+     "page": 5,
+     "state": "verified",
+     "pages_found": [
+      5
+     ],
+     "page_agrees": true,
+     "sentence_blake2b64": "2e446802c62979cc"
+    },
+    {
+     "page": 8,
+     "state": "verified",
+     "pages_found": [
+      8
+     ],
+     "page_agrees": true,
+     "sentence_blake2b64": "d793ea9f7b90830c"
+    },
+    {
+     "page": 2,
+     "state": "verified",
+     "pages_found": [
+      2
+     ],
+     "page_agrees": true,
+     "sentence_blake2b64": "37cb289cd9a3b430"
+    },
+    {
+     "page": 22,
+     "state": "verified",
+     "pages_found": [
+      22
+     ],
+     "page_agrees": true,
+     "sentence_blake2b64": "30ea13c50af9720e"
+    },
+    {
+     "page": 3,
+     "state": "verified",
+     "pages_found": [
+      3
+     ],
+     "page_agrees": true,
+     "sentence_blake2b64": "9188e8d91b4fd00b"
+    },
+    {
+     "page": 9,
+     "state": "verified",
+     "pages_found": [
+      9
+     ],
+     "page_agrees": true,
+     "sentence_blake2b64": "ed22c5e13c84122d"
+    },
+    {
+     "page": 8,
+     "sentence": "We calculate the corresponding data budget needed for AdamW to achieve this loss, denoted by DAdamW by finding the solution to the equation ˆLN(DAdamW) = Loptimizer.",
+     "state": "not_found",
+     "pages_found": [],
+     "page_agrees": null
+    },
+    {
+     "page": 30,
+     "state": "verified",
+     "pages_found": [
+      30
+     ],
+     "page_agrees": true,
+     "sentence_blake2b64": "8044ba4a51969875"
+    }
+   ]
+  },
+  {
+   "pdf": "2510.05491v1",
+   "digest": "913d43502ce7529a7a4fc116c60bc46513cb5af1f64e71df33a82ba31c7cd1c7",
+   "pages": 19,
+   "gap_pages": [],
+   "extraction_seconds_in_worker": 0.122,
+   "eligible_sentences": 156,
+   "sampled": 12,
+   "matched": 12,
+   "match_rate": 1.0,
+   "single_page_matches": 12,
+   "page_agreement": 1.0,
+   "misses": [],
+   "results": [
+    {
+     "page": 3,
+     "state": "verified",
+     "pages_found": [
+      3
+     ],
+     "page_agrees": true,
+     "sentence_blake2b64": "67f955bb3fda4872"
+    },
+    {
+     "page": 8,
+     "state": "verified",
+     "pages_found": [
+      8
+     ],
+     "page_agrees": true,
+     "sentence_blake2b64": "cf1cefd77c3e7c74"
+    },
+    {
+     "page": 11,
+     "state": "verified",
+     "pages_found": [
+      11
+     ],
+     "page_agrees": true,
+     "sentence_blake2b64": "664a7ae6c67310d7"
+    },
+    {
+     "page": 6,
+     "state": "verified",
+     "pages_found": [
+      6
+     ],
+     "page_agrees": true,
+     "sentence_blake2b64": "3d646dbb3b5786ec"
+    },
+    {
+     "page": 5,
+     "state": "verified",
+     "pages_found": [
+      5
+     ],
+     "page_agrees": true,
+     "sentence_blake2b64": "7bd1f47bf95aa392"
+    },
+    {
+     "page": 8,
+     "state": "verified",
+     "pages_found": [
+      8
+     ],
+     "page_agrees": true,
+     "sentence_blake2b64": "2e354674ff650253"
+    },
+    {
+     "page": 2,
+     "state": "verified",
+     "pages_found": [
+      2
+     ],
+     "page_agrees": true,
+     "sentence_blake2b64": "2b14c9d73a3fe856"
+    },
+    {
+     "page": 8,
+     "state": "verified",
+     "pages_found": [
+      8
+     ],
+     "page_agrees": true,
+     "sentence_blake2b64": "966b98dac00713d6"
+    },
+    {
+     "page": 10,
+     "state": "verified",
+     "pages_found": [
+      10
+     ],
+     "page_agrees": true,
+     "sentence_blake2b64": "8deed99a68aca04a"
+    },
+    {
+     "page": 6,
+     "state": "verified",
+     "pages_found": [
+      6
+     ],
+     "page_agrees": true,
+     "sentence_blake2b64": "25c5d4a738f24442"
+    },
+    {
+     "page": 9,
+     "state": "verified",
+     "pages_found": [
+      9
+     ],
+     "page_agrees": true,
+     "sentence_blake2b64": "29896771fae9af0c"
+    },
+    {
+     "page": 4,
+     "state": "verified",
+     "pages_found": [
+      4
+     ],
+     "page_agrees": true,
+     "sentence_blake2b64": "61480c301e0f7b6c"
+    }
+   ]
+  },
+  {
+   "pdf": "2608.11612v1",
+   "digest": "fedc51e9ebf1c64ba0cc1f6db0570645abc5b8b19b0c776a2ee2e03dc5da3091",
+   "pages": 37,
+   "gap_pages": [],
+   "extraction_seconds_in_worker": 0.216,
+   "eligible_sentences": 585,
+   "sampled": 12,
+   "matched": 12,
+   "match_rate": 1.0,
+   "single_page_matches": 12,
+   "page_agreement": 1.0,
+   "misses": [],
+   "results": [
+    {
+     "page": 12,
+     "state": "verified",
+     "pages_found": [
+      12
+     ],
+     "page_agrees": true,
+     "sentence_blake2b64": "0325aa62b0281d5d"
+    },
+    {
+     "page": 33,
+     "state": "verified",
+     "pages_found": [
+      33
+     ],
+     "page_agrees": true,
+     "sentence_blake2b64": "23cb0a025755e621"
+    },
+    {
+     "page": 27,
+     "state": "verified",
+     "pages_found": [
+      27
+     ],
+     "page_agrees": true,
+     "sentence_blake2b64": "ea991c31eaffb480"
+    },
+    {
+     "page": 8,
+     "state": "verified",
+     "pages_found": [
+      8
+     ],
+     "page_agrees": true,
+     "sentence_blake2b64": "9ebadca10916b958"
+    },
+    {
+     "page": 35,
+     "state": "verified",
+     "pages_found": [
+      35
+     ],
+     "page_agrees": true,
+     "sentence_blake2b64": "02715d3e1db0cb55"
+    },
+    {
+     "page": 14,
+     "state": "verified",
+     "pages_found": [
+      14
+     ],
+     "page_agrees": true,
+     "sentence_blake2b64": "1338248fb36dee00"
+    },
+    {
+     "page": 9,
+     "state": "verified",
+     "pages_found": [
+      9
+     ],
+     "page_agrees": true,
+     "sentence_blake2b64": "ade74fee56c393d0"
+    },
+    {
+     "page": 23,
+     "state": "verified",
+     "pages_found": [
+      23
+     ],
+     "page_agrees": true,
+     "sentence_blake2b64": "652ebe859a64aaa9"
+    },
+    {
+     "page": 23,
+     "state": "verified",
+     "pages_found": [
+      23
+     ],
+     "page_agrees": true,
+     "sentence_blake2b64": "3edd903212c0e74a"
+    },
+    {
+     "page": 5,
+     "state": "verified",
+     "pages_found": [
+      5
+     ],
+     "page_agrees": true,
+     "sentence_blake2b64": "5a1a93e21cffc924"
+    },
+    {
+     "page": 12,
+     "state": "verified",
+     "pages_found": [
+      12
+     ],
+     "page_agrees": true,
+     "sentence_blake2b64": "5a4f50d6aa757b9d"
+    },
+    {
+     "page": 34,
+     "state": "verified",
+     "pages_found": [
+      34
+     ],
+     "page_agrees": true,
+     "sentence_blake2b64": "c3edbd3d560f10fa"
+    }
+   ]
+  }
+ ],
+ "overall": {
+  "sampled": 60,
+  "matched": 58,
+  "match_rate": 0.967,
+  "min_pdf_match_rate": 0.917,
+  "page_agreement": 1.0
+ },
+ "note": "Positive samples are recorded by page and a 64-bit BLAKE2b of the sentence; rerun scripts/native_gate_muon.py with the same seed to regenerate them. Misses keep a 160-character prefix for cause analysis. Rendered pages were inspected for both misses and one positive page per PDF.",
+ "miss_causes": {
+  "2509.01440v1 p50": "the sampled 'sentence' runs from the last prose line into the Figure 37 labels (both engines put figure text in the text flow). PyMuPDF joins the rotated y-axis label as 'Final Validation Loss'; PDFium splits it into fragments ('Fin', 'al V', 'alid', ...). The prose part ('Importantly, we always use Nesterov momentum, when running Muon-like methods.') is present in the native text on page 50, as the rendered page shows",
+  "2509.02046v3 p8": "inline math accent order: PyMuPDF gives 'ˆLN(DAdamW)', PDFium 'LˆN (DAdamW)' (the hat after the L and a space before the parenthesis), so the contiguous token sequence differs; the prose before the equation is present on the rendered page"
+ },
+ "human_disproved_positives": 0
+}

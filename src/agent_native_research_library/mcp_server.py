@@ -107,7 +107,15 @@ def record_search_receipts(project: str, receipts: list[dict[str, Any]]) -> dict
     """Record a batch of host-reported search attempts (at most 100; e.g. all attempts of one
     completed task). Each item is validated and stored on its own and gets its own result (ok, or
     error_code and error), so fix and resend only the failed ones. After a lost acknowledgement
-    resend the same batch: stored items return duplicate=true."""
+    resend the same batch: stored items return duplicate=true.
+
+    Each receipt has the fields of record_search_receipt, e.g. {"receipt_id": "R1-Q1",
+    "task_id": "R1/RQ1/main", "query": "Muon optimizer", "source": "arxiv", "purpose":
+    "survey", "cutoff_date": "2025-12-31", "window_from": 2024, "window_to": 2025, "status":
+    "ok", "count": 0, "hits": []}. status ok needs count (zero included; up to 50 hits);
+    failed or not_run needs detail and no count or hits. Novelty adds claim_id and
+    claim_revision with purpose window (start year required), unbounded (no start year),
+    rephrase or citation."""
     return search_receipts.record_many(lib(), project, receipts)
 
 
@@ -171,8 +179,12 @@ def submit_survey(submission_id: str, project: str, items: list[dict[str, Any]])
     Model and agent labels are up to 64 ASCII letters/digits, spaces or _.:/- and start
     with a letter or digit. Required content fields are one_line (200 chars), problem (600)
     and main_method (1000). Up to 12 key_claims may include kind, text (300 chars), quote
-    (300) and locator (80). Check per-item receipts and resubmit only rejected items.
-    Original indexing continues in the background.
+    (300) and locator (80). read_scope (sections | full_text, only for what was actually read)
+    and locator record the submitter's read; source_urls lists alternate URLs; evidence_origins
+    lists {source_url, locator} of the upstream report a retold experiment comes from; dates
+    (published_at, updated_at, retrieved_at) keep their real precision. Check per-item receipts
+    and resubmit only rejected items. Binding, native PDF text and indexing continue in the
+    background (get_progress shows them; do not poll).
     """
     return survey_intake.submit_survey(lib(), submission_id, project, items)
 

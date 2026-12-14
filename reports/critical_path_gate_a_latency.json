@@ -1,0 +1,83 @@
+{
+ "pdf": "ded9b4ca906b5fd0dbf021cdd6929e6d414837b54bb18fb792e20bbc1daf9a3b.pdf",
+ "trials": 20,
+ "engine": {
+  "engine": "pypdfium2",
+  "engine_version": "5.15.2",
+  "pdfium": "159.0.8149.0"
+ },
+ "extraction": {
+  "pdf_pages": 108,
+  "extraction_seconds": {
+   "n": 20,
+   "min": 0.2929,
+   "p50": 0.2951,
+   "p95": 0.3193,
+   "max": 0.3193
+  },
+  "extraction_failures": [],
+  "cached_page_read_seconds": {
+   "n": 20,
+   "min": 0.0102,
+   "p50": 0.0103,
+   "p95": 0.0114,
+   "max": 0.0114
+  }
+ },
+ "intake": [
+  {
+   "mode": "hung",
+   "index_jobs_waiting_at_start": 11,
+   "upload_attempts_while_blocked": 37,
+   "single_intake_to_first_positive_seconds": {
+    "n": 20,
+    "min": 0.3716,
+    "p50": 0.3824,
+    "p95": 0.3974,
+    "max": 0.3974
+   },
+   "single_failures": 0,
+   "batch_of_5_per_item_seconds_from_submit": {
+    "n": 5,
+    "min": 0.3914,
+    "p50": 1.1344,
+    "p95": 1.7406,
+    "max": 1.7406
+   },
+   "batch_of_5_all_positive_seconds": 1.741,
+   "index_lane_after_release": {
+    "left": 0,
+    "succeeded": 36,
+    "seconds_to_drain": 0.82
+   },
+   "worker_errors": []
+  },
+  {
+   "mode": "refused",
+   "index_jobs_waiting_at_start": 11,
+   "upload_attempts_while_blocked": 72,
+   "single_intake_to_first_positive_seconds": {
+    "n": 20,
+    "min": 0.3722,
+    "p50": 0.3874,
+    "p95": 0.4085,
+    "max": 0.4085
+   },
+   "single_failures": 0,
+   "batch_of_5_per_item_seconds_from_submit": {
+    "n": 5,
+    "min": 0.4314,
+    "p50": 1.1575,
+    "p95": 1.7373,
+    "max": 1.7373
+   },
+   "batch_of_5_all_positive_seconds": 1.737,
+   "index_lane_after_release": {
+    "left": 0,
+    "succeeded": 36,
+    "seconds_to_drain": 0.81
+   },
+   "worker_errors": []
+  }
+ ]
+}

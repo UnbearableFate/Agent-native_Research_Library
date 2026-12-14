@@ -108,6 +108,8 @@ def _item(lib: Library, c: Any, project: str, r: Any) -> dict[str, Any]:
         "paper_id": result.get("paper_id"),
         "version_id": vid,
         "media_type": payload.get("media_type"),
+        # byte_conflict: these bytes differ from an archived copy of the same source version
+        "integrity": result.get("integrity"),
         "native": None,
         "index": None,
         "evidence": None,
@@ -181,10 +183,11 @@ def _receipts(c: Any, project: str, prefix: str) -> dict[str, Any]:
 
 
 def _totals(items: list[dict[str, Any]]) -> dict[str, Any]:
-    out: dict[str, dict[str, int]] = {"import": {}, "native": {}, "index": {}}
+    out: dict[str, dict[str, int]] = {"import": {}, "integrity": {}, "native": {}, "index": {}}
     for it in items:
         for key, val in (
             ("import", it["import_state"]),
+            ("integrity", it["integrity"] or "unknown"),
             ("native", (it["native"] or {}).get("state", "unknown")),
             ("index", (it["index"] or {}).get("state", "unknown")),
         ):

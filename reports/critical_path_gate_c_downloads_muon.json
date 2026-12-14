@@ -1,0 +1,11 @@
+{
+ "successful_downloads": 8,
+ "distinct_source_versions": 8,
+ "stored_versions": 8,
+ "redundant_downloads": 0,
+ "redundant_ratio": 0.0,
+ "byte_conflicts": [],
+ "lease_threshold_met": false,
+ "enough_attempts": false,
+ "per_source_version": []
+}

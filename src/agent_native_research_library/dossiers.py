@@ -24,7 +24,7 @@ from .ledger import query_ledger, summarise
 from .library import Library
 from .novelty import _label as _plain_label
 from .novelty import project_label, today
-from .quotes import check_mode
+from .quotes import CHECKPOINT_DEADLINE_S, IndexCache, check_mode
 from .registry import new_id
 from .schemas import utcnow
 
@@ -520,7 +520,13 @@ def get_dossier(
         ]
         ledger = summarise(query_ledger(c, lab))
         c.execute("ROLLBACK")
-    now = audit.audit_text(lib, row["text"], name=f"{lab}/{knd}", project=lab, evidence_mode=mode)
+    # a fresh observation, bounded like a checkpoint so that a hung index cannot hold a read
+    cache = IndexCache(
+        lib, mode=mode, deadline_s=None if mode == "local_only" else CHECKPOINT_DEADLINE_S
+    )
+    now = audit.audit_text(
+        lib, row["text"], name=f"{lab}/{knd}", project=lab, evidence_mode=mode, cache=cache
+    )
     for ct in cites:
         ct.pop("detail_json", None)
     saved = json.loads(row["audit_json"])
