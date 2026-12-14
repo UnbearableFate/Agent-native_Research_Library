@@ -620,10 +620,13 @@ def verify_evidence_row(
         new_rank, cur_rank = _RANK.get(state, 0), _RANK.get(now_state, 0)
         if new_rank < cur_rank:
             return now_state
-        if new_rank == cur_rank and (now_state, cur["quote_checked_at"]) != (
-            row["quote_state"],
-            row["quote_checked_at"],
-        ):
+        unchanged = (
+            now_state == row["quote_state"]
+            and cur["quote_checked_at"] == row["quote_checked_at"]
+            # timestamps have second precision: the stored detail tells two writes apart
+            and json.loads(cur["quote_detail_json"] or "null") == row["quote_detail"]
+        )
+        if new_rank == cur_rank and not unchanged:
             return now_state  # another writer stored an equally strong result meanwhile
         if state == "verified" and now_state == "not_found":
             prev = json.loads(cur["quote_detail_json"] or "null") or {}
@@ -1399,6 +1402,23 @@ def get_novelty_state(
 
 
 # -- exports --------------------------------------------------------------------------------------------------------
+def _edition(paper: dict[str, Any], version_id: str | None) -> str:
+    """Which edition an excerpt is from, so a reviewer opens the right revision: its source and
+    label (an arXiv label as a versioned link) and the version id."""
+    if not version_id:
+        return "edition: paper level (no version)"
+    v = next((x for x in paper.get("versions") or [] if x["version_id"] == version_id), None)
+    if v is None:
+        return f"version_id={version_id}"
+    arxiv = (paper.get("identifiers") or {}).get("arxiv")
+    label = v.get("version_label")
+    if v.get("source") == "arxiv" and arxiv and label and label.startswith("v"):
+        where = f"https://arxiv.org/abs/{arxiv[0]}{label}"
+    else:
+        where = f"{v.get('source')} {label}"
+    return f"edition: {where}, version_id={version_id}"
+
+
 def _paper_line(paper: dict[str, Any]) -> str:
     ids = paper.get("identifiers") or {}
     link = None
@@ -1517,6 +1537,7 @@ def export_review_packet(
             check = _check_label(e)
             lines.append(
                 f"- {p.get('title') or e['paper_id']} [{what}; {kind}; {loc}; "
+                f"{_edition(p, e.get('version_id'))}; "
                 f"checked {e['verified_on'] or 'date unknown'}; text check: {check}]"
             )
             if e["legacy_key"]:

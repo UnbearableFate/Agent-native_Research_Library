@@ -11,6 +11,7 @@ from typing import Any
 
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
+from pydantic import StrictBool, StrictInt  # attestations: no "yes" -> True coercion
 
 from . import annotations as notes
 from . import (
@@ -103,7 +104,7 @@ def record_search_receipt(project: str, receipt: search_receipts.SearchReceipt) 
 
 @mcp.tool
 @_wrap
-def record_search_receipts(project: str, receipts: list[dict[str, Any]]) -> dict[str, Any]:
+def record_search_receipts(project: str, receipts: list[Any]) -> dict[str, Any]:
     """Record a batch of host-reported search attempts (at most 100; e.g. all attempts of one
     completed task). Each item is validated and stored on its own and gets its own result (ok, or
     error_code and error), so fix and resend only the failed ones. After a lost acknowledgement
@@ -115,7 +116,8 @@ def record_search_receipts(project: str, receipts: list[dict[str, Any]]) -> dict
     "ok", "count": 0, "hits": []}. status ok needs count (zero included; up to 50 hits);
     failed or not_run needs detail and no count or hits. Novelty adds claim_id and
     claim_revision with purpose window (start year required), unbounded (no start year),
-    rephrase or citation."""
+    rephrase or citation. Items are validated one by one by the library (a malformed item is
+    its own error, never a failed batch)."""
     return search_receipts.record_many(lib(), project, receipts)
 
 
@@ -564,14 +566,14 @@ def record_research_review(
     reviewer_effort: str | None = None,
     identity_evidence: str | None = None,
     observed_models: list[str] | None = None,
-    role_attributed: bool = False,
+    role_attributed: StrictBool = False,
     cutoff_date: str | None = None,
     capability_gaps: list[str] | None = None,
     search_attempted: list[str] | None = None,
     search_unavailable: list[str] | None = None,
-    allow_scout: bool = False,
-    host_scout_permitted: bool = False,
-    scouts_used: int = 0,
+    allow_scout: StrictBool = False,
+    host_scout_permitted: StrictBool = False,
+    scouts_used: StrictInt = 0,
     dispositions: list[dict[str, Any]] | None = None,
     unresolved: list[str] | None = None,
     reason: str | None = None,

@@ -176,6 +176,7 @@ class FakeRagflow:
         page: int = 1,
         page_size: int = 100,
         timeout: float | None = None,
+        deadline: float | None = None,
     ) -> tuple[list[dict[str, Any]], int]:
         self.list_calls = getattr(self, "list_calls", 0) + 1
         chunks = [] if self.es_lost else self.docs[doc_id]["chunks"]

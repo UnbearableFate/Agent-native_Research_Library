@@ -236,6 +236,68 @@ SPARSE_GAP_PAGES = [
 ]
 
 
+# two columns divided by a rule, drawn row by row (left, then right, on each baseline): the left
+# column's negation must not be skipped by reading across the gutter
+ROW_MAJOR_ROWS = [
+    ("On the test split our method", "improves accuracy dramatically."),
+    ("does not improve accuracy.", "This also reduces memory use."),
+    ("We report the mean of runs.", "Each run uses a single seed."),
+]
+
+
+# the same with blank cells (a paragraph break in one column) and a single split row (a run-in
+# heading) above the columns, which is read left to right
+ROW_MAJOR_GAPPED = [
+    ("Setup Our runs use one seed each", ""),
+    ("On the test split our method", "improves accuracy dramatically."),
+    ("does not improve accuracy.", ""),
+    ("", "This also reduces memory use."),
+    ("We report the mean of runs.", "Each run uses a single seed."),
+]
+
+
+def row_major_pdf(gutter: float = 300.0, rows: list[tuple[str, str]] | None = None) -> bytes:
+    """One page, 10 pt, left column at x=45, right column at x=``gutter`` + 35, rows drawn left
+    then right (PDFium joins each row into one line); an empty cell is left blank."""
+    font = _font()
+    buf = io.BytesIO()
+    c = _canvas(buf)
+    c.setFont(font, 10)
+    c.line(gutter, 735, gutter, 640)
+    y = 720.0
+    for left, right in rows or ROW_MAJOR_ROWS:
+        if left:
+            c.drawString(45, y, left)
+        if right:
+            c.drawString(gutter + 35, y, right)
+        y -= 14
+    c.showPage()
+    c.save()
+    return buf.getvalue()
+
+
+RUN_IN = ("Bias Update", "In prior work the bias is updated by a fixed rule, where u is")
+RUN_IN_NEXT = "the update ratio for every expert, and the rule never changes."
+
+
+def run_in_pdf() -> bytes:
+    """A single column with isolated split rows: a run-in heading set 1.4 em before its
+    paragraph, and a display equation with its number at the right margin."""
+    font = _font()
+    buf = io.BytesIO()
+    c = _canvas(buf)
+    c.setFont(font, 10)
+    c.drawString(72, 720, RUN_IN[0])
+    c.drawString(72 + c.stringWidth(RUN_IN[0], font, 10) + 14, 720, RUN_IN[1])
+    c.drawString(72, 706, RUN_IN_NEXT)
+    c.drawString(250, 680, "M = a M + g")
+    c.drawString(500, 680, "(1)")
+    c.drawString(72, 656, "where a is the momentum coefficient of the optimizer.")
+    c.showPage()
+    c.save()
+    return buf.getvalue()
+
+
 def corrupt_pdf() -> bytes:
     return b"%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >>\nendobj\n" + b"\x00garbage" * 64
 

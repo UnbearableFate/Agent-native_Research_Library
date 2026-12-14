@@ -373,12 +373,13 @@ def fetch_chunks(
 ) -> tuple[list[dict[str, Any]], bool]:
     """All parsed chunks of one indexed document as ``(chunks, complete)``.
 
-    ``complete`` is False when RAGFlow returned fewer chunks than were indexed. Raises
+    ``complete`` is False unless the listing is provably complete (see ``_list_chunks``). Raises
     ``RagflowError`` when the index cannot be read. With ``timeout`` the whole listing is bounded
-    in wall-clock time: it runs in a daemon thread that the caller waits for at most that long,
-    each request gets what is left, and a page that arrives after the deadline is discarded
-    (``DeadlineExhausted``): a slow responder can neither hold the caller nor deliver a late
-    result."""
+    in wall-clock time: each request streams its response under the absolute deadline and closes
+    the connection when it expires (a trickling responder cannot extend it); the caller also
+    waits for the listing thread at most that long, and a page that arrives after the deadline is
+    discarded (``DeadlineExhausted``). The thread ends at the latest when its current read times
+    out (at most the budget that was left when that request started)."""
     ds = lib.registry.get_dataset(doc["dataset_name"])
     if ds is None:
         raise RagflowError(f"dataset {doc['dataset_name']} is not registered", retryable=False)
@@ -407,7 +408,13 @@ def fetch_chunks(
 def _list_chunks(
     rf: Any, ds: dict[str, Any], doc: dict[str, Any], deadline: float | None
 ) -> tuple[list[dict[str, Any]], bool]:
+    """Every page of one document's chunk listing, and whether it is provably complete: one
+    stable total across pages, no empty page before that total, no repeated chunk id, and as
+    many chunks as the total and the stored chunk count."""
     chunks: list[dict[str, Any]] = []
+    totals: set[int] = set()
+    ids: set[Any] = set()
+    repeated = early_end = False
     pg = 1
     while True:
         extra: dict[str, Any] = {}
@@ -416,17 +423,34 @@ def _list_chunks(
             if left <= 0:
                 raise DeadlineExhausted("chunk listing: deadline exhausted")
             extra["timeout"] = left
+            extra["deadline"] = deadline
         batch, total = rf.list_chunks(
             ds["ragflow_id"], doc["ragflow_doc_id"], page=pg, page_size=100, **extra
         )
         if deadline is not None and time.monotonic() > deadline:
             raise DeadlineExhausted("chunk listing: a page arrived after the deadline")
+        totals.add(int(total))
+        if not batch:
+            early_end = len(chunks) < int(total)
+            break
+        for ch in batch:
+            cid = ch.get("id")
+            if cid is not None:
+                repeated = repeated or cid in ids
+                ids.add(cid)
         chunks += batch
-        if len(chunks) >= total or not batch:
+        if len(chunks) >= int(total) or repeated:  # a page served again: stop, incomplete
             break
         pg += 1
     expected = doc.get("chunk_count")
-    return chunks, expected is None or len(chunks) == int(expected)
+    complete = (
+        len(totals) == 1
+        and not repeated
+        and not early_end
+        and len(chunks) == next(iter(totals))
+        and (expected is None or len(chunks) == int(expected))
+    )
+    return chunks, complete
 
 
 TEXT_SOURCES = ("auto", "native", "index")

@@ -18,7 +18,7 @@
    "digest": "f84d64dce83443342b54171b894f3c65be47a22fd32e33fff6e0f0e4bc073813",
    "pages": 19,
    "gap_pages": [],
-   "extraction_seconds_in_worker": 0.939,
+   "extraction_seconds_in_worker": 1.007,
    "eligible_sentences": 248,
    "sampled": 12,
    "matched": 12,
@@ -34,7 +34,7 @@
       2
      ],
      "page_agrees": true,
-     "sentence_blake2b64": "4bf4379258a437e2"
+     "sentence_blake2b64": "e78090ea6d8e6d5a"
     },
     {
      "page": 5,
@@ -142,7 +142,7 @@
    "digest": "636393bb857533ef4011bc47b0b6934813c2c7951edf7877a939da79eb76be5e",
    "pages": 73,
    "gap_pages": [],
-   "extraction_seconds_in_worker": 0.565,
+   "extraction_seconds_in_worker": 0.854,
    "eligible_sentences": 801,
    "sampled": 12,
    "matched": 11,
@@ -152,11 +152,11 @@
    "misses": [
     {
      "page": 50,
-     "sentence": "Importantly, we always use Nesterov momentum, when running Muon-like methods. 1 5 10 20 Newton-Schulz Steps 3:3 3:4 3:5 3:6 Final Validation Loss Muon; Trained ",
      "state": "pending",
-     "reason": "native_miss",
      "pages_found": [],
-     "page_agrees": null
+     "page_agrees": null,
+     "sentence": "Importantly, we always use Nesterov momentum, when running Muon-like methods. 1 5 10 20 Newton-Schulz Steps 3:3 3:4 3:5 3:6 Final Validation Loss Muon; Trained ",
+     "reason": "native_miss"
     }
    ],
    "results": [
@@ -234,11 +234,11 @@
     },
     {
      "page": 50,
-     "sentence": "Importantly, we always use Nesterov momentum, when running Muon-like methods. 1 5 10 20 Newton-Schulz Steps 3:3 3:4 3:5 3:6 Final Validation Loss Muon; Trained ",
      "state": "pending",
-     "reason": "native_miss",
      "pages_found": [],
-     "page_agrees": null
+     "page_agrees": null,
+     "sentence": "Importantly, we always use Nesterov momentum, when running Muon-like methods. 1 5 10 20 Newton-Schulz Steps 3:3 3:4 3:5 3:6 Final Validation Loss Muon; Trained ",
+     "reason": "native_miss"
     },
     {
      "page": 50,
@@ -274,7 +274,7 @@
    "digest": "ded9b4ca906b5fd0dbf021cdd6929e6d414837b54bb18fb792e20bbc1daf9a3b",
    "pages": 108,
    "gap_pages": [],
-   "extraction_seconds_in_worker": 0.407,
+   "extraction_seconds_in_worker": 0.634,
    "eligible_sentences": 311,
    "sampled": 12,
    "matched": 12,
@@ -380,7 +380,7 @@
       3
      ],
      "page_agrees": true,
-     "sentence_blake2b64": "9188e8d91b4fd00b"
+     "sentence_blake2b64": "f93b4aff6145a064"
     },
     {
      "page": 9,
@@ -398,7 +398,7 @@
    "digest": "913d43502ce7529a7a4fc116c60bc46513cb5af1f64e71df33a82ba31c7cd1c7",
    "pages": 19,
    "gap_pages": [],
-   "extraction_seconds_in_worker": 0.144,
+   "extraction_seconds_in_worker": 0.198,
    "eligible_sentences": 156,
    "sampled": 12,
    "matched": 12,
@@ -522,7 +522,7 @@
    "digest": "fedc51e9ebf1c64ba0cc1f6db0570645abc5b8b19b0c776a2ee2e03dc5da3091",
    "pages": 37,
    "gap_pages": [],
-   "extraction_seconds_in_worker": 0.268,
+   "extraction_seconds_in_worker": 0.404,
    "eligible_sentences": 585,
    "sampled": 12,
    "matched": 12,
@@ -644,6 +644,7 @@
  ],
  "overall": {
   "complete": true,
+  "expected_pdfs": 5,
   "pdfs_missing": [],
   "sampled": 60,
   "matched": 59,
@@ -651,10 +652,11 @@
   "min_pdf_match_rate": 0.917,
   "page_agreement": 1.0
  },
- "note": "Measured with the production check (quotes.check_in_version, local_only) on native text format 2 (one chunk per layout region, hard borders). Positive samples are recorded by page and a 64-bit BLAKE2b of the sentence; rerun scripts/native_gate_muon.py with the same seed to regenerate them. Misses keep a 160-character prefix for cause analysis. The sample differs from the first run because rendering now draws from its own RNG (in the first run it consumed draws from the sample RNG). Rendered pages were inspected for the miss and for positives on 2510.05491v1 p11 and 2608.11612v1 p9; the native regions of 2502.16982v1 p2 and 2510.05491v1 p11 were inspected for the two positives that run across a running header and a page number.",
+ "note": "Measured with the production check (quotes.check_in_version, local_only) on native text format 2, normalization v3 (one chunk per layout region, hard borders; v3 adds gutter detection for columns printed row by row). Positive samples are recorded by page and a 64-bit BLAKE2b of the sentence (the script writes them so; rerun scripts/native_gate_muon.py with the same seed to regenerate the text). Misses keep a 160-character prefix for cause analysis. Same seed and sample as the round-1 run. Rendered pages were inspected for the miss and for the positives on 2502.16982v1 p2 (the samples crossing the running header, the numbered display equation and two body sentences) and 2509.02046v3 p8 (two list items).",
  "miss_causes": {
   "2509.01440v1 p50": "the sampled 'sentence' runs from the last prose line into the Figure 37 axis labels and caption. In PDFium order the axis labels rise above the preceding line, so they start new layout regions and the hard region borders refuse a match across them (intended). The prose part ('Importantly, we always use Nesterov momentum, when running Muon-like methods.') verifies on page 50, and the rendered page shows it"
  },
- "region_borders": "Borders split where reading order jumps up the page (a new column or a float placed above). A downward gap does not split, so a running header or a page number stays joined to the adjacent body line, as both engines order it (2502.16982v1 p2, 2510.05491v1 p11 positives).",
+ "region_borders": "Borders split where reading order jumps up the page (a new column or a float placed above). A downward gap does not split, so a running header or a page number stays joined to the adjacent body line, as both engines order it. Columns printed row by row (columnar rows, i.e. rows with two parts of at least three words split by a gutter, at most three rows apart with aligned gutters) are cut at every gutter and around every row; a single split row (a run-in heading, an equation and its number, a running header, a table row) is read left to right. Compared with v2, the new borders on these five PDFs fall only in tables (14 pages: hyperparameter and result tables); no border was removed.",
+ "round2_note": "A first v3 variant that cut around every split row lowered recall to 55/60 (2502.16982v1 75%, below the 80% per-PDF target): it cut run-in headings, numbered display equations and the running header from their text. The shipped rule limits those cuts to runs of columnar rows and restores 59/60 with the same sample.",
  "human_disproved_positives": 0
 }

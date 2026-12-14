@@ -213,6 +213,8 @@ def _load_generation(path: Path, digest: str, gen: str, current: str) -> NativeT
         manifest = json.loads((path / "manifest.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
+    if not isinstance(manifest, dict) or not isinstance(manifest.get("pages"), list):
+        return None  # valid JSON of the wrong shape is a rejected entry, not a crash
     try:
         if (
             manifest.get("format") != FORMAT
@@ -227,7 +229,7 @@ def _load_generation(path: Path, digest: str, gen: str, current: str) -> NativeT
                 return None
             if p.get("file") and (path / p["file"]).stat().st_size != p["bytes"]:
                 return None
-    except (OSError, KeyError, TypeError):
+    except (OSError, KeyError, TypeError, AttributeError):
         return None
     return NativeText(digest, gen, gen == current, manifest, path)
 
@@ -701,14 +703,29 @@ def revoke(lib: Library, digest: str) -> dict[str, Any]:
         raise LibraryError("invalid_argument", "digest must be a BLAKE2b-256 hex digest")
     base = _digest_dir(lib, digest)
     moved = []
-    with contextlib.suppress(FileNotFoundError):
+    # under the registry's write lock: a save that cleared a quote with one of these entries
+    # validates, in its own write transaction, that the entry is still served (``served``), so a
+    # withdrawal either precedes that validation (the save is refused) or follows the commit
+    with lib.registry.write(), contextlib.suppress(FileNotFoundError):
         for entry in base.iterdir():
             if _GEN.fullmatch(entry.name):
                 os.rename(entry, base / f"{entry.name}.revoked-{time.strftime('%Y%m%dT%H%M%S')}")
                 moved.append(entry.name)
-    if moved:
-        _fsync_path(base)
+        if moved:
+            _fsync_path(base)
     return {"digest": digest, "revoked": moved}
+
+
+def served(lib: Library, digest: str, gen: str, created_at: str | None) -> bool:
+    """Whether the entry a check used (this generation, published at ``created_at``) is still
+    the one served: not revoked, not replaced by a republication. Reads one small manifest."""
+    if not _DIGEST.fullmatch(digest or "") or not _GEN.fullmatch(gen or ""):
+        return False
+    try:
+        manifest = json.loads((_digest_dir(lib, digest) / gen / "manifest.json").read_text())
+    except (OSError, ValueError):
+        return False
+    return isinstance(manifest, dict) and manifest.get("created_at") == created_at
 
 
 __all__ = [
@@ -723,5 +740,6 @@ __all__ = [
     "load",
     "recheck_after_publication",
     "revoke",
+    "served",
     "status",
 ]

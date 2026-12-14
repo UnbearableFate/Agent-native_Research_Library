@@ -246,12 +246,20 @@ def test_the_copy_waits_for_every_version_to_be_indexed(source: Library, dest: L
         T.copy_rows(src, dest)
 
 
+@pytest.mark.parametrize(
+    "form",
+    [
+        '"{s}" [arxiv:2402.12345, version_id={v}, p. 2]',
+        "As shown in arxiv:2402.12345, version_id={v}.",  # sentence punctuation is not the pin
+        '"{s}" [arxiv:2402.12345,\nversion_id={v}, p. 2]',  # a soft wrap inside the bracket
+    ],
+)
 def test_dossiers_with_version_id_pins_stop_the_copy_before_anything_is_written(
-    source: Library, dest: Library
+    source: Library, dest: Library, form: str
 ) -> None:
     with source.registry.read() as c:
         vid = c.execute("SELECT version_id FROM versions WHERE digest IS NOT NULL").fetchone()[0]
-    pinned = f'"{SENTENCE}" [arxiv:2402.12345, version_id={vid}, p. 2]'
+    pinned = form.format(s=SENTENCE, v=vid)
     dossiers.save_dossier(source, "domain-b.pinned", "survey", f"# S\n\n{pinned}\n",
                           cutoff_date="2026-11-30")  # fmt: skip
     src = src_conn(source)
@@ -269,6 +277,26 @@ def test_dossiers_with_version_id_pins_stop_the_copy_before_anything_is_written(
     with dest.registry.read() as c:
         assert c.execute("SELECT COUNT(*) FROM observations").fetchone()[0] == before
         assert c.execute("SELECT COUNT(*) FROM dossiers").fetchone()[0] == 0
+
+
+def test_derived_records_name_destination_ids_only(source: Library, dest: Library) -> None:
+    src = src_conn(source)
+    source_ids = {r[0] for r in src.execute("SELECT paper_id FROM papers")} | {
+        r[0] for r in src.execute("SELECT version_id FROM versions")
+    }
+    run_all(src, dest, source)
+    with dest.registry.read() as c:
+        dest_ids = {r[0] for r in c.execute("SELECT paper_id FROM papers")} | {
+            r[0] for r in c.execute("SELECT version_id FROM versions")
+        }
+        assert not source_ids & dest_ids
+        details = [r[0] for r in c.execute("SELECT detail_json FROM dossier_citations")]
+        audits = [r[0] for r in c.execute("SELECT audit_json FROM dossiers")]
+        [vid] = [r[0] for r in c.execute("SELECT version_id FROM versions WHERE state='indexed'")]
+    blobs = [b for b in details + audits if b]
+    assert blobs and any(vid in b for b in details)  # the checked edition, as the destination's
+    leaked = {x for b in blobs for x in T._ID.findall(b) if x in source_ids}
+    assert leaked == set()
 
 
 def test_quotes_are_checked_against_the_destination_s_own_text(

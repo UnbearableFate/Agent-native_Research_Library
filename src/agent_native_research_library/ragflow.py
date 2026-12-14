@@ -8,6 +8,7 @@ internal databases or object storage.
 from __future__ import annotations
 
 import contextlib
+import json as _json
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -34,6 +35,9 @@ class RagflowError(Exception):
         self.code = code
         self.status = status
         self.retryable = retryable
+
+
+MAX_RESPONSE_BYTES = 64 * 1024 * 1024  # one listing page; a larger body is not a listing
 
 
 class DeadlineExhausted(RagflowError):
@@ -100,7 +104,10 @@ class RagflowClient:
         json: Any = None,
         files: Any = None,
         timeout: float | None = None,
+        deadline: float | None = None,
     ) -> Any:
+        if deadline is not None:
+            return self._call_until(method, path, params, deadline)
         try:
             r = self._client.request(
                 method,
@@ -114,24 +121,51 @@ class RagflowClient:
             )
         except (httpx.TimeoutException, httpx.TransportError) as e:
             raise RagflowError(f"{method} {path}: {type(e).__name__}", retryable=True) from e
-        if r.status_code >= 500 or r.status_code == 429:
-            raise RagflowError(
-                f"{method} {path}: HTTP {r.status_code}", status=r.status_code, retryable=True
-            )
+        return self._body(method, path, r.status_code, r.content)
+
+    def _call_until(self, method: str, path: str, params: dict | None, deadline: float) -> Any:
+        """A request bounded by an absolute ``deadline`` (``time.monotonic()``): the response is
+        streamed and the deadline checked after every piece, so a responder that trickles bytes
+        cannot keep the read alive past it; the connection is closed when it expires. Each read
+        waits at most the time that was left when the request started."""
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise DeadlineExhausted(f"{method} {path}: deadline exhausted")
+        buf = bytearray()
         try:
-            body = r.json()
+            with self._client.stream(
+                method, API + path, params=params, headers=self._headers, timeout=left
+            ) as r:
+                for piece in r.iter_bytes():
+                    buf += piece
+                    if time.monotonic() > deadline:
+                        raise DeadlineExhausted(f"{method} {path}: response late at the deadline")
+                    if len(buf) > MAX_RESPONSE_BYTES:
+                        raise RagflowError(f"{method} {path}: response too large", retryable=False)
+                status = r.status_code
+        except (httpx.TimeoutException, httpx.TransportError) as e:
+            if time.monotonic() >= deadline:
+                raise DeadlineExhausted(f"{method} {path}: deadline exhausted") from e
+            raise RagflowError(f"{method} {path}: {type(e).__name__}", retryable=True) from e
+        return self._body(method, path, status, bytes(buf))
+
+    def _body(self, method: str, path: str, status: int, content: bytes) -> Any:
+        if status >= 500 or status == 429:
+            raise RagflowError(f"{method} {path}: HTTP {status}", status=status, retryable=True)
+        try:
+            body = _json.loads(content)
         except ValueError as e:
             raise RagflowError(  # a proxy/gateway page or truncated body: transient
-                f"{method} {path}: non-JSON response (HTTP {r.status_code})",
-                status=r.status_code,
+                f"{method} {path}: non-JSON response (HTTP {status})",
+                status=status,
                 retryable=True,
             ) from e
         code = body.get("code") if isinstance(body, dict) else None
-        if r.status_code >= 400 or code != 0:
+        if status >= 400 or code != 0:
             raise RagflowError(
-                f"{method} {path}: code={code} {body.get('message')}",
+                f"{method} {path}: code={code} {body.get('message') if isinstance(body, dict) else ''}",
                 code=code,
-                status=r.status_code,
+                status=status,
                 # RAGFlow reports server-side failures as HTTP 200 + code 100 (exception) / 500
                 retryable=code in (100, 500),
             )
@@ -336,12 +370,14 @@ class RagflowClient:
         page: int = 1,
         page_size: int = 100,
         timeout: float | None = None,
+        deadline: float | None = None,
     ) -> tuple[list[dict[str, Any]], int]:
         body = self._call(
             "GET",
             f"/datasets/{dataset_id}/documents/{doc_id}/chunks",
             params={"page": page, "page_size": page_size},
             timeout=timeout,
+            deadline=deadline,
         )
         data = body.get("data") or {}
         return data.get("chunks") or [], int(data.get("total") or 0)

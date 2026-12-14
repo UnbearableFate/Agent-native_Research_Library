@@ -269,6 +269,35 @@ def record_review(
     }
 
 
+def review_inputs(c: Any, review_id: str) -> list[dict[str, Any]]:
+    """The reviewed inputs of one review, in the caller's transaction."""
+    r = c.execute(
+        "SELECT inputs_json FROM research_reviews WHERE review_id=?", (review_id,)
+    ).fetchone()
+    if r is None:
+        raise LibraryError("not_found", f"no review {review_id}")
+    return list(json.loads(r[0]))
+
+
+def link_in(c: Any, review_id: str, dossier_id: str, digest: str, now: str) -> str:
+    """Link a dossier revision to a review in the caller's write transaction (idempotent):
+    ``reviewed_input`` when its bytes were among the reviewed inputs, else ``author_resolved``.
+    Returns the stored relation (an earlier link keeps its own)."""
+    reviewed = {i["digest"] for i in review_inputs(c, review_id)}
+    relation = "reviewed_input" if digest in reviewed else "author_resolved"
+    c.execute(
+        "INSERT OR IGNORE INTO research_review_links (review_id,dossier_id,relation,created_at) "
+        "VALUES (?,?,?,?)",
+        (review_id, dossier_id, relation, now),
+    )
+    return str(
+        c.execute(
+            "SELECT relation FROM research_review_links WHERE review_id=? AND dossier_id=?",
+            (review_id, dossier_id),
+        ).fetchone()[0]
+    )
+
+
 def link_review(
     lib: Library, review_id: str, label: str, kind: str, revision: int
 ) -> dict[str, Any]:
@@ -276,31 +305,14 @@ def link_review(
     reviewed inputs, else ``author_resolved``. Idempotent."""
     lab = project_label(label)
     with lib.registry.write() as c:
-        r = c.execute(
-            "SELECT inputs_json FROM research_reviews WHERE review_id=?", (review_id,)
-        ).fetchone()
-        if r is None:
-            raise LibraryError("not_found", f"no review {review_id}")
+        review_inputs(c, review_id)  # an unknown review is not_found before the revision
         d = c.execute(
             "SELECT dossier_id, digest FROM dossiers WHERE label=? AND kind=? AND revision=?",
             (lab, kind, revision),
         ).fetchone()
         if d is None:
             raise LibraryError("not_found", f"no {kind} revision {revision} of {lab}")
-        relation = (
-            "reviewed_input"
-            if d["digest"] in {i["digest"] for i in json.loads(r[0])}
-            else "author_resolved"
-        )
-        c.execute(
-            "INSERT OR IGNORE INTO research_review_links (review_id,dossier_id,relation,created_at) "
-            "VALUES (?,?,?,?)",
-            (review_id, d["dossier_id"], relation, utcnow()),
-        )
-        stored = c.execute(
-            "SELECT relation FROM research_review_links WHERE review_id=? AND dossier_id=?",
-            (review_id, d["dossier_id"]),
-        ).fetchone()[0]
+        stored = link_in(c, review_id, d["dossier_id"], d["digest"], utcnow())
     return {"review_id": review_id, "dossier_id": d["dossier_id"], "relation": stored}
 
 

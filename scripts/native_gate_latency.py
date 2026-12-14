@@ -257,6 +257,17 @@ def intake(pdf: Path, quote: str, trials: int, work: Path, mode: str) -> dict[st
             args=(Worker(local_lib, types=["survey_import", "native_extract"]), stop_local, errors),
         )
         ti.start()
+
+        def shut_down() -> None:  # on every exit, a failed setup included: no thread outlives it
+            remote.released = True
+            release.set()
+            stop_local.set()
+            stop_index.set()
+            if tl.is_alive():
+                tl.join(10)
+            ti.join(30)
+
+        stack.callback(shut_down)
         t0 = time.monotonic()
         while remote.upload_attempts == 0 and time.monotonic() - t0 < 30:
             time.sleep(0.01)  # the index worker is now inside its first upload

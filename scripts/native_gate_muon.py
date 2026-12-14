@@ -16,6 +16,7 @@ positives).
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import platform
 import random
@@ -37,6 +38,7 @@ from agent_native_research_library.library import Library  # noqa: E402
 from agent_native_research_library.worker import Worker  # noqa: E402
 
 PAGE = re.compile(r"^=== PDF PAGE (\d+) ===$", re.M)
+MIN_SAMPLES = 10  # the gate needs at least this many eligible sentences per PDF
 SENTENCE_END = re.compile(r"(?<=[.!?])\s+(?=[A-Z])")
 
 
@@ -57,9 +59,9 @@ def source_versions(run_dir: Path) -> list[dict[str, Any]]:
         pdf = run_dir / "library" / "archive" / "blake2b" / r["digest"][:2] / f"{r['digest']}.pdf"
         name = f"{r['arxiv']}{r['version_label']}"
         pages = run_dir / "pages" / f"{name}.txt"
-        if pdf.is_file() and pages.is_file():
-            out.append({**dict(r), "name": name, "pdf": pdf, "pages": pages})
-    return out
+        missing = [str(x) for x in (pdf, pages) if not x.is_file()]
+        out.append({**dict(r), "name": name, "pdf": pdf, "pages": pages, "missing": missing})
+    return out  # every archived PDF of the registry: the gate's expected inventory
 
 
 def pymupdf_pages(path: Path) -> dict[int, str]:
@@ -123,6 +125,11 @@ def main(argv: list[str]) -> int:
             "pdfs": [],
         }
         for v in versions:
+            if v["missing"]:
+                report["pdfs"].append(
+                    {"pdf": v["name"], "error": "input_missing", "missing": v["missing"]}
+                )
+                continue
             shutil.copyfile(
                 v["pdf"], inbox / f"{v['name']}.pdf"
             )  # a copy: the source stays read-only
@@ -144,14 +151,20 @@ def main(argv: list[str]) -> int:
             for page, sentence in sample:
                 state, detail = quotes.check_in_version(cache, imp["version_id"], sentence, page)
                 found = detail.get("pages_found") or []
+                flat = " ".join(sentence.split())
                 results.append(
                     {
                         "page": page,
-                        "sentence": " ".join(sentence.split())[:300],
                         "state": state,
-                        "reason": detail.get("reason"),
                         "pages_found": found,
                         "page_agrees": (found == [page]) if len(found) == 1 else None,
+                        # the report keeps no source text for positives (rerun with the seed to
+                        # see them) and a prefix of each miss for cause analysis
+                        **(
+                            {"sentence_blake2b64": _h64(flat)}
+                            if state == "verified"
+                            else {"sentence": flat[:160], "reason": detail.get("reason")}
+                        ),
                     }
                 )
             matched = [r for r in results if r["state"] == "verified"]
@@ -179,7 +192,7 @@ def main(argv: list[str]) -> int:
             )
             if args.render:
                 _render(args.render, v, text, results, render_rng)
-        done = [p for p in report["pdfs"] if "sampled" in p]
+        done = [p for p in report["pdfs"] if p.get("sampled", 0) >= MIN_SAMPLES]
         total = sum(p["sampled"] for p in done)
         hits = sum(p["matched"] for p in done)
         single = sum(p["single_page_matches"] for p in done)
@@ -187,11 +200,14 @@ def main(argv: list[str]) -> int:
         report["overall"] = {
             # every pinned PDF must have been extracted and sampled, or the gate is incomplete
             "complete": len(done) == len(versions) and bool(versions),
-            "pdfs_missing": [p["pdf"] for p in report["pdfs"] if "sampled" not in p],
+            "expected_pdfs": len(versions),
+            "pdfs_missing": [p["pdf"] for p in report["pdfs"] if p.get("sampled", 0) < MIN_SAMPLES],
             "sampled": total,
             "matched": hits,
             "match_rate": round(hits / total, 3) if total else None,
-            "min_pdf_match_rate": min((p["match_rate"] for p in done), default=None),
+            "min_pdf_match_rate": min(
+                (p["match_rate"] for p in done if p["match_rate"] is not None), default=None
+            ),
             "page_agreement": round(agree / single, 3) if single else None,
         }
         args.out.parent.mkdir(parents=True, exist_ok=True)
@@ -222,6 +238,10 @@ def _render(
             img.save(out / f"{v['name']}-p{n}.png")
     finally:
         pdf.close()
+
+
+def _h64(text: str) -> str:
+    return hashlib.blake2b(text.encode(), digest_size=8).hexdigest()
 
 
 def _cpu() -> str:

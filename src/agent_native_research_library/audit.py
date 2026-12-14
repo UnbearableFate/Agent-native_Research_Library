@@ -20,6 +20,7 @@ from __future__ import annotations
 import difflib
 import hashlib
 import re
+import time
 import unicodedata
 from pathlib import Path
 from typing import Any
@@ -47,9 +48,12 @@ _BOLD_LINE = re.compile(r"^\s{0,3}(?:\*\*|__)[^*_]+(?:\*\*|__)\s*:?\s*$")
 _TITLE = re.compile(r"\"([^\"\n]{3,400})\"|“([^”\n]{3,400})”")
 _YEAR = re.compile(r"(?<!\d)(19\d{2}|20\d{2})(?!\d)")
 _URL = re.compile(r"https?://[^\s)\]>\"'<]+")
+# A citation bracket may wrap over soft line breaks (never a blank line): a reflowed paragraph
+# keeps its citations and their pins.
+_SOFT = r"(?:[^\[\]\n]|\n(?![ \t]*\n))"
 _QUOTE = re.compile(
     r"(?:\"((?:[^\"\n]|\n(?![ \t]*\n)){1,3000}?)\"|“((?:[^”\n]|\n(?![ \t]*\n)){1,3000}?)”)"
-    r"[ \t]*(?:\n[ \t]*)?\[([^\[\]\n]{3,300})\]"  # the citation may wrap to the next line
+    r"[ \t]*(?:\n[ \t]*)?\[(" + _SOFT + r"{3,400})\]"  # the citation may wrap to the next line
 )
 _PAGE = re.compile(r"\bpp?\.\s*(\d{1,5})", re.IGNORECASE)
 
@@ -61,6 +65,7 @@ STRICT_KINDS = frozenset(
         "quote_not_found",
         "citation_pin_invalid",
         "checkpoint_incomplete",
+        "quote_source_ambiguous",
     }
 )
 # A pin that names no single archived version of the paper: the citation must be fixed (an
@@ -80,11 +85,13 @@ PIN_INVALID = frozenset(
 # An explicit version pin as written after an identifier: ``version_id=<32 hex>`` or
 # ``version:<32 hex>``. Anything else written in that form is a malformed pin, never no pin.
 _PIN = re.compile(r"\bversion(?:_id)?[ \t]*[:=][ \t]*([^\s,;\[\]()]*)", re.IGNORECASE)
+# The pins written right after an identifier in prose: one or more, over soft line breaks.
 _ADJACENT_PIN = re.compile(
-    r"[ \t]*[,;]?[ \t]*(version(?:_id)?[ \t]*[:=][^\s,;\[\]()]*)", re.IGNORECASE
+    r"(?:[ \t]*\n?[ \t]*[,;]?[ \t]*\n?[ \t]*version(?:_id)?[ \t]*[:=][ \t]*[^\s,;\[\]()]*)+",
+    re.IGNORECASE,
 )
 _HEX32 = re.compile(r"[0-9a-f]{32}")
-_BRACKET = re.compile(r"\[([^\[\]\n]{1,300})\]")
+_BRACKET = re.compile(r"\[(" + _SOFT + r"{1,400})\]")
 
 
 # -- parsing ------------------------------------------------------------------------------------
@@ -274,7 +281,7 @@ def _pins_by_position(
             out[a] = _tail_pins(text, ids, k, box[1])
         else:
             m = _ADJACENT_PIN.match(text, b)
-            out[a] = _pins(m.group(1)) if m else []
+            out[a] = _pins(m.group(0)) if m else []
     return out
 
 
@@ -291,8 +298,9 @@ def _selector_key(ident: PaperIdentifier, pins: list[str]) -> str:
 
 def _pin(lib: Library, pid: str, ident: PaperIdentifier, pins: list[str]) -> dict[str, Any]:
     """The version a selector names (never a substitute): an explicit ``version_id`` pin, else
-    an arXiv ``vN`` label among the archived versions, else (no pin written) the legacy
-    selection. A malformed pin or two different pins are errors, never "no pin"."""
+    an arXiv ``vN`` label among the archived **arXiv** versions (a DOI edition labelled ``v1``
+    is not arXiv v1), else (no pin written) the legacy selection. A malformed pin or two
+    different pins are errors, never "no pin"."""
     reg = lib.registry
     label = ident.version if ident.namespace is Namespace.ARXIV else None
     paper = reg.get_paper(pid) or {}
@@ -314,11 +322,16 @@ def _pin(lib: Library, pid: str, ident: PaperIdentifier, pins: list[str]) -> dic
             return {**out, "error": "foreign_version"}
         if not v.get("digest"):
             return {**out, "error": "pinned_version_not_archived"}
-        if label and v["version_label"] != label:
-            return {**out, "error": "contradictory_pin", "version_label": v["version_label"]}
+        if label and (v["version_label"], v.get("source")) != (label, "arxiv"):
+            return {
+                **out,
+                "error": "contradictory_pin",
+                "version_label": v["version_label"],
+                "version_source": v.get("source"),
+            }
         return {**out, "version": v, "selection_reason": "pinned_version_id"}
     if label:
-        hits = [v for v in archived if v["version_label"] == label]
+        hits = [v for v in archived if v["version_label"] == label and v.get("source") == "arxiv"]
         if not hits:
             return {**out, "error": "version_not_archived"}
         if len(hits) > 1:  # e.g. a byte conflict: two archives under one label
@@ -453,7 +466,8 @@ def resolution_facts(c: Any, keys: list[list[str]]) -> dict[str, Any]:
             "versions": [
                 list(r)
                 for r in c.execute(
-                    "SELECT version_id, version_label, digest, integrity, media_type FROM versions "
+                    "SELECT version_id, source, version_label, digest, integrity, media_type "
+                    "FROM versions "
                     "WHERE paper_id=? ORDER BY created_at, rowid",
                     (pid,),
                 )
@@ -518,11 +532,15 @@ def audit_text(
     pins_at = _pins_by_position(text, all_ids)
     quote_matches = []
     for m in _QUOTE.finditer(text):
-        bracket = m.group(3)
+        bracket = m.group(3).replace("\n", " ")  # same offsets, soft wraps read as spaces
         found = _ids_in(bracket)
         if found:  # "…" [3] is not a quote citation in the audited form
-            quote_matches.append((m, found[0][0], _tail_pins(bracket, found, 0, len(bracket))))
-    spans = [m.span(3) for m, _, _ in quote_matches]
+            sources = [
+                (ident, _tail_pins(bracket, found, k, len(bracket)))
+                for k, (ident, _, _) in enumerate(found)
+            ]
+            quote_matches.append((m, sources))
+    spans = [m.span(3) for m, _ in quote_matches]
     ref_lines = {n for it in items for n in range(it["line"], it["end_line"] + 1)}
     mentions = [(ident, a, _line_of(text, a)) for ident, a, _ in all_ids]
     seen = [(ident, line, [], "mention") for ident, _, line in mentions]
@@ -668,14 +686,26 @@ def audit_text(
     # quotes
     quotes: list[dict[str, Any]] = []
     abstracts: dict[str, str | None] = {}
-    for m, ident, pins in quote_matches:
+    for m, sources in quote_matches:
         excerpt = " ".join((m.group(1) or m.group(2)).split())
         bracket = m.group(3)
+        ident, pins = sources[0]
         ref = _key(ident)
         pm = _PAGE.search(bracket)
         page = int(pm.group(1)) if pm else None
         line = _line_of(text, m.start())
         sel = selector(ident, pins, line, "quote")
+        others = {_selector_key(i, p) for i, p in sources[1:]} - {sel["selector"]}
+        for other, other_pins in sources[1:]:  # every identifier is resolved and its pins checked
+            if _selector_key(other, other_pins) in others:
+                selector(other, other_pins, line, "mention")
+        if others:  # one quote, one source: a quote attributed to several cannot be audited
+            problem(
+                "quote_source_ambiguous",
+                line,
+                selectors=[sel["selector"], *sorted(others)],
+                hint="cite one version per quotation; put other sources in their own brackets",
+            )
         q: dict[str, Any] = {
             "line": line,
             "ref": ref,
@@ -708,6 +738,7 @@ def audit_text(
                 "pages_found": d.get("pages_found"),
                 "reason": d.get("reason"),
                 "examined": examined,
+                "sources": d.get("sources"),  # e.g. a native entry without usable text
             }
         )
         quotes.append(q)
@@ -735,15 +766,20 @@ def audit_text(
         sel["checked"] = any(o.get("checked_version_id") for o in sel["occurrences"])
     check_info: dict[str, Any] | None = None
     if checkpoint:
+        incomplete: list[dict[str, Any]] = [
+            {"version_id": v, "reason": r} for v, r in sorted(cache.incomplete.items())
+        ]
+        if not incomplete and cache.deadline is not None and time.monotonic() > cache.deadline:
+            # the whole audit, local matching included, ran past the shared deadline: what it
+            # established is not a clearance (the work is kept; retry the checkpoint)
+            incomplete.append({"version_id": None, "reason": "deadline_exhausted"})
         check_info = {
-            "complete": not cache.incomplete,
+            "complete": not incomplete,
             "deadline_s": cache.deadline_s,
             "index_reads": cache.remote_calls,
-            "incomplete": [
-                {"version_id": v, "reason": r} for v, r in sorted(cache.incomplete.items())
-            ],
+            "incomplete": incomplete,
         }
-        if cache.incomplete:
+        if incomplete:
             problem(
                 "checkpoint_incomplete",
                 0,
@@ -768,6 +804,7 @@ def audit_text(
         "quotes": quotes,
         "web_links": web,
         "index_observed": cache.observed,
+        "native_observed": cache.native_observed,
         "resolution_observed": resolution,
     }
 

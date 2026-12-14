@@ -29,8 +29,18 @@ from typing import Any
 
 # A page with fewer word characters than this is a gap (image-only or sparse), as for quotes.
 GAP_MIN_CHARS = 15
-NORMALIZATION = "crlf-lf;fffe-hyphen-newline;c0-fffd;regions-up;cut-at-space;v2"
+NORMALIZATION = "crlf-lf;fffe-hyphen-newline;c0-fffd;regions-up-gutter;cut-at-space;v3"
 REGION_RISE = 1.5  # a line that starts this many line heights above the previous one: new region
+# A horizontal gap inside a line (or between two lines on one baseline) wider than GUTTER_EM font
+# sizes, and wider than GUTTER_RATIO times the line's typical word gap, splits the row into parts
+# (wider than GUTTER_MAX_EM always). A row with two parts of at least COLUMN_WORDS words each is
+# columnar; columnar rows at most RUN_ROWS rows apart whose gutters line up (within one font size)
+# are columns printed row by row.
+GUTTER_EM = 0.8
+GUTTER_RATIO = 2.0
+GUTTER_MAX_EM = 2.0
+COLUMN_WORDS = 3
+RUN_ROWS = 3
 _C0 = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 _WORD = re.compile(r"[^\W_]", re.UNICODE)
 
@@ -101,32 +111,133 @@ def _line_starts(text: str) -> list[int]:
     return starts
 
 
+class _Row:
+    """One printed row: a PDFium line, plus the lines PDFium emitted beside it on its baseline.
+    ``parts`` are the text offsets where the row's parts (split at gutters) start."""
+
+    def __init__(self, start: int, left: float, right: float, size: float) -> None:
+        self.start, self.left, self.right, self.size = start, left, right, size
+        self.parts: list[int] = [start]
+        self.xs: list[float] = []  # where each part after the first starts (a gutter's right edge)
+        self.words: list[int] = []
+
+    @property
+    def columnar(self) -> bool:
+        return sum(w >= COLUMN_WORDS for w in self.words) >= 2
+
+    def aligned(self, other: _Row) -> bool:
+        tol = max(self.size, other.size)
+        return any(abs(x - y) <= tol for x in self.xs for y in other.xs)
+
+
 def regions(textpage: Any, raw: Any, text: str) -> tuple[list[int], str]:
     """Offsets in ``text`` (PDFium's page text) where a layout region starts, and the method:
-    ``regions`` (from the position of each line's first character) or ``lines`` (positions not
-    mappable: every line is a region)."""
+    ``regions`` (from character positions) or ``lines`` (positions not mappable: every line is a
+    region).
+
+    A region starts where reading order rises above the previous line (a new column or a float
+    placed above). Columns printed row by row (two or more adjacent rows each split by a gutter
+    into parts of several words) are cut at every gutter and around every row of the run, and a
+    row beside such a run that does not overlap its neighbour horizontally starts a region: text
+    on the two sides of a gutter is never one passage. A single split row (a run-in heading, an
+    equation and its number, a running header, a table row) is read left to right, as other
+    extractors do."""
+    import ctypes
+
     starts = _line_starts(text)
     n = textpage.count_chars()
     # get_text_range leaves out characters without a code point: map text offsets to indices
     index = [c for c in range(n) if raw.FPDFText_GetUnicode(textpage.raw, c)]
     if len(index) != len(text):
         return starts[1:], "lines"
-    breaks = []
-    prev: tuple[float, float] | None = None  # (top, height) of the previous line
-    for s in starts:
-        k = s
-        while k < len(text) and text[k] in " \t\r\n":
-            k += 1
-        if k >= len(text):
+    tp = textpage.raw
+    lft, rgt, bot, top_ = (ctypes.c_double() for _ in range(4))
+
+    def box(k: int) -> tuple[float, float, float, float] | None:
+        if not raw.FPDFText_GetCharBox(tp, index[k], lft, rgt, bot, top_):
+            return None
+        if top_.value - bot.value <= 0 and rgt.value <= lft.value:
+            return None  # no position (a generated character)
+        return lft.value, rgt.value, top_.value, top_.value - bot.value
+
+    def words(a: int, b: int) -> int:
+        return sum(1 for w in text[a:b].split() if _WORD.search(w))
+
+    rows: list[_Row] = []
+    rises: set[int] = set()
+    prev: tuple[float, float, float, float, float] | None = None  # top, height, left, right, size
+    for s, e in zip(starts, [*starts[1:], len(text)], strict=True):
+        chars: list[tuple[int, float, float, float, float, bool]] = []
+        spaced = False
+        for k in range(s, e):
+            if text[k] in " \t\r\n":
+                spaced = True
+                continue
+            b = box(k)
+            if b is None:
+                continue
+            chars.append((k, *b, spaced))
+            spaced = False
+        if not chars:
             continue
-        left, bottom, right, top = textpage.get_charbox(index[k])
-        height = top - bottom
-        if height <= 0 and right <= left:
-            continue  # no position (a generated character)
-        if prev is not None and s > 0 and top > prev[0] + REGION_RISE * max(prev[1], height, 1.0):
-            breaks.append(s)
-        prev = (top, height)
-    return breaks, "regions"
+        size = max(float(raw.FPDFText_GetFontSize(tp, index[chars[0][0]])), chars[0][4], 1.0)
+        gaps = [(b[1] - a[2], b[0], b[1]) for a, b in zip(chars, chars[1:], strict=False)]
+        spaces = sorted(g for (g, _, _), c in zip(gaps, chars[1:], strict=False) if c[5] and g > 0)
+        typical = spaces[(len(spaces) - 1) // 2] if spaces else 0.0
+        limit = max(GUTTER_EM * size, min(GUTTER_RATIO * typical, GUTTER_MAX_EM * size))
+        top, height = chars[0][3], chars[0][4]
+        left, right = min(c[1] for c in chars), max(c[2] for c in chars)
+        cuts = [(k, x) for g, k, x in gaps if g > limit]
+        beside = False
+        if prev is not None and s > 0:
+            ptop, pheight, pleft, pright, psize = prev
+            unit = max(pheight, height, 1.0)
+            if top > ptop + REGION_RISE * unit:
+                rises.add(s)
+            far = GUTTER_EM * max(psize, size)
+            beside = abs(top - ptop) < 0.5 * unit and (left - pright > far or pleft - right > far)
+        if beside and rows:
+            row = rows[-1]
+            row.parts.append(s)
+            row.xs.append(left)
+            row.left, row.right = min(row.left, left), max(row.right, right)
+        else:
+            row = _Row(s, left, right, size)
+            rows.append(row)
+        row.parts += [k for k, _ in cuts]
+        row.xs += [x for _, x in cuts]
+        prev = (top, height, left, right, size)
+    ends = [r.start for r in rows[1:]] + ([len(text)] if rows else [])
+    for row, end in zip(rows, ends, strict=True):
+        order = sorted(zip(row.parts, [None, *row.xs], strict=True))  # beside lines: by offset
+        row.parts = [k for k, _ in order]
+        bounds = [*row.parts, end]
+        row.words = [words(a, b) for a, b in zip(bounds, bounds[1:], strict=False)]
+    m = len(rows)
+    columnar = [r.columnar for r in rows]
+    run = [
+        columnar[i]
+        and any(
+            columnar[j] and rows[i].aligned(rows[j])
+            for j in range(max(0, i - RUN_ROWS), min(m, i + RUN_ROWS + 1))
+            if j != i
+        )
+        for i in range(m)
+    ]
+    near_run = [any(run[max(0, i - 2) : i + 3]) for i in range(m)]
+    block = [len(r.parts) > 1 and (run[i] or (i > 0 and run[i - 1]) or (i + 1 < m and run[i + 1]))
+             for i, r in enumerate(rows)]  # fmt: skip
+    breaks = set(rises)
+    for i, r in enumerate(rows):
+        if block[i]:
+            breaks.update(r.parts)  # every gutter of the row, and the row's start
+        if i == 0:
+            continue
+        q = rows[i - 1]
+        disjoint = r.left > q.right or q.left > r.right
+        if block[i - 1] or (near_run[i] and disjoint):
+            breaks.add(r.start)
+    return sorted(b for b in breaks if 0 < b < len(text)), "regions"
 
 
 def _normalized(text: str, breaks: list[int]) -> tuple[str, list[int]]:

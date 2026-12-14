@@ -27,6 +27,19 @@ MIN_VERIFIABLE = 15  # normalised characters; a shorter excerpt cannot be told f
 MIN_PIECE = 10  # the same, for each part of an excerpt that was elided with an ellipsis
 MAX_ELISION_TOKENS = 60  # the parts of an elided quote must lie this close together in the text
 MAX_MEMOS = 8  # token streams kept per verification run (the least recently used are dropped)
+MAX_MEMO_BYTES = 64 * 1024 * 1024  # token index kept per run across documents (approximate)
+
+
+def _memo_bytes(memo: dict[Any, Any]) -> int:
+    """Approximate size of one document's token streams (text plus three offset arrays)."""
+    return sum(
+        len(h.s) + 24 * len(h.offs)
+        for v in memo.values()
+        if isinstance(v, list)
+        for h in v
+        if isinstance(h, Hay)
+    )
+
 
 # A quote is compared with the parsed text as a sequence of word tokens, so it must start and end
 # on token boundaries ("by 3" is not found in "by 37%"). Whitespace, case, ligatures, quote marks
@@ -116,12 +129,17 @@ class Hay:
     def __len__(self) -> int:
         return len(self.offs)
 
-    def find(self, needle: list[str], from_tok: int = 0) -> int | None:
+    def find(self, needle: list[str], from_tok: int = 0, to_tok: int | None = None) -> int | None:
+        """The first token index ``i`` with ``from_tok <= i (<= to_tok)`` where ``needle``
+        starts; the search never reads past what such a match could cover."""
         n = len(needle)
         pat = " " + " ".join(needle) + " "
+        stop = len(self.s)
+        if to_tok is not None and to_tok + n < len(self.offs):
+            stop = self.offs[to_tok + n]
         k = from_tok
         while k < len(self.offs):
-            at = self.s.find(pat, self.offs[k] - 1)
+            at = self.s.find(pat, self.offs[k] - 1, stop)
             if at < 0:
                 return None
             i = bisect.bisect_left(self.offs, at + 1)
@@ -208,8 +226,8 @@ def _chain(hay: Hay, needles: list[list[str]]) -> list[tuple[int, int]] | None:
         end = i + len(first)
         region = hay.first[i]
         for toks in needles[1:]:
-            j = hay.find(toks, end)
-            if j is None or j - end > MAX_ELISION_TOKENS or (hay.hard and hay.first[j] != region):
+            j = hay.find(toks, end, end + MAX_ELISION_TOKENS)  # only within the legal window
+            if j is None or (hay.hard and hay.first[j] != region):
                 break
             spans.append((j, len(toks)))
             end = j + len(toks)
@@ -345,6 +363,9 @@ _NEXT = {
     "native_extraction_failed": "read the pinned page directly; native extraction failed",
     "native_text_not_requested": "`research-library native backfill` (an operator step)",
     "native_cache_corrupt": "`research-library native revoke` then backfill; read the page",
+    "native_no_text": "the native text of this version has no usable text (scanned or image-only "
+    "pages); read the rendered page or use the index",
+    "index_no_text": "the index of this version holds no text; read the rendered page",
 }
 
 
@@ -385,6 +406,8 @@ class IndexCache:
         self.incomplete: dict[str, str] = {}  # version_id -> why its advertised index was not read
         self._seen: dict[str, tuple[str, Any]] = {}
         self._native: dict[str, tuple[str, Any]] = {}
+        # digest -> the native entry a check of this run used (generation, publication time)
+        self.native_observed: dict[str, dict[str, Any]] = {}
         self._versions: dict[str, dict[str, Any] | None] = {}
         # the index rows each looked-up PDF version had when it was checked (stale-clearance test)
         self.observed: dict[str, list[list[Any]]] = {}
@@ -392,12 +415,18 @@ class IndexCache:
         self._memos: OrderedDict[str, dict[Any, Any]] = OrderedDict()
 
     def memo_for(self, key: str) -> dict[Any, Any]:
+        """The search structures of one document for this run (least recently used are dropped
+        beyond ``MAX_MEMOS`` documents or ``MAX_MEMO_BYTES`` of token index; the one returned
+        is kept)."""
         memo = self._memos.pop(key, None)
         if memo is None:
             memo = {}
-        self._memos[key] = memo
-        while len(self._memos) > MAX_MEMOS:
+        while self._memos and (
+            len(self._memos) >= MAX_MEMOS
+            or sum(_memo_bytes(m) for m in self._memos.values()) > MAX_MEMO_BYTES
+        ):
             self._memos.popitem(last=False)
+        self._memos[key] = memo
         return memo
 
     def version(self, version_id: str) -> dict[str, Any] | None:
@@ -431,6 +460,10 @@ class IndexCache:
                 else:
                     try:
                         out = "pages", (text.chunks(), text.provenance())
+                        self.native_observed[version["digest"]] = {
+                            "generation": text.generation,
+                            "created_at": text.manifest.get("created_at"),
+                        }
                     except native_text.NativeCorrupt as e:
                         out = "corrupt", {"reason": "native_cache_corrupt", "error": str(e)}
             self._native[vid] = out
@@ -522,7 +555,28 @@ _NATIVE_BROKEN = (
     "native_cache_missing",
     "native_extraction_failed",
     "native_cache_corrupt",
+    "native_no_text",
 )
+
+
+def _consult(cache: IndexCache, version_id: str) -> tuple[str, list[dict[str, Any]], bool, str]:
+    """Read the index of one version (once per run) and record, before any hit is interpreted,
+    an advertised index that was not read completely: a match never completes a consultation.
+    Returns ``(kind, chunks, complete, what the index said)``; a listing without any text is
+    ``index_no_text`` (read, but nothing to search)."""
+    ikind, ipay = cache.lookup(version_id)
+    if ikind == "chunks":
+        chunks, complete = ipay
+        index_said = "read" if complete else "chunk_list_incomplete"
+        if not any(str(c.get("content") or "").strip() for c in chunks):
+            ikind, chunks = "no_text", []
+            index_said = "index_no_text" if complete else index_said
+    else:
+        chunks, complete = [], False
+        index_said = _index_result(ikind, ipay)
+    if index_said in INDEX_UNREAD and cache.mode != "local_only":
+        cache.incomplete.setdefault(version_id, index_said)
+    return ikind, chunks, complete, index_said
 
 
 def _pending_reason(native: str | None, index: str | None) -> str:
@@ -570,6 +624,8 @@ def check_in_version(
     if not version.get("digest"):
         return "unverifiable", {"reason": "version_not_archived", "version_id": version_id}
     if _needle_pieces(excerpt) is None:
+        if cache.checkpoint and version["media_type"] not in text_index.TEXT_TYPES:
+            _consult(cache, version_id)  # a checkpoint still owes this version's index a read
         return "unverifiable", {"reason": "excerpt_too_short"}
     base: dict[str, Any] = {"version_id": version_id, "digest": version["digest"]}
     examined: list[dict[str, Any]] = []
@@ -592,7 +648,19 @@ def check_in_version(
     positive: dict[str, Any] | None = None
     native_said: str | None = None
     nkind, npay = cache.native(version)
-    if nkind == "pages":
+    if nkind == "pages" and not npay[0]:
+        # extracted, but no page delivered usable text (scanned or image-only): attempted, not
+        # examined, so it neither checks the version nor counts as a miss
+        native_said = "native_no_text"
+        sources.append(
+            {
+                "source": "native",
+                "result": "no_text",
+                "generation": npay[1]["generation"],
+                "gap_pages": npay[1]["gap_pages"],
+            }
+        )
+    elif nkind == "pages":
         chunks, prov = npay
         st, d = find_in_chunks(
             excerpt, chunks, True, want_page, cache.memo_for(f"{version_id}:native"), hard=True
@@ -623,16 +691,7 @@ def check_in_version(
         sources.append({"source": "native", "result": native_said, "state": npay.get("state")})
     if positive is not None and not cache.checkpoint:
         return "verified", {**base, **positive, "examined": examined}
-    ikind, ipay = cache.lookup(version_id)
-    if ikind == "chunks":
-        chunks, complete = ipay
-        index_said = "read" if complete else "chunk_list_incomplete"
-    else:
-        chunks, complete = [], False
-        index_said = _index_result(ikind, ipay)
-    if index_said in INDEX_UNREAD and cache.mode != "local_only":
-        # recorded before any hit is interpreted: a match does not complete a consultation
-        cache.incomplete.setdefault(version_id, index_said)
+    ikind, chunks, complete, index_said = _consult(cache, version_id)
     if ikind == "chunks":
         st, d = find_in_chunks(
             excerpt, chunks, complete, want_page, cache.memo_for(f"{version_id}:index")

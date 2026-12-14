@@ -105,6 +105,9 @@ NOT_COPIED = {
 }
 
 
+_ID = re.compile(r"\b[0-9a-f]{32}\b")  # paper and version ids
+
+
 class TransferError(RuntimeError):
     pass
 
@@ -507,6 +510,7 @@ def mapped_rows(
     out: list[dict[str, Any]] = []
     if not has_table(src, table):
         return out
+    ids = {**pmap, **vmap}
     order = "rowid" if table != "annotations" else "revision, rowid"
     for r in src.execute(f"SELECT * FROM {table} ORDER BY {order}"):  # noqa: S608 - fixed names
         row = dict(r)
@@ -522,6 +526,10 @@ def mapped_rows(
         if table == "annotations" and row.get("basis_detail"):
             for old, new in vmap.items():
                 row["basis_detail"] = row["basis_detail"].replace(old, new)
+        for col in [k for k in row if k.endswith("_json") and isinstance(row[k], str)]:
+            # derived records (audit results, citation details, review inputs) name papers and
+            # versions too: they must name the destination's, never the source's
+            row[col] = _ID.sub(lambda m: ids.get(m.group(0), m.group(0)), row[col])
         if (
             table == "novelty_evidence"
             and row["form"] == "verbatim"
@@ -582,13 +590,8 @@ def pinned_dossiers(src: sqlite3.Connection) -> list[dict[str, Any]]:
         return []
     out = []
     for r in src.execute("SELECT label, kind, revision, text FROM dossiers ORDER BY label, kind"):
-        pins = sorted(
-            {
-                m.group(1).lower()
-                for m in audit._PIN.finditer(r["text"])
-                if audit._HEX32.fullmatch(m.group(1).lower())
-            }
-        )
+        # the audit's own extraction (sentence punctuation is not part of a pin)
+        pins = sorted({x for x in audit._pins(r["text"]) if audit._HEX32.fullmatch(x)})
         if pins:
             out.append(
                 {

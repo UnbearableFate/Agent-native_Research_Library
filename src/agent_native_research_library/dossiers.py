@@ -17,7 +17,7 @@ import re
 from datetime import date
 from typing import Any
 
-from . import audit
+from . import audit, native_text, research_reviews
 from .errors import LibraryError
 from .labels import optional_task_label
 from .ledger import query_ledger, summarise
@@ -257,7 +257,7 @@ def save_dossier(
     with lib.registry.read() as c:
         dup = _duplicate(c, lab, knd, digest, cut, confirmed, pin, want)
         if rid is not None:
-            _review_inputs(c, rid)
+            research_reviews.review_inputs(c, rid)
     if dup is not None:
         return _replay(lib, dup, rid, lab, knd, digest, cut, confirmed, pin, want)
     result = audit.audit_text(
@@ -329,8 +329,20 @@ def save_dossier(
                     + ", ".join(changed[:5])
                     + " changed while the checkpoint ran; run it again",
                 )
+            withdrawn = [
+                d
+                for d, e in (result.get("native_observed") or {}).items()
+                if not native_text.served(lib, d, e["generation"], e["created_at"])
+            ]
+            if withdrawn:  # revoked or republished meanwhile (revoke holds this write lock)
+                raise LibraryError(
+                    "stale_checkpoint",
+                    "native text the checkpoint used was withdrawn or replaced while it ran: "
+                    + ", ".join(x[:12] for x in withdrawn[:5])
+                    + "; run it again",
+                )
         survey = _pinned_survey(c, lab, cut, pin, confirmed) if pin is not None else None
-        review = _review_inputs(c, rid) if rid is not None else None
+        review = research_reviews.review_inputs(c, rid) if rid is not None else None
         rev = cur + 1
         c.execute(
             "INSERT INTO dossiers (dossier_id,label,kind,revision,text,digest,cutoff_date,"
@@ -436,22 +448,10 @@ def _duplicate(
 
 
 def _link(c: Any, rid: str, row: dict[str, Any], now: str) -> dict[str, Any]:
-    """Link a revision to a review (idempotent): ``reviewed_input`` when its bytes were among
-    the reviewed inputs, else ``author_resolved``."""
-    review = _review_inputs(c, rid)
-    relation = (
-        "reviewed_input" if row["digest"] in {i["digest"] for i in review} else "author_resolved"
-    )
-    c.execute(
-        "INSERT OR IGNORE INTO research_review_links (review_id,dossier_id,relation,created_at) "
-        "VALUES (?,?,?,?)",
-        (rid, row["dossier_id"], relation, now),
-    )
-    stored = c.execute(
-        "SELECT relation FROM research_review_links WHERE review_id=? AND dossier_id=?",
-        (rid, row["dossier_id"]),
-    ).fetchone()[0]
-    return {"review_id": rid, "relation": stored}
+    return {
+        "review_id": rid,
+        "relation": research_reviews.link_in(c, rid, row["dossier_id"], row["digest"], now),
+    }
 
 
 def _replay(
@@ -486,15 +486,6 @@ def _pin_view(survey: dict[str, Any]) -> dict[str, Any]:
         "cutoff_date": survey["cutoff_date"],
         "confirmed": bool(survey["confirmed"]),
     }
-
-
-def _review_inputs(c: Any, review_id: str) -> list[dict[str, Any]]:
-    r = c.execute(
-        "SELECT inputs_json FROM research_reviews WHERE review_id=?", (review_id,)
-    ).fetchone()
-    if r is None:
-        raise LibraryError("not_found", f"no review {review_id}")
-    return list(json.loads(r[0]))
 
 
 def pair_state(c: Any, row: dict[str, Any]) -> tuple[str, dict[str, Any] | None]:
@@ -767,7 +758,7 @@ def _latest_confirmed_pair(c: Any, label: str) -> dict[str, Any] | None:
         "WHERE label=? AND kind='problem_inventory' AND confirmed=1 ORDER BY revision DESC",
         (label,),
     )
-    for r in list(rows):  # narrow rows (no text or audit), newest first, stop at the first pair
+    for r in rows:  # narrow rows (no text or audit), streamed newest first; stops at the first pair
         row = dict(r)
         state, base = pair_state(c, row)
         if state == "confirmed_pair" and base is not None:
