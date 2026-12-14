@@ -1,6 +1,6 @@
 # Native PDF search and scripted save/refresh steps
 
-**Plan, revised after review round 1** (`reports/DOING/code_review/gpt-6.3-astra_ca6eb4c_261214-1438.md`; dispositions at the end). Branch `critical-path`, base 25e5e2f, which carries the critical-path work (`docs/design/doing/research-skills-critical-path.md`, "CP" below). Scope: the three research skills and the library's search, dossier and receipt surfaces. CP's constraints apply: no scheduler, task database, workflow engine, reviewer launcher, Scout dispatch or general `prepare`/`finalize`. Each item is a bounded, deterministic operation. It either replaces a procedure the model now carries out or removes a remaining wait.
+**Plan, revised after review rounds 1 and 2** (`reports/DOING/code_review/gpt-6.3-astra_ca6eb4c_261214-1438.md` and `gpt-6.3-astra_546200a_261214-1451.md`; dispositions at the end). Branch `critical-path`, base 25e5e2f, which carries the critical-path work (`docs/design/doing/research-skills-critical-path.md`, "CP" below). Scope: the three research skills and the library's search, dossier and receipt surfaces. CP's constraints apply: no scheduler, task database, workflow engine, reviewer launcher, Scout dispatch or general `prepare`/`finalize`. Each item is a bounded, deterministic operation. It either replaces a procedure the model now carries out or removes a remaining wait.
 
 ## Why
 
@@ -35,10 +35,12 @@ The fix:
 
 New API in `native_text`:
 - `publication(text) -> str`.
-- `served(lib, digest, gen, publication) -> bool`: reads one manifest and compares `check`.
+- `served(lib, digest, gen, publication) -> bool`: reads one manifest, recomputes `check` over its body (a manifest whose body does not match its `check` is not served) and compares it.
 - `winner(lib, digest) -> NativeText | None`: the first of `candidates()`. This is the entry the one-page read path (`retrieval._native_read`) serves for a page that passes its hash check.
 
 The audit's `native_observed`, the save-time stale fence, side-index rows, progress and hit provenance all use this one identity.
+
+**Every observation is kept (round 2, H1).** `IndexCache` caches native text per version, but `native_observed` is keyed by digest. When two versions share bytes (arXiv v1 and v3 of one file), the second observation overwrote the first, so a publication withdrawn between the two reads was never fenced. `native_observed` becomes the list of every distinct `(digest, generation, publication)` the run used, copied into each result. The save fences every entry under the registry write lock. A pair's two audits share one cache, so their union is fenced.
 
 ### 1.2 Data
 
@@ -56,7 +58,7 @@ Why a side file and not a registry migration:
 - Index writes never take the registry write lock that saves and the worker use.
 - A registry transaction cannot cover a filesystem rename anyway. Consistency therefore rests on the publication identity, a revalidation by the writer and a query-time check, all described below.
 
-**Passages.** A passage is a window of at most 700 characters within one layout region. Only pages whose gap state is in `USABLE_GAPS` and that have a file contribute.
+**Passages.** A passage is a window of at most 700 characters within one layout region. Only pages whose gap state is in `USABLE_GAPS` and that have a file contribute. Pages without text are legitimate gaps. A page whose file fails its hash or cannot be read is a verification failure, counted in `skipped_pages`.
 - A window is cut at its last whitespace after character 350.
 - If there is none (an unbroken CJK or symbol run), it is cut hard at 700, and the next window starts one character earlier so that no character bigram is lost at the cut.
 - Cutting always advances. A passage never crosses a region or a page, consistent with the matcher's hard borders.
@@ -66,7 +68,7 @@ Why a side file and not a registry migration:
 `native_search.index_digest(lib, digest)` runs in one side write transaction (`BEGIN IMMEDIATE`, which serializes all side writers):
 1. It takes `winner(lib, digest)` inside the transaction.
    - With no winner, it deletes the digest's rows.
-   - If the `entries` row already has the winner's publication, it does nothing.
+   - If the `entries` row already has the winner's publication and is **complete** (`skipped_pages = 0`), it does nothing. A partial entry is always re-read (round 2, M1). Otherwise a transient read error, or a page restored to its exact bytes, would leave a permanent hole under an unchanged publication.
 2. Otherwise it reads the winner's pages, each checked against its hash. A failing page is skipped and counted in `skipped_pages`. Postings, passages and the entry are replaced together.
 3. Before committing, it re-reads the winner's publication. If that changed, it rolls back and retries once.
 
@@ -74,7 +76,9 @@ Callers:
 - **`native_text.handle_native_extract`.** After `extract` (published or reused), it first runs `recheck_after_publication` (evidence first), then `index_digest`, bounded by the busy timeout. A failure is logged and recorded in the job result as `search_index: {"status": "error"}`. It never fails the job and never delays the evidence recheck.
 - **`native_text.revoke`.** After renaming, it deletes side rows **conditioned on the withdrawn publications** (`WHERE digest=? AND publication IN (…)`), outside the registry lock. A delayed cleanup therefore cannot delete a later publication. A failure is tolerated: the query-time check drops rows of withdrawn publications, and repair removes them.
 
-`native backfill` reconciles the index with the cache. It covers missing, mismatched and orphan entries, including digests whose winner is an older build. It re-reads pages and never re-extracts intact bytes. A new `native search-repair` runs only this reconciliation (no extraction jobs) and reports counts. A full rebuild clears the tables in one transaction and then reconciles. The file is never deleted while open.
+The writer creates and migrates the side schema with the registry's initialization retry pattern. A reader that finds a missing or mismatched schema never resets tables. It reports the leg `unavailable` (`reason: search_index_schema`) until a writer rebuilds it. The busy timeout bounds only lock waiting. Indexing work after the lock is bounded by the document's size, which extraction's page limit caps.
+
+`native backfill` reconciles the index with the cache. It covers missing, mismatched, partial and orphan entries, including digests whose winner is an older build. It re-reads pages and never re-extracts intact bytes. A new `native search-repair` runs only this reconciliation (no extraction jobs) and reports counts. A full rebuild clears the tables in one transaction and then reconciles. The file is never deleted while open.
 
 How the races resolve:
 - **Delayed writer.** Worker A loads publication A; A is revoked; B is published and indexed. When A's writer gets the lock, `winner` is B, so it indexes B (a no-op) and never A.
@@ -93,8 +97,9 @@ How the races resolve:
 3. **Materialize.** Rows are processed in rank order, with one `winner` lookup per distinct digest per query.
    - A row whose publication is not the winner's is stale and dropped (`legs.native.stale`).
    - The body is `winner.page_text(page)[start:end]`. Only hit pages are read, each through the same per-page BLAKE2b check the one-page read applies. A page that fails drops its hits.
-   - Fetching continues until `top_k` distinct passages remain after drops, or until the batch bound is reached (`legs.native.truncated: true`).
-   - **Observation point.** After materializing, each used digest's winner publication is read again, and hits of changed publications are dropped. A returned hit was therefore being served at the end of the query.
+   - **Pool (round 2, M2).** The leg keeps a ranked pool and counts it the way the envelope will select: distinct papers for `level=paper`, and hits the per-paper cap admits for `level=passage`. It fetches until that count reaches `top_k` or the batch bound is reached (`legs.native.truncated: true`). Stopping at `top_k` raw passages would lose a paper ranked just below another paper's repeated hits.
+   - **Final check.** The native leg finishes after the remote legs, so its final check comes after any remote wait. Each digest in the pool has its winner's publication re-read, and hits of changed publications are dropped. If this leaves fewer than `top_k`, the leg fetches again within the bound and checks the new digests the same way. Surviving passages are then re-ranked 1..n.
+   - **What a hit guarantees.** Its page was hash-verified when materialized, and its publication was still the winner when that digest was finally checked. These are per-digest checks at stated times, not an atomic snapshot of the filesystem.
 4. **Map.** Each passage expands to its eligible versions, at most 8 per passage, and the expansions share the passage's rank. Each hit has:
    - `text_source: "native"` and `media_type: application/pdf`;
    - `page`, `locator: "p. N"`, `region`, and `offset` (= `start`, in normalized page text);
@@ -111,12 +116,15 @@ How the races resolve:
 - It is the path the latency target covers. Hybrid search keeps its configured remote timeouts and is not part of the target.
 - The skills use it right after intake and whenever RAGFlow is known to be unavailable.
 
-**Degradation contract.** A RAGFlow failure normally raises. It degrades instead to `legs.pdf.status: error` with a note when any local leg covers a non-empty corpus in scope: the snapshot index has rows (today's rule), or the native leg is available and has an entry for at least one eligible digest.
+**Degradation contract.** A RAGFlow failure normally raises. It degrades instead to `legs.pdf.status: error` with a note when a local leg covers a non-empty corpus **in scope** (round 2, M3; today's predicate is global: any snapshot row anywhere). In scope means either:
+- a snapshot passage passes the same filters as matching, or
+- an eligible digest's side entry has the current winner's publication and at least one passage. A scan with no searchable passages does not count.
 - The failures covered are `ragflow_unavailable`, `embedding_unavailable`, `missing_secret` and a failure of both legs.
 - Results may then be empty. The note says that absence from search is not absence from the library.
 - Otherwise the error is raised as today. Ownership, fingerprint and drift errors are never treated as outages.
+- `ensure_dataset` raises a non-degradable dataset ownership error when the readback after marking a dataset shows a foreign or missing marker. Today this case raises `ragflow_unavailable`, which the allowlist would treat as an outage. A transport failure stays `ragflow_unavailable`.
 
-**Other states.** Without FTS5, the native leg reports `unavailable` and search behaves as today. `legs.native.not_indexed` counts eligible digests that are not yet searchable: they have no entry for their current winner.
+**Other states.** Without FTS5, the native leg reports `unavailable` and search behaves as today. `legs.native.without_entry` counts eligible digests that have no side entry. It is a side-database count with no filesystem work. Stale entries are caught at match time or by repair, not counted here.
 
 **Export.** `export/model.py` warns per failed or skipped leg and names the legs that remain. Today it assumes exactly one remaining leg.
 
@@ -124,9 +132,9 @@ How the races resolve:
 
 - **Tool help and `skills/ordinary-research-survey/evidence.md` step 1:**
   - A hit with `text_source: native` is a lexical lead from an archived PDF's native text. Read it before relying on it: `read_paper(paper_id=…, version_id=…, source="native", page=N, offset=<offset>, project=…)`.
-  - Absence from search says nothing about versions still being extracted (`legs.native.not_indexed`).
+  - Absence from search says nothing about versions still being extracted (`legs.native.without_entry`).
   - Use `local_only` after intake or during a RAGFlow outage.
-- **`get_progress` items** gain `native.searchable` (an entry exists for the current winner's publication) and `native.passages`, as observed at call time.
+- **`get_progress` items** gain `native.search`, observed at call time: `complete`, `partial` (verification failures), `empty` (no searchable passages, e.g. a scan) or `missing` (no entry for the current winner's publication). They also gain `native.passages`.
 - Search and progress never record observations, change evidence, launch extraction or change index state.
 
 ### 1.6 Tests and gates
@@ -142,15 +150,24 @@ How the races resolve:
   - A new build; a deleted cache directory; corruption of a non-hit page versus a hit page.
   - A kill after the rename, then replay; repair after old files are deleted.
   - A side-database failure during extraction: the job succeeds and the evidence recheck still runs.
+  - Two versions sharing one digest in one document, and split across a pair, with a replacement during the first listing: `stale_checkpoint`, with no new rows or links.
+  - A one-time page read failure followed by ordinary reconciliation, without re-extraction.
+  - A reader that finds a mismatched side schema: the leg is unavailable and no tables are reset.
   - Terms found only in the old text versus only in the new text after a replacement; rowid reuse.
 - **Scope.** Two papers sharing one digest, one indexed and one only archived: both are found. Filter intersections, `byte_conflict` exclusion, the expansion bound.
 - **Text and merge.** A CJK query; an unbroken 825-character CJK run (cutting advances and no bigram is lost); gap and truncated pages; ties, both result levels, caps; FTS5 unavailable.
+- **Pool and degradation.**
+  - Ranks A1, A2, B1 with `level=paper, top_k=2` return both papers.
+  - Cap saturation.
+  - A withdrawal between passes triggers a refill.
+  - A foreign marker on readback raises.
+  - A RAGFlow error is not suppressed by a filtered-out snapshot, nor by a scan that is the only local candidate.
 - **Gate (extends `scripts/native_gate_latency.py`).**
   - Setup: an unrelated **indexed** primary PDF, ten queued index jobs, and health and retrieval hung or refused, independently of upload. Each trial uses a unique marker.
   - Accepted single-PDF intake to the first `local_only` hit that names the new version, its expected page and `text_source=native`: p95 ≤15 s over ≥20 trials. The target is provisional, as in CP.
   - The original quote and queue-drain gates are kept.
   - Native query p95 ≤300 ms over the 108-page PDF plus 50 other entries, for rare and common terms.
-  - Report side-file size per page, WAL growth, backfill time and peak memory.
+  - Report side-file size per page, WAL growth, backfill time, peak memory and work per whole call, for zero-hit queries, stale prefixes, large pages and a contended writer.
 - **Muon spot check** on read-only copies of the five pilot PDFs: rare-term queries built from sampled sentences find their page natively. This is not CP's Gate B workflow measurement and is not reported as such.
 
 ## Item 2. One command for a draft survey/inventory pair
@@ -166,7 +183,8 @@ Base survey: <label> <64-hex survey digest>
 - The structured pin (`dossier_pins`) remains the authority for the revision. The text never names a revision, so it stays valid when confirmation stores the same survey bytes as a new revision.
 - A missing, duplicated or malformed declaration, another label, or a digest other than the survey's is refused (`base_survey_undeclared`, `base_survey_contradicts`).
 - `dossier save` of an inventory applies the same check when a declaration is present: one that contradicts the pin is refused with `base_survey_contradicts`. Legacy text without a declaration is accepted, as today.
-- Digests are the ones `dossier save` stores and that `audit` and `dossier save` report: BLAKE2b-256 over the canonical text (UTF-8, universal newlines), not over the raw file.
+- Digests are the ones `dossier save` stores and that `audit` and `dossier save` report: BLAKE2b-256 over the canonical text (UTF-8, universal newlines), not over the raw file. `save-pair` decodes strictly and refuses invalid UTF-8; it never stores audit's lossy decode.
+- A survey edited after review needs a new header and a refreeze of both inputs.
 
 ### 2.2 Command
 
@@ -183,7 +201,7 @@ The library function is `dossiers.save_pair`, CLI-only like `dossier save`. It s
 1. **Validate.** Labels, cut-off, sizes and mode are checked as in `save_dossier`, plus the declaration (2.1). Each file is read once. Nothing is written.
 2. **Exact replay.** In a read snapshot, the call returns the stored pair if all of these hold:
    - The latest survey row has the survey's digest and cut-off, and its revision is the expected head or the one after it.
-   - The latest inventory row has the inventory's digest and cut-off, its revision is the expected head or the one after it, and its structured pin names exactly that survey row.
+   - The latest inventory row has the inventory's digest and cut-off, its revision is the expected head or the one after it, and its structured pin names exactly that survey row, checked by survey `dossier_id` as `pair_state` reads it, not by the pin's revision and digest alone. The single-save `_duplicate` and `_replay` helpers are not used, because `_replay` opens its own transaction.
    - Both stored audits are at least as strong as requested.
 
    A write transaction then re-verifies this and links the review if one is named (idempotently). This covers a lost acknowledgement, even while the index is down. Anything else is new work.
@@ -254,11 +272,19 @@ research-library refresh plan "$label" --run "$run" --cutoff "$new_cutoff" \
 - **Base pair:** `_latest_confirmed_pair(c, label)`. Without one, the call fails with `no_confirmed_pair`.
 - **Cut-offs:** C1 is the base pair's cut-off. The new cut-off C2 must not be earlier than C1.
 - **Project:** the base survey's `project`, or `--project`. The flag is required if the row has no project.
-- **Base runs:** the first task-id segments of all survey and inventory revisions of the label up to the base pair, plus any `--from-run`. The new run must not be one of them.
+- **Base runs:** the first task-id segments of all survey and inventory revisions of the label up to the base pair, plus any `--from-run`. These rows are read in the same snapshot as the pair. The new run must not be one of them.
+  - Pairs saved without task ids have no lineage. The plan then reports `base_runs: []` and `needs_from_run: true` with no items: an empty input is never evidence of coverage.
+  - `--run` and each `--from-run` must be a single canonical task-label segment (no `/`).
 - **Receipts in scope:** host rows (`mode='host'`) with purpose `survey` under that project whose task id's **first segment** equals a base run, so `R1` never matches `R10`.
   - Rows with a cut-off later than C2 are excluded and counted as `ignored.later_cutoff`.
   - Rows of the new run are used only for item status.
-- **`plan_id`:** a BLAKE2b fingerprint of the scope: the base pair IDs, C2, the run and the sorted `run_id`s in scope. A host resuming from a saved plan compares it with a fresh call to detect changed inputs.
+- **`plan_id`:** a BLAKE2b fingerprint of every input that shapes the plan (round 2, M4):
+  - the base pair IDs, C2, the run and the resolved project;
+  - the sorted base runs and the sorted `run_id`s in scope;
+  - the deterministic cited-version projection, including conflicts and unresolved entries.
+
+  It excludes new-run status and attempt numbers, so recording receipts does not change it. A host resuming from a saved plan compares it with a fresh call to detect changed inputs.
+- Attempt status is read from the host payload (`top_hits_json`), which keeps `not_run`, not from the normalized `sources_json` string (`unavailable`).
 
 ### 3.3 Obligations
 
@@ -269,11 +295,13 @@ Attempts are grouped by **(lineage, exact query, source)**.
 
 An attempt's interval runs from `window_from` (or an open start) to its effective end: `window_to`, or the year of its cut-off when open.
 
-1. **Retry.** A failed or `not_run` attempt is unresolved unless an `ok` attempt in the same group covers its interval; an `ok` with a count of zero counts. Each distinct unresolved interval becomes a retry item **with exactly that window**, never widened.
-2. **Replay.** A group whose `ok` attempts reached their run's cut-off year (or were open) tracks the frontier.
-   - Its covered-through year is the largest effective end among its `ok` attempts.
-   - Its replay item spans the covered-through year to the year of C2. Windows have year granularity, so the boundary year is searched again; the screening date stays C2.
-   - A group whose answered windows all ended before their run's cut-off year was deliberately bounded. It is listed under `bounded` and not replayed.
+1. **Retry (round 2, H2).** A failed or `not_run` attempt is discharged only by an **equivalent** `ok` attempt in the same group (an `ok` with a count of zero counts). Equivalent means the same `window_from`, the same effective end, and a cut-off no earlier than the failed attempt's. A wider answer does not discharge it: `ok` reports an observed count, not exhaustive enumeration, and a result-limited provider may return only recent papers.
+   - Each distinct undischarged request becomes a retry item **with exactly its window**.
+   - An open end is frozen to the original cut-off year (`window_to` = that year) when the screening date moves to C2, so it is never silently widened.
+2. **Replay (round 2, H2).** A frontier answer is an `ok` attempt that reached its run's cut-off year or was open-ended. A group without one was deliberately bounded: it is listed under `bounded` and not replayed. For the other groups:
+   - The frontier is continuous. Start from the earliest frontier answer, by start and then end, in the union of the group's `ok` intervals. Two year intervals connect when the next starts no later than one year after the previous end.
+   - The covered-through year is the end of the connected component that contains that answer. The frontier never advances over a disconnected interval: a later bounded answer for 2024 alone does not bridge 2021–2023.
+   - The replay item spans the covered-through year to the year of C2. Windows have year granularity, so the boundary year is searched again; the screening date stays C2.
 3. **Coalesce.** Identical requests become one item that carries all reasons (`replay`, `retry`) and all origins.
 4. **Task ids.** The new task id is `<run>/<lineage>`. Ids over 128 characters are reported under `errors`, never truncated.
 
@@ -294,7 +322,9 @@ Each item has this shape:
 - **Receipt template.** `receipt` holds only `SearchReceipt` request fields. The host adds `status`, plus `count` and `hits` for `ok`, or `detail` for `failed`/`not_run`. It records at most 100 per batch with `record_search_receipts`. The test fills templates and records them through the in-process MCP client.
 - **Item identity.** `item_id` is BLAKE2b-80 over the JSON array of the full request: new task id, exact query, source, purpose, window and cut-off.
 - **Attempt identity** is separate from item identity.
-  - `receipt.receipt_id` is `<run>/<item_id>/<n>`, where n is one more than the highest attempt number already stored for the item under the project.
+  - `receipt.receipt_id` is `<run>/<item_id>/<n>`. n is one more than the highest numeric suffix stored under the prefix `<run>/<item_id>/` in the project, whatever request those receipts carry (round 2, M5), so an occupied number is never offered again.
+  - Both generated labels, the task id and the receipt id, are validated as task labels of at most 128 characters, for the offered attempt and for attempt numbers up to 99. An item that cannot fit is a blocking `errors` entry before anything runs.
+  - On resume, the host flushes its unacknowledged attempt files before planning again.
   - The host writes each completed attempt to its run directory before flushing.
   - It resends the same ID only with an identical payload. A duplicate is accepted only for identical content.
   - Re-executing after a recorded failure takes the next n.
@@ -321,7 +351,15 @@ The host checks the source for newer unarchived versions, which the library cann
 
 **Tests:**
 - **Windows and grouping.** Disjoint failures; reverse recording order; several tasks in one lineage; query variants differing in case or spacing kept apart; unbounded starts; an identical replay and retry coalesced; zero counts; `R1` versus `R10`; bounded groups; an earlier C2 refused; later-cutoff rows ignored.
-- **Identities and status.** `item_id` and `plan_id` stable across calls; a cut-off change within the same year yields different items; status matched by fields; the next attempt number; conflicts; a lost acknowledgement versus a new attempt; long ids; an MCP round trip.
+- **Identities and status.** `item_id` and `plan_id` stable across calls; a cut-off change within the same year yields different items; status matched by fields; the next attempt number; conflicts; a lost acknowledgement versus a new attempt; an MCP round trip.
+- **Review round 2 cases.**
+  - A disconnected bounded answer does not bridge a gap.
+  - A wider answer does not discharge a narrower failure.
+  - An open failure is frozen to its cut-off year.
+  - Reversed flush order.
+  - A same-year earlier answer followed by a later failure.
+  - `plan_id` changes with a new archived version or a same-label conflict, and not with status-only updates.
+  - Runs of 105 and 106 characters, attempt 9 to 10, a run containing a slash, and a prefix occupied by another request.
 - **Cited versions.** v10 versus v9; an older version ingested last; a DOI alias; a missing base; an unarchived pinned label.
 - **Read-only.** No writes and no remote calls (spies).
 
@@ -348,3 +386,19 @@ The host checks the source for newer unarchived versions, which the library cann
 | H6 refresh grouping | Accepted. Groups by exact query and lineage; every origin kept; retries keep their exact windows; replay is separate; bounded groups are listed; the scope is frozen. |
 | H7 receipt validity and resume | Accepted. Valid receipt templates, at most 100 per flush, item IDs over the full request, separate attempt IDs, status matched by fields, the full plan without paging, and a `plan_id`. |
 | Q4 year windows | Kept. The boundary year is replayed inclusively. |
+
+## Review round 2 dispositions
+
+This was the second and last plan review round of this cycle. The changes above are not re-reviewed before implementation; the implementation review covers them.
+
+| Finding | Disposition |
+|---|---|
+| H1 shared-digest observation overwritten | Accepted (1.1). Every distinct observation is kept and fenced; `served` verifies the body against `check`. |
+| H2 refresh gaps and retry discharge | Accepted (3.3). The frontier is continuous, retries are discharged only by equivalent requests, and open ends are frozen. |
+| M1 partial side entry stuck | Accepted (1.3). Fast return only for a complete entry; partial and empty states are exposed; a scan does not count as coverage. |
+| M2 native stopping rule | Accepted (1.4). The pool is counted the way the envelope selects; final checks run after the remote legs; refill and re-rank; guarantees are stated per digest. |
+| M3 ownership readback and global predicate | Accepted (1.4). Ownership readback failures cannot be degraded; the corpus predicate is scoped. |
+| M4 `plan_id` inputs | Accepted (3.2). The fingerprint covers the project, the base runs and the cited-version projection. |
+| M5 attempt ids | Accepted (3.2, 3.4). Runs are single segments, both labels are validated, and numbering skips every occupied suffix. |
+| Resources: `not_indexed` cost, reader resets | Accepted. `without_entry` is a side-database count; readers never reset the schema. |
+| Cited versions: missing lineage | Accepted (3.2). `needs_from_run` instead of an empty plan. |
