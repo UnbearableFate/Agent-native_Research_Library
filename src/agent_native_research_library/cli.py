@@ -48,6 +48,11 @@ review_app = typer.Typer(
     no_args_is_help=True, help="Review records bound to the exact inputs a reviewer saw."
 )
 app.add_typer(review_app, name="review")
+refresh_app = typer.Typer(
+    no_args_is_help=True,
+    help="Refreshing a domain's confirmed pair: a read-only plan of searches to run again.",
+)
+app.add_typer(refresh_app, name="refresh")
 JsonOpt = Annotated[bool, typer.Option("--json", help="Machine-readable JSON output.")]
 ModeOpt = Annotated[
     str,
@@ -1057,6 +1062,48 @@ def native_revoke(
 
     out = native_text.revoke(_lib(), digest)
     _emit(out, json_out, json.dumps(out, ensure_ascii=False))
+
+
+# -- refresh ------------------------------------------------------------------------------------
+@refresh_app.command("plan")
+@_guard
+def refresh_plan(
+    label: Annotated[str, typer.Argument(help="domain label of the confirmed pair")],
+    run: Annotated[str, typer.Option("--run", help="the new run id (one segment)")],
+    cutoff: Annotated[str, typer.Option("--cutoff", help="the new cut-off date YYYY-MM-DD")],
+    project: Annotated[
+        str | None, typer.Option(help="receipt project (default: the confirmed survey's)")
+    ] = None,
+    from_run: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--from-run", help="also a base run (repeatable; for pairs saved without task ids)"
+        ),
+    ] = None,
+    out: Annotated[
+        Path | None, typer.Option("--out", help="also write the plan to this file")
+    ] = None,
+    json_out: JsonOpt = False,
+) -> None:
+    """Which searches a refresh must run again (replay over the new interval, retry failures
+    over their original windows), as receipt templates for the new run, and which cited arXiv
+    papers to check for newer versions. Read-only: writes nothing, contacts nothing."""
+    from . import refresh
+
+    result = refresh.plan(
+        _lib(), label, run=run, cutoff_date=cutoff, project=project, from_runs=from_run
+    )
+    if out is not None:
+        out.write_text(json.dumps(result, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
+    n = result["counts"]
+    human = (
+        f"{result['label']} plan {result['plan_id']}: {len(result['items'])} items "
+        f"({n['replay']} replay, {n['retry']} retry; {n['pending']} pending, {n['answered']} "
+        f"answered, {n['failed']} failed), {len(result['bounded'])} bounded, "
+        f"{len(result['errors'])} blocking errors, {len(result['cited_versions'])} cited papers"
+        + ("; no base run: pass --from-run" if result["needs_from_run"] else "")
+    )
+    _emit(result, json_out, human)
 
 
 # -- review records -----------------------------------------------------------------------------

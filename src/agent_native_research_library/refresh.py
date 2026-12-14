@@ -1,0 +1,452 @@
+"""A read-only refresh plan for a domain's confirmed survey/inventory pair.
+
+From the host search receipts of the runs that built the pair, the plan lists which searches a
+refresh to a new cut-off must run again (replay over the new interval) and which failed searches
+must be retried over their original windows, as receipt templates for the new run, and which
+cited arXiv papers have a newer archived version or must be checked at the source. It writes
+nothing and contacts nothing; the host runs the searches and records receipts as usual. Query
+design, back-search of new terms, screening and synthesis stay with the model.
+
+Attempts are grouped by (lineage, exact query, source): the lineage is the task id without its
+first segment (the run), so ``R1/RQ2/negative`` and ``R2/RQ2/negative`` are one line of work.
+A failed attempt is discharged only by an equivalent answer (same start, same effective end, a
+cut-off no earlier); the replay starts at the end of the continuous frontier and repeats that
+boundary year.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from typing import Any
+
+from .dossiers import _cutoff, _label, _latest_confirmed_pair
+from .errors import LibraryError
+from .labels import task_label
+from .library import Library
+from .novelty import project_label
+
+LEFT_TO_THE_MODEL = [
+    "back-search of new terms and aliases (record them as ordinary receipts)",
+    "checking cited papers for versions newer than the newest archived one",
+    "screening, synthesis and ranking",
+]
+_ARXIV_LABEL = re.compile(r"^v(\d+)$")
+MAX_ATTEMPT = 99  # the receipt id must fit for attempt numbers up to this one
+
+
+def _year(day: str) -> int:
+    return int(day[:4])
+
+
+def _end(a: dict[str, Any]) -> int:
+    """The last year an attempt covered: its window end, else its cut-off year."""
+    return int(a["window_to"]) if a["window_to"] is not None else _year(a["cutoff_date"])
+
+
+def _start(a: dict[str, Any]) -> float:
+    return float(a["window_from"]) if a["window_from"] is not None else float("-inf")
+
+
+def _segment(name: str, value: str) -> str:
+    v = task_label(value, name=name)
+    if "/" in v:
+        raise LibraryError("invalid_argument", f"{name} is one task-label segment (no '/')")
+    return v
+
+
+def plan(
+    lib: Library,
+    label: str,
+    *,
+    run: str,
+    cutoff_date: str,
+    project: str | None = None,
+    from_runs: list[str] | None = None,
+) -> dict[str, Any]:
+    lab = _label(label)
+    run = _segment("run", run)
+    extra = sorted({_segment("from_run", r) for r in from_runs or []})
+    c2 = _cutoff(cutoff_date)
+    with lib.registry.read() as c:
+        c.execute("BEGIN")  # one snapshot for every read below
+        try:
+            return _plan(c, lab, run, c2, project, extra)
+        finally:
+            c.execute("COMMIT")
+
+
+def _plan(
+    c: Any, lab: str, run: str, c2: str, project: str | None, extra: list[str]
+) -> dict[str, Any]:
+    pair = _latest_confirmed_pair(c, lab)
+    if pair is None:
+        raise LibraryError("no_confirmed_pair", f"{lab} has no confirmed survey/inventory pair")
+    c1 = pair["cutoff_date"]
+    if c2 < c1:
+        raise LibraryError(
+            "invalid_argument", f"the new cut-off {c2} is earlier than the pair's {c1}"
+        )
+    rows = {
+        kind: c.execute(
+            "SELECT revision, project, task_id FROM dossiers WHERE label=? AND kind=? "
+            "AND revision<=? ORDER BY revision",
+            (lab, kind, pair[key]["revision"]),
+        ).fetchall()
+        for kind, key in (("survey", "survey"), ("problem_inventory", "inventory"))
+    }
+    base_survey = rows["survey"][-1]
+    proj = project_label(project) if project else base_survey["project"]
+    if not proj:
+        raise LibraryError(
+            "invalid_argument", "the confirmed survey names no project: pass --project"
+        )
+    runs = sorted(
+        {r["task_id"].split("/", 1)[0] for k in rows.values() for r in k if r["task_id"]}
+        | set(extra)
+    )
+    if run in runs:
+        raise LibraryError("invalid_argument", f"run {run} already built this pair: pick a new one")
+    cited = _cited_versions(c, pair)
+    attempts, ignored, run_ids = _attempts(c, proj, runs, c2)
+    plan_id = hashlib.blake2b(
+        json.dumps(
+            [pair, c2, run, proj, runs, sorted(run_ids), cited], sort_keys=True, default=str
+        ).encode(),
+        digest_size=16,
+    ).hexdigest()
+    out: dict[str, Any] = {
+        "label": lab,
+        "run": run,
+        "project": proj,
+        "cutoff_date": c2,
+        "plan_id": plan_id,
+        "base_pair": pair,
+        "base_runs": runs,
+        "needs_from_run": not runs,
+        "scope": {"receipts": len(run_ids), "ignored": ignored},
+        "items": [],
+        "bounded": [],
+        "errors": [],
+        "cited_versions": cited,
+        "left_to_the_model": LEFT_TO_THE_MODEL,
+    }
+    if runs:
+        items, bounded = _obligations(attempts, run, c2)
+        out["bounded"] = bounded
+        stored = _new_run_receipts(c, proj, run)
+        for item in items:
+            _status(item, stored, run, out["errors"])
+        out["items"] = [i for i in items if "receipt" in i]
+    counts: dict[str, int] = {"replay": 0, "retry": 0, "pending": 0, "answered": 0, "failed": 0}
+    for i in out["items"]:
+        for reason in i["reasons"]:
+            counts[reason] += 1
+        counts[i["status"]] += 1
+    out["counts"] = counts
+    return out
+
+
+def _attempts(
+    c: Any, project: str, runs: list[str], c2: str
+) -> tuple[list[dict[str, Any]], dict[str, int], list[str]]:
+    """Survey receipts of the base runs, read from the host payload (which keeps ``not_run``)."""
+    found: list[dict[str, Any]] = []
+    ignored = {"later_cutoff": 0}
+    ids: list[str] = []
+    for r in c.execute(
+        "SELECT run_id, receipt_id, task_id, top_hits_json, created_at FROM search_runs "
+        "WHERE project=? AND mode='host' AND purpose='survey' AND claim_id IS NULL "
+        "ORDER BY created_at, rowid",
+        (project,),
+    ):
+        if (r["task_id"] or "").split("/", 1)[0] not in runs:
+            continue
+        p = json.loads(r["top_hits_json"])
+        if p["cutoff_date"] > c2:
+            ignored["later_cutoff"] += 1
+            continue
+        ids.append(r["run_id"])
+        found.append(
+            {
+                "run_id": r["run_id"],
+                "receipt_id": r["receipt_id"],
+                "task_id": p["task_id"],
+                "query": p["query"],
+                "source": p["source"],
+                "status": p["status"],
+                "window_from": p.get("window_from"),
+                "window_to": p.get("window_to"),
+                "cutoff_date": p["cutoff_date"],
+                "count": p.get("count"),
+                "recorded_at": r["created_at"],
+            }
+        )
+    return found, ignored, ids
+
+
+def _lineage(task_id: str) -> str:
+    return task_id.split("/", 1)[1] if "/" in task_id else task_id
+
+
+def _covered_through(ok: list[dict[str, Any]]) -> int | None:
+    """The end of the continuous frontier: the connected union of answered intervals that holds
+    the earliest frontier answer (one that reached its run's cut-off year or was open). None
+    when no answer reached its cut-off: the group was deliberately bounded."""
+    frontier = [
+        a for a in ok if a["window_to"] is None or a["window_to"] >= _year(a["cutoff_date"])
+    ]
+    if not frontier:
+        return None
+    first = min(frontier, key=lambda a: (_start(a), _end(a)))
+    lo, hi = _start(first), _end(first)
+    grown = True
+    while grown:  # absorb every interval that overlaps or touches [lo, hi] (year granularity)
+        grown = False
+        for a in ok:
+            s, e = _start(a), _end(a)
+            if s <= hi + 1 and e >= lo - 1 and (s < lo or e > hi):
+                lo, hi = min(lo, s), max(hi, e)
+                grown = True
+    return int(hi)
+
+
+def _obligations(
+    attempts: list[dict[str, Any]], run: str, c2: str
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    groups: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
+    for a in attempts:
+        groups.setdefault((_lineage(a["task_id"]), a["query"], a["source"]), []).append(a)
+    items: dict[tuple[Any, ...], dict[str, Any]] = {}
+    bounded: list[dict[str, Any]] = []
+    y2 = _year(c2)
+
+    def add(lineage: str, query: str, source: str, wf: int | None, wt: int, reason: str,
+            origins: list[dict[str, Any]]) -> None:  # fmt: skip
+        task = f"{run}/{lineage}"
+        key = (task, query, source, wf, wt)
+        item = items.setdefault(
+            key,
+            {
+                "request": {
+                    "task_id": task,
+                    "query": query,
+                    "source": source,
+                    "purpose": "survey",
+                    "cutoff_date": c2,
+                    "window_from": wf,
+                    "window_to": wt,
+                },
+                "reasons": [],
+                "origins": [],
+            },
+        )
+        if reason not in item["reasons"]:
+            item["reasons"].append(reason)
+        seen = {o["run_id"] for o in item["origins"]}
+        item["origins"] += [_origin(o) for o in origins if o["run_id"] not in seen]
+
+    for (lineage, query, source), group in groups.items():
+        ok = [a for a in group if a["status"] == "ok"]
+        for b in (a for a in group if a["status"] in ("failed", "not_run")):
+            if any(
+                a["window_from"] == b["window_from"]
+                and _end(a) == _end(b)
+                and a["cutoff_date"] >= b["cutoff_date"]
+                for a in ok
+            ):
+                continue  # an equivalent request answered it
+            # exactly its window; an open end is frozen at its own cut-off year
+            add(lineage, query, source, b["window_from"], _end(b), "retry", [b])
+        if not ok:
+            continue
+        through = _covered_through(ok)
+        if through is None:
+            bounded.append(
+                {
+                    "lineage": lineage,
+                    "query": query,
+                    "source": source,
+                    "origins": [_origin(a) for a in ok],
+                }  # fmt: skip
+            )
+            continue
+        add(lineage, query, source, through, y2, "replay", ok)
+    out = sorted(
+        items.values(),
+        key=lambda i: (
+            i["request"]["task_id"],
+            i["request"]["query"],
+            i["request"]["source"],
+            -1 if i["request"]["window_from"] is None else i["request"]["window_from"],
+            i["request"]["window_to"],
+        ),
+    )
+    for i in out:
+        i["reasons"].sort(key=["replay", "retry"].index)
+        i["item_id"] = hashlib.blake2b(
+            json.dumps(
+                [
+                    i["request"][k]
+                    for k in (
+                        "task_id",
+                        "query",
+                        "source",
+                        "purpose",
+                        "window_from",
+                        "window_to",
+                        "cutoff_date",
+                    )
+                ],  # fmt: skip
+                ensure_ascii=False,
+            ).encode(),
+            digest_size=10,
+        ).hexdigest()
+    return out, bounded
+
+
+def _origin(a: dict[str, Any]) -> dict[str, Any]:
+    return {
+        k: a[k]
+        for k in (
+            "run_id",
+            "receipt_id",
+            "task_id",
+            "status",
+            "window_from",
+            "window_to",
+            "cutoff_date",
+            "count",
+        )
+    }
+
+
+def _new_run_receipts(c: Any, project: str, run: str) -> list[dict[str, Any]]:
+    out = []
+    for r in c.execute(
+        "SELECT receipt_id, top_hits_json, created_at FROM search_runs "
+        "WHERE project=? AND mode='host' AND substr(receipt_id, 1, ?)=? ORDER BY created_at, rowid",
+        (project, len(run) + 1, f"{run}/"),
+    ):
+        out.append({"receipt_id": r["receipt_id"], **json.loads(r["top_hits_json"])})
+    return out
+
+
+def _status(
+    item: dict[str, Any], stored: list[dict[str, Any]], run: str, errors: list[dict[str, Any]]
+) -> None:
+    """The item's attempts under the new run (matched by request fields), conflicts on its id
+    prefix, and the receipt template of its next attempt (numbered past every occupied
+    suffix)."""
+    req = item.pop("request")
+    prefix = f"{run}/{item['item_id']}/"
+    fields = list(req)
+    attempts, conflicts, used = [], [], [0]
+    for r in stored:
+        same = all(r.get(k) == req[k] for k in fields)
+        if r["receipt_id"].startswith(prefix):
+            tail = r["receipt_id"][len(prefix) :]
+            if tail.isdigit():
+                used.append(int(tail))
+            if not same:
+                conflicts.append(r["receipt_id"])
+        if same:
+            attempts.append(
+                {"receipt_id": r["receipt_id"], "status": r["status"], "count": r.get("count")}
+            )
+    n = max(used) + 1
+    try:
+        task_label(req["task_id"])
+        task_label(f"{prefix}{max(n, MAX_ATTEMPT)}", name="receipt_id")
+    except LibraryError as e:
+        errors.append(
+            {
+                "item_id": item["item_id"],
+                "task_id": req["task_id"],
+                "error": e.message,
+                "reasons": item["reasons"],
+            }  # fmt: skip
+        )
+        return
+    item["receipt"] = {"receipt_id": f"{prefix}{n}", **req}
+    item["attempts"] = attempts
+    item["status"] = (
+        "answered"
+        if any(a["status"] == "ok" for a in attempts)
+        else "failed"
+        if attempts
+        else "pending"
+    )
+    if conflicts:
+        item["conflicts"] = conflicts
+
+
+def _cited_versions(c: Any, pair: dict[str, Any]) -> list[dict[str, Any]]:
+    """Per cited paper with an arXiv identity: the pinned versions and the newest archived arXiv
+    version (numeric revision order), conflicting copies of one label, unresolved selectors."""
+    cites = c.execute(
+        "SELECT ref, paper_id, version_id, detail_json FROM dossier_citations "
+        "WHERE dossier_id IN (?, ?) ORDER BY ref",
+        (pair["survey"]["dossier_id"], pair["inventory"]["dossier_id"]),
+    ).fetchall()
+    papers: dict[str, dict[str, Any]] = {}
+    unresolved: set[str] = set()
+    for r in cites:
+        if r["paper_id"] is None:
+            if r["ref"].lower().startswith("arxiv:"):
+                unresolved.add(r["ref"])
+            continue
+        p = papers.setdefault(r["paper_id"], {"refs": set(), "pinned": set()})
+        p["refs"].add(r["ref"])
+        if r["version_id"]:
+            p["pinned"].add(r["version_id"])
+    out: list[dict[str, Any]] = []
+    for pid in sorted(papers):
+        versions = c.execute(
+            "SELECT version_id, source, version_label, digest FROM versions WHERE paper_id=?",
+            (pid,),
+        ).fetchall()
+        arxiv = [v for v in versions if v["source"] == "arxiv" and v["digest"]]
+        refs = sorted(papers[pid]["refs"])
+        if not arxiv and not any(x.lower().startswith("arxiv:") for x in refs):
+            continue
+        by_label: dict[str, set[str]] = {}
+        for v in arxiv:
+            by_label.setdefault(v["version_label"], set()).add(v["digest"])
+        numbered = sorted(
+            (int(m.group(1)), lbl) for lbl in by_label if (m := _ARXIV_LABEL.match(lbl))
+        )
+        pinned = sorted(
+            (
+                {"version_id": v["version_id"], "source": v["source"], "label": v["version_label"]}
+                for v in versions
+                if v["version_id"] in papers[pid]["pinned"]
+            ),
+            key=lambda x: x["version_id"],
+        )
+        pinned_numbers = [
+            int(m.group(1))
+            for x in pinned
+            if x["source"] == "arxiv" and (m := _ARXIV_LABEL.match(x["label"]))
+        ]
+        newest = numbered[-1][1] if numbered else None
+        out.append(
+            {
+                "paper_id": pid,
+                "refs": refs,
+                "pinned": pinned,
+                "archived_arxiv_labels": [lbl for _, lbl in numbered],
+                "newest_archived_label": newest,
+                "newer_archived": bool(
+                    numbered and (not pinned_numbers or numbered[-1][0] > max(pinned_numbers))
+                ),
+                "conflicting_labels": sorted(k for k, d in by_label.items() if len(d) > 1),
+            }
+        )
+    for ref in sorted(unresolved):
+        out.append({"paper_id": None, "refs": [ref], "unresolved": True})
+    return out
+
+
+__all__ = ["plan"]
