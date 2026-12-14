@@ -320,12 +320,19 @@ class RagflowClient:
         self._call("POST", f"/datasets/{dataset_id}/chunks", json={"document_ids": [doc_id]})
 
     def list_chunks(
-        self, dataset_id: str, doc_id: str, *, page: int = 1, page_size: int = 100
+        self,
+        dataset_id: str,
+        doc_id: str,
+        *,
+        page: int = 1,
+        page_size: int = 100,
+        timeout: float | None = None,
     ) -> tuple[list[dict[str, Any]], int]:
         body = self._call(
             "GET",
             f"/datasets/{dataset_id}/documents/{doc_id}/chunks",
             params={"page": page, "page_size": page_size},
+            timeout=timeout,
         )
         data = body.get("data") or {}
         return data.get("chunks") or [], int(data.get("total") or 0)

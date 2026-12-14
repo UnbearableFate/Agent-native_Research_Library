@@ -24,6 +24,7 @@ from .ledger import query_ledger, summarise
 from .library import Library
 from .novelty import _label as _plain_label
 from .novelty import project_label, today
+from .quotes import check_mode
 from .registry import new_id
 from .schemas import utcnow
 
@@ -85,33 +86,106 @@ def _row(c: Any, label: str, kind: str, revision: str | int) -> dict[str, Any] |
     return dict(r) if r else None
 
 
-def _citations(lib: Library, result: dict[str, Any]) -> list[dict[str, Any]]:
-    """Per identifier: the paper, its latest archived version now, and the facts about it."""
-    quotes: dict[str, dict[str, int]] = {}
-    for q in result["quotes"]:
-        per = quotes.setdefault(q["ref"], {})
-        per[q["state"]] = per.get(q["state"], 0) + 1
-    refs = {r["identifier"]: r for r in result["references"] if r.get("identifier")}
+def _citations(result: dict[str, Any]) -> list[dict[str, Any]]:
+    """One row per citation selector (``ref`` is the selector as written: paper key, arXiv label
+    and ``@version_id`` token). ``version_id`` is the version a quote was checked against, else
+    the version the selector names or the legacy selection, marked as not checked."""
+    refs: dict[str, dict[str, Any]] = {}
+    for r in result["references"]:
+        if r.get("selector"):
+            refs.setdefault(r["selector"], r)
     out = []
-    for ident in result["identifiers"]:
-        pid = ident.get("paper_id")
-        paper = result["papers"].get(pid) if pid else None
-        ref = refs.get(ident["ref"], {})
+    for sel in result["selectors"]:
+        counts: dict[str, int] = {}
+        for o in sel["occurrences"]:
+            if o["kind"] == "quote":
+                counts[o["state"]] = counts.get(o["state"], 0) + 1
+        ref = refs.get(sel["selector"], {})
+        checked = sel.get("checked", False)
         out.append(
             {
-                "ref": ident["ref"],
-                "paper_id": pid,
-                "version_id": paper["latest_version_id"] if paper else None,
+                "ref": sel["selector"],
+                "paper_id": sel.get("paper_id"),
+                "version_id": sel.get("version_id"),
                 "detail": {
-                    "quotes": quotes.get(ident["ref"], {}),
+                    "quotes": counts,
                     "title": ref.get("title"),
                     "first_author": ref.get("first_author"),
                     "year_diff": ref.get("year_diff"),
-                    "unresolved": pid is None,
+                    "unresolved": sel.get("paper_id") is None,
+                    "paper_ref": sel["ref"],
+                    "selector": sel["selector"],
+                    "pinned": bool(sel.get("pinned")),
+                    "pin": sel.get("pin"),
+                    "pin_error": sel.get("error"),
+                    "selection_reason": sel.get("selection_reason"),
+                    "version_label": sel.get("version_label"),
+                    "digest": sel.get("digest"),
+                    "checked": checked,
+                    "read_scope": sel.get("read_scope"),
+                    "occurrences": sel["occurrences"][:50],
                 },
             }
         )
     return out
+
+
+def _base_survey(value: str | None) -> tuple[int, str] | None:
+    """``REVISION:DIGEST`` of the survey an inventory is derived from."""
+    if value is None:
+        return None
+    m = re.fullmatch(r"\s*(\d+)\s*:\s*([0-9a-f]{64})\s*", str(value))
+    if not m:
+        raise LibraryError(
+            "invalid_argument",
+            "base_survey is REVISION:DIGEST of the survey (64 hex digits, as get_dossier shows)",
+        )
+    return int(m.group(1)), m.group(2)
+
+
+def _pinned_survey(
+    c: Any, label: str, cutoff: str, pin: tuple[int, str], confirmed: bool
+) -> dict[str, Any]:
+    """The exact survey row an inventory pins, checked inside the write transaction."""
+    rev, digest = pin
+    row = _row(c, label, "survey", rev)
+    if row is None:
+        raise LibraryError("base_survey_not_found", f"{label} has no survey revision {rev}")
+    if row["digest"] != digest:
+        raise LibraryError(
+            "base_survey_mismatch",
+            f"survey revision {rev} of {label} has digest {row['digest']}, not {digest}",
+        )
+    if row["cutoff_date"] != cutoff:
+        raise LibraryError(
+            "base_survey_cutoff_mismatch",
+            f"the inventory cut-off {cutoff} differs from the survey's {row['cutoff_date']}",
+        )
+    if confirmed and not row["confirmed"]:
+        raise LibraryError(
+            "base_survey_unconfirmed",
+            f"survey revision {rev} is not confirmed: a confirmed inventory must pin a confirmed "
+            "survey revision (confirm the survey, which may create a new revision, then repin; "
+            "identical bytes in another revision do not transfer consent)",
+        )
+    return row
+
+
+def _stale_clearance(c: Any, observed: dict[str, list[list[Any]]]) -> list[str]:
+    """Versions whose index rows changed since the checkpoint read them."""
+    changed = []
+    for vid, rows in observed.items():
+        now = [
+            [r[0], r[1], r[2], r[3]]
+            for r in c.execute(
+                "SELECT dataset_name, ragflow_doc_id, state, chunk_count FROM index_documents "
+                "WHERE version_id=? ORDER BY rowid",
+                (vid,),
+            )
+        ]
+        if now != rows:
+            changed.append(vid)
+    return changed
 
 
 def save_dossier(
@@ -128,47 +202,125 @@ def save_dossier(
     project: str | None = None,
     task_id: str | None = None,
     strict: bool = False,
+    evidence_mode: str = "available_index",
+    checkpoint: bool = False,
+    base_survey: str | None = None,
+    expected_latest: int | None = None,
+    review_id: str | None = None,
 ) -> dict[str, Any]:
     """Store a revision. The audit runs first (read scope from the label's ``read_paper`` reads);
     with ``strict`` a strict audit failure refuses the save. Saving the same text with the same
-    cut-off again returns the stored revision, unless it is now declared confirmed and the stored
-    one was not."""
+    cut-off and survey pin again returns the stored revision, unless it is now declared confirmed
+    and the stored one was not.
+
+    ``evidence_mode`` = ``local_only`` saves a draft checked without RAGFlow (``draft_only``).
+    ``checkpoint`` runs the strict ``available_index`` checkpoint (bounded, complete same-version
+    indexes of quoted indexed versions); it is required with ``confirmed``. A checkpoint whose
+    index facts changed before the write is refused (``stale_checkpoint``).
+
+    A problem inventory names its survey with ``base_survey`` = ``REVISION:DIGEST``; label,
+    revision, digest and cut-off are checked in the write transaction, and a confirmed inventory
+    needs a confirmed survey row. ``expected_latest`` refuses the save when another revision was
+    written since (``stale_head``). ``review_id`` links the new revision to a review record."""
     lab, knd, cut = _label(label), _kind(kind), _cutoff(cutoff_date)
     if not isinstance(text, str) or not text.strip():
         raise LibraryError("invalid_argument", "the dossier text is empty")
     if len(text) > MAX_TEXT:
         raise LibraryError("too_large", f"a dossier is at most {MAX_TEXT} characters")
+    mode = check_mode(evidence_mode)
+    if checkpoint and mode != "available_index":
+        raise LibraryError("invalid_argument", "a checkpoint needs evidence_mode=available_index")
+    if confirmed and not checkpoint:
+        raise LibraryError(
+            "checkpoint_required",
+            "a confirmed save runs the strict available_index checkpoint (--checkpoint): a "
+            "local-only or earlier audit is no clearance",
+        )
+    strict = strict or checkpoint
+    pin = _base_survey(base_survey)
+    if knd == "problem_inventory" and pin is None:
+        raise LibraryError(
+            "base_survey_required",
+            "a problem inventory names the survey it is derived from: base_survey "
+            "REVISION:DIGEST (get_dossier on the survey shows both)",
+        )
+    if knd == "survey" and pin is not None:
+        raise LibraryError("invalid_argument", "base_survey applies to a problem inventory")
+    if expected_latest is not None and (isinstance(expected_latest, bool) or expected_latest < 0):
+        raise LibraryError("invalid_argument", "expected_latest is a revision number (0: none)")
+    rid = str(review_id).strip() if review_id else None
     task = optional_task_label(task_id)
     proj = project_label(project) if project is not None and str(project).strip() else None
     agent, model = _plain_label("agent", agent), _plain_label("model", model)
     digest = _digest(text)
     with lib.registry.read() as c:
-        last = _row(c, lab, knd, "latest")
-    if (
-        last is not None
-        and last["digest"] == digest
-        and last["cutoff_date"] == cut
-        and (last["confirmed"] or not confirmed)
-    ):
-        return {**_meta(last), "duplicate": True}
-    result = audit.audit_text(lib, text, name=f"{lab}/{knd}", project=lab)
+        dup = _duplicate(c, lab, knd, digest, cut, confirmed, pin)
+        if rid is not None:
+            _review_inputs(c, rid)
+    if dup is not None:
+        return {**_meta(dup), "duplicate": True}
+    result = audit.audit_text(
+        lib,
+        text,
+        name=f"{lab}/{knd}",
+        project=lab,
+        evidence_mode=mode,
+        checkpoint=checkpoint,
+    )
     summary = result["summary"]
     if strict and summary["strict_problems"]:
+        kinds = {p["kind"] for p in result["problems"] if p["strict"]}
         raise LibraryError(
-            "audit_failed",
+            "checkpoint_incomplete" if kinds == {"checkpoint_incomplete"} else "audit_failed",
             f"the strict audit failed ({summary['strict_problems']} problems): "
             + "; ".join(f"line {p['line']} {p['kind']}" for p in result["problems"] if p["strict"])[
                 :600
-            ],
+            ]
+            + (
+                "; the draft is not saved as cleared: retry the checkpoint later"
+                if checkpoint
+                else ""
+            ),
         )
-    cites = _citations(lib, result)
+    cites = _citations(result)
     did = new_id()
     now = utcnow()
+    stored = {
+        "summary": summary,
+        "problems": result["problems"],
+        "evidence_mode": mode,
+        "checkpoint": checkpoint,
+    }
+    if checkpoint:
+        stored["index_observed"] = result["index_observed"]
     with lib.registry.write() as c:
-        cur = c.execute(
-            "SELECT COALESCE(MAX(revision), 0) FROM dossiers WHERE label=? AND kind=?", (lab, knd)
-        ).fetchone()[0]
-        rev = int(cur) + 1
+        dup = _duplicate(c, lab, knd, digest, cut, confirmed, pin)
+        if dup is not None:
+            return {**_meta(dup), "duplicate": True}
+        cur = int(
+            c.execute(
+                "SELECT COALESCE(MAX(revision), 0) FROM dossiers WHERE label=? AND kind=?",
+                (lab, knd),
+            ).fetchone()[0]
+        )
+        if expected_latest is not None and cur != expected_latest:
+            raise LibraryError(
+                "stale_head",
+                f"{knd} {lab} is at revision {cur}, not {expected_latest}: read it, rebase the "
+                "changes and save again",
+            )
+        if checkpoint:
+            changed = _stale_clearance(c, result["index_observed"])
+            if changed:
+                raise LibraryError(
+                    "stale_checkpoint",
+                    "the index of "
+                    + ", ".join(changed[:5])
+                    + " changed while the checkpoint ran; run it again",
+                )
+        survey = _pinned_survey(c, lab, cut, pin, confirmed) if pin is not None else None
+        review = _review_inputs(c, rid) if rid is not None else None
+        rev = cur + 1
         c.execute(
             "INSERT INTO dossiers (dossier_id,label,kind,revision,text,digest,cutoff_date,"
             "confirmed,note,agent,model,project,task_id,audit_json,created_at) "
@@ -187,7 +339,7 @@ def save_dossier(
                 model,
                 proj,
                 task,
-                json.dumps({"summary": summary, "problems": result["problems"]}),
+                json.dumps(stored),
                 now,
             ),
         )
@@ -197,8 +349,112 @@ def save_dossier(
                 "VALUES (?,?,?,?,?)",
                 (did, ct["ref"], ct["paper_id"], ct["version_id"], json.dumps(ct["detail"])),
             )
+        if survey is not None:
+            c.execute(
+                "INSERT INTO dossier_pins (dossier_id,survey_id,label,revision,digest,cutoff_date,"
+                "created_at) VALUES (?,?,?,?,?,?,?)",
+                (
+                    did,
+                    survey["dossier_id"],
+                    lab,
+                    survey["revision"],
+                    survey["digest"],
+                    survey["cutoff_date"],
+                    now,
+                ),
+            )
+        if review is not None:
+            relation = (
+                "reviewed_input" if digest in {i["digest"] for i in review} else "author_resolved"
+            )
+            c.execute(
+                "INSERT INTO research_review_links (review_id,dossier_id,relation,created_at) "
+                "VALUES (?,?,?,?)",
+                (rid, did, relation, now),
+            )
         row = dict(c.execute("SELECT * FROM dossiers WHERE dossier_id=?", (did,)).fetchone())
-    return {**_meta(row), "duplicate": False, "audit": summary, "problems": result["problems"]}
+    out = {**_meta(row), "duplicate": False, "audit": summary, "problems": result["problems"]}
+    if survey is not None:
+        out["base_survey"] = _pin_view(survey)
+    return out
+
+
+def _duplicate(
+    c: Any,
+    label: str,
+    kind: str,
+    digest: str,
+    cutoff: str,
+    confirmed: bool,
+    pin: tuple[int, str] | None,
+) -> dict[str, Any] | None:
+    """The latest revision when this save would repeat it (same bytes, cut-off and survey pin,
+    and not a confirmation of a draft)."""
+    last = _row(c, label, kind, "latest")
+    if (
+        last is None
+        or last["digest"] != digest
+        or last["cutoff_date"] != cutoff
+        or (confirmed and not last["confirmed"])
+    ):
+        return None
+    if kind == "problem_inventory":
+        p = c.execute(
+            "SELECT revision, digest FROM dossier_pins WHERE dossier_id=?", (last["dossier_id"],)
+        ).fetchone()
+        if (tuple(p) if p else None) != pin:
+            return None
+    return last
+
+
+def _pin_view(survey: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "dossier_id": survey["dossier_id"],
+        "revision": survey["revision"],
+        "digest": survey["digest"],
+        "cutoff_date": survey["cutoff_date"],
+        "confirmed": bool(survey["confirmed"]),
+    }
+
+
+def _review_inputs(c: Any, review_id: str) -> list[dict[str, Any]]:
+    r = c.execute(
+        "SELECT inputs_json FROM research_reviews WHERE review_id=?", (review_id,)
+    ).fetchone()
+    if r is None:
+        raise LibraryError("not_found", f"no review {review_id}")
+    return list(json.loads(r[0]))
+
+
+def pair_state(c: Any, row: dict[str, Any]) -> tuple[str, dict[str, Any] | None]:
+    """The inventory -> survey link of one inventory revision: ``confirmed_pair`` (both rows
+    confirmed and the pin verified), ``inventory_draft``, ``base_unconfirmed``, ``invalid_pin``
+    or ``legacy_unpaired`` (saved without a pin)."""
+    p = c.execute("SELECT * FROM dossier_pins WHERE dossier_id=?", (row["dossier_id"],)).fetchone()
+    if p is None:
+        return "legacy_unpaired", None
+    s = c.execute(
+        "SELECT * FROM dossiers WHERE dossier_id=? AND kind='survey'", (p["survey_id"],)
+    ).fetchone()
+    base: dict[str, Any] = {
+        "dossier_id": p["survey_id"],
+        "revision": p["revision"],
+        "digest": p["digest"],
+        "cutoff_date": p["cutoff_date"],
+    }
+    if s is None or (s["label"], s["revision"], s["digest"], s["cutoff_date"]) != (
+        row["label"],
+        p["revision"],
+        p["digest"],
+        row["cutoff_date"],
+    ):
+        return "invalid_pin", base
+    base["confirmed"] = bool(s["confirmed"])
+    if not row["confirmed"]:
+        return "inventory_draft", base
+    if not s["confirmed"]:
+        return "base_unconfirmed", base
+    return "confirmed_pair", base
 
 
 def _meta(row: dict[str, Any]) -> dict[str, Any]:
@@ -223,15 +479,29 @@ def _meta(row: dict[str, Any]) -> dict[str, Any]:
 
 
 def get_dossier(
-    lib: Library, label: str, kind: str, revision: str | int = "latest", *, with_text: bool = True
+    lib: Library,
+    label: str,
+    kind: str,
+    revision: str | int = "latest",
+    *,
+    with_text: bool = True,
+    evidence_mode: str = "available_index",
 ) -> dict[str, Any]:
     """Text and metadata of one revision; the audit facts recomputed from the current records next
-    to those stored at save time; the label's search ledger summary; staleness facts."""
+    to those stored at save time (``audit_now`` is a fresh observation, never a change to the
+    saved facts; ``evidence_mode`` = ``local_only`` computes it without RAGFlow); the label's
+    search ledger summary; staleness facts. An inventory carries its pinned ``base_survey`` and
+    ``pair_state``; review records linked to the revision are listed with their relation."""
     lab, knd = _label(label), _kind(kind)
+    mode = check_mode(evidence_mode)
     with lib.registry.read() as c:
+        c.execute("BEGIN")  # one snapshot: the row, its pin and its links
         row = _row(c, lab, knd, revision)
         if row is None:
+            c.execute("ROLLBACK")
             raise LibraryError("not_found", f"no {revision} revision of {knd} {lab}")
+        pair = pair_state(c, row) if knd == "problem_inventory" else None
+        reviews = _reviews_of(c, row)
         cites = [
             {**dict(r), "detail": json.loads(r["detail_json"])}
             for r in c.execute(
@@ -249,13 +519,19 @@ def get_dossier(
             )
         ]
         ledger = summarise(query_ledger(c, lab))
-    now = audit.audit_text(lib, row["text"], name=f"{lab}/{knd}", project=lab)
+        c.execute("ROLLBACK")
+    now = audit.audit_text(lib, row["text"], name=f"{lab}/{knd}", project=lab, evidence_mode=mode)
     for ct in cites:
         ct.pop("detail_json", None)
+    saved = json.loads(row["audit_json"])
     out = {
         **_meta(row),
         "revisions": revisions,
-        "audit_at_save": json.loads(row["audit_json"])["summary"],
+        "audit_at_save": saved["summary"],
+        "audit_at_save_mode": {
+            "evidence_mode": saved.get("evidence_mode", "available_index"),
+            "checkpoint": bool(saved.get("checkpoint")),
+        },
         "audit_now": now["summary"],
         "problems_now": now["problems"],
         "citations": cites,
@@ -267,9 +543,47 @@ def get_dossier(
             "cut-off are not covered."
         ),
     }
+    if pair is not None:
+        out["pair_state"], out["base_survey"] = pair
+    out["reviews"] = reviews
     if with_text:
         out["text"] = row["text"]
     return out
+
+
+def _reviews_of(c: Any, row: dict[str, Any]) -> dict[str, Any]:
+    """Reviews linked to this revision, and whether a completed review saw these bytes:
+    ``reviewed_input`` | ``author_resolved`` (changed after review) | ``stale_review`` (only an
+    earlier revision of this dossier was reviewed) | ``none``."""
+    linked = [
+        {
+            "review_id": r["review_id"],
+            "relation": r["relation"],
+            "status": r["status"],
+            "identity": r["identity"],
+            "created_at": r["created_at"],
+        }
+        for r in c.execute(
+            "SELECT l.review_id, l.relation, r.status, r.identity, r.created_at FROM "
+            "research_review_links l JOIN research_reviews r ON r.review_id=l.review_id "
+            "WHERE l.dossier_id=? ORDER BY r.created_at",
+            (row["dossier_id"],),
+        )
+    ]
+    done = [x for x in linked if x["status"] == "completed"]
+    if any(x["relation"] == "reviewed_input" for x in done):
+        state = "reviewed_input"
+    elif done:
+        state = "author_resolved"
+    else:
+        earlier = c.execute(
+            "SELECT 1 FROM research_review_links l JOIN research_reviews r "
+            "ON r.review_id=l.review_id JOIN dossiers d ON d.dossier_id=l.dossier_id "
+            "WHERE d.label=? AND d.kind=? AND d.revision<? AND r.status='completed' LIMIT 1",
+            (row["label"], row["kind"], row["revision"]),
+        ).fetchone()
+        state = "stale_review" if earlier else "none"
+    return {"state": state, "linked": linked}
 
 
 def _staleness(
@@ -330,7 +644,10 @@ def _staleness(
 
 
 def list_dossiers(lib: Library, prefix: str | None = None) -> dict[str, Any]:
-    """Labels and kinds with their latest and latest confirmed revisions and cut-off dates."""
+    """Labels and kinds with their latest and latest confirmed revisions and cut-off dates, and
+    per label the ``latest_confirmed_pair``: the newest confirmed inventory whose pin verifiably
+    names a confirmed survey row (both ids, revisions and digests), or null. All from one
+    snapshot; join on the pair, never on the per-kind selectors."""
     sql = (
         "SELECT label, kind, MAX(revision) AS latest, "
         "MAX(CASE WHEN confirmed=1 THEN revision END) AS confirmed FROM dossiers"
@@ -340,22 +657,56 @@ def list_dossiers(lib: Library, prefix: str | None = None) -> dict[str, Any]:
         sql += " WHERE substr(label, 1, ?)=?"
         args += [len(prefix), prefix]
     out = []
+    pairs: dict[str, dict[str, Any] | None] = {}
     with lib.registry.read() as c:
-        for r in c.execute(sql + " GROUP BY label, kind ORDER BY label, kind", args).fetchall():
-            item: dict[str, Any] = {"label": r["label"], "kind": r["kind"]}
-            for name, rev in (("latest", r["latest"]), ("confirmed", r["confirmed"])):
-                d = (
-                    c.execute(
-                        "SELECT revision, cutoff_date, created_at FROM dossiers WHERE label=? "
-                        "AND kind=? AND revision=?",
-                        (r["label"], r["kind"], rev),
-                    ).fetchone()
-                    if rev is not None
-                    else None
-                )
-                item[name] = dict(d) if d else None
-            out.append(item)
+        c.execute("BEGIN")
+        try:
+            for r in c.execute(sql + " GROUP BY label, kind ORDER BY label, kind", args).fetchall():
+                item: dict[str, Any] = {"label": r["label"], "kind": r["kind"]}
+                for name, rev in (("latest", r["latest"]), ("confirmed", r["confirmed"])):
+                    d = (
+                        c.execute(
+                            "SELECT revision, cutoff_date, created_at FROM dossiers WHERE label=? "
+                            "AND kind=? AND revision=?",
+                            (r["label"], r["kind"], rev),
+                        ).fetchone()
+                        if rev is not None
+                        else None
+                    )
+                    item[name] = dict(d) if d else None
+                out.append(item)
+                if r["label"] not in pairs:
+                    pairs[r["label"]] = _latest_confirmed_pair(c, r["label"])
+            for item in out:
+                item["latest_confirmed_pair"] = pairs[item["label"]]
+        finally:
+            c.execute("ROLLBACK")
     return {"dossiers": out}
+
+
+def _latest_confirmed_pair(c: Any, label: str) -> dict[str, Any] | None:
+    for r in c.execute(
+        "SELECT * FROM dossiers WHERE label=? AND kind='problem_inventory' AND confirmed=1 "
+        "ORDER BY revision DESC",
+        (label,),
+    ).fetchall():
+        row = dict(r)
+        state, base = pair_state(c, row)
+        if state == "confirmed_pair" and base is not None:
+            return {
+                "inventory": {
+                    "dossier_id": row["dossier_id"],
+                    "revision": row["revision"],
+                    "digest": row["digest"],
+                },
+                "survey": {
+                    "dossier_id": base["dossier_id"],
+                    "revision": base["revision"],
+                    "digest": base["digest"],
+                },
+                "cutoff_date": row["cutoff_date"],
+            }
+    return None
 
 
 def dossier_text(lib: Library, label: str, kind: str, revision: str | int = "latest") -> str:
@@ -407,6 +758,7 @@ def dossiers_citing(lib: Library, paper_id: str) -> list[dict[str, Any]]:
 
 __all__ = [
     "KINDS",
+    "pair_state",
     "diff_dossier",
     "dossiers_citing",
     "get_dossier",

@@ -90,6 +90,18 @@ class ParserConfig(_Model):
     mineru_tier: str = "basic"  # declared; MinerU is not reachable from the host to verify
 
 
+class NativeConfig(_Model):
+    """Local text of archived born-digital PDFs (PDFium in a bounded subprocess, run only by the
+    worker). The first three limits change what an extraction contains and are part of its cache
+    key; the last two only decide whether it finishes."""
+
+    max_pages: int = Field(2000, ge=1, strict=True)
+    max_page_chars: int = Field(200_000, ge=1000, strict=True)
+    max_output_bytes: int = Field(64 * 1024 * 1024, ge=4096, strict=True)
+    timeout_s: float = Field(60.0, gt=0)
+    memory_mb: int = Field(1024, ge=64, strict=True)
+
+
 def _is_loopback_host(host: str) -> bool:
     """``localhost`` or a literal loopback IP; DNS names (even ``127.evil.example``) never count."""
     if host == "localhost":
@@ -139,6 +151,7 @@ class Config(_Model):
     ragflow: RagflowConfig = Field(default_factory=RagflowConfig)
     embedding: EmbeddingServiceConfig = Field(default_factory=EmbeddingServiceConfig)
     parser: ParserConfig = Field(default_factory=ParserConfig)
+    native: NativeConfig = Field(default_factory=NativeConfig)
     _source: Path | None = PrivateAttr(default=None)
 
     @property
@@ -190,6 +203,10 @@ class Config(_Model):
     @property
     def tmp_dir(self) -> Path:
         return self.home / "tmp"
+
+    @property
+    def native_dir(self) -> Path:
+        return self.home / "native"
 
     def secret(self, env_name: str) -> str | None:
         return os.environ.get(env_name) or None

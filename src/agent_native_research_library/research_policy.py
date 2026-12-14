@@ -73,6 +73,8 @@ def research_policy(agents: AgentsConfig, main_model: str) -> dict[str, Any]:
                 "cross_family": cross,
                 "stdin": True,
                 "argv": argv,
+                # what this argv is meant to enable, not what the host actually provides
+                "argv_enables": _ARGV_ENABLES.get(cli, _UNKNOWN),
             }
         )
     return {
@@ -82,4 +84,21 @@ def research_policy(agents: AgentsConfig, main_model: str) -> dict[str, Any]:
             **review.model_dump(exclude={"models"}),
             "candidates": sorted(candidates, key=lambda x: not x["cross_family"]),
         },
+        "note": (
+            "Hints only. A candidate argv is not a guarantee of web access, MCP tools or "
+            "delegation, and it is not a sandbox: the host authorizes delivery and execution and "
+            "checks the actual capabilities first. Record every capability the reviewer lacked "
+            "and the search channels it tried or could not use. Reviewer Scouts run only when "
+            "review.allow_scout is true AND the host actually permits them; otherwise the "
+            "reviewer searches directly or reports the gap. The family of a CLI name is not the "
+            "family of the model that answered: record the model the run reported."
+        ),
     }
+
+
+_UNKNOWN = {"web_search": "unknown", "mcp": "unknown", "delegation": "unknown"}
+_ARGV_ENABLES = {
+    "pi": {"web_search": False, "mcp": False, "delegation": False, "local_read": True},
+    "claude": {"web_search": True, "mcp": False, "delegation": False, "local_read": False},
+    "codex": {"web_search": "unknown", "mcp": "unknown", "delegation": False, "local_read": True},
+}

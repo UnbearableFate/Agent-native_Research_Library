@@ -99,8 +99,18 @@ def source(lib: Library, fake_rf: FakeRagflow) -> Library:
         excerpt=SENTENCE, locator={"page": 2}, basis="fulltext", form="verbatim",
         agent="main", model="m",
     )  # fmt: skip
+    survey = dossiers.save_dossier(
+        lib, LABEL, "survey", TEXT, cutoff_date="2026-11-30", confirmed=True, checkpoint=True
+    )
     saved = dossiers.save_dossier(
-        lib, LABEL, "problem_inventory", TEXT, cutoff_date="2026-11-30", confirmed=True
+        lib,
+        LABEL,
+        "problem_inventory",
+        TEXT,
+        cutoff_date="2026-11-30",
+        confirmed=True,
+        checkpoint=True,
+        base_survey=f"{survey['revision']}:{survey['digest']}",
     )
     assert saved["audit"]["quotes"] == {"verified": 1}
     return lib
@@ -161,7 +171,10 @@ def test_everything_moves_with_ids_mapped_and_quotes_checked_again(
     assert ann["version_id"] == v["version_id"] and v["version_id"] in ann["basis_detail"]
     assert hits[0][0] == pid and reg.get_paper(hits[1][0])["title"] == "Only found by a search"
     assert report["evidence"]["destination"] == {"verified": 1}
-    [d] = report["dossiers"]
+    by_kind = {d["kind"]: d for d in report["dossiers"]}
+    assert set(by_kind) == {"survey", "problem_inventory"}
+    d = by_kind["problem_inventory"]
+    assert d["pair_state_in_destination"] == "confirmed_pair"  # the pin moved with it
     assert d["confirmed"] and d["now_in_destination"]["quotes"] == {"verified": 1}
     assert d["now_in_destination"]["strict_problems"] == 0
     assert d["now_in_destination"]["read_scopes"]["full_text"] == 1
@@ -188,7 +201,7 @@ def test_a_clash_stops_the_copy_before_anything_is_written(source: Library, dest
     T.transfer_versions(src, dest, 0, source_home=source.cfg.home)
     drain(dest)
     parsed_text(dest.ragflow())  # type: ignore[arg-type]
-    dossiers.save_dossier(dest, LABEL, "problem_inventory", "# Other\n", cutoff_date="2026-12-01")
+    dossiers.save_dossier(dest, LABEL, "survey", "# Other\n", cutoff_date="2026-12-01")
     with dest.registry.read() as c:
         before = c.execute("SELECT COUNT(*) FROM observations").fetchone()[0]
     with pytest.raises(T.TransferError, match="already has revisions"):

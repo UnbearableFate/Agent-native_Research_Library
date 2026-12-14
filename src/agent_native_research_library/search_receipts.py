@@ -6,7 +6,7 @@ import json
 from datetime import date
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from .errors import LibraryError
 from .labels import task_label
@@ -117,6 +117,54 @@ def record(lib: Library, project: str, receipt: SearchReceipt) -> dict[str, Any]
             ),
         )
     return {"run_id": rid, "duplicate": False}
+
+
+MAX_BATCH = 100
+
+
+def record_many(lib: Library, project: str, receipts: list[Any]) -> dict[str, Any]:
+    """Record a batch of receipts: each item is validated and written on its own (its own
+    transaction, the same idempotency and claim-revision rules as ``record``), and gets its own
+    result, so one invalid or conflicting item never hides the others. Retry the whole batch with
+    the same payloads after a lost acknowledgement: recorded items come back as duplicates."""
+    proj = project_label(project)
+    if not isinstance(receipts, list) or not receipts:
+        raise LibraryError("invalid_argument", "receipts is a non-empty list")
+    if len(receipts) > MAX_BATCH:
+        raise LibraryError("invalid_argument", f"at most {MAX_BATCH} receipts per batch")
+    results: list[dict[str, Any]] = []
+    for i, item in enumerate(receipts):
+        rid = item.get("receipt_id") if isinstance(item, dict) else None
+        base: dict[str, Any] = {"index": i, "receipt_id": rid if isinstance(rid, str) else None}
+        try:
+            receipt = (
+                item if isinstance(item, SearchReceipt) else SearchReceipt.model_validate(item)
+            )
+            out = record(lib, proj, receipt)
+        except ValidationError as e:
+            first = e.errors()[0] if e.errors() else {}
+            where = ".".join(str(x) for x in first.get("loc", ()))
+            msg = str(first.get("msg", "invalid receipt"))
+            results.append(
+                {
+                    **base,
+                    "ok": False,
+                    "error_code": "invalid_argument",
+                    "error": f"{where}: {msg}"[:300],
+                }
+            )
+            continue
+        except LibraryError as e:
+            results.append({**base, "ok": False, "error_code": e.code, "error": str(e)[:300]})
+            continue
+        results.append({**base, "receipt_id": receipt.receipt_id, "ok": True, **out})
+    return {
+        "project": proj,
+        "results": results,
+        "recorded": sum(1 for r in results if r["ok"] and not r["duplicate"]),
+        "duplicates": sum(1 for r in results if r["ok"] and r["duplicate"]),
+        "errors": sum(1 for r in results if not r["ok"]),
+    }
 
 
 def history(lib: Library, project: str, task_prefix: str, offset: int = 0) -> dict[str, Any]:

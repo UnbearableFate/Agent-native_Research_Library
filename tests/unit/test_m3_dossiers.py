@@ -38,7 +38,7 @@ def cited(lib: Library, fake_rf: FakeRagflow) -> tuple[str, str]:
 
 def save(lib: Library, text: str = TEXT, **kw: object) -> dict[str, object]:
     kw.setdefault("cutoff_date", "2026-12-01")
-    return dossiers.save_dossier(lib, LABEL, "problem_inventory", text, **kw)  # type: ignore[arg-type]
+    return dossiers.save_dossier(lib, LABEL, "survey", text, **kw)  # type: ignore[arg-type]
 
 
 def test_revisions_are_append_only_and_confirmation_is_a_new_revision(
@@ -48,19 +48,19 @@ def test_revisions_are_append_only_and_confirmation_is_a_new_revision(
     assert r1["revision"] == 1 and not r1["duplicate"] and r1["confirmed"] is False
     assert r1["audit"]["quotes"] == {"verified": 1}  # type: ignore[index]
     assert save(lib)["duplicate"] is True  # same text, same cut-off
-    r2 = save(lib, confirmed=True)  # the owner confirmed it: recorded as a revision
+    r2 = save(lib, confirmed=True, checkpoint=True)  # the owner confirmed it: a revision
     assert (r2["revision"], r2["confirmed"], r2["duplicate"]) == (2, True, False)
     assert save(lib, confirmed=False)["revision"] == 2  # a weaker declaration changes nothing
     r3 = save(lib, TEXT + "\nP2. More.\n")
     assert r3["revision"] == 3
     assert save(lib, cutoff_date="2026-12-05")["revision"] == 4  # same text, later cut-off
-    got = dossiers.get_dossier(lib, LABEL, "problem_inventory", "confirmed")
+    got = dossiers.get_dossier(lib, LABEL, "survey", "confirmed")
     assert got["revision"] == 2 and got["text"] == TEXT
     assert [r["revision"] for r in got["revisions"]] == [1, 2, 3, 4]
     [item] = dossiers.list_dossiers(lib, "domain-b.")["dossiers"]
     assert item["latest"]["revision"] == 4 and item["confirmed"]["revision"] == 2
     assert dossiers.list_dossiers(lib, "domain-a.")["dossiers"] == []
-    diff = dossiers.diff_dossier(lib, LABEL, "problem_inventory", 2, 3)
+    diff = dossiers.diff_dossier(lib, LABEL, "survey", 2, 3)
     assert "+P2. More." in diff
 
 
@@ -69,12 +69,12 @@ def test_citations_link_the_paper_and_record_the_version(
 ) -> None:
     pid, vid = cited
     save(lib)
-    d = dossiers.get_dossier(lib, LABEL, "problem_inventory")
+    d = dossiers.get_dossier(lib, LABEL, "survey")
     [c] = d["citations"]
     assert (c["ref"], c["paper_id"], c["version_id"]) == ("arxiv:2401.00001", pid, vid)
     assert c["detail"]["quotes"] == {"verified": 1} and c["detail"]["title"] == "exact"
     [link] = service.get_paper(lib, pid)["dossiers"]
-    assert (link["label"], link["kind"], link["revision"]) == (LABEL, "problem_inventory", 1)
+    assert (link["label"], link["kind"], link["revision"]) == (LABEL, "survey", 1)
 
 
 def test_staleness_facts(lib: Library, cited: tuple[str, str]) -> None:
@@ -96,7 +96,7 @@ def test_staleness_facts(lib: Library, cited: tuple[str, str]) -> None:
         warnings=[],
         license_=None,
     )
-    st = dossiers.get_dossier(lib, LABEL, "problem_inventory")["staleness"]
+    st = dossiers.get_dossier(lib, LABEL, "survey")["staleness"]
     assert st["days_since_cutoff"] >= 9 and st["papers_published_after_cutoff"] == 1
     assert [p["paper_id"] for p in st["published_after_cutoff_not_cited"]] == [newer]
     [nv] = st["cited_papers_with_newer_version"]
@@ -113,7 +113,7 @@ def test_staleness_counts_every_historical_search_hit(lib: Library) -> None:
         c.execute(
             "UPDATE papers SET first_public_date='2026-12-05' WHERE paper_id IN (?,?)", (x, y)
         )
-    st = dossiers.get_dossier(lib, LABEL, "problem_inventory")["staleness"]
+    st = dossiers.get_dossier(lib, LABEL, "survey")["staleness"]
     assert st["papers_seen_under_label_after_cutoff"] == 2
     assert {p["paper_id"] for p in st["published_after_cutoff_not_cited"]} == {x, y}
 
@@ -123,7 +123,7 @@ def test_the_audit_is_recomputed_when_read(lib: Library, fake_rf: FakeRagflow) -
     r = save(lib)
     assert r["audit"]["quotes"] == {"pending": 1}  # type: ignore[index]
     index_version(lib, fake_rf, vid)
-    d = dossiers.get_dossier(lib, LABEL, "problem_inventory")
+    d = dossiers.get_dossier(lib, LABEL, "survey")
     assert d["audit_at_save"]["quotes"] == {"pending": 1}
     assert d["audit_now"]["quotes"] == {"verified": 1}
 

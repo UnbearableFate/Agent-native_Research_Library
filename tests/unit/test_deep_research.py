@@ -95,11 +95,19 @@ async def test_deep_research_muon_family(
         assert note["content"]["key_claims"][0]["quote"] == quote
         survey = f"# Muon family\nRQ1: Matrix parameters only. {pid} {vid} L1\nRQ2: Matched time to loss is unknown."
         base = dossiers.save_dossier(
-            lib, DOMAIN, "survey", survey, cutoff_date=DAY, confirmed=True, strict=True
+            lib, DOMAIN, "survey", survey, cutoff_date=DAY, confirmed=True, checkpoint=True
         )
         inv = f"Survey r{base['revision']} {base['digest']}\nP01 exploratory: only one implementation; no measured penalty."
         dossiers.save_dossier(
-            lib, DOMAIN, "problem_inventory", inv, cutoff_date=DAY, confirmed=True, strict=True
+            lib,
+            DOMAIN,
+            "problem_inventory",
+            inv,
+            cutoff_date=DAY,
+            confirmed=True,
+            checkpoint=True,
+            base_survey=f"{base['revision']}:{base['digest']}",
+            expected_latest=0,
         )
         dossiers.save_dossier(
             lib,
@@ -114,6 +122,13 @@ async def test_deep_research_muon_family(
             "get_dossier", label=DOMAIN, kind="problem_inventory", revision="confirmed"
         )
         assert confirmed["digest"] in inventory["text"]
+        assert inventory["pair_state"] == "confirmed_pair"
+        assert inventory["base_survey"]["digest"] == confirmed["digest"]
+        [pair] = {
+            d["label"]: d["latest_confirmed_pair"]
+            for d in (await call("list_dossiers", prefix=DOMAIN))["dossiers"]
+        }.values()
+        assert pair["survey"]["revision"] == 1 and pair["inventory"]["revision"] == 1
         assert (await call("get_dossier", label=DOMAIN, kind="survey", revision="latest"))[
             "revision"
         ] == 2

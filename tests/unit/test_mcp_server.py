@@ -10,6 +10,8 @@ from agent_native_research_library.library import Library
 EXPECTED = {
     "get_research_policy",
     "record_search_receipt",
+    "record_search_receipts",
+    "get_progress",
     "get_search_receipts",
     "search_local",
     "submit_survey",
@@ -29,6 +31,8 @@ EXPECTED = {
     "save_review",
     "export_review_packet",
     "export_novelty_report",
+    "record_research_review",
+    "get_research_reviews",
 }
 
 

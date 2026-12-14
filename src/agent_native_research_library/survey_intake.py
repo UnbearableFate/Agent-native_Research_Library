@@ -18,6 +18,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from . import annotations as notes
+from . import native_text
 from .dates import normalise_date
 from .errors import LibraryError, LibraryMoved
 from .identifiers import canonical_url, parse_identifier
@@ -370,6 +371,7 @@ def get_survey_status(lib: Library, submission_id: str) -> dict[str, Any]:
     for row in rows:
         result = json.loads(row["result_json"] or "{}")
         child = lib.registry.get_job(result["index_job_id"]) if result.get("index_job_id") else None
+        nat = lib.registry.get_job(result["native_job_id"]) if result.get("native_job_id") else None
         payload = json.loads(row["payload_json"])
         items.append(
             {
@@ -390,6 +392,7 @@ def get_survey_status(lib: Library, submission_id: str) -> dict[str, Any]:
                 "evidence_origins": payload.get("evidence_origins", []),
                 **result,
                 **({"index_state": child["state"], "index_error": child["error"]} if child else {}),
+                **({"native_state": nat["state"], "native_error": nat["error"]} if nat else {}),
             }
         )
     return {"submission_id": submission_id, "items": items}
@@ -643,6 +646,10 @@ def handle_survey_import(lib: Library, job: dict[str, Any]) -> dict[str, Any]:
             if owned.rowcount != 1:
                 raise LeaseLost(job["job_id"])
         if item["media_type"] == "application/pdf":
+            # Native text first and independently of the index: a short local job that the local
+            # lane runs; the index job below may wait behind uploads and parses for a long time.
+            nat, _ = native_text.enqueue(lib, vid, project=job["project"])
+            result.update(native_job_id=nat["job_id"], native_state=nat["state"])
             ds = lib.cfg.ragflow.primary_dataset
             idx, _ = reg.enqueue_job(
                 "index",

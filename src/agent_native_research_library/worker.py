@@ -14,6 +14,8 @@ from typing import Any
 from .errors import LibraryMoved
 from .ingest import LeaseLost, Outage, Permanent, Reschedule, Retry, handle_index
 from .library import Library, LibraryError
+from .native_text import JOB_TYPE as NATIVE
+from .native_text import handle_native_extract
 from .schemas import JobState
 from .security import redact
 from .survey_intake import handle_survey_import
@@ -21,7 +23,20 @@ from .survey_intake import handle_survey_import
 log = logging.getLogger("research_library.worker")
 
 Handler = Callable[[Library, dict[str, Any]], dict[str, Any]]
-HANDLERS: dict[str, Handler] = {"index": handle_index, "survey_import": handle_survey_import}
+HANDLERS: dict[str, Handler] = {
+    "index": handle_index,
+    "survey_import": handle_survey_import,
+    NATIVE: handle_native_extract,
+}
+# The local lane: binding a submitted file and extracting its native text. Neither contacts
+# RAGFlow, the embedding service or a model, so a dedicated local worker (``worker --type
+# survey_import --type native_extract``) is never held up by an upload, a probe or a parse.
+LOCAL_TYPES = ("survey_import", NATIVE)
+# A mixed worker prefers due imports, then native extraction, then everything else, but after this
+# many imports in a row it prefers a due extraction, and after this many local jobs in a row it
+# prefers any other due job once (bounded fairness: no type starves; no latency bound either).
+IMPORT_RUN_CAP = 4
+LOCAL_RUN_CAP = 16
 
 
 def backoff(attempt: int) -> float:
@@ -70,13 +85,43 @@ class LeaseGuard:
 
 class Worker:
     def __init__(
-        self, lib: Library, owner: str | None = None, handlers: dict[str, Handler] | None = None
+        self,
+        lib: Library,
+        owner: str | None = None,
+        handlers: dict[str, Handler] | None = None,
+        types: list[str] | None = None,
     ) -> None:
         self.lib = lib
         # unique per instance: several Workers can live in one process (--wait, MCP) and must
         # not be able to impersonate each other when finishing a job
         self.owner = owner or f"{socket.gethostname()}:{os.getpid()}:{uuid.uuid4().hex[:8]}"
-        self.handlers = handlers or HANDLERS
+        self.handlers = dict(handlers or HANDLERS)
+        if types is not None:
+            unknown = sorted(set(types) - set(self.handlers))
+            if unknown or not types:
+                raise LibraryError(
+                    "invalid_argument",
+                    f"unknown job types {unknown}; known: {sorted(self.handlers)}",
+                )
+            self.handlers = {t: self.handlers[t] for t in types}
+        self._imports_in_row = 0
+        self._local_in_row = 0
+
+    def _priority(self) -> list[str]:
+        """Lane order for the next lease (see ``IMPORT_RUN_CAP`` and ``LOCAL_RUN_CAP``)."""
+        others = [t for t in self.handlers if t not in LOCAL_TYPES]
+        if self._local_in_row >= LOCAL_RUN_CAP and others:
+            return [*others, "survey_import", NATIVE]
+        if self._imports_in_row >= IMPORT_RUN_CAP:
+            return [NATIVE, "survey_import", *others]
+        return ["survey_import", NATIVE, *others]
+
+    def _count(self, job_type: str) -> None:
+        if job_type == "survey_import":
+            self._imports_in_row += 1
+        else:
+            self._imports_in_row = 0
+        self._local_in_row = self._local_in_row + 1 if job_type in LOCAL_TYPES else 0
 
     def run_once(self, job_ids: list[str] | None = None) -> bool:
         """Process at most one due job (optionally only among ``job_ids``).
@@ -85,9 +130,16 @@ class Worker:
         """
         reg = self.lib.registry
         lease_s = self.lib.cfg.library.lease_seconds
-        job = reg.lease_job(self.owner, lease_s, types=list(self.handlers), job_ids=job_ids)
+        job = reg.lease_job(
+            self.owner,
+            lease_s,
+            types=list(self.handlers),
+            job_ids=job_ids,
+            priority=self._priority(),
+        )
         if job is None:
             return False
+        self._count(job["type"])
         with LeaseGuard(reg, job["job_id"], self.owner, lease_s) as guard:
             job["_lease"] = guard
             self._run_job(job)
@@ -189,10 +241,12 @@ class Worker:
         while time.monotonic() < deadline:
             progressed = self.run_once(job_ids=sorted(watch))
             rows = {j: self.lib.registry.get_job(j) for j in watch}
-            for row in list(rows.values()):  # follow follow-up jobs (survey import -> index)
+            for row in list(rows.values()):  # follow follow-up jobs (import -> native, index)
                 child = (row or {}).get("result") or {}
-                if row and row["state"] == JobState.SUCCEEDED and child.get("index_job_id"):
-                    watch.add(child["index_job_id"])
+                if row and row["state"] == JobState.SUCCEEDED:
+                    for key in ("index_job_id", "native_job_id"):
+                        if child.get(key):
+                            watch.add(child[key])
             rows = {j: self.lib.registry.get_job(j) for j in watch}
             if all(
                 r and r["state"] in (JobState.SUCCEEDED, JobState.PERMANENT_FAILURE)

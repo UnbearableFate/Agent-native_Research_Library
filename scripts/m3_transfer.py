@@ -86,6 +86,10 @@ TABLES: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = (
     ("novelty_reviews", ("review_id",), ()),
     ("dossiers", ("dossier_id",), ()),
     ("dossier_citations", ("dossier_id", "ref"), ()),
+    # migration 0015 (a source on an older schema has none of these: nothing to copy)
+    ("dossier_pins", ("dossier_id",), ()),
+    ("research_reviews", ("review_id",), ()),
+    ("research_review_links", ("review_id", "dossier_id"), ()),
 )
 PAPER_COLS = {"paper_id", "closest_paper_id"}
 # Tables that refer to papers or versions and are not copied row by row, and why. A table added by
@@ -479,6 +483,21 @@ def _columns(c: sqlite3.Connection, table: str) -> list[str]:
     return [r[1] for r in c.execute(f"PRAGMA table_info({table})")]
 
 
+def has_table(src: sqlite3.Connection, table: str) -> bool:
+    return (
+        src.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
+        ).fetchone()
+        is not None
+    )
+
+
+def count_rows(src: sqlite3.Connection, table: str) -> int:
+    if not has_table(src, table):
+        return 0
+    return int(src.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0])  # noqa: S608
+
+
 def mapped_rows(
     src: sqlite3.Connection,
     table: str,
@@ -486,6 +505,8 @@ def mapped_rows(
     vmap: dict[str, str],
 ) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
+    if not has_table(src, table):
+        return out
     order = "rowid" if table != "annotations" else "revision, rowid"
     for r in src.execute(f"SELECT * FROM {table} ORDER BY {order}"):  # noqa: S608 - fixed names
         row = dict(r)
@@ -579,10 +600,7 @@ def copy_rows(src: sqlite3.Connection, dest: Library) -> dict[str, Any]:
     }
     # everything is read and mapped before the destination's write lock is taken
     rows_of = {table: mapped_rows(src, table, pmap, vmap) for table, _, _ in TABLES}
-    source_count = {
-        table: src.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]  # noqa: S608
-        for table, _, _ in TABLES
-    }
+    source_count = {table: count_rows(src, table) for table, _, _ in TABLES}
     note_ids = {row["annotation_id"] for row in rows_of["annotations"]}
     counts: dict[str, dict[str, int]] = {}
     with dest.registry.write() as c:
@@ -697,16 +715,17 @@ def dossier_audits(src: sqlite3.Connection, dest: Library) -> list[dict[str, Any
         "SELECT label, kind, revision, confirmed, audit_json FROM dossiers ORDER BY label, kind, revision"
     ):
         d = dossiers.get_dossier(dest, r["label"], r["kind"], r["revision"], with_text=False)
-        out.append(
-            {
-                "label": r["label"],
-                "kind": r["kind"],
-                "revision": r["revision"],
-                "confirmed": bool(r["confirmed"]),
-                "at_save_in_source": json.loads(r["audit_json"])["summary"],
-                "now_in_destination": d["audit_now"],
-            }
-        )
+        item = {
+            "label": r["label"],
+            "kind": r["kind"],
+            "revision": r["revision"],
+            "confirmed": bool(r["confirmed"]),
+            "at_save_in_source": json.loads(r["audit_json"])["summary"],
+            "now_in_destination": d["audit_now"],
+        }
+        if "pair_state" in d:
+            item["pair_state_in_destination"] = d["pair_state"]
+        out.append(item)
     return out
 
 
@@ -718,7 +737,7 @@ def plan(src: sqlite3.Connection, dest_path: Path) -> dict[str, Any]:
         "installed_schema": latest_migration(),
     }
     out["source_rows"] = {
-        t: src.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]  # noqa: S608 - fixed names
+        t: count_rows(src, t)
         for t in ("papers", "paper_dates", "versions", *(t for t, _, _ in TABLES))
     }
     with read_only(dest_path) as d:
@@ -754,6 +773,9 @@ def plan(src: sqlite3.Connection, dest_path: Path) -> dict[str, Any]:
         for table, pk, _ in TABLES:
             if table not in tables:
                 present[table] = "no such table yet"
+                continue
+            if not has_table(src, table):
+                present[table] = 0
                 continue
             if len(pk) == 1:
                 ids = [r[0] for r in src.execute(f"SELECT {pk[0]} FROM {table}")]  # noqa: S608

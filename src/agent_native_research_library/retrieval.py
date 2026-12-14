@@ -14,10 +14,11 @@ leg(s) found it, the dataset and the model.
 
 from __future__ import annotations
 
+import time
 import uuid
 from typing import Any
 
-from . import text_index
+from . import native_text, text_index
 from .embedding.model import MODEL_ID, Role, prompt_for
 from .errors import LibraryMoved
 from .labels import optional_task_label
@@ -335,36 +336,61 @@ def _chunk_sort_key(c: dict[str, Any]) -> tuple[int, int, int]:
     return (1, 0, 0)
 
 
-def readable_version(
+def select_version(
     lib: Library, versions: list[dict[str, Any]]
-) -> tuple[dict[str, Any], dict[str, Any] | None]:
-    """Select one archived revision for reading and quote verification. Text snapshots are
-    readable immediately; PDFs with a good index take precedence over an unreadable revision.
-    Fall back to the latest archived file when every PDF is still waiting for its index."""
+) -> tuple[dict[str, Any], dict[str, Any] | None, str]:
+    """The legacy selection for an unpinned read or quote check, with its reason: the newest text
+    snapshot or indexed PDF (``text_snapshot`` | ``indexed``), else the newest archived file
+    (``latest_archived``). It depends on index state, so pinned callers never use it."""
     for version in reversed(versions):
         if version["media_type"] in text_index.TEXT_TYPES:
-            return version, None
+            return version, None, "text_snapshot"
         docs = lib.registry.index_documents_for_version(version["version_id"])
         for doc in reversed(docs):
             if doc["state"] == "indexed":
-                return version, doc
-    return versions[-1], None
+                return version, doc, "indexed"
+    return versions[-1], None, "latest_archived"
 
 
-def fetch_chunks(lib: Library, doc: dict[str, Any]) -> tuple[list[dict[str, Any]], bool]:
+def readable_version(
+    lib: Library, versions: list[dict[str, Any]]
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    """``select_version`` without the reason."""
+    version, doc, _ = select_version(lib, versions)
+    return version, doc
+
+
+def indexed_document(lib: Library, version_id: str) -> dict[str, Any] | None:
+    docs = [
+        d for d in lib.registry.index_documents_for_version(version_id) if d["state"] == "indexed"
+    ]
+    return docs[-1] if docs else None
+
+
+def fetch_chunks(
+    lib: Library, doc: dict[str, Any], timeout: float | None = None
+) -> tuple[list[dict[str, Any]], bool]:
     """All parsed chunks of one indexed document as ``(chunks, complete)``.
 
     ``complete`` is False when RAGFlow returned fewer chunks than were indexed. Raises
-    ``RagflowError`` when the index cannot be read."""
+    ``RagflowError`` when the index cannot be read. With ``timeout`` the whole listing must finish
+    within that many seconds (each request gets what is left)."""
     ds = lib.registry.get_dataset(doc["dataset_name"])
     if ds is None:
         raise RagflowError(f"dataset {doc['dataset_name']} is not registered", retryable=False)
     rf = lib.ragflow()
+    deadline = None if timeout is None else time.monotonic() + timeout
     chunks: list[dict[str, Any]] = []
     pg = 1
     while True:
+        extra: dict[str, Any] = {}
+        if deadline is not None:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise RagflowError("chunk listing: deadline exhausted", retryable=True)
+            extra["timeout"] = left
         batch, total = rf.list_chunks(
-            ds["ragflow_id"], doc["ragflow_doc_id"], page=pg, page_size=100
+            ds["ragflow_id"], doc["ragflow_doc_id"], page=pg, page_size=100, **extra
         )
         chunks += batch
         if len(chunks) >= total or not batch:
@@ -372,6 +398,13 @@ def fetch_chunks(lib: Library, doc: dict[str, Any]) -> tuple[list[dict[str, Any]
         pg += 1
     expected = doc.get("chunk_count")
     return chunks, expected is None or len(chunks) == int(expected)
+
+
+TEXT_SOURCES = ("auto", "native", "index")
+LAYOUT_NOTE = (
+    "native PDF text: columns, tables, formulas and figure labels may be out of order or "
+    "incomplete; check the rendered page before relying on them, or state the gap"
+)
 
 
 def read_paper(
@@ -389,15 +422,22 @@ def read_paper(
     project: str | None = None,
     task_id: str | None = None,
     record: bool = True,
+    source: str = "auto",
 ) -> dict[str, Any]:
     """Return bounded text for a paper and say honestly what was (not) returned.
 
     ``read_scope`` is ``full_text`` only when the entire text was returned; otherwise
-    ``sections`` (a page/window was returned). Nothing is ever marked read unless text was
-    actually delivered. Without a semantic index we return the archived PDF path instead.
-    """
+    ``sections`` (a page/window was returned). Nothing is ever marked read unless usable text was
+    actually delivered.
+
+    ``source`` (PDFs): ``native`` reads the local native text of a pinned version and never
+    contacts RAGFlow; ``index`` reads the semantic index of the selected version (never another
+    edition); ``auto`` (default) reads the index when the version is indexed, the native text for
+    a pinned version that is not, and otherwise returns the archived path."""
     reg = lib.registry
     task_id = optional_task_label(task_id)
+    if source not in TEXT_SOURCES:
+        raise LibraryError("invalid_argument", f"source must be one of {list(TEXT_SOURCES)}")
     if offset < 0:
         raise LibraryError("invalid_argument", "offset must be >= 0")
     if page is not None and page < 1:
@@ -421,37 +461,62 @@ def read_paper(
             "read_scope": ReadScope.UNKNOWN.value,
             "note": "no archived full text for this paper (metadata only)",
         }
-    v, d = readable_version(lib, versions)
+    if version_id:
+        v, d, reason = versions[0], indexed_document(lib, versions[0]["version_id"]), "pinned"
+    else:
+        v, d, reason = select_version(lib, versions)
     if v["media_type"] in text_index.TEXT_TYPES:
         if page is not None or section:
             raise LibraryError(
                 "invalid_argument", "use line_start/line_end or offset for a text snapshot"
             )
         out = text_index.read_snapshot(lib, v, line_start, line_end, offset, max_chars)
-        out["source_kind"] = paper["source_kind"]
+        out.update(source_kind=paper["source_kind"], text_source="text_snapshot")
+        out["selection_reason"] = reason
         if record and out["text"]:
             _record_read(lib, out, project, agent, task_id)
         return out
     if line_start is not None or line_end is not None:
         raise LibraryError("invalid_argument", "line ranges apply to text snapshots")
+    native = native_text.status(lib, v)
     out = {
         "paper_id": paper_id,
         "media_type": "application/pdf",
         "source_kind": paper["source_kind"],
+        "version_id": v["version_id"],
+        "version_label": v.get("version_label"),
+        "selection_reason": reason,
+        "readiness": {"native": native["state"], "index": "indexed" if d else v["state"]},
     }
+    if not version_id:
+        out["version_unpinned"] = True
     if section:
         out["section_note"] = (
             "section selection is not available: the parser does not provide "
             "a reliable section mapping; use page= or offset="
         )
+    if source == "native" or (source == "auto" and version_id and d is None):
+        if not version_id:
+            raise LibraryError(
+                "invalid_argument", "a native read needs version_id (pin the version)"
+            )
+        return _native_read(
+            lib, out, v, native, page, offset, max_chars, project, agent, task_id, record
+        )
     if d is None:
         out.update(
-            version_id=v["version_id"],
             text=None,
+            text_source=None,
             index_state=v["state"],
             pdf_path=v["path"],
             read_scope=ReadScope.UNKNOWN.value,
-            note="semantic index is pending or unavailable; read the archived PDF directly",
+            note=(
+                "the semantic index of this version is pending or unavailable; pass version_id "
+                "(and source=native) for its native text, or read the archived PDF"
+                if source == "auto"
+                else "the semantic index of this version is pending or unavailable (an indexed "
+                "read never switches to another edition)"
+            ),
         )
         return out
     try:
@@ -459,13 +524,14 @@ def read_paper(
     except RagflowError as e:
         # index lost or RAGFlow down: the archived PDF is still authoritative
         out.update(
-            version_id=v["version_id"],
             text=None,
+            text_source=None,
             index_state="unavailable",
             pdf_path=v["path"],
             read_scope=ReadScope.UNKNOWN.value,
             note=f"the semantic index could not be read ({redact(str(e))[:160]}); "
-            "read the archived PDF directly. `research-library reindex` rebuilds the index.",
+            "read the archived PDF directly, or pass version_id and source=native. "
+            "`research-library reindex` rebuilds the index.",
         )
         return out
     all_chunks.sort(key=_chunk_sort_key)
@@ -483,8 +549,8 @@ def read_paper(
     pages = sorted({int(p[0]) for c in selected for p in (c.get("positions") or []) if p})
     scope = ReadScope.FULL_TEXT if whole else ReadScope.SECTIONS
     out.update(
-        version_id=v["version_id"],
         text=window,
+        text_source="index",
         index_state="indexed",
         pdf_path=v["path"],
         read_scope=scope.value,
@@ -502,6 +568,117 @@ def read_paper(
         locator=(f"page={page}" if page is not None else f"chars={offset}-{offset + len(window)}"),
     )
     if record and window:
+        _record_read(lib, out, project, agent, task_id)
+    return out
+
+
+def _native_read(
+    lib: Library,
+    out: dict[str, Any],
+    v: dict[str, Any],
+    native: dict[str, Any],
+    page: int | None,
+    offset: int,
+    max_chars: int,
+    project: str | None,
+    agent: str | None,
+    task_id: str | None,
+    record: bool,
+) -> dict[str, Any]:
+    """The native text of one pinned version: page text from the cache, with physical page
+    offsets and gaps. No usable text means no text and no read, never a simulated one."""
+    text = native_text.load(lib, v["digest"])
+    pages: list[tuple[int, str | None, str | None]] = []
+    if text is not None:
+        try:
+            pages = [(p["page"], text.page_text(p["page"]), p["gap"]) for p in text.pages]
+        except native_text.NativeCorrupt:
+            text, native = None, {**native, "state": "corrupt", "reason": "native_cache_corrupt"}
+    if text is None:
+        out.update(
+            text=None,
+            text_source=None,
+            native=native,
+            reason=native.get("reason", "native_text_not_ready"),
+            next_action=native.get("next_action"),
+            pdf_path=v["path"],
+            read_scope=ReadScope.UNKNOWN.value,
+            note="no native text for this version yet; read the archived PDF directly",
+        )
+        return out
+    count = len(pages)
+    if page is not None and page > count:
+        raise LibraryError(
+            "invalid_argument", f"page {page} is beyond the document ({count} pages)"
+        )
+    chosen = [p for p in pages if page is None or p[0] == page]
+    parts: list[str] = []
+    spans: list[dict[str, Any]] = []
+    pos = 0
+    for n, body, gap in chosen:
+        if body is None:
+            continue
+        if parts:
+            pos += 2
+        spans.append({"page": n, "start": pos, "end": pos + len(body), "gap": gap})
+        parts.append(body)
+        pos += len(body)
+    full = "\n\n".join(parts)
+    window = full[offset : offset + max_chars]
+    end = offset + len(window)
+    in_window = [s for s in spans if s["start"] < end and s["end"] > offset] if window else []
+    usable = any(
+        s["gap"] in native_text.USABLE_GAPS
+        and full[max(s["start"], offset) : min(s["end"], end)].strip()
+        for s in in_window
+    )
+    gaps = [{"page": n, "reason": gap} for n, _, gap in chosen if gap is not None]
+    whole = (
+        page is None
+        and offset == 0
+        and len(window) == len(full)
+        and not any(g for _, _, g in pages)
+    )
+    scope = (
+        ReadScope.FULL_TEXT
+        if whole and usable
+        else ReadScope.SECTIONS
+        if usable
+        else ReadScope.UNKNOWN
+    )
+    out.update(
+        text=window,
+        text_source="native",
+        extraction=text.provenance(),
+        native=native,
+        pdf_path=v["path"],
+        read_scope=scope.value,
+        coverage={
+            "chars_returned": len(window),
+            "chars_available": len(full),
+            "offset": offset,
+            "truncated": offset > 0 or len(full) > end,
+            "page_count": count,
+            "pages_in_selection": [s["page"] for s in in_window] or None,
+            "page_offsets": [
+                {
+                    "page": s["page"],
+                    "start": max(s["start"], offset) - offset,
+                    "end": min(s["end"], end) - offset,
+                }
+                for s in in_window
+            ],
+            "gaps": gaps,
+            "page_mapping": "physical PDF pages (1-based)",
+        },
+        layout_note=LAYOUT_NOTE,
+        locator=(f"page={page}" if page is not None else f"chars={offset}-{end}"),
+    )
+    if not usable:
+        out["note"] = (
+            "no usable text in this selection (gap pages only); nothing was recorded as read"
+        )
+    if record and usable:
         _record_read(lib, out, project, agent, task_id)
     return out
 

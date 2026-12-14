@@ -812,11 +812,13 @@ class Registry:
         lease_s: float,
         types: list[str] | None = None,
         job_ids: list[str] | None = None,
+        priority: list[str] | None = None,
     ) -> dict[str, Any] | None:
         """Atomically lease the oldest due job. Expired leases are reclaimable.
 
         ``job_ids`` restricts the choice (used by ``--wait`` so a caller only ever drives the
-        jobs it is waiting for, never someone else's long-running job).
+        jobs it is waiting for, never someone else's long-running job). ``priority`` lists job
+        types to prefer, in order, before the age of the job (the worker's lane order).
         """
         now = utcnow()
         with self.write() as c:
@@ -833,7 +835,16 @@ class Registry:
                     return None
                 q += f" AND job_id IN ({','.join('?' * len(job_ids))})"
                 args += job_ids
-            q += " ORDER BY next_run, created_at LIMIT 1"
+            order = "next_run, created_at"
+            if priority:
+                order = (
+                    "CASE type "
+                    + " ".join(f"WHEN ? THEN {i}" for i in range(len(priority)))
+                    + f" ELSE {len(priority)} END, "
+                    + order
+                )
+                args += priority
+            q += f" ORDER BY {order} LIMIT 1"
             r = c.execute(q, args).fetchone()
             if not r:
                 return None

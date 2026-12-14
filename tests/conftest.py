@@ -169,8 +169,15 @@ class FakeRagflow:
         self.docs[doc_id]["status"] = "RUNNING"
 
     def list_chunks(
-        self, dataset_id: str, doc_id: str, *, page: int = 1, page_size: int = 100
+        self,
+        dataset_id: str,
+        doc_id: str,
+        *,
+        page: int = 1,
+        page_size: int = 100,
+        timeout: float | None = None,
     ) -> tuple[list[dict[str, Any]], int]:
+        self.list_calls = getattr(self, "list_calls", 0) + 1
         chunks = [] if self.es_lost else self.docs[doc_id]["chunks"]
         return chunks[(page - 1) * page_size : page * page_size], len(chunks)
 

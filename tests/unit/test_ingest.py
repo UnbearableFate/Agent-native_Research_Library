@@ -106,6 +106,7 @@ def test_ambiguous_upload_failure_does_not_duplicate_remote_document(
     r = submit_pdf(lib, "arxiv:2402.12345")
     w = Worker(lib)
     w.run_once()  # survey import
+    w.run_once()  # native text (local, before the index job)
     w.run_once()  # index: upload ambiguous -> retry_wait
     job = lib.registry.get_job(r["job_id"])
     idx = lib.registry.get_job(job["result"]["index_job_id"])
@@ -121,8 +122,8 @@ def test_worker_killed_mid_index_resumes_without_duplicate(
     lib: Library, fake_rf: FakeRagflow, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     submit_pdf(lib, "arxiv:2402.12345")
-    w1 = Worker(lib, owner="w1")
-    w1.run_once()  # import done, index queued
+    w1 = Worker(lib, owner="w1", types=["survey_import", "index"])
+    w1.run_once()  # import done, index queued (native text is another lane here)
     real_start = fake_rf.start_parse
 
     def die(ds: str, doc: str) -> None:
@@ -164,7 +165,7 @@ def test_embedding_fingerprint_mismatch_stops_indexing(
 def test_transient_ragflow_errors_retry_then_succeed(lib: Library, fake_rf: FakeRagflow) -> None:
     fake_rf.fail_next = [RagflowError("HTTP 503", status=503, retryable=True)]
     r = submit_pdf(lib, "arxiv:2402.12345")
-    w = Worker(lib)
+    w = Worker(lib, types=["survey_import", "index"])
     w.run_once()
     w.run_once()
     idx = lib.registry.get_job(lib.registry.get_job(r["job_id"])["result"]["index_job_id"])

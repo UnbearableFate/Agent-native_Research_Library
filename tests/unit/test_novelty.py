@@ -382,7 +382,7 @@ def test_incomplete_chunk_list_never_condemns_a_quote(
     lib.registry.update_index_document(row["id"], chunk_count=9)
     gone = ev(lib, pid, excerpt="The decoder never stops retrieving in any setting")
     assert gone["quote_state"] == "pending"  # may become decidable once the list is complete
-    assert gone["quote_detail"] == {"reason": "chunk_list_incomplete"}
+    assert gone["quote_detail"]["reason"] == "chunk_list_incomplete"
     assert ev(lib, pid)["quote_state"] == "verified"  # a hit is still a hit
 
 
@@ -440,7 +440,7 @@ def test_failed_parse_leaves_the_quote_pending_until_a_reparse(
     index_version(lib, fake_rf, vid, state="parse_failed")
     out = ev(lib, pid)
     assert out["quote_state"] == "pending"
-    assert out["quote_detail"] == {"reason": "parse_failed"}
+    assert out["quote_detail"]["reason"] == "parse_failed"
     [row] = lib.registry.index_documents_for_version(vid)
     lib.registry.update_index_document(row["id"], state="indexed")  # a successful retry
     assert novelty.verify_pending(lib)["states"] == {"verified": 1}
@@ -932,12 +932,15 @@ def test_migration_0007_on_a_populated_registry(tmp_path: Any) -> None:
         ).fetchone()
         assert (row["query"], row["project"], row["claim_id"]) == ("an old query", None, None)
         assert c.execute("SELECT COUNT(*) FROM novelty_claims").fetchone()[0] == 0
-        assert c.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 14
+        assert c.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 15
     again.record_search_run("new", "online", [], project="p", claim_id="C1", purpose="window")
 
 
 def undo_0008(c: Any) -> None:
     """Turn a registry back into one at version 7 (what a backup taken before 0008 holds)."""
+    for t in ("research_review_links", "research_reviews", "dossier_pins"):
+        c.execute(f"DROP TABLE {t}")
+    c.execute("DELETE FROM schema_migrations WHERE version=15")
     c.execute("DROP INDEX search_receipt")
     c.execute("ALTER TABLE search_runs DROP COLUMN receipt_id")
     c.execute("ALTER TABLE search_runs DROP COLUMN claim_revision")

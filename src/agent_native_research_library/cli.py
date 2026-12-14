@@ -39,7 +39,24 @@ dossier_app = typer.Typer(
     help="Domain dossiers: agent-written problem inventories and surveys, with checked citations.",
 )
 app.add_typer(dossier_app, name="dossier")
+native_app = typer.Typer(
+    no_args_is_help=True,
+    help="Native PDF text: the local, index-independent text of archived PDFs (operator steps).",
+)
+app.add_typer(native_app, name="native")
+review_app = typer.Typer(
+    no_args_is_help=True, help="Review records bound to the exact inputs a reviewer saw."
+)
+app.add_typer(review_app, name="review")
 JsonOpt = Annotated[bool, typer.Option("--json", help="Machine-readable JSON output.")]
+ModeOpt = Annotated[
+    str,
+    typer.Option(
+        "--evidence-mode",
+        help="local_only: check quotes against native PDF text and text snapshots, never contact "
+        "RAGFlow (a draft check); available_index: also read the parsed index of indexed versions",
+    ),
+]
 
 
 @app.callback()
@@ -187,6 +204,10 @@ def read(
     section: str | None = None,
     agent: str | None = None,
     project: str | None = None,
+    source: Annotated[
+        str,
+        typer.Option(help="auto | native (pinned PDF, local text only) | index (that version)"),
+    ] = "auto",
     json_out: JsonOpt = False,
 ) -> None:
     """Bounded text of a paper (records an honest read observation)."""
@@ -200,6 +221,7 @@ def read(
         section=section,
         agent=agent,
         project=project,
+        source=source,
     )
     _emit(r, json_out, (r.get("text") or r.get("note") or "") + f"\n[scope={r['read_scope']}]")
 
@@ -443,16 +465,38 @@ def audit(
         ),
     ] = False,
     all_: Annotated[bool, typer.Option("--all", help="list every reference and quote")] = False,
+    evidence_mode: ModeOpt = "available_index",
+    checkpoint: Annotated[
+        bool,
+        typer.Option(
+            help="the strict review checkpoint: read the complete same-version index of every "
+            "quoted indexed version within one 30 s deadline; an index that cannot be read makes "
+            "it incomplete (a strict problem). Implies --strict and available_index"
+        ),
+    ] = False,
     json_out: JsonOpt = False,
 ) -> None:
     """Check the citations and quotes of agent-written documents against the library: facts,
-    no grades."""
+    no grades. A local_only audit is draft_only: it can leave a misquote pending, never clear it."""
     from . import audit as audit_mod
 
-    out = audit_mod.audit_files(_lib(), files, project=project)
+    if checkpoint and evidence_mode != "available_index":
+        raise LibraryError("invalid_argument", "--checkpoint needs --evidence-mode available_index")
+    strict = strict or checkpoint
+    out = audit_mod.audit_files(
+        _lib(), files, project=project, evidence_mode=evidence_mode, checkpoint=checkpoint
+    )
     lines: list[str] = []
+    if out["draft_only"]:
+        lines.append("draft only (local_only): no index was read; this is no clearance")
     for f in out["files"]:
         s = f["summary"]
+        if checkpoint:
+            ck = s["checkpoint"]
+            lines.append(
+                f"{f['file']}: checkpoint {'complete' if ck['complete'] else 'INCOMPLETE'} "
+                f"({ck['index_reads']} index reads); digest {f['digest']}"
+            )
         lines.append(
             f"{f['file']}: {s['identifiers']} identifiers ({s['unresolved']} unresolved, "
             f"{s['papers_archived']} archived, {s['papers_indexed']} indexed); "
@@ -477,9 +521,11 @@ def audit(
             for q in f["quotes"]:
                 d = q.get("detail") or {}
                 why = d.get("against") or d.get("reason")  # e.g. stored abstract, parse_failed
+                src = d.get("source")
                 lines.append(
-                    f"  quote line {q['line']} {q['ref']} p.{q['page']}: {q['state']}"
+                    f"  quote line {q['line']} {q['selector']} p.{q['page']}: {q['state']}"
                     + (f" ({why})" if why else "")
+                    + (f" [{src} text]" if src and src != "abstract" else "")
                 )
             for u in f["web_links"]:
                 lines.append(f"  web (not verifiable): {u}")
@@ -493,12 +539,15 @@ def audit(
 def novelty_state(
     project: Annotated[str | None, typer.Option(help="default: repository directory name")] = None,
     proposal_id: ProposalOpt = None,
+    evidence_mode: ModeOpt = "available_index",
     json_out: JsonOpt = False,
 ) -> None:
     """Claims, evidence flags, queries run and judgements of one proposal of a project."""
     from . import novelty
 
-    st = novelty.get_novelty_state(_lib(), _novelty_project(project), proposal_id)
+    st = novelty.get_novelty_state(
+        _lib(), _novelty_project(project), proposal_id, evidence_mode=evidence_mode
+    )
     human = (
         f"project {st['project']}, proposal {st['proposal_id'] or '(default)'}: "
         f"{len(st['claims'])} claims, {len(st['evidence'])} evidence rows, "
@@ -522,6 +571,7 @@ def novelty_packet(
         bool, typer.Option(help="include the proposal text (leave it out: --no-proposal)")
     ] = True,
     proposal_id: ProposalOpt = None,
+    evidence_mode: ModeOpt = "available_index",
     json_out: JsonOpt = False,
 ) -> None:
     """The independent reviewer's material for one proposal (no verdicts, no model-written notes).
@@ -534,6 +584,7 @@ def novelty_packet(
         claim,
         include_proposal=proposal,
         proposal_id=proposal_id,
+        evidence_mode=evidence_mode,
     )
     _emit(out, json_out, out["text"])
 
@@ -543,12 +594,15 @@ def novelty_packet(
 def novelty_report(
     project: Annotated[str | None, typer.Option()] = None,
     proposal_id: ProposalOpt = None,
+    evidence_mode: ModeOpt = "available_index",
     json_out: JsonOpt = False,
 ) -> None:
     """Draft of the verdict table and the coverage block (every proposal, or --proposal-id)."""
     from . import novelty
 
-    out = novelty.export_novelty_report(_lib(), _novelty_project(project), proposal_id)
+    out = novelty.export_novelty_report(
+        _lib(), _novelty_project(project), proposal_id, evidence_mode=evidence_mode
+    )
     _emit(out, json_out, out["text"])
 
 
@@ -556,12 +610,28 @@ def novelty_report(
 @_guard
 def novelty_verify(
     project: Annotated[str | None, typer.Option(help="default: all projects")] = None,
+    evidence_mode: ModeOpt = "available_index",
+    not_found: Annotated[
+        bool,
+        typer.Option(
+            "--not-found",
+            help="also re-check full-text rows the index did not contain (only a match changes them)",
+        ),
+    ] = False,
     json_out: JsonOpt = False,
 ) -> None:
-    """Re-check evidence quotes that are still pending against the parsed text."""
+    """Re-check evidence quotes that are still pending against the native text and the index."""
     from . import novelty
 
-    _emit(novelty.verify_pending(_lib(), project=project), json_out)
+    _emit(
+        novelty.verify_pending(
+            _lib(),
+            project=project,
+            evidence_mode=evidence_mode,
+            states=("pending", "not_found") if not_found else ("pending",),
+        ),
+        json_out,
+    )
 
 
 @novelty_app.command("import")
@@ -611,10 +681,19 @@ def novelty_adopt(
 @_guard
 def worker(
     once: Annotated[bool, typer.Option(help="process due jobs then exit")] = False,
+    type_: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--type",
+            help="run only these job types (repeatable). The local lane: --type survey_import "
+            "--type native_extract; the index lane: --type index",
+        ),
+    ] = None,
     json_out: JsonOpt = False,
 ) -> None:
-    """Run the durable job worker (single process)."""
-    w = Worker(_lib())
+    """Run the durable job worker (single process). With --type it leases only those job types;
+    without it, it runs every type, imports and native extraction first (bounded fairness)."""
+    w = Worker(_lib(), types=type_)
     if once:
         n = 0
         while w.run_once():
@@ -647,6 +726,33 @@ def dossier_save(
     strict: Annotated[
         bool, typer.Option(help="refuse to save when the strict audit fails")
     ] = False,
+    evidence_mode: ModeOpt = "available_index",
+    checkpoint: Annotated[
+        bool,
+        typer.Option(
+            help="run the strict available_index checkpoint (bounded, complete same-version "
+            "indexes); required with --confirmed"
+        ),
+    ] = False,
+    base_survey: Annotated[
+        str | None,
+        typer.Option(
+            "--base-survey",
+            help="REVISION:DIGEST of the survey a problem inventory is derived from (required "
+            "for an inventory)",
+        ),
+    ] = None,
+    expected_latest: Annotated[
+        int | None,
+        typer.Option(
+            "--expected-latest",
+            help="refuse if the latest revision of this kind is not this one (0: none yet)",
+        ),
+    ] = None,
+    review_id: Annotated[
+        str | None,
+        typer.Option("--review-id", help="link the new revision to this review record"),
+    ] = None,
     json_out: JsonOpt = False,
 ) -> None:
     """Store a new revision (the audit runs first and is kept with it)."""
@@ -665,10 +771,20 @@ def dossier_save(
         project=project,
         task_id=task_id,
         strict=strict,
+        evidence_mode=evidence_mode,
+        checkpoint=checkpoint,
+        base_survey=base_survey,
+        expected_latest=expected_latest,
+        review_id=review_id,
     )
     human = (
-        f"{out['label']} {out['kind']} revision {out['revision']}"
+        f"{out['label']} {out['kind']} revision {out['revision']} digest {out['digest']}"
         + (" (unchanged: the stored revision)" if out["duplicate"] else "")
+        + (
+            f"; base survey revision {out['base_survey']['revision']}"
+            if out.get("base_survey")
+            else ""
+        )
         + (f"; audit {out['audit']}" if "audit" in out else "")
     )
     _emit(out, json_out, human)
@@ -680,22 +796,32 @@ def dossier_show(
     label: str,
     kind: KindOpt,
     revision: RevOpt = "latest",
+    evidence_mode: ModeOpt = "available_index",
     json_out: JsonOpt = False,
 ) -> None:
     """Metadata, audit (at save time and now), ledger summary and staleness of a revision."""
     from . import dossiers
 
-    out = dossiers.get_dossier(_lib(), label, kind, revision, with_text=False)
+    out = dossiers.get_dossier(
+        _lib(), label, kind, revision, with_text=False, evidence_mode=evidence_mode
+    )
     st = out["staleness"]
     lines = [
         f"{out['label']} {out['kind']} revision {out['revision']}"
         f"{' (confirmed)' if out['confirmed'] else ''}, cut-off {out['cutoff_date']} "
-        f"({st['days_since_cutoff']} days ago), saved {out['created_at']}",
+        f"({st['days_since_cutoff']} days ago), saved {out['created_at']}, digest {out['digest']}",
         f"audit now: {out['audit_now']}",
         f"papers published after the cut-off seen under the label: "
         f"{st['papers_published_after_cutoff']}; cited papers with a newer version: "
         f"{len(st['cited_papers_with_newer_version'])}",
     ]
+    if "pair_state" in out:
+        b = out["base_survey"]
+        lines.append(
+            f"pair: {out['pair_state']}"
+            + (f" (survey revision {b['revision']} digest {b['digest']})" if b else "")
+        )
+    lines.append(f"review: {out['reviews']['state']}")
     lines += [f"  ! line {p['line']}: {p['kind']}" for p in out["problems_now"] if p["strict"]]
     _emit(out, json_out, "\n".join(lines))
 
@@ -752,7 +878,129 @@ def dossier_list(
         )
         for d in out["dossiers"]
     ]
+    seen: set[str] = set()
+    for d in out["dossiers"]:
+        if d["label"] in seen:
+            continue
+        seen.add(d["label"])
+        pair = d["latest_confirmed_pair"]
+        lines.append(
+            f"{d['label']} latest confirmed pair: "
+            + (
+                f"survey {pair['survey']['revision']} + inventory {pair['inventory']['revision']}"
+                if pair
+                else "none"
+            )
+        )
     _emit(out, json_out, "\n".join(lines) or "(no dossiers)")
+
+
+# -- native text --------------------------------------------------------------------------------
+@native_app.command("backfill")
+@_guard
+def native_backfill(
+    limit: Annotated[int | None, typer.Option(help="queue at most this many versions")] = None,
+    retry_failed: Annotated[
+        bool, typer.Option("--retry-failed", help="requeue terminal failures of this build")
+    ] = False,
+    version: Annotated[
+        list[str] | None, typer.Option("--version", help="only these version ids (repeatable)")
+    ] = None,
+    json_out: JsonOpt = False,
+) -> None:
+    """Queue native extraction for archived PDFs without current native text (resumable: run it
+    again to continue). A worker running native_extract does the work."""
+    from . import native_text
+
+    out = native_text.backfill(_lib(), limit=limit, retry_failed=retry_failed, version_ids=version)
+    _emit(out, json_out, json.dumps(out, ensure_ascii=False))
+
+
+@native_app.command("status")
+@_guard
+def native_status(
+    version_id: Annotated[str, typer.Argument(help="a version id")],
+    json_out: JsonOpt = False,
+) -> None:
+    """Native-text state of one archived version."""
+    from . import native_text
+
+    lib = _lib()
+    v = lib.registry.get_version(version_id)
+    if v is None:
+        raise LibraryError("not_found", f"unknown version {version_id}")
+    out = native_text.status(lib, v)
+    _emit(out, json_out, json.dumps(out, ensure_ascii=False))
+
+
+@native_app.command("revoke")
+@_guard
+def native_revoke(
+    digest: Annotated[str, typer.Argument(help="the BLAKE2b digest of the archived PDF")],
+    json_out: JsonOpt = False,
+) -> None:
+    """Withdraw the cached native text of a digest (kept aside, never served again; backfill
+    extracts it anew). Verified evidence keeps its stored provenance."""
+    from . import native_text
+
+    out = native_text.revoke(_lib(), digest)
+    _emit(out, json_out, json.dumps(out, ensure_ascii=False))
+
+
+# -- review records -----------------------------------------------------------------------------
+@review_app.command("record")
+@_guard
+def review_record(
+    file: Annotated[Path, typer.Option("--file", help="a JSON object with the record fields")],
+    json_out: JsonOpt = False,
+) -> None:
+    """Store one review record (fields as the MCP tool record_research_review takes them)."""
+    from . import research_reviews
+
+    body = json.loads(file.read_text(encoding="utf-8"))
+    if not isinstance(body, dict):
+        raise LibraryError("invalid_argument", "the file holds one JSON object")
+    try:
+        out = research_reviews.record_review(_lib(), **body)
+    except TypeError as e:
+        raise LibraryError("invalid_argument", f"unknown or missing field: {e}") from None
+    _emit(out, json_out, f"review {out['review_id']}: {out['status']} ({out['identity']})")
+
+
+@review_app.command("link")
+@_guard
+def review_link(
+    review_id: str,
+    label: str,
+    kind: KindOpt,
+    revision: Annotated[int, typer.Option("--revision")],
+    json_out: JsonOpt = False,
+) -> None:
+    """Link a saved dossier revision to a review (reviewed_input or author_resolved)."""
+    from . import research_reviews
+
+    out = research_reviews.link_review(_lib(), review_id, label, kind, revision)
+    _emit(out, json_out, f"{out['dossier_id']}: {out['relation']}")
+
+
+@review_app.command("show")
+@_guard
+def review_show(
+    project: Annotated[str, typer.Argument(help="domain label or project")],
+    review_id: Annotated[str | None, typer.Option("--review-id")] = None,
+    offset: int = 0,
+    json_out: JsonOpt = False,
+) -> None:
+    """Review records of a project, with the revisions linked to each."""
+    from . import research_reviews
+
+    out = research_reviews.get_reviews(_lib(), project, review_id=review_id, offset=offset)
+    lines = [
+        f"{r['review_id']} {r['created_at']}: {r['status']} ({r['identity']}), "
+        f"{len(r['inputs'])} inputs, {len(r['links'])} links"
+        for r in out["reviews"]
+    ]
+    _emit(out, json_out, "\n".join(lines) or "(no reviews)")
 
 
 def main() -> None:

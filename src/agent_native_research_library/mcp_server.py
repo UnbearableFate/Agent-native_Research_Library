@@ -13,7 +13,16 @@ from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
 
 from . import annotations as notes
-from . import dossiers, novelty, research_policy, search_receipts, service, survey_intake
+from . import (
+    dossiers,
+    novelty,
+    progress,
+    research_policy,
+    research_reviews,
+    search_receipts,
+    service,
+    survey_intake,
+)
 from .config import load_config
 from .library import Library, LibraryError
 from .ragflow import RagflowError
@@ -94,6 +103,34 @@ def record_search_receipt(project: str, receipt: search_receipts.SearchReceipt) 
 
 @mcp.tool
 @_wrap
+def record_search_receipts(project: str, receipts: list[dict[str, Any]]) -> dict[str, Any]:
+    """Record a batch of host-reported search attempts (at most 100; e.g. all attempts of one
+    completed task). Each item is validated and stored on its own and gets its own result (ok, or
+    error_code and error), so fix and resend only the failed ones. After a lost acknowledgement
+    resend the same batch: stored items return duplicate=true."""
+    return search_receipts.record_many(lib(), project, receipts)
+
+
+@mcp.tool
+@_wrap
+def get_progress(
+    project: str,
+    submission_ids: list[str] | None = None,
+    task_prefix: str | None = None,
+    offset: int = 0,
+) -> dict[str, Any]:
+    """A read-only snapshot of one project's intake: per submitted item the import state, the
+    bound paper_id/version_id, native-text and index state, and the project's unsettled quote
+    checks on that version; by submission_ids, or by task_prefix (also counts its search
+    receipts). Unknown is null, not zero. It runs nothing and waits for nothing: call it on resume
+    or after a relevant completion, never as a polling loop. Follow next_offset until null."""
+    return progress.get_progress(
+        lib(), project, submission_ids=submission_ids, task_prefix=task_prefix, offset=offset
+    )
+
+
+@mcp.tool
+@_wrap
 def get_search_receipts(project: str, task_prefix: str, offset: int = 0) -> dict[str, Any]:
     """Replay host-reported searches by task prefix; follow next_offset until null."""
     return search_receipts.history(lib(), project, task_prefix, offset)
@@ -150,7 +187,11 @@ def get_survey_status(submission_id: str) -> dict[str, Any]:
 @mcp.tool
 @_wrap
 def get_dossier(
-    label: str, kind: str, revision: str = "latest", include_text: bool = True
+    label: str,
+    kind: str,
+    revision: str = "latest",
+    include_text: bool = True,
+    evidence_mode: str = "available_index",
 ) -> dict[str, Any]:
     """A domain dossier (kind = problem_inventory | survey) under a domain label such as
     "domain-b.video-world-models": revision = latest | confirmed | <number>. Returns the text, its
@@ -158,15 +199,23 @@ def get_dossier(
     the label's search ledger summary and staleness facts (days since the cut-off, newer papers
     seen under the label, cited papers with a newer archived version). Agent-written: the library
     checked citations and quotes, not conclusions. Saving is CLI only (research-library dossier
-    save)."""
-    return dossiers.get_dossier(lib(), label, kind, revision, with_text=include_text)
+    save). A problem_inventory carries base_survey (the exact survey revision and digest it
+    pins) and pair_state: only "confirmed_pair" links two confirmed rows. audit_now is a fresh
+    check (evidence_mode "local_only" never contacts RAGFlow); audit_at_save is what the save
+    checked. reviews tells whether a completed review saw these exact bytes."""
+    return dossiers.get_dossier(
+        lib(), label, kind, revision, with_text=include_text, evidence_mode=evidence_mode
+    )
 
 
 @mcp.tool
 @_wrap
 def list_dossiers(prefix: str | None = None) -> dict[str, Any]:
     """Domain dossiers by label and kind, with the latest and latest confirmed revision and their
-    cut-off dates. prefix filters labels (e.g. "domain-b.")."""
+    cut-off dates, and per label latest_confirmed_pair: the newest confirmed inventory with the
+    confirmed survey revision it pins (ids, revisions, digests), or null. Use the pair, never the
+    two per-kind "confirmed" entries, to read a survey with its inventory. prefix filters labels
+    (e.g. "domain-b.")."""
     return dossiers.list_dossiers(lib(), prefix)
 
 
@@ -190,8 +239,16 @@ def read_paper_tool(
     agent: str | None = None,
     project: str | None = None,
     task_id: str | None = None,
+    source: str = "auto",
 ) -> dict[str, Any]:
-    """Bounded text of an archived paper with honest coverage and read scope."""
+    """Bounded text of an archived paper with honest coverage and read scope.
+
+    Pin the version (version_id) for anything you will cite. source = "native" reads the local
+    native text of the pinned PDF (physical pages, page offsets, gaps; never contacts RAGFlow);
+    "index" reads the parsed index of that version; "auto" reads the index when the version is
+    indexed and the native text of a pinned version that is not. No usable text means text=null
+    with the reason and the archived pdf_path; nothing is then recorded as read. Tables, formulas
+    and multi-column layout in native text need a check of the rendered page or a stated gap."""
     return read_paper(
         lib(),
         paper_id,
@@ -204,6 +261,7 @@ def read_paper_tool(
         agent=agent,
         project=project,
         task_id=task_id,
+        source=source,
     )
 
 
@@ -271,12 +329,18 @@ def search_annotations(
 
 @mcp.tool
 @_wrap
-def get_novelty_state(project: str, proposal_id: str | None = None) -> dict[str, Any]:
+def get_novelty_state(
+    project: str, proposal_id: str | None = None, evidence_mode: str = "available_index"
+) -> dict[str, Any]:
     """Call first in a novelty check: the claims, evidence (with stale/abstract-only/unverified
     flags), queries already run with their last date, judgements, reviews and the configured
     search-subagent model of one proposal of the project (proposal_id; default ""), plus an index
-    of all its proposals. It saves re-reading papers; it does not replace searching."""
-    return novelty.get_novelty_state(lib(), project, proposal_id)
+    of all its proposals. It saves re-reading papers; it does not replace searching. Pending quote
+    checks are retried first.
+    evidence_mode = "local_only" checks quotes against the native PDF text and text snapshots
+    without contacting RAGFlow (use it while reading and drafting); "available_index" (default)
+    also reads the parsed index of indexed versions, within a bounded deadline."""
+    return novelty.get_novelty_state(lib(), project, proposal_id, evidence_mode=evidence_mode)
 
 
 @mcp.tool
@@ -321,6 +385,7 @@ def save_evidence(
     verified_on: str | None = None,
     agent: str | None = None,
     model: str | None = None,
+    evidence_mode: str = "available_index",
 ) -> dict[str, Any]:
     """Record what a paper says about a claim, and where. No judgements here.
 
@@ -330,9 +395,15 @@ def save_evidence(
     not_found | pending | unverifiable) or "paraphrase" (your statement of what is there; not
     machine-checked). Keep excerpts short and contiguous (an ellipsis splits a quote into parts that
     must each be found, in order and within about 60 words of each other; such a match is
-    marked elided and does not alone satisfy the verified-excerpt warning). Pass version_id from read_paper's result so the quote is checked
-    against the text you read. Saving the same excerpt again returns the stored row (duplicate:
-    true). Do not store model-written notes as evidence."""
+    marked elided and does not alone satisfy the verified-excerpt warning). Always pass version_id
+    (the pinned version you read) so the quote is checked against that version's text; without it
+    the version is chosen by index state (version_unpinned). A verified check is never redone; a
+    pending one is retried automatically (native text published, version indexed, state reads).
+    Saving the same excerpt again returns the stored row (duplicate: true). Do not store
+    model-written notes as evidence.
+    evidence_mode = "local_only" checks quotes against the native PDF text and text snapshots
+    without contacting RAGFlow (use it while reading and drafting); "available_index" (default)
+    also reads the parsed index of indexed versions, within a bounded deadline."""
     return novelty.save_evidence(
         lib(),
         project=project,
@@ -346,6 +417,7 @@ def save_evidence(
         verified_on=verified_on,
         agent=agent,
         model=model,
+        evidence_mode=evidence_mode,
     )
 
 
@@ -356,14 +428,23 @@ def export_review_packet(
     claim_ids: list[str] | None = None,
     include_proposal: bool = True,
     proposal_id: str | None = None,
+    evidence_mode: str = "available_index",
 ) -> dict[str, Any]:
     """The text to give an independent reviewer for one proposal (proposal_id; default ""):
     proposal, claims with necessary conditions, candidate links and evidence. Contains no verdicts
     and no model-written notes. If the review is run by another provider's model, this text is
     sent to that provider; with include_proposal=false the proposal text is left out (claims and
-    excerpts stay)."""
+    excerpts stay).
+    evidence_mode = "local_only" checks quotes against the native PDF text and text snapshots
+    without contacting RAGFlow (use it while reading and drafting); "available_index" (default)
+    also reads the parsed index of indexed versions, within a bounded deadline."""
     return novelty.export_review_packet(
-        lib(), project, claim_ids, include_proposal=include_proposal, proposal_id=proposal_id
+        lib(),
+        project,
+        claim_ids,
+        include_proposal=include_proposal,
+        proposal_id=proposal_id,
+        evidence_mode=evidence_mode,
     )
 
 
@@ -418,11 +499,15 @@ def save_assessment(
     coverage_gaps: str | None = None,
     agent: str | None = None,
     model: str | None = None,
+    evidence_mode: str = "available_index",
 ) -> dict[str, Any]:
     """Store your conclusion for one claim: verdict = prior_art | partial_overlap |
     no_equivalent_found | insufficient_evidence, the closest paper and place, the conditions it
     covers, what remains, what is unknown. The library does not decide; it returns warnings when
-    the recorded evidence or searches do not support the verdict."""
+    the recorded evidence or searches do not support the verdict.
+    evidence_mode = "local_only" checks quotes against the native PDF text and text snapshots
+    without contacting RAGFlow (use it while reading and drafting); "available_index" (default)
+    also reads the parsed index of indexed versions, within a bounded deadline."""
     return novelty.save_assessment(
         lib(),
         project=project,
@@ -437,16 +522,95 @@ def save_assessment(
         coverage_gaps=coverage_gaps,
         agent=agent,
         model=model,
+        evidence_mode=evidence_mode,
     )
 
 
 @mcp.tool
 @_wrap
-def export_novelty_report(project: str, proposal_id: str | None = None) -> dict[str, Any]:
+def export_novelty_report(
+    project: str, proposal_id: str | None = None, evidence_mode: str = "available_index"
+) -> dict[str, Any]:
     """Draft of the verdict table and the coverage block (cut-off, windows, sources answered and
     failed, review status, warnings) built from the stored records: of every proposal of the
-    project (one table with a Proposal column, then a section per proposal), or of proposal_id."""
-    return novelty.export_novelty_report(lib(), project, proposal_id)
+    project (one table with a Proposal column, then a section per proposal), or of proposal_id.
+    evidence_mode = "local_only" checks quotes against the native PDF text and text snapshots
+    without contacting RAGFlow (use it while reading and drafting); "available_index" (default)
+    also reads the parsed index of indexed versions, within a bounded deadline."""
+    return novelty.export_novelty_report(lib(), project, proposal_id, evidence_mode=evidence_mode)
+
+
+@mcp.tool
+@_wrap
+def record_research_review(
+    project: str,
+    inputs: list[dict[str, Any]],
+    status: str,
+    session_model: str,
+    reviewer_model: str | None = None,
+    reviewer_cli: str | None = None,
+    reviewer_effort: str | None = None,
+    identity_evidence: str | None = None,
+    observed_models: list[str] | None = None,
+    role_attributed: bool = False,
+    cutoff_date: str | None = None,
+    capability_gaps: list[str] | None = None,
+    search_attempted: list[str] | None = None,
+    search_unavailable: list[str] | None = None,
+    allow_scout: bool = False,
+    host_scout_permitted: bool = False,
+    scouts_used: int = 0,
+    dispositions: list[dict[str, Any]] | None = None,
+    unresolved: list[str] | None = None,
+    reason: str | None = None,
+    agent: str | None = None,
+    task_id: str | None = None,
+) -> dict[str, Any]:
+    """Record one independent review of research inputs (deep research: the draft survey and
+    inventory). inputs: [{name, digest}] with the digest of the exact bytes reviewed (from
+    `research-library audit` or get_dossier), plus label/kind/revision for a saved revision.
+    Families are derived from the model ids, never from the CLI name: status "completed" is stored
+    only with an attributable reviewer (reviewer_model, identity_evidence such as the model the
+    run reported, observed_models of one family unless role_attributed) of another family than
+    session_model; otherwise it is stored as not_completed with the reasons. Record capability
+    gaps and the search channels tried and unavailable; scouts_used > 0 needs allow_scout and the
+    host's actual permission. dispositions: [{finding, disposition: accepted | partially_accepted
+    | rejected | deferred, note}]. Link the resulting revision with `dossier save --review-id`."""
+    return research_reviews.record_review(
+        lib(),
+        project=project,
+        inputs=inputs,
+        status=status,
+        session_model=session_model,
+        reviewer_model=reviewer_model,
+        reviewer_cli=reviewer_cli,
+        reviewer_effort=reviewer_effort,
+        identity_evidence=identity_evidence,
+        observed_models=observed_models,
+        role_attributed=role_attributed,
+        cutoff_date=cutoff_date,
+        capability_gaps=capability_gaps,
+        search_attempted=search_attempted,
+        search_unavailable=search_unavailable,
+        allow_scout=allow_scout,
+        host_scout_permitted=host_scout_permitted,
+        scouts_used=scouts_used,
+        dispositions=dispositions,
+        unresolved=unresolved,
+        reason=reason,
+        agent=agent,
+        task_id=task_id,
+    )
+
+
+@mcp.tool
+@_wrap
+def get_research_reviews(
+    project: str, review_id: str | None = None, offset: int = 0
+) -> dict[str, Any]:
+    """Review records of a project (or one), with the inputs, reviewer evidence, capabilities,
+    dispositions, unresolved items and the dossier revisions linked to each."""
+    return research_reviews.get_reviews(lib(), project, review_id=review_id, offset=offset)
 
 
 @mcp.tool

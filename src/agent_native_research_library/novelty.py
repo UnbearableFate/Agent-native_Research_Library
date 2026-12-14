@@ -21,7 +21,7 @@ from . import retrieval
 from .dates import PUBLIC_KINDS, latest_possible
 from .ledger import qkey, query_ledger
 from .library import Library, LibraryError
-from .quotes import IndexCache, check_in_version, find_in_text
+from .quotes import CHECKPOINT_DEADLINE_S, IndexCache, check_in_version, check_mode, find_in_text
 from .registry import new_id
 from .schemas import utcnow
 
@@ -40,6 +40,7 @@ NETWORK_REASONS = (
     "ragflow_unavailable",
     "chunk_list_incomplete",
     "index_unavailable",
+    "deadline_exhausted",
     "verification_error",
 )
 RECHECK_BACKOFF_S = 30
@@ -368,10 +369,12 @@ def _locator(value: Any, basis: str) -> dict[str, Any]:
     return out
 
 
-def _fulltext_version(lib: Library, paper: dict[str, Any], version_id: str | None) -> str:
-    """The version a ``fulltext`` excerpt belongs to: the one given, else the one ``read_paper``
-    reads (the latest indexed version, else the latest archived one), so the quote is checked
-    against the text the agent actually saw."""
+def _fulltext_version(
+    lib: Library, paper: dict[str, Any], version_id: str | None
+) -> tuple[str, str]:
+    """The version a ``fulltext`` excerpt belongs to, with the reason: the one given
+    (``pinned``), else the one an unpinned ``read_paper`` reads (the latest indexed version, else
+    the latest archived one; legacy, index-dependent: pin the version instead)."""
     versions = {v["version_id"]: v for v in paper["versions"]}
     archived = [v for v in paper["versions"] if v.get("digest")]
     if version_id is not None:
@@ -384,15 +387,15 @@ def _fulltext_version(lib: Library, paper: dict[str, Any], version_id: str | Non
                 "basis_unsupported",
                 f"version {version_id} has no archived PDF; basis=fulltext is not possible",
             )
-        return version_id
+        return version_id, "pinned"
     if not archived:
         raise LibraryError(
             "basis_unsupported",
             "basis=fulltext needs an archived PDF of this paper (submit the source file first); "
             "use basis=abstract for 'abstract only' evidence",
         )
-    selected, _ = retrieval.readable_version(lib, archived)
-    return str(selected["version_id"])
+    selected, _, reason = retrieval.select_version(lib, archived)
+    return str(selected["version_id"]), reason
 
 
 def save_evidence(
@@ -409,6 +412,7 @@ def save_evidence(
     verified_on: str | None = None,
     agent: str | None = None,
     model: str | None = None,
+    evidence_mode: str = "available_index",
 ) -> dict[str, Any]:
     """Store what a paper says about a claim, and where. No judgement belongs here.
 
@@ -417,9 +421,13 @@ def save_evidence(
     looks for it in the parsed text, or in the stored abstract) or ``paraphrase`` (the author's
     statement of what the paper shows at that place; never machine-checked). Saving the same
     excerpt again for the same claim revision, paper, version and place returns the stored row.
-    """
+
+    ``evidence_mode`` = ``local_only`` checks the quote against the native text (and text
+    snapshots) without contacting RAGFlow; ``available_index`` also reads the index of an indexed
+    version."""
     proj = project_label(project)
     cid = check_claim_id(claim_id)
+    mode = check_mode(evidence_mode)
     if basis not in BASES:
         raise LibraryError("invalid_argument", f"basis must be one of {list(BASES)}")
     if form not in FORMS:
@@ -439,7 +447,9 @@ def save_evidence(
         raise LibraryError("not_found", f"project {proj} has no claim {cid}; save_claims first")
     if version_id is not None and version_id not in {v["version_id"] for v in paper["versions"]}:
         raise LibraryError("not_found", f"version {version_id} does not belong to paper {pid}")
-    vid = _fulltext_version(lib, paper, version_id) if basis == "fulltext" else None
+    vid, selection = (
+        _fulltext_version(lib, paper, version_id) if basis == "fulltext" else (None, None)
+    )
 
     state = "not_applicable" if form == "paraphrase" else "pending"
     with reg.write() as c:  # find-or-insert in one transaction: a retry never duplicates the row
@@ -474,10 +484,10 @@ def save_evidence(
                     utcnow(),
                 ),
             )
-    if form == "verbatim":
-        verify_evidence_row(lib, evidence_id)  # never raises: a failed check leaves it pending
+    if form == "verbatim":  # never raises: a failed check leaves it pending
+        verify_evidence_row(lib, evidence_id, cache=IndexCache(lib, mode=mode))
     row = _evidence_row(lib, evidence_id)
-    return {
+    out = {
         "evidence_id": evidence_id,
         "duplicate": duplicate,
         "project": proj,
@@ -491,13 +501,26 @@ def save_evidence(
         "quote_detail": row["quote_detail"],
         "note": _STATE_NOTES[row["quote_state"]],
     }
+    if selection is not None:
+        out["selection_reason"] = selection
+        if selection != "pinned":
+            out["warnings"] = [
+                "version_unpinned: the version was selected by index state; pass version_id"
+            ]
+    return out
 
 
 _STATE_NOTES = {
-    "verified": "the excerpt was found in the parsed text (MinerU output; formulas may differ from the PDF)",
-    "not_found": "indexed text exists but the excerpt was not found: a quote error, or a formula/OCR difference; check the PDF",
-    "pending": "not checked yet (see quote_detail.reason); it is re-checked when the version finishes "
-    "indexing and whenever get_novelty_state or an export is called, or by `research-library novelty verify`",
+    "verified": "the excerpt was found in the text of this version (quote_detail.source: native "
+    "PDF text, the parsed index text or a text snapshot; formulas and tables may differ from the "
+    "rendered PDF). A match is not equivalence",
+    "not_found": "the complete parsed text of this version does not contain the excerpt (in that "
+    "extraction only): a quote error, or a formula/OCR/layout difference; check the PDF. A later "
+    "native match replaces it",
+    "pending": "not settled yet (see quote_detail.reason and next_action): no text yet, a native "
+    "miss (never proof of absence) or an index that was not read. It is re-checked when native "
+    "text is published or the version is indexed, whenever get_novelty_state or an export is "
+    "called, or by `research-library novelty verify`",
     "unverifiable": "no text to check against (see quote_detail) or the excerpt is too short to verify",
     "not_applicable": "a paraphrase is the author's statement and is not machine-checked",
 }
@@ -541,13 +564,25 @@ def verify_evidence_row(lib: Library, evidence_id: str, *, cache: IndexCache | N
     row = _evidence_row(lib, evidence_id)
     if row["form"] != "verbatim":
         return str(row["quote_state"])
+    if row["quote_state"] == "verified":  # monotone: a verified row is never checked again
+        return "verified"
     try:
         state, detail = _check(lib, row, cache or IndexCache(lib))
     except Exception as e:  # noqa: BLE001 - a check must never fail the caller or the index job
         log.warning("evidence verification failed for %s", evidence_id, exc_info=True)
         state, detail = "pending", {"reason": "verification_error", "error": type(e).__name__}
-    if state == "pending" and row["quote_state"] in ("verified", "not_found"):
-        return str(row["quote_state"])
+    if row["quote_state"] == "not_found" and state != "verified":
+        return "not_found"  # a later miss or a pending check never replaces a conclusive negative
+    if state == "verified" and row["quote_state"] == "not_found":
+        prev = row["quote_detail"] or {}
+        detail = {
+            **detail,
+            "previous": {
+                "state": "not_found",
+                "source": prev.get("source", "index"),
+                "against": prev.get("against"),
+            },
+        }
     if (
         state == row["quote_state"]
         and detail == row["quote_detail"]
@@ -557,7 +592,8 @@ def verify_evidence_row(lib: Library, evidence_id: str, *, cache: IndexCache | N
     with lib.registry.write() as c:
         cur = c.execute(
             "UPDATE novelty_evidence SET quote_state=?, quote_checked_at=?, quote_detail_json=? "
-            "WHERE evidence_id=? AND quote_state IS ? AND quote_checked_at IS ?",
+            "WHERE evidence_id=? AND quote_state IS ? AND quote_checked_at IS ? "
+            "AND quote_state IS NOT 'verified'",
             (
                 state,
                 utcnow(),
@@ -583,16 +619,26 @@ def verify_pending(
     claim_ids: list[str] | None = None,
     limit: int = 200,
     backoff_s: int = 0,
+    states: tuple[str, ...] = ("pending",),
+    evidence_mode: str = "available_index",
+    deadline_s: float | None = None,
 ) -> dict[str, Any]:
     """Re-check evidence still ``pending`` (optionally of one project or version). Each version's
     text is listed once, and the run stops asking RAGFlow after its first failure. With
     ``backoff_s`` a row whose last check needed RAGFlow and failed less than that many seconds ago
-    is left alone (reads must not wait for a hung RAGFlow on every call)."""
+    is left alone (reads must not wait for a hung RAGFlow on every call).
+
+    ``states`` may add ``not_found``: full-text rows whose index found nothing are checked again
+    (after native text is published) and only a match changes them. ``evidence_mode`` and
+    ``deadline_s`` are those of ``IndexCache``. Verified rows are never checked again."""
+    mode = check_mode(evidence_mode)
+    wanted = [st for st in states if st in ("pending", "not_found")] or ["pending"]
     sql = (
-        "SELECT evidence_id, quote_checked_at, quote_detail_json FROM novelty_evidence "
-        "WHERE quote_state='pending'"
+        "SELECT evidence_id, quote_checked_at, quote_detail_json FROM novelty_evidence "  # noqa: S608 -- placeholders only
+        f"WHERE quote_state IN ({','.join('?' * len(wanted))}) AND form='verbatim' "
+        "AND (quote_state='pending' OR basis='fulltext')"
     )
-    args: list[Any] = []
+    args: list[Any] = list(wanted)
     if project:
         sql += " AND project=?"
         args.append(project_label(project))
@@ -609,7 +655,7 @@ def verify_pending(
     ids = [r["evidence_id"] for r in rows if not _backed_off(r, now, backoff_s)]
     ids = ids[: max(1, min(limit, 1000))]
     counts: dict[str, int] = {}
-    cache = IndexCache(lib)
+    cache = IndexCache(lib, mode=mode, deadline_s=deadline_s)
     for eid in ids:
         st = verify_evidence_row(lib, eid, cache=cache)
         counts[st] = counts.get(st, 0) + 1
@@ -630,17 +676,28 @@ def _backed_off(row: Any, now: datetime, backoff_s: int) -> bool:
 
 
 def verify_pending_for_version(lib: Library, version_id: str) -> None:
-    """Called when a version finishes indexing; never raises (it must not fail the index job)."""
+    """Called when a version finishes indexing (on the index lane, which may read RAGFlow); never
+    raises (it must not fail the index job)."""
     try:
         verify_pending(lib, version_id=version_id)
     except Exception:  # noqa: BLE001
         log.warning("evidence verification after indexing failed", exc_info=True)
 
 
-def _recheck(lib: Library, project: str, claim_ids: list[str] | None = None) -> None:
-    """Re-check this project's (or these claims') pending rows before they are read; best effort."""
+def _recheck(
+    lib: Library, project: str, claim_ids: list[str] | None = None, mode: str = "available_index"
+) -> None:
+    """Re-check this project's (or these claims') pending rows before they are read; best effort.
+    A local-only read never contacts RAGFlow; otherwise the index reads share one deadline."""
     try:
-        verify_pending(lib, project=project, claim_ids=claim_ids, backoff_s=RECHECK_BACKOFF_S)
+        verify_pending(
+            lib,
+            project=project,
+            claim_ids=claim_ids,
+            backoff_s=RECHECK_BACKOFF_S,
+            evidence_mode=mode,
+            deadline_s=None if mode == "local_only" else CHECKPOINT_DEADLINE_S,
+        )
     except Exception:  # noqa: BLE001
         log.warning("re-check of pending evidence failed", exc_info=True)
 
@@ -792,12 +849,14 @@ def save_assessment(
     coverage_gaps: str | None = None,
     agent: str | None = None,
     model: str | None = None,
+    evidence_mode: str = "available_index",
 ) -> dict[str, Any]:
     """Store the session's conclusion for one claim. The library does not decide it; it stores
     it with ``warnings`` for what the recorded evidence and searches do not support. The warnings
     are kept as ``warnings_at_save``; state and report recompute them from the current records."""
     proj = project_label(project)
     cid = check_claim_id(claim_id)
+    mode = check_mode(evidence_mode)
     if verdict not in VERDICTS:
         raise LibraryError("invalid_argument", f"verdict must be one of {list(VERDICTS)}")
     reg = lib.registry
@@ -819,9 +878,7 @@ def save_assessment(
     cutoff = _day("cutoff_date", cutoff_date)
     gaps = _text("coverage_gaps", coverage_gaps, max_len=2000, required=False)
 
-    _recheck(
-        lib, proj, [cid]
-    )  # quotes that were waiting for text are checked before they are judged
+    _recheck(lib, proj, [cid], mode)  # quotes that were waiting for text are checked first
     warnings = _assessment_warnings(lib, proj, cid, claim, verdict, closest, cutoff)
 
     aid = new_id()
@@ -1042,7 +1099,13 @@ def _proposal_index(c: Any, project: str) -> list[dict[str, Any]]:
     return out
 
 
-def get_novelty_state(lib: Library, project: str, proposal_id: str | None = None) -> dict[str, Any]:
+def get_novelty_state(
+    lib: Library,
+    project: str,
+    proposal_id: str | None = None,
+    *,
+    evidence_mode: str = "available_index",
+) -> dict[str, Any]:
     """Everything a new run needs before it starts: claims, evidence with staleness, queries
     already run (with last execution date), judgements and reviews.
 
@@ -1051,12 +1114,11 @@ def get_novelty_state(lib: Library, project: str, proposal_id: str | None = None
     (and, for the default proposal, the project's searches that name no claim and no task)."""
     proj = project_label(project)
     pid = proposal_label(proposal_id)
+    mode = check_mode(evidence_mode)
     reg = lib.registry
     with reg.read() as c:
         own_ids = list(_latest_claims(c, proj, pid))
-    _recheck(
-        lib, proj, own_ids
-    )  # evidence that was waiting for text is checked now, if it is there
+    _recheck(lib, proj, own_ids, mode)  # evidence that was waiting for text is checked now
     with reg.read() as c:
         claims = _latest_claims(c, proj, pid)
         ids = sorted(claims)
@@ -1161,6 +1223,7 @@ def get_novelty_state(lib: Library, project: str, proposal_id: str | None = None
                 "locator": json.loads(e["locator_json"]),
                 "quote_state": e["quote_state"],
                 "quote_reason": detail.get("reason"),
+                "quote_source": detail.get("source"),
                 "imported": bool(e["legacy_key"]),
                 "verified_on": e["verified_on"],
                 "flags": flags,
@@ -1197,6 +1260,7 @@ def get_novelty_state(lib: Library, project: str, proposal_id: str | None = None
         "project": proj,
         "proposal_id": pid,
         "today": today(),
+        "evidence_mode": mode,
         "proposals": index,
         "proposal": dict(prop) if prop else None,
         "claims": per_claim,
@@ -1300,6 +1364,7 @@ def export_review_packet(
     *,
     include_proposal: bool = True,
     proposal_id: str | None = None,
+    evidence_mode: str = "available_index",
 ) -> dict[str, Any]:
     """The independent reviewer's material for one proposal (default ``""``): proposal, numbered
     claims with their necessary conditions, candidate links and evidence excerpts. No verdicts, no
@@ -1309,10 +1374,11 @@ def export_review_packet(
     ``include_proposal=False`` leaves the proposal text out (the claims and excerpts remain)."""
     proj = project_label(project)
     pid = proposal_label(proposal_id)
+    mode = check_mode(evidence_mode)
     reg = lib.registry
     with reg.read() as c:
         own_ids = list(_latest_claims(c, proj, pid))
-    _recheck(lib, proj, own_ids)
+    _recheck(lib, proj, own_ids, mode)
     with reg.read() as c:
         claims = _latest_claims(c, proj, pid)
         prop = c.execute(
@@ -1377,11 +1443,7 @@ def export_review_packet(
             )
             what = "abstract only" if e["basis"] == "abstract" else "full text"
             kind = "quote" if e["form"] == "verbatim" else "paraphrase"
-            check = e["quote_state"] + (
-                " (elided: separate parts of the quote were found close together)"
-                if e["quote_state"] == "verified" and _elided(e["quote_detail_json"])
-                else ""
-            )
+            check = _check_label(e)
             lines.append(
                 f"- {p.get('title') or e['paper_id']} [{what}; {kind}; {loc}; "
                 f"checked {e['verified_on'] or 'date unknown'}; text check: {check}]"
@@ -1408,14 +1470,43 @@ def export_review_packet(
         + ("" if include_proposal else "; the proposal text"),
         "contains_proposal": bool(prop) and include_proposal,
         "text": text,
+        "evidence_mode": mode,
         "proposal_revision": prop["revision"] if prop else 0,
         "claim_revisions": {k: v["revision"] for k, v in claims.items()},
     }
 
 
-def _report_part(lib: Library, proj: str, pid: str) -> dict[str, Any]:
+_SOURCE_LABEL = {
+    "native": "native PDF text",
+    "index": "parsed index text",
+    "text_snapshot": "archived text snapshot",
+}
+
+
+def _check_label(e: dict[str, Any]) -> str:
+    """How the packet states a quote check: the state, the text it was checked against and what
+    is still open."""
+    detail = json.loads(e["quote_detail_json"] or "null") or {}
+    state = e["quote_state"]
+    if state == "verified":
+        where = _SOURCE_LABEL.get(detail.get("source"), detail.get("against") or "the stored text")
+        out = "verified"
+        if detail.get("elided_parts"):
+            out += " (elided: separate parts of the quote were found close together)"
+        out += f" in the {where}"
+        if detail.get("disagreement") or detail.get("previous"):
+            out += "; the parsed index text did not contain it"
+        return out
+    if state == "not_found":
+        return "not found in the complete parsed index text of this version (that extraction only)"
+    if state == "pending":
+        return f"pending ({detail.get('reason') or 'not checked yet'})"
+    return str(state)
+
+
+def _report_part(lib: Library, proj: str, pid: str, mode: str) -> dict[str, Any]:
     """Table rows, coverage lines and warnings of one proposal, from the records only."""
-    state = get_novelty_state(lib, proj, pid)
+    state = get_novelty_state(lib, proj, pid, evidence_mode=mode)
     reg = lib.registry
     ids = [cl["claim_id"] for cl in state["claims"]]
     with reg.read() as c:
@@ -1534,19 +1625,24 @@ def _report_part(lib: Library, proj: str, pid: str) -> dict[str, Any]:
 
 
 def export_novelty_report(
-    lib: Library, project: str, proposal_id: str | None = None
+    lib: Library,
+    project: str,
+    proposal_id: str | None = None,
+    *,
+    evidence_mode: str = "available_index",
 ) -> dict[str, Any]:
     """A draft of the conclusion table and the coverage block, built only from the records.
 
     Without ``proposal_id`` it covers every proposal of the project (the run-level overview: one
     summary table, then the coverage of each proposal); with one, that proposal only."""
     proj = project_label(project)
+    mode = check_mode(evidence_mode)
     if proposal_id is not None:
         pids = [proposal_label(proposal_id)]
     else:
         with lib.registry.read() as c:
             pids = [p["proposal_id"] for p in _proposal_index(c, proj)] or [""]
-    parts = {pid: _report_part(lib, proj, pid) for pid in pids}
+    parts = {pid: _report_part(lib, proj, pid, mode) for pid in pids}
     many = len(pids) > 1
     title = f"# Novelty report draft — {proj}" + (
         f" / proposal {pids[0]}" if not many and pids[0] else ""
@@ -1568,6 +1664,7 @@ def export_novelty_report(
     return {
         "project": proj,
         "proposals": pids,
+        "evidence_mode": mode,
         "warnings": warnings,
         "text": "\n".join(lines) + "\n",
     }

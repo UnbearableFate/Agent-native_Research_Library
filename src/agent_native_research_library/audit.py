@@ -18,6 +18,7 @@ reported per paper. The audit is read-only.
 from __future__ import annotations
 
 import difflib
+import hashlib
 import re
 import unicodedata
 from pathlib import Path
@@ -26,8 +27,8 @@ from typing import Any
 from . import retrieval
 from .identifiers import TEXT_ID_RE, paper_identifier
 from .library import Library, LibraryError
-from .quotes import IndexCache, check_in_version, find_in_text
-from .schemas import PaperIdentifier
+from .quotes import CHECKPOINT_DEADLINE_S, IndexCache, check_in_version, check_mode, find_in_text
+from .schemas import Namespace, PaperIdentifier
 
 CLOSE_TITLE = 0.85  # similarity ratio of normalised titles from which a title counts as close
 MAX_BYTES = 4_000_000
@@ -53,8 +54,28 @@ _QUOTE = re.compile(
 _PAGE = re.compile(r"\bpp?\.\s*(\d{1,5})", re.IGNORECASE)
 
 STRICT_KINDS = frozenset(
-    {"unresolved_identifier", "reference_without_identifier", "title_different", "quote_not_found"}
+    {
+        "unresolved_identifier",
+        "reference_without_identifier",
+        "title_different",
+        "quote_not_found",
+        "citation_pin_invalid",
+        "checkpoint_incomplete",
+    }
 )
+# A pin that names no single archived version of the paper: the citation must be fixed (an
+# explicit version_id token, or the right label). A label of a version the library does not hold
+# is not invalid, only unresolved (``version_not_archived``: its quotes stay pending).
+PIN_INVALID = frozenset(
+    {
+        "unknown_version",
+        "foreign_version",
+        "pinned_version_not_archived",
+        "contradictory_pin",
+        "ambiguous_pin",
+    }
+)
+_VERSION_TOKEN = re.compile(r"\bversion(?:_id)?\s*[:=]\s*([0-9a-fA-F]{32})\b")
 
 
 # -- parsing ------------------------------------------------------------------------------------
@@ -129,15 +150,22 @@ def reference_lines(text: str) -> list[dict[str, Any]]:
             continue
         m = _REF_NUM.match(line)
         if m and (in_refs is not None or _looks_like_reference(m.group(2))):
-            current = {"line": n, "marker": f"[{m.group(1)}]", "text": m.group(2), "pos": start}
+            current = {
+                "line": n,
+                "end_line": n,
+                "marker": f"[{m.group(1)}]",
+                "text": m.group(2),
+                "pos": start,
+            }
             out.append(current)
             continue
         if in_refs is not None and (m := _LIST_ITEM.match(line)):
-            current = {"line": n, "marker": None, "text": m.group(1), "pos": start}
+            current = {"line": n, "end_line": n, "marker": None, "text": m.group(1), "pos": start}
             out.append(current)
             continue
         if in_refs is not None and current is not None:  # a wrapped entry
             current["text"] = f"{current['text']} {line.strip()}"
+            current["end_line"] = n
         else:
             current = None
     return out
@@ -185,6 +213,9 @@ def _surname(author: str) -> str | None:
 
 # -- resolution ---------------------------------------------------------------------------------
 class _Resolver:
+    """The canonical paper of an identifier (``namespace:value``), separately from any version
+    the citation pins."""
+
     def __init__(self, lib: Library) -> None:
         self.lib = lib
         self.memo: dict[str, dict[str, Any]] = {}
@@ -204,14 +235,66 @@ class _Resolver:
         return out
 
 
+def _token(text: str) -> str | None:
+    m = _VERSION_TOKEN.search(text)
+    return m.group(1).lower() if m else None
+
+
+def _selector_key(ident: PaperIdentifier, token: str | None) -> str:
+    """One citation selector: the paper key, an arXiv version label (``v3``) and an explicit
+    ``version_id`` token, as written."""
+    key = _key(ident)
+    if ident.namespace is Namespace.ARXIV and ident.version:
+        key += ident.version
+    if token:
+        key += f"@{token}"
+    return key
+
+
+def _pin(lib: Library, pid: str, ident: PaperIdentifier, token: str | None) -> dict[str, Any]:
+    """The version a selector names (never a substitute): an explicit ``version_id`` token, else
+    an arXiv ``vN`` label among the archived versions, else (unpinned) the legacy selection."""
+    reg = lib.registry
+    label = ident.version if ident.namespace is Namespace.ARXIV else None
+    paper = reg.get_paper(pid) or {}
+    archived = [v for v in paper.get("versions", []) if v.get("digest")]
+    out: dict[str, Any] = {
+        "pin": {"label": label, "version_id": token} if (label or token) else None,
+        "newest_archived_version_id": archived[-1]["version_id"] if archived else None,
+    }
+    if token:
+        v = reg.get_version(token)
+        if v is None:
+            return {**out, "error": "unknown_version"}
+        if v["paper_id"] != pid:
+            return {**out, "error": "foreign_version"}
+        if not v.get("digest"):
+            return {**out, "error": "pinned_version_not_archived"}
+        if label and v["version_label"] != label:
+            return {**out, "error": "contradictory_pin", "version_label": v["version_label"]}
+        return {**out, "version": v, "selection_reason": "pinned_version_id"}
+    if label:
+        hits = [v for v in archived if v["version_label"] == label]
+        if not hits:
+            return {**out, "error": "version_not_archived"}
+        if len(hits) > 1:  # e.g. a byte conflict: two archives under one label
+            return {**out, "error": "ambiguous_pin", "candidates": [v["version_id"] for v in hits]}
+        return {**out, "version": hits[0], "selection_reason": "pinned_label"}
+    if not archived:
+        return {**out, "selection_reason": "no_archived_version"}
+    v, _, reason = retrieval.select_version(lib, archived)
+    return {**out, "version": v, "selection_reason": reason, "unpinned": True}
+
+
 # -- per-paper facts ----------------------------------------------------------------------------
-def _paper_facts(lib: Library, pid: str, project: str | None) -> dict[str, Any]:
+def _paper_facts(lib: Library, pid: str) -> dict[str, Any]:
     reg = lib.registry
     p = reg.get_paper(pid) or {}
     archived = [v for v in p.get("versions", []) if v.get("digest")]
-    selected, doc = retrieval.readable_version(lib, archived) if archived else ({}, None)
-    readable = doc is not None or selected.get("media_type") in ("text/plain", "text/markdown")
-    out: dict[str, Any] = {
+    selected, doc, reason = (
+        retrieval.select_version(lib, archived) if archived else ({}, None, None)
+    )
+    return {
         "paper_id": pid,
         "title": p.get("title"),
         "first_author": (p.get("authors") or [None])[0],
@@ -220,57 +303,88 @@ def _paper_facts(lib: Library, pid: str, project: str | None) -> dict[str, Any]:
         "archived_versions": len(archived),
         "indexed": doc is not None or selected.get("state") == "indexed",
         "latest_version_id": archived[-1]["version_id"] if archived else None,
-        "read_version_id": selected["version_id"] if readable else None,
+        "unpinned_version_id": selected.get("version_id"),
+        "unpinned_selection_reason": reason,
         "has_abstract": bool(p.get("abstract")),
     }
-    if project is not None:
-        with reg.read() as c:
-            scopes = {
-                r[0]
-                for r in c.execute(
-                    "SELECT DISTINCT read_scope FROM observations WHERE paper_id=? AND project=? "
-                    "AND action='read' AND event_id LIKE 'read:%' AND version_id IS NOT NULL",
-                    (pid, project),
-                )
-            }
-        out["read_scope"] = max(scopes, key=SCOPES.index) if scopes else None
-    return out
 
 
-def _unindexed(paper: dict[str, Any] | None, cache: IndexCache) -> str:
-    """Why a paper has no parsed text: ``no_text_or_abstract`` (nothing archived),
-    ``parse_failed`` (its latest version failed to parse for good) or ``not_indexed_yet``."""
-    if not paper or not paper.get("archived_versions"):
-        return "no_text_or_abstract"
-    kind, _ = cache.lookup(paper["latest_version_id"])
-    return "parse_failed" if kind == "parse_failed" else "not_indexed_yet"
+def _version_scope(lib: Library, pid: str, vid: str, project: str) -> str | None:
+    """The widest read scope ``read_paper`` recorded for this project and this version (a read of
+    another revision is not a read of this one)."""
+    with lib.registry.read() as c:
+        scopes = {
+            r[0]
+            for r in c.execute(
+                "SELECT DISTINCT read_scope FROM observations WHERE paper_id=? AND version_id=? "
+                "AND project=? AND action='read' AND event_id LIKE 'read:%'",
+                (pid, vid, project),
+            )
+        }
+    return max(scopes, key=SCOPES.index) if scopes else None
 
 
 def _check_quote(
-    lib: Library,
     excerpt: str,
     page: int | None,
-    paper: dict[str, Any] | None,
+    sel: dict[str, Any],
     abstract: str | None,
     cache: IndexCache,
 ) -> tuple[str, dict[str, Any]]:
-    """verified | not_found | not_in_abstract | pending | unverifiable."""
-    if paper is not None and paper.get("read_version_id"):
-        state, detail = check_in_version(cache, paper["read_version_id"], excerpt, page)
-        if state == "verified" or not abstract:
-            return state, detail
-        a_state, a_detail = find_in_text(excerpt, abstract)
-        return (a_state, a_detail) if a_state == "verified" else (state, detail)
-    if not abstract:
-        return "pending", {"reason": _unindexed(paper, cache)}
-    state, detail = find_in_text(excerpt, abstract)
-    if state == "not_found":
-        if paper and paper.get("archived_versions"):  # full text is coming: absence proves nothing
-            return "pending", {
-                "reason": _unindexed(paper, cache),
-                "abstract": "not in the abstract",
+    """verified | not_found | not_in_abstract | pending | unverifiable, for the version the
+    selector names (an abstract match is paper-level, never a check of a version's text)."""
+    if sel.get("error") in PIN_INVALID:
+        return "unverifiable", {"reason": sel["error"], "selector": sel["selector"]}
+    vid = sel.get("version_id")
+    if sel.get("error") == "version_not_archived":
+        state, detail = (
+            "pending",
+            {
+                "reason": "pin_not_archived",
+                "pin": sel["pin"],
+                "next_action": "submit the pinned version, or cite a version the library holds",
+            },
+        )
+    elif vid is None:  # nothing archived for this paper
+        if not abstract:
+            return "pending", {"reason": "no_text_or_abstract"}
+        state, detail = find_in_text(excerpt, abstract)
+        if state == "not_found":
+            return "not_in_abstract", {
+                "against": "stored abstract",
+                "hint": "submit the source file",
             }
-        return "not_in_abstract", {"against": "stored abstract", "hint": "submit the source file"}
+        return state, {**detail, "source": "abstract", "version_specific": False}
+    else:
+        state, detail = check_in_version(cache, vid, excerpt, page)
+        if sel.get("unpinned"):
+            detail = {
+                **detail,
+                "version_unpinned": True,
+                "selection_reason": sel["selection_reason"],
+            }
+            if state == "not_found" and vid != sel.get("newest_archived_version_id"):
+                # a miss in an older indexed version proves nothing about the newest archive
+                state, detail = (
+                    "pending",
+                    {
+                        **detail,
+                        "reason": "newer_version_unchecked",
+                        "missed_in": vid,
+                        "newest_archived_version_id": sel["newest_archived_version_id"],
+                        "next_action": "pin the version the quote comes from",
+                    },
+                )
+    if state == "verified" or not abstract:
+        return state, detail
+    a_state, a_detail = find_in_text(excerpt, abstract)
+    if a_state == "verified":
+        return "verified", {
+            **a_detail,
+            "source": "abstract",
+            "version_specific": False,
+            "full_text": {"state": state, "reason": detail.get("reason"), "version_id": vid},
+        }
     return state, detail
 
 
@@ -283,10 +397,29 @@ def audit_text(
     project: str | None = None,
     resolver: _Resolver | None = None,
     cache: IndexCache | None = None,
+    evidence_mode: str = "available_index",
+    checkpoint: bool = False,
 ) -> dict[str, Any]:
-    """Facts about one document: identifiers, reference lines, quotes, web links, problems."""
+    """Facts about one document: identifiers, citation selectors (the version each one names and
+    the version checked), reference lines, quotes, web links, problems.
+
+    ``evidence_mode`` = ``local_only`` never contacts RAGFlow; its result is ``draft_only``: it
+    can leave an indexed misquote pending, never certify it. A ``checkpoint`` (with
+    ``available_index``) reads the complete same-version index of every quoted indexed version
+    within one shared deadline; an index it could not read makes the checkpoint incomplete (a
+    strict problem), and a version not indexed yet stays pending."""
+    check_mode(evidence_mode)
+    if checkpoint and evidence_mode != "available_index":
+        raise LibraryError(
+            "invalid_argument", "a checkpoint audit needs evidence_mode=available_index"
+        )
     resolve = resolver or _Resolver(lib)
-    cache = cache or IndexCache(lib)
+    cache = cache or IndexCache(
+        lib,
+        mode=evidence_mode,
+        deadline_s=CHECKPOINT_DEADLINE_S if checkpoint else None,
+        checkpoint=checkpoint,
+    )
     problems: list[dict[str, Any]] = []
 
     def problem(kind: str, line: int, **detail: Any) -> None:
@@ -294,10 +427,29 @@ def audit_text(
 
     # identifiers anywhere, and in reference entries once their wrapped lines are joined
     items = reference_lines(text)
-    seen = [(ident, _line_of(text, a)) for ident, a, _ in _ids_in(text)]
-    seen += [(ident, it["line"]) for it in items for ident, _, _ in _ids_in(it["text"])]
+    quote_matches = []
+    for m in _QUOTE.finditer(text):
+        found = _ids_in(m.group(3))
+        if found:  # "…" [3] is not a quote citation in the audited form
+            quote_matches.append((m, found[0][0], _token(m.group(3))))
+    spans = [m.span(3) for m, _, _ in quote_matches]
+    ref_lines = {n for it in items for n in range(it["line"], it["end_line"] + 1)}
+    mentions = [(ident, a, _line_of(text, a)) for ident, a, _ in _ids_in(text)]
+    seen = [(ident, line, None, "mention") for ident, _, line in mentions]
+    seen += [
+        (ident, it["line"], _token(it["text"]), "reference")
+        for it in items
+        for ident, _, _ in _ids_in(it["text"])
+    ]
+    # selector occurrences: an identifier inside a quote's bracket or a reference entry belongs
+    # to that citation (with its version token), not to a separate prose mention
+    occurrences = [
+        (ident, line, None, "mention")
+        for ident, a, line in mentions
+        if line not in ref_lines and not any(lo <= a < hi for lo, hi in spans)
+    ] + [o for o in seen if o[3] == "reference"]
     idents: dict[str, dict[str, Any]] = {}
-    for ident, line in sorted(seen, key=lambda f: f[1]):
+    for ident, line, _, _ in sorted(seen, key=lambda f: f[1]):
         key = _key(ident)
         if key not in idents:
             r = resolve(ident)
@@ -305,10 +457,41 @@ def audit_text(
             if r["paper_id"] is None:
                 problem("unresolved_identifier", line, ref=key)
     papers = {
-        r["paper_id"]: _paper_facts(lib, r["paper_id"], project)
-        for r in idents.values()
-        if r["paper_id"]
+        r["paper_id"]: _paper_facts(lib, r["paper_id"]) for r in idents.values() if r["paper_id"]
     }
+    selectors: dict[str, dict[str, Any]] = {}
+
+    def selector(ident: PaperIdentifier, token: str | None, line: int, kind: str) -> dict[str, Any]:
+        key = _selector_key(ident, token)
+        sel = selectors.get(key)
+        if sel is None:
+            pid = (idents.get(_key(ident)) or resolve(ident))["paper_id"]
+            sel = {"selector": key, "ref": _key(ident), "paper_id": pid, "occurrences": []}
+            if pid is not None:
+                pin = _pin(lib, pid, ident, token)
+                v = pin.pop("version", None)
+                sel.update(pin)
+                sel.update(
+                    pinned=pin["pin"] is not None,
+                    error=pin.get("error"),
+                    version_id=v["version_id"] if v else None,
+                    version_label=v["version_label"] if v else None,
+                    digest=v["digest"] if v else None,
+                    integrity=v["integrity"] if v else None,
+                )
+                if project is not None and v is not None:
+                    sel["read_scope"] = _version_scope(lib, pid, v["version_id"], project)
+                if sel["error"] in PIN_INVALID:
+                    problem("citation_pin_invalid", line, selector=key, reason=sel["error"])
+                elif sel["error"]:
+                    problem("citation_pin_unresolved", line, selector=key, reason=sel["error"])
+            selectors[key] = sel
+        if kind != "quote":
+            sel["occurrences"].append({"line": line, "kind": kind})
+        return sel
+
+    for ident, line, token, kind in sorted(occurrences, key=lambda f: f[1]):
+        selector(ident, token, line, kind)
 
     def record_of(ref: str) -> dict[str, Any] | None:
         r = idents.get(ref) or {}
@@ -337,6 +520,8 @@ def audit_text(
             refs.append(entry)
             continue
         entry["kind"] = "paper"
+        first = _ids_in(item["text"])[0][0]
+        entry["selector"] = _selector_key(first, _token(item["text"]))
         rec = record_of(entry["identifier"])
         if rec is not None:
             entry["paper_id"] = idents[entry["identifier"]].get("paper_id")
@@ -382,51 +567,100 @@ def audit_text(
 
     # quotes
     quotes: list[dict[str, Any]] = []
-    for m in _QUOTE.finditer(text):
+    abstracts: dict[str, str | None] = {}
+    for m, ident, token in quote_matches:
         excerpt = " ".join((m.group(1) or m.group(2)).split())
         bracket = m.group(3)
-        found = _ids_in(bracket)
-        if not found:
-            continue  # "…" [3]: not a quote citation in the audited form
-        ref = _key(found[0][0])
+        ref = _key(ident)
         pm = _PAGE.search(bracket)
         page = int(pm.group(1)) if pm else None
         line = _line_of(text, m.start())
-        r = idents.get(ref) or {}
-        q: dict[str, Any] = {"line": line, "ref": ref, "page": page, "excerpt": excerpt[:200]}
-        if not r.get("paper_id"):
+        sel = selector(ident, token, line, "quote")
+        q: dict[str, Any] = {
+            "line": line,
+            "ref": ref,
+            "selector": sel["selector"],
+            "page": page,
+            "excerpt": excerpt[:200],
+        }
+        if not sel.get("paper_id"):
             q["state"], q["detail"] = "unresolved", {}
         else:
-            paper = papers[r["paper_id"]]
-            abstract = (lib.registry.get_paper(r["paper_id"]) or {}).get("abstract")
-            q["state"], q["detail"] = _check_quote(lib, excerpt, page, paper, abstract, cache)
+            pid = sel["paper_id"]
+            if pid not in abstracts:
+                abstracts[pid] = (lib.registry.get_paper(pid) or {}).get("abstract")
+            q["state"], q["detail"] = _check_quote(excerpt, page, sel, abstracts[pid], cache)
+        d = q["detail"]
+        q["checked_version_id"] = d.get("version_id") if d.get("source") != "abstract" else None
+        sel["occurrences"].append(
+            {
+                "line": line,
+                "kind": "quote",
+                "state": q["state"],
+                "source": d.get("source"),
+                "checked_version_id": q["checked_version_id"],
+                "pages_found": d.get("pages_found"),
+                "reason": d.get("reason"),
+            }
+        )
         quotes.append(q)
         if q["state"] == "not_found":
-            problem("quote_not_found", line, ref=ref, excerpt=q["excerpt"])
+            problem(
+                "quote_not_found", line, ref=ref, selector=sel["selector"], excerpt=q["excerpt"]
+            )
         elif q["state"] == "not_in_abstract":
             problem("quote_not_in_abstract", line, ref=ref, excerpt=q["excerpt"])
         elif q["state"] in ("pending", "unverifiable"):
-            problem(f"quote_{q['state']}", line, ref=ref, reason=q["detail"].get("reason"))
-        if q["state"] == "verified" and q["detail"].get("locator_page_matches") is False:
+            problem(f"quote_{q['state']}", line, ref=ref, reason=d.get("reason"))
+        if d.get("version_unpinned"):
+            problem("quote_version_unpinned", line, ref=ref, selection=d.get("selection_reason"))
+        if q["state"] == "verified" and d.get("disagreement"):
+            problem("quote_source_disagreement", line, ref=ref, detail=d["disagreement"])
+        if q["state"] == "verified" and d.get("locator_page_matches") is False:
             problem(
                 "quote_page_differs",
                 line,
                 ref=ref,
                 cited_page=page,
-                found_pages=q["detail"].get("pages_found"),
+                found_pages=d.get("pages_found"),
+            )
+    for sel in selectors.values():
+        sel["checked"] = any(o.get("checked_version_id") for o in sel["occurrences"])
+    check_info: dict[str, Any] | None = None
+    if checkpoint:
+        check_info = {
+            "complete": not cache.incomplete,
+            "deadline_s": cache.deadline_s,
+            "index_reads": cache.remote_calls,
+            "incomplete": [
+                {"version_id": v, "reason": r} for v, r in sorted(cache.incomplete.items())
+            ],
+        }
+        if cache.incomplete:
+            problem(
+                "checkpoint_incomplete",
+                0,
+                versions=check_info["incomplete"],
+                next_action="retry the strict checkpoint later; the draft is kept",
             )
 
     web = sorted({u.rstrip(".,;") for u in _URL.findall(text) if not paper_identifier(u)})
-    summary = _summary(idents, papers, refs, quotes, web, problems, project)
+    summary = _summary(idents, papers, refs, quotes, web, problems, project, selectors)
+    summary["evidence_mode"] = evidence_mode
+    summary["draft_only"] = evidence_mode == "local_only"
+    if check_info is not None:
+        summary["checkpoint"] = check_info
     return {
         "file": name,
         "summary": summary,
         "problems": problems,
         "identifiers": sorted(idents.values(), key=lambda r: r["first_line"]),
+        "selectors": sorted(selectors.values(), key=lambda s: s["selector"]),
         "papers": papers,
         "references": refs,
         "quotes": quotes,
         "web_links": web,
+        "index_observed": cache.observed,
     }
 
 
@@ -447,6 +681,7 @@ def _summary(
     web: list[str],
     problems: list[dict[str, Any]],
     project: str | None,
+    selectors: dict[str, dict[str, Any]],
 ) -> dict[str, Any]:
     paper_refs = [r for r in refs if r["kind"] == "paper"]
     out: dict[str, Any] = {
@@ -463,34 +698,73 @@ def _summary(
         "web_links": len(web),
         "strict_problems": sum(1 for p in problems if p["strict"]),
     }
+    out["selectors"] = len(selectors)
+    out["pinned_selectors"] = sum(1 for s in selectors.values() if s.get("pinned"))
     if project is not None:
+        # per cited (paper, version): the read scope of that version under the project
+        cited = {
+            (s["paper_id"], s["version_id"]): s.get("read_scope")
+            for s in selectors.values()
+            if s.get("version_id")
+        }
         out["read_scopes"] = {
-            s: sum(1 for p in papers.values() if (p.get("read_scope") or "none") == s)
+            s: sum(1 for scope in cited.values() if (scope or "none") == s)
             for s in ("none", *SCOPES)
         }
     return out
 
 
-def audit_files(lib: Library, paths: list[Path], *, project: str | None = None) -> dict[str, Any]:
+def text_digest(text: str) -> str:
+    """The digest ``dossier save`` stores for this text (BLAKE2b-256 of its UTF-8 bytes)."""
+    return hashlib.blake2b(text.encode("utf-8"), digest_size=32).hexdigest()
+
+
+def audit_files(
+    lib: Library,
+    paths: list[Path],
+    *,
+    project: str | None = None,
+    evidence_mode: str = "available_index",
+    checkpoint: bool = False,
+) -> dict[str, Any]:
+    """Audit files; one cache (and, for a checkpoint, one deadline) for all of them. Each file
+    reports the digest ``dossier save`` would store for its text, so a checkpoint is bound to
+    the exact bytes."""
     resolver = _Resolver(lib)
-    cache = IndexCache(lib)
+    cache = IndexCache(
+        lib,
+        mode=check_mode(evidence_mode),
+        deadline_s=CHECKPOINT_DEADLINE_S if checkpoint else None,
+        checkpoint=checkpoint,
+    )
     files = []
     for path in paths:
         raw = path.read_bytes()
         if len(raw) > MAX_BYTES:
             raise LibraryError("too_large", f"{path} is larger than {MAX_BYTES} bytes")
-        files.append(
-            audit_text(
-                lib,
-                raw.decode("utf-8", errors="replace"),
-                name=str(path),
-                project=project,
-                resolver=resolver,
-                cache=cache,
-            )
+        # as Path.read_text decodes it for `dossier save` (universal newlines)
+        text = raw.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
+        out = audit_text(
+            lib,
+            text,
+            name=str(path),
+            project=project,
+            resolver=resolver,
+            cache=cache,
+            evidence_mode=evidence_mode,
+            checkpoint=checkpoint,
         )
+        out["digest"] = text_digest(text)
+        files.append(out)
     strict = sum(f["summary"]["strict_problems"] for f in files)
-    return {"files": files, "strict_problems": strict, "project": project}
+    return {
+        "files": files,
+        "strict_problems": strict,
+        "project": project,
+        "evidence_mode": evidence_mode,
+        "draft_only": evidence_mode == "local_only",
+        "checkpoint": checkpoint,
+    }
 
 
 __all__ = ["audit_files", "audit_text", "parse_reference", "reference_lines", "title_match"]

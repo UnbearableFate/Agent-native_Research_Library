@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from . import annotations as notes
-from . import dossiers
+from . import dossiers, native_text
 from .identifiers import InvalidIdentifier, parse_identifier
 from .labels import optional_task_label
 from .library import Library, LibraryError, dataset_owner
@@ -117,6 +117,7 @@ def import_pdf(
         agent=agent,
         task_id=task_id,
     )
+    native, _ = native_text.enqueue(lib, vid, project=project)
     ds = lib.cfg.ragflow.primary_dataset
     job, _ = reg.enqueue_job(
         "index", f"index:{vid}:{ds}", {"version_id": vid, "dataset": ds}, project=project
@@ -126,6 +127,7 @@ def import_pdf(
         "version_id": vid,
         "digest": digest,
         "local_path": str(archived),
+        "native_job_id": native["job_id"],
         "index_job_id": job["job_id"],
         "integrity": integrity,
     }
@@ -199,6 +201,7 @@ def status(lib: Library, job_or_version_id: str) -> dict[str, Any]:
         "state": v["state"],
         "access_state": v["access_state"],
         "integrity": v["integrity"],
+        "native": native_text.status(lib, v),
         "index": [
             {
                 "dataset": d["dataset_name"],

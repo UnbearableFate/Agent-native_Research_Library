@@ -143,7 +143,8 @@ def test_the_read_scope_counts_only_reads_through_read_paper(lib: Library, paper
     out = audit.audit_text(
         lib, '[1] A. Author, "Confidence-gated retrieval," arXiv:2401.00001', project="p"
     )
-    assert out["papers"][paper]["read_scope"] == "sections"
+    [sel] = out["selectors"]  # the read scope of the cited version, under this project
+    assert (sel["version_id"], sel["read_scope"]) == (vid, "sections")
     assert out["summary"]["read_scopes"]["sections"] == 1
 
 

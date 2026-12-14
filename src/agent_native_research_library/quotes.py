@@ -10,10 +10,11 @@ from __future__ import annotations
 
 import bisect
 import re
+import time
 import unicodedata
 from typing import Any
 
-from . import retrieval, text_index
+from . import native_text, retrieval, text_index
 from .errors import LibraryError
 from .library import Library
 from .ragflow import RagflowError
@@ -253,38 +254,150 @@ def find_in_text(excerpt: str, text: str) -> tuple[str, dict[str, Any]]:
     return ("verified" if m[0] else "not_found"), {"against": "stored abstract"}
 
 
+EVIDENCE_MODES = ("local_only", "available_index")
+CHECKPOINT_DEADLINE_S = 30.0  # the whole strict checkpoint audit consults indexes within this
+# Index results that mean an advertised index could not be read (in a checkpoint: incomplete).
+INDEX_UNREAD = (
+    "ragflow_unavailable",
+    "index_unavailable",
+    "chunk_list_incomplete",
+    "deadline_exhausted",
+)
+_NATIVE_WAIT = ("native_text_not_ready",)
+_NEXT = {
+    "native_miss": "read the pinned page (the native text may break the passage differently); "
+    "a complete index of this version can settle it",
+    "native_miss_index_failed": "read the pinned page; the index of this version failed",
+    "native_text_not_ready": "wait: the worker is extracting the native text",
+    "not_indexed_yet": "wait for native text or the index of this version",
+    "index_not_consulted": "local-only check; a strict checkpoint (available_index) consults the index",
+    "index_job_failed": "the index job of this version failed; native text or an operator retry",
+    "parse_failed": "the parse of this version failed; native text or an operator retry",
+    "ragflow_unavailable": "the index could not be read; retry the check later",
+    "index_unavailable": "the index of this version could not be read; retry the check later",
+    "chunk_list_incomplete": "the index listing was incomplete; retry the check later",
+    "deadline_exhausted": "the checkpoint deadline ran out before this index was read; retry",
+    "native_cache_missing": "`research-library native backfill` (the native text was removed)",
+    "native_extraction_failed": "read the pinned page directly; native extraction failed",
+    "native_text_not_requested": "`research-library native backfill` (an operator step)",
+    "native_cache_corrupt": "`research-library native revoke` then backfill; read the page",
+}
+
+
+def check_mode(mode: str) -> str:
+    if mode not in EVIDENCE_MODES:
+        raise LibraryError(
+            "invalid_argument", f"evidence_mode must be one of {list(EVIDENCE_MODES)}"
+        )
+    return mode
+
+
 class IndexCache:
-    """Parsed text of versions for one verification run: each version is listed once, and after
-    the first RAGFlow failure no further listing is attempted."""
+    """The text sources of versions for one verification run: the native text cache, archived
+    text snapshots and (unless ``local_only``) the semantic index. Each source of each version is
+    read once; after the first RAGFlow failure no further listing is attempted.
 
-    def __init__(self, lib: Library) -> None:
+    ``local_only`` never contacts RAGFlow, not even for a version marked indexed. Otherwise an
+    indexed version's chunks are listed, within ``deadline_s`` for the whole run when given (one
+    listing per version, no polling, no retries). ``checkpoint`` consults the index even after a
+    native match, so a disagreement is seen; unread advertised indexes are kept in
+    ``incomplete``. No source here ever starts a parser."""
+
+    def __init__(
+        self,
+        lib: Library,
+        *,
+        mode: str = "available_index",
+        deadline_s: float | None = None,
+        checkpoint: bool = False,
+    ) -> None:
         self.lib = lib
+        self.mode = check_mode(mode)
+        self.checkpoint = checkpoint
+        self.deadline_s = deadline_s
+        self.deadline = time.monotonic() + deadline_s if deadline_s else None
         self.down: str | None = None
+        self.remote_calls = 0
+        self.incomplete: dict[str, str] = {}  # version_id -> why its advertised index was not read
         self._seen: dict[str, tuple[str, Any]] = {}
-        self.memo: dict[str, dict[Any, Any]] = {}  # per version: reading orders and token streams
+        self._native: dict[str, tuple[str, Any]] = {}
+        self._versions: dict[str, dict[str, Any] | None] = {}
+        # the index rows each looked-up PDF version had when it was checked (stale-clearance test)
+        self.observed: dict[str, list[list[Any]]] = {}
+        self.memo: dict[str, dict[Any, Any]] = {}  # per version and source: orders and streams
 
-    def lookup(self, version_id: str) -> tuple[str, Any]:
-        """``("chunks", (chunks, complete))``, ``("not_indexed", None)``, ``("parse_failed",
-        None)``, ``("error", message)`` (this version cannot be read) or ``("down", message)``."""
-        if version_id in self._seen:
-            return self._seen[version_id]
-        version = self.lib.registry.get_version(version_id)
-        if version and version["digest"] and version["media_type"] in text_index.TEXT_TYPES:
+    def version(self, version_id: str) -> dict[str, Any] | None:
+        if version_id not in self._versions:
+            self._versions[version_id] = self.lib.registry.get_version(version_id)
+        return self._versions[version_id]
+
+    def snapshot(self, version: dict[str, Any]) -> tuple[str, Any]:
+        vid = version["version_id"]
+        if vid not in self._seen:
             try:
                 lines = text_index.body(self.lib, version).split("\n")
                 chunks = [{"content": line, "line": i} for i, line in enumerate(lines, 1)]
-                self._seen[version_id] = "chunks", (chunks, True)
+                self._seen[vid] = "chunks", (chunks, True)
             except LibraryError as e:
-                self._seen[version_id] = "error", e.message
+                self._seen[vid] = "error", e.message
+        return self._seen[vid]
+
+    def native(self, version: dict[str, Any]) -> tuple[str, Any]:
+        """``("pages", (chunks, provenance))``, ``("not_ready", status)``, ``("corrupt", info)``
+        or ``("n/a", None)``. Reads the cache only."""
+        vid = version["version_id"]
+        if vid not in self._native:
+            out: tuple[str, Any]
+            if version.get("media_type") != "application/pdf" or not version.get("digest"):
+                out = "n/a", None
+            else:
+                text = native_text.load(self.lib, version["digest"])
+                if text is None:
+                    out = "not_ready", native_text.status(self.lib, version)
+                else:
+                    try:
+                        out = "pages", (text.chunks(), text.provenance())
+                    except native_text.NativeCorrupt as e:
+                        out = "corrupt", {"reason": "native_cache_corrupt", "error": str(e)}
+            self._native[vid] = out
+        return self._native[vid]
+
+    def _remaining(self) -> float | None:
+        return None if self.deadline is None else self.deadline - time.monotonic()
+
+    def lookup(self, version_id: str) -> tuple[str, Any]:
+        """The semantic index (or the text snapshot) of one version: ``("chunks", (chunks,
+        complete))``, ``("not_indexed", None)``, ``("parse_failed", None)``, ``("job_failed",
+        None)`` (its index job failed for good), ``("offline", None)`` (indexed, but this run is
+        local-only), ``("error", message)`` (this version cannot be read) or ``("down", message)``."""
+        if version_id in self._seen:
             return self._seen[version_id]
+        version = self.version(version_id)
+        if version and version["digest"] and version["media_type"] in text_index.TEXT_TYPES:
+            return self.snapshot(version)
         docs = self.lib.registry.index_documents_for_version(version_id)
+        self.observed[version_id] = index_rows(docs)
         indexed = [d for d in docs if d["state"] == "indexed"]
         out: tuple[str, Any]
-        if indexed:
+        if indexed and self.mode == "local_only":
+            out = "offline", None
+        elif indexed:
             if self.down is not None:
                 return "down", self.down
+            remaining = self._remaining()
+            if remaining is not None and remaining <= 0:
+                self.down = "deadline exhausted"
+                return "down", self.down
             try:
-                out = "chunks", retrieval.fetch_chunks(self.lib, indexed[-1])
+                self.remote_calls += 1
+                out = (
+                    "chunks",
+                    retrieval.fetch_chunks(
+                        self.lib,
+                        indexed[-1],
+                        **({} if remaining is None else {"timeout": remaining}),
+                    ),
+                )
             except RagflowError as e:
                 if getattr(e, "retryable", True):
                     self.down = str(e)[:120]
@@ -295,27 +408,164 @@ class IndexCache:
                 return "down", self.down
         elif docs and all(d["state"] == "parse_failed" for d in docs):
             out = "parse_failed", None
+        elif self._index_job_failed(version_id):
+            out = "job_failed", None
         else:
             out = "not_indexed", None
         self._seen[version_id] = out
         return out
 
+    def _index_job_failed(self, version_id: str) -> bool:
+        key = f"index:{version_id}:{self.lib.cfg.ragflow.primary_dataset}"
+        job = self.lib.registry.find_job_by_key(key)
+        return job is not None and job["state"] == "permanent_failure"
+
+
+def index_rows(docs: list[dict[str, Any]]) -> list[list[Any]]:
+    """What a strict checkpoint relied on about a version's index: each document's dataset,
+    remote id, state and chunk count (compared again when the result is committed)."""
+    return [[d["dataset_name"], d["ragflow_doc_id"], d["state"], d["chunk_count"]] for d in docs]
+
+
+def _index_result(kind: str, payload: Any) -> str:
+    if kind == "down":
+        return "deadline_exhausted" if payload == "deadline exhausted" else "ragflow_unavailable"
+    return {
+        "error": "index_unavailable",
+        "parse_failed": "parse_failed",
+        "job_failed": "index_job_failed",
+        "not_indexed": "not_indexed_yet",
+        "offline": "index_not_consulted",
+    }[kind]
+
+
+# Native text that was produced or attempted and is now unusable (an archive from before native
+# text, "native_text_not_requested", keeps the index reason first, as before).
+_NATIVE_BROKEN = (
+    "native_cache_missing",
+    "native_extraction_failed",
+    "native_cache_corrupt",
+)
+
+
+def _pending_reason(native: str | None, index: str | None) -> str:
+    """One primary reason for a pending check, from what each source said."""
+    if native == "miss":
+        return (
+            "native_miss_index_failed"
+            if index in ("parse_failed", "index_job_failed")
+            else "native_miss"
+        )
+    if index in INDEX_UNREAD:
+        return index
+    if native in _NATIVE_WAIT:
+        return native
+    if native in _NATIVE_BROKEN and index in (
+        None,
+        "not_indexed_yet",
+        "index_not_consulted",
+        "index_job_failed",
+        "parse_failed",
+    ):
+        return native  # restoring the native text settles it; the index gives no answer now
+    return index or native or "no_text_source"
+
 
 def check_in_version(
     cache: IndexCache, version_id: str, excerpt: str, want_page: int | None
 ) -> tuple[str, dict[str, Any]]:
-    """The state of ``excerpt`` in the parsed text of one version. A cause that can pass (no parsed
-    text yet, a failed parse, a RAGFlow outage, an incomplete chunk list) is ``pending`` with the
-    reason, never a failure."""
-    kind, payload = cache.lookup(version_id)
-    if kind == "down":
-        return "pending", {"reason": "ragflow_unavailable", "error": payload}
-    if kind == "error":
-        return "pending", {"reason": "index_unavailable", "error": payload}
-    if kind == "parse_failed":
-        return "pending", {"reason": "parse_failed"}
-    if kind == "not_indexed":
-        return "pending", {"reason": "not_indexed_yet"}
-    chunks, complete = payload
-    memo = cache.memo.setdefault(version_id, {})
-    return find_in_chunks(excerpt, chunks, complete, want_page, memo)
+    """The state of ``excerpt`` in the text of one archived version (never another one).
+
+    Precedence for the same bytes: a match in the native text or the index is ``verified`` (the
+    first positive stops the check, except in a checkpoint, which also reads the index to record
+    a disagreement); only a complete index can make it ``not_found``, and then for that
+    extraction only; anything else (a native miss, no text yet, a local-only run, an unreadable
+    index) is ``pending`` with the reason and the next action. A text snapshot is checked as
+    before (complete and conclusive)."""
+    version = cache.version(version_id)
+    if version is None:
+        return "unverifiable", {"reason": "unknown_version", "version_id": version_id}
+    if not version.get("digest"):
+        return "unverifiable", {"reason": "version_not_archived", "version_id": version_id}
+    if _needle_pieces(excerpt) is None:
+        return "unverifiable", {"reason": "excerpt_too_short"}
+    base: dict[str, Any] = {"version_id": version_id, "digest": version["digest"]}
+    if version["media_type"] in text_index.TEXT_TYPES:
+        kind, payload = cache.snapshot(version)
+        if kind == "error":
+            return "pending", {**base, "reason": "index_unavailable", "error": payload}
+        chunks, complete = payload
+        st, d = find_in_chunks(
+            excerpt, chunks, complete, want_page, cache.memo.setdefault(f"{version_id}:text", {})
+        )
+        return st, {**base, "source": "text_snapshot", **d}
+    sources: list[dict[str, Any]] = []
+    positive: dict[str, Any] | None = None
+    native_said: str | None = None
+    nkind, npay = cache.native(version)
+    if nkind == "pages":
+        chunks, prov = npay
+        st, d = find_in_chunks(
+            excerpt, chunks, True, want_page, cache.memo.setdefault(f"{version_id}:native", {})
+        )
+        if st == "verified":
+            positive = {**d, "source": "native", "against": "native text", "extraction": prov}
+        else:
+            native_said = "miss"
+            sources.append(
+                {
+                    "source": "native",
+                    "result": "miss",
+                    "generation": prov["generation"],
+                    "build_current": prov["build_current"],
+                    "gap_pages": prov["gap_pages"],
+                }
+            )
+    elif nkind in ("not_ready", "corrupt"):
+        native_said = npay.get("reason")
+        sources.append({"source": "native", "result": native_said, "state": npay.get("state")})
+    if positive is not None and not cache.checkpoint:
+        return "verified", {**base, **positive}
+    ikind, ipay = cache.lookup(version_id)
+    index_said: str | None = None
+    if ikind == "chunks":
+        chunks, complete = ipay
+        st, d = find_in_chunks(
+            excerpt, chunks, complete, want_page, cache.memo.setdefault(f"{version_id}:index", {})
+        )
+        if st == "verified":
+            if positive is not None:
+                return "verified", {**base, **positive, "index": "verified"}
+            return "verified", {**base, **d, "source": "index", "against": "parsed text"}
+        if st == "not_found":
+            if (
+                positive is not None
+            ):  # positive evidence wins for the same bytes; keep the disagreement
+                return "verified", {
+                    **base,
+                    **positive,
+                    "index": "not_found",
+                    "disagreement": "the complete index of this version does not contain the excerpt",
+                }
+            return "not_found", {
+                **base,
+                "source": "index",
+                "against": "parsed text",
+                "conclusive_for": "this extraction only",
+                "sources": sources,
+            }
+        index_said = "chunk_list_incomplete"
+    else:
+        index_said = _index_result(ikind, ipay)
+    sources.append({"source": "index", "result": index_said})
+    if positive is not None:
+        return "verified", {**base, **positive, "index": index_said}
+    reason = _pending_reason(native_said, index_said)
+    if index_said in INDEX_UNREAD and cache.mode != "local_only":
+        cache.incomplete.setdefault(version_id, index_said)
+    return "pending", {
+        **base,
+        "reason": reason,
+        "sources": sources,
+        "next_action": _NEXT.get(reason, ""),
+    }
