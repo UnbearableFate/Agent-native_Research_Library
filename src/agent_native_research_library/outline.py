@@ -20,9 +20,11 @@ headings count only after the references or an appendix heading, when the docume
 
 Bounds: a heading or caption shows at most ``ITEM_CHARS`` characters, an entry (a page or line)
 lists its items in document order up to ``ENTRY_CHARS`` of JSON and counts the rest in ``more``,
-and a window holds whole entries up to its budget, never less than one. The examination stops
-after ``CANDIDATES_MAX`` heading and caption candidates and says where (``Outline.stop``), and every
-line is scanned in linear time, so a pathological text costs bounded time and memory.
+and a window holds whole entries up to its budget, which is ``WINDOW_MIN`` at least so that one
+entry always fits. The examination stops after ``LINES_MAX`` lines, or before a candidate beyond
+``CANDIDATES_MAX``, and says where and why (``Outline.stop``, ``Outline.limit``). Every line is
+scanned in linear time and a snapshot's lines are taken one at a time, so a pathological text costs
+bounded time and memory.
 """
 
 from __future__ import annotations
@@ -30,18 +32,21 @@ from __future__ import annotations
 import json
 import re
 from collections import Counter
+from collections.abc import Iterator
 from typing import Any, NamedTuple
 
 ITEM_CHARS = 160  # a heading's or caption's text is cut (at a space) after this many characters
 WINDOW_MIN = 2_000  # the smallest window (JSON characters): it always holds one entry
 ENTRY_CHARS = WINDOW_MIN - 2  # an entry's JSON, its list brackets aside
-CANDIDATES_MAX = 50_000  # heading and caption candidates examined per document
+CANDIDATES_MAX = 50_000  # heading and caption candidates kept per document
+LINES_MAX = 200_000  # lines examined per document
 _MORE = len(f', "more": {CANDIDATES_MAX}')  # the room an entry keeps for its ``more`` count
 
 
 class Outline(NamedTuple):
     entries: list[dict[str, Any]]
-    stop: int | None  # the first page (line) not examined, after CANDIDATES_MAX; None: all were
+    stop: int | None = None  # the first page (line) not examined; None: the whole text was
+    limit: str | None = None  # why: "lines" (LINES_MAX) or "candidates" (one beyond CANDIDATES_MAX)
 
 
 # ASCII-only case folding: "FİGURE" is no caption (and never an unknown kind)
@@ -307,43 +312,64 @@ def pages(texts: list[tuple[int, str | None]]) -> Outline:
     heads: list[tuple[int, str, list[str] | None]] = []
     caps: list[tuple[int, dict[str, Any]]] = []
     where: dict[int, int] = {}  # position (a line of the whole document) -> page
-    base = 0
+    base = 0  # the lines examined so far
+
+    def until(stop: int | None, limit: str | None) -> Outline:
+        return Outline(_assemble(heads, caps, where, "page", dedupe=True), stop, limit)
+
     for page, text in texts:
         if not text:
             continue
         rows = text.split("\n")
+        if base + len(rows) > LINES_MAX:
+            return until(page, "lines")
         width = _width(rows)
         before = len(heads), len(caps)
         for i, row in enumerate(rows):
-            if len(heads) + len(caps) >= CANDIDATES_MAX:
-                del heads[before[0] :], caps[before[1] :]
-                return Outline(_assemble(heads, caps, where, "page", dedupe=True), page)
             c = _caption(rows, i, width)
             h = None if c is not None else _heading(row)
+            if c is None and h is None:
+                continue
+            if len(heads) + len(caps) >= CANDIDATES_MAX:
+                del heads[before[0] :], caps[before[1] :]
+                return until(page, "candidates")
             if c is not None:
                 caps.append((base + i, c))
             elif h is not None:
                 heads.append((base + i, h[0], h[1]))
-            else:
-                continue
             where[base + i] = page
         base += len(rows)
-    return Outline(_assemble(heads, caps, where, "page", dedupe=True), None)
+    return until(None, None)
+
+
+def _pairs(text: str) -> Iterator[tuple[str, str | None]]:
+    """Each line of ``text`` (as ``text.split("\\n")`` would give it) with the next one, taken one
+    at a time so that an unexamined rest is never materialized."""
+    start, cur = 0, None
+    while True:
+        end = text.find("\n", start)
+        nxt = text[start:] if end < 0 else text[start:end]
+        if cur is not None:
+            yield cur, nxt
+        if end < 0:
+            yield nxt, None
+            return
+        cur, start = nxt, end + 1
 
 
 def lines(text: str, *, markdown: bool) -> Outline:
     """The outline of a text snapshot, per line (1-based). Markdown headings (ATX and setext,
     outside code fences) when the snapshot has any, else the numbered headings of plain text."""
-    rows = text.split("\n")
     marked: list[tuple[int, str, list[str] | None]] = []  # Markdown headings
     heads: list[tuple[int, str, list[str] | None]] = []  # plain-text headings
     caps: list[tuple[int, dict[str, Any]]] = []
     where: dict[int, int] = {}
     fence: tuple[str, int] | None = None
-    stop = None
-    for i, row in enumerate(rows):
-        if len(marked) + len(heads) + len(caps) >= CANDIDATES_MAX:
-            stop = i + 1
+    stop: int | None = None
+    limit: str | None = None
+    for i, (row, nxt) in enumerate(_pairs(text)):
+        if i == LINES_MAX:
+            stop, limit = i + 1, "lines"
             break
         if markdown:
             f = _fence(row)
@@ -355,24 +381,30 @@ def lines(text: str, *, markdown: bool) -> Outline:
                 fence = f
                 continue
             title = _atx(row)
-            if title is None and i + 1 < len(rows) and _underline(rows[i + 1]):
+            if title is None and nxt is not None and _underline(nxt):
                 s = row.strip()
                 if s and not _underline(row) and not s.startswith(("-", "*", "+", ">", "|")):
                     title = _strip_anchor(s) or None
             if title is not None:
+                if len(marked) + len(heads) + len(caps) >= CANDIDATES_MAX:
+                    stop, limit = i + 1, "candidates"
+                    break
                 marked.append((i, _clip(title), None))
                 where[i] = i + 1
                 continue
-        c = _caption(rows, i)
+        c = _caption([row], 0)
         h = None if c is not None else _heading(row)
+        if c is None and h is None:
+            continue
+        if len(marked) + len(heads) + len(caps) >= CANDIDATES_MAX:
+            stop, limit = i + 1, "candidates"
+            break
         if c is not None:
             caps.append((i, c))
         elif h is not None:
             heads.append((i, h[0], h[1]))
-        else:
-            continue
         where[i] = i + 1
-    return Outline(_assemble(marked or heads, caps, where, "line", dedupe=False), stop)
+    return Outline(_assemble(marked or heads, caps, where, "line", dedupe=False), stop, limit)
 
 
 def _assemble(
@@ -394,9 +426,11 @@ def _assemble(
 def window(
     entries: list[dict[str, Any]], key: str, start: int, max_chars: int
 ) -> tuple[list[dict[str, Any]], int | None]:
-    """The entries from ``start`` on whose JSON list fits ``max_chars`` (``WINDOW_MIN`` at least,
-    which always holds one entry), and where the next call should start (None: no more)."""
-    budget = max(max_chars, WINDOW_MIN)
+    """The entries from ``start`` on whose JSON list fits ``max_chars``, at least ``WINDOW_MIN``
+    (which always holds one entry), and where the next call should start (None: no more)."""
+    if max_chars < WINDOW_MIN:
+        raise ValueError(f"an outline window needs max_chars >= {WINDOW_MIN}")
+    budget = max_chars
     out: list[dict[str, Any]] = []
     used = 2  # the brackets
     for e in entries:

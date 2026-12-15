@@ -275,12 +275,14 @@ def read_paper_tool(
     usable text means text=null with the reason and the archived pdf_path; nothing is then
     recorded as read. outline=true (with version_id) returns no text but the headings and
     figure/table/algorithm captions per physical page (per line of a text snapshot), from page=
-    (line_start=) on, whole entries up to max_chars (at least 2000), with where to continue: it
-    finds what to read, is never recorded as a read and is not a citation; reopen its pages with
-    source="native". Find a table or formula in the index by its label and content, never by a
-    native page or offset, and check each decisive number against the native text; view the
-    rendered page (pdf_path) only for a plotted value, a disagreement or a row or column you
-    cannot attribute, else state the gap."""
+    (line_start=) on, whole entries up to max_chars (2000 or more; less is refused), with where
+    to continue: it finds what to read, is never recorded as a read and is not a citation. Open a
+    lead in its own coordinates: an outline page or a search hit with text_source="native" with
+    source="native" (physical page, the hit's offset); another PDF hit with source="index" (the
+    parser's page). Find a table or formula in the index by its label and content, never by a
+    page or offset of the other source, and check each decisive number against the native text;
+    view the rendered page (pdf_path) only for a plotted value, a disagreement or a row or column
+    you cannot attribute, else state the gap."""
     return read_paper(
         lib(),
         paper_id,

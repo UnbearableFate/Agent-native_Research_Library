@@ -270,12 +270,19 @@ def _outline_text(r: dict[str, Any]) -> str:
         rows += [f"{tag}  {c['text']}" for c in e["captions"]]
         if e.get("more"):
             rows.append(f"{tag}  (+{e['more']} more)")
-    nxt = r["coverage"].get("next_page" if by_page else "next_line")
-    more = f"; continue with {'--page' if by_page else '--line-start'} {nxt}" if nxt else ""
-    stop = r["coverage"].get("unexamined_from")
-    if stop:
-        more += f"; not examined from {'p.' if by_page else 'L'}{stop} on (too many candidates)"
-    return "\n".join([*rows, f"[outline: navigation only, nothing recorded as read{more}]"])
+    cov = r["coverage"]
+    tail = (
+        "pages are physical: read one with --source native --page <n>"
+        if by_page
+        else "read lines with --line-start <n> --line-end <m>"
+    )
+    nxt = cov.get("next_page" if by_page else "next_line")
+    if nxt:
+        tail += f"; continue the outline with {'--page' if by_page else '--line-start'} {nxt}"
+    if cov.get("unexamined_from"):
+        unit = "p." if by_page else "L"
+        tail += f"; not examined from {unit}{cov['unexamined_from']} on ({cov['limit']} limit)"
+    return "\n".join([*rows, f"[outline: navigation only, nothing recorded as read; {tail}]"])
 
 
 @app.command("record-access")

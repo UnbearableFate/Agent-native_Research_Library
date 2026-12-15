@@ -580,8 +580,8 @@ def read_paper(
     ``outline`` returns no text but the headings and figure/table/algorithm captions of the pinned
     version (``outline.py``): per physical page from the native text of a PDF, from ``page`` on;
     per line of a text snapshot, from ``line_start`` on; whole entries up to ``max_chars`` of JSON
-    (``outline.WINDOW_MIN`` at least), with where to continue. It locates what to read and is never
-    recorded as a read."""
+    (a smaller budget than ``outline.WINDOW_MIN`` is refused), with where to continue. It locates
+    what to read and is never recorded as a read."""
     reg = lib.registry
     task_id = optional_task_label(task_id)
     if source not in TEXT_SOURCES:
@@ -601,6 +601,12 @@ def read_paper(
             )
         if line_start is not None and line_start < 1:
             raise LibraryError("invalid_argument", "line_start must be >= 1")
+        if max_chars < outlines.WINDOW_MIN:
+            raise LibraryError(
+                "invalid_argument",
+                f"an outline needs max_chars of at least {outlines.WINDOW_MIN} (one page's or "
+                "line's entry must fit)",
+            )
     paper_id = lib.resolve_paper_id(paper_id)  # accepts paper_id or any verified alias
     paper = reg.get_paper(paper_id)
     if paper is None:
@@ -899,8 +905,14 @@ def _served(
     listed; when it said ready but none was found, the entry went away in between (a
     revocation) and the status is taken again."""
     if text is None:
-        if corrupt:
-            return {**native, "state": "corrupt", "reason": "native_cache_corrupt"}
+        if corrupt:  # the job's diagnostics, never the build fields of an entry that failed
+            return {
+                **{k: native[k] for k in ("job_id", "job_state") if k in native},
+                "state": "corrupt",
+                "reason": "native_cache_corrupt",
+                "next_action": "read the archived PDF; `research-library native backfill` (an "
+                "operator step) rebuilds the native text",
+            }
         if native["state"] != "ready":
             return native
         again = native_text.status(lib, v, verify=False)
@@ -946,6 +958,8 @@ def _native_outline(
         ]
 
     text, pages, native = _intact(lib, v, native, load)
+    # an outline gives gaps per window (``coverage.gaps``), never the document's whole list
+    native = {k: x for k, x in native.items() if k != "gap_pages"}
     out["readiness"]["native"] = native["state"]
     if text is None:
         out.update(
@@ -962,30 +976,33 @@ def _native_outline(
     first = start or 1
     found = outlines.pages([(n, body) for n, body, _ in pages])
     shown, nxt = outlines.window(found.entries, "page", first, max_chars)
-    last = nxt - 1 if nxt else (found.stop - 1 if found.stop else count)
-    gaps, more = _gap_ranges((n, g) for n, _, g in pages if g and first <= n <= last)
+    examined = found.stop - 1 if found.stop else count  # the last page examined
+    last = nxt - 1 if nxt else examined
     coverage: dict[str, Any] = {
         "page_count": count,
         "first_page": first,
-        "last_page": last,
+        "last_page": last if last >= first else None,  # None: nothing from first_page examined
         "next_page": nxt,
         "truncated": nxt is not None,
-        "gaps": gaps,
+        "gaps": [],
         "page_mapping": "physical PDF pages (1-based)",
     }
-    if more:
-        coverage["gaps_more"] = more
+    if last >= first:
+        coverage["gaps"], more = _gap_ranges(
+            (n, g) for n, _, g in pages if g and first <= n <= last
+        )
+        if more:
+            coverage["gaps_more"] = more
     if found.stop is not None:
-        coverage["unexamined_from"] = found.stop
+        coverage.update(unexamined_from=found.stop, limit=found.limit)
     out.update(
         outline=shown,
         text_source="native_outline",
-        # the document's gap list is summarized by ``coverage.gaps``, never repeated whole
-        native={k: x for k, x in native.items() if k != "gap_pages"},
+        native=native,
         pdf_path=v["path"],
         read_scope=ReadScope.UNKNOWN.value,
         coverage=coverage,
-        note=_outline_note(found.stop, "page"),
+        note=_outline_note(found, "page"),
     )
     return out
 
@@ -994,20 +1011,31 @@ def _gap_ranges(gaps: Iterable[tuple[int, str]]) -> tuple[list[dict[str, Any]], 
     """Runs of consecutive gap pages with one reason, the first ``GAP_RANGES`` of them, and how
     many more there are."""
     runs: list[dict[str, Any]] = []
+    more = 0
+    prev: tuple[int, str] | None = None
     for n, reason in gaps:
-        if runs and runs[-1]["reason"] == reason and runs[-1]["last"] == n - 1:
-            runs[-1]["last"] = n
-        else:
+        if prev is not None and prev == (n - 1, reason):
+            if not more:  # the run is the last one listed
+                runs[-1]["last"] = n
+        elif len(runs) < GAP_RANGES:
             runs.append({"first": n, "last": n, "reason": reason})
-    return runs[:GAP_RANGES], max(0, len(runs) - GAP_RANGES)
+        else:
+            more += 1
+        prev = (n, reason)
+    return runs, more
 
 
-def _outline_note(stop: int | None, unit: str) -> str:
-    if stop is None:
+def _outline_note(found: outlines.Outline, unit: str) -> str:
+    if found.stop is None:
         return OUTLINE_NOTE
+    why = (
+        f"it keeps at most {outlines.CANDIDATES_MAX} heading and caption candidates"
+        if found.limit == "candidates"
+        else f"it examines at most {outlines.LINES_MAX} lines"
+    )
     return (
-        f"{OUTLINE_NOTE}. The outline stops before {unit} {stop}: the text has more than "
-        f"{outlines.CANDIDATES_MAX} heading and caption candidates; search or read past it"
+        f"{OUTLINE_NOTE}. The outline examined the text before {unit} {found.stop} only ({why}); "
+        "search or read past it"
     )
 
 
@@ -1036,7 +1064,7 @@ def _snapshot_outline(
         "truncated": nxt is not None,
     }
     if found.stop is not None:
-        coverage["unexamined_from"] = found.stop
+        coverage.update(unexamined_from=found.stop, limit=found.limit)
     return {
         "paper_id": v["paper_id"],
         "version_id": v["version_id"],
@@ -1050,7 +1078,7 @@ def _snapshot_outline(
         "local_path": str(lib.archive.artifact_path(v["digest"], v["media_type"])),
         "read_scope": ReadScope.UNKNOWN.value,
         "coverage": coverage,
-        "note": _outline_note(found.stop, "line"),
+        "note": _outline_note(found, "line"),
     }
 
 

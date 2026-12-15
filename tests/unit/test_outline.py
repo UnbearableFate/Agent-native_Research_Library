@@ -6,7 +6,9 @@ from __future__ import annotations
 import inspect
 import json
 import os
+import shutil
 import time
+import tracemalloc
 from pathlib import Path
 from typing import Any
 
@@ -15,10 +17,10 @@ from fastmcp import Client
 
 from agent_native_research_library import mcp_server, native_text, outline, retrieval
 from agent_native_research_library.library import Library, LibraryError
+from agent_native_research_library.worker import Worker
 from tests import native_fixtures as F
 from tests.conftest import FakeRagflow
 from tests.unit.test_native_extraction import ingest
-from tests.unit.test_novelty import index_version
 from tests.unit.test_text_snapshots import import_snapshot
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -156,7 +158,7 @@ def observations(lib: Library) -> int:
 # -- the heuristics -------------------------------------------------------------------------
 def test_the_outline_of_the_fixture_text() -> None:
     texts = [(n, "\n".join(lines) or None) for n, lines in enumerate(PAGES, 1)]
-    assert outline.pages(texts) == (EXPECTED, None)
+    assert outline.pages(texts) == (EXPECTED, None, None)
 
 
 def test_a_missed_heading_costs_half_a_step_and_never_hides_the_rest() -> None:
@@ -212,13 +214,14 @@ def sized(n: int, size: int) -> dict[str, Any]:
 
 def test_a_window_counts_its_whole_json() -> None:
     entries = [sized(n, 399) for n in range(1, 9)]
-    for budget in (10, 2000):  # a budget below the minimum counts as the minimum
-        shown, nxt = outline.window(entries, "page", 1, budget)
-        # five entries are 1,995 characters, but 2,005 with the brackets and separators
-        assert [e["page"] for e in shown] == [1, 2, 3, 4] and nxt == 5
-        assert len(json.dumps(shown, ensure_ascii=False)) <= outline.WINDOW_MIN
+    shown, nxt = outline.window(entries, "page", 1, 2000)
+    # five entries are 1,995 characters, but 2,005 with the brackets and separators
+    assert [e["page"] for e in shown] == [1, 2, 3, 4] and nxt == 5
+    assert len(json.dumps(shown, ensure_ascii=False)) <= 2000
+    with pytest.raises(ValueError, match="max_chars >= 2000"):
+        outline.window(entries, "page", 1, outline.WINDOW_MIN - 1)
     biggest = [sized(1, outline.ENTRY_CHARS), sized(2, 50)]
-    shown, nxt = outline.window(biggest, "page", 1, 0)  # the largest entry always fits
+    shown, nxt = outline.window(biggest, "page", 1, 2000)  # the largest entry always fits
     assert len(shown) == 1 and nxt == 2 and len(json.dumps(shown)) == outline.WINDOW_MIN
     shown, nxt = outline.window([sized(1, 1000), sized(2, 997)], "page", 1, 2000)
     assert len(shown) == 1 and nxt == 2  # 2,001 characters with the brackets
@@ -248,14 +251,50 @@ def test_markdown_lines_take_linear_time_and_long_headings_are_clipped() -> None
     assert time.perf_counter() - started < 1.0
 
 
-def test_the_examination_stops_after_too_many_candidates(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_examination_stops_before_a_candidate_beyond_the_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setattr(outline, "CANDIDATES_MAX", 5)
     found = outline.lines("\n".join(f"# h{k}" for k in range(1, 9)), markdown=True)
-    assert [e["line"] for e in found.entries] == [1, 2, 3, 4, 5] and found.stop == 6
+    assert [e["line"] for e in found.entries] == [1, 2, 3, 4, 5]
+    assert (found.stop, found.limit) == (6, "candidates")
+    exact = outline.lines(
+        "\n".join([*(f"# h{k}" for k in range(1, 6)), "Prose.", "More."]), markdown=True
+    )
+    assert len(exact.entries) == 5 and exact.stop is None  # exactly the limit, then prose
     found = outline.pages(
         [(1, "1 Intro\n2 Method"), (2, "3 Results\n4 Scaling\n5 Ablation\n6 Limits")]
     )
-    assert found == ([{"page": 1, "headings": ["1 Intro", "2 Method"], "captions": []}], 2)
+    page_1 = {"page": 1, "headings": ["1 Intro", "2 Method"], "captions": []}
+    assert found == ([page_1], 2, "candidates")  # a page is examined whole or not at all
+    found = outline.pages(
+        [(1, "1 Intro\n2 Method"), (2, "3 Results\n4 Scaling\nFive."), (3, "Prose.")]
+    )
+    assert len(found.entries) == 2 and found.stop is None
+
+
+def test_the_examination_stops_after_too_many_lines(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(outline, "LINES_MAX", 10)
+    found = outline.lines("# A\n" + "\n" * 20 + "# B", markdown=True)
+    assert [e["line"] for e in found.entries] == [1] and (found.stop, found.limit) == (11, "lines")
+    assert outline.lines("# A" + "\n" * 9 + "# B", markdown=True).stop is None  # exactly ten
+    found = outline.pages([(1, "1 Intro\n" + "x\n" * 5), (2, "2 Method\n" + "y\n" * 5)])
+    assert [e["page"] for e in found.entries] == [1] and (found.stop, found.limit) == (2, "lines")
+
+
+def test_a_sparse_snapshot_costs_bounded_time_and_memory() -> None:
+    texts = ["# A\n" + "\n" * 4_000_000 + "# B", "# A\n" + "  \n" * 1_000_000 + "# B"]
+    for text in texts:
+        started = time.perf_counter()
+        tracemalloc.start()
+        try:
+            found = outline.lines(text, markdown=True)
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        assert [e["line"] for e in found.entries] == [1] and found.limit == "lines"
+        # no list of millions of lines; a suffix beyond the limit is never even sliced
+        assert peak < 1_000_000 and time.perf_counter() - started < 2.0
 
 
 def test_a_unicode_lookalike_is_no_caption_and_breaks_nothing() -> None:
@@ -336,12 +375,11 @@ def test_outline_windows_fit_their_budget_and_resume(lib: Library, long_pdf: byt
     calls = 0
     while True:
         out = retrieval.read_paper(
-            lib, r["paper_id"], version_id=r["version_id"], outline=True, page=start, max_chars=200
+            lib, r["paper_id"], version_id=r["version_id"], outline=True, page=start, max_chars=2000
         )
         calls += 1
         assert out["outline"], "every call makes progress"
-        # a budget below the minimum counts as the minimum, and the list never exceeds it
-        assert len(json.dumps(out["outline"], ensure_ascii=False)) <= outline.WINDOW_MIN
+        assert len(json.dumps(out["outline"], ensure_ascii=False)) <= 2000  # the caller's budget
         shown += out["outline"]
         start = out["coverage"]["next_page"]
         if start is None:
@@ -362,6 +400,8 @@ def test_outline_arguments(lib: Library, outline_pdf: bytes) -> None:
         ({"version_id": vid, "source": "index"}, "reads the native text"),
         ({"version_id": vid, "page": 7}, "beyond the document"),
         ({"version_id": vid, "line_start": 2}, "line ranges apply to text snapshots"),
+        ({"version_id": vid, "max_chars": 200}, "max_chars of at least 2000"),
+        ({"version_id": vid, "max_chars": 1999}, "max_chars of at least 2000"),
     ]:
         with pytest.raises(LibraryError, match=msg):
             retrieval.read_paper(lib, pid, outline=True, **kw)
@@ -388,10 +428,20 @@ def test_a_corrupt_entry_falls_back_to_an_intact_build(lib: Library, outline_pdf
     out = retrieval.read_paper(lib, pid, version_id=vid, outline=True)
     assert out["outline"] == EXPECTED and out["native"]["generation"] == old.generation
     assert out["native"]["build_current"] is False and "backfill" in out["native"]["next_action"]
+    shutil.rmtree(new.root)  # only the earlier build is left, and it fails its check too
     forge(old)
+    before = observations(lib)
     out = retrieval.read_paper(lib, pid, version_id=vid, outline=True)
     assert out["outline"] is None and out["native"]["state"] == "corrupt"
     assert out["readiness"]["native"] == "corrupt" and out["reason"] == "native_cache_corrupt"
+    # job diagnostics and a recovery step; no gap list and no claim that a build was served
+    assert set(out["native"]) <= {"job_id", "job_state", "state", "reason", "next_action"}
+    assert "backfill" in out["next_action"] and "earlier build" not in json.dumps(out)
+    assert observations(lib) == before
+    # a read verifies only the pages it serves: page 3 of that build is intact
+    read = retrieval.read_paper(lib, pid, version_id=vid, page=3, source="native")
+    assert "Table 1: Final loss" in read["text"] and read["native"]["state"] == "ready"
+    assert observations(lib) == before + 1
 
 
 def test_an_entry_withdrawn_during_the_call_is_not_reported_ready(
@@ -412,14 +462,35 @@ def test_an_entry_withdrawn_during_the_call_is_not_reported_ready(
         assert out["readiness"]["native"] == out["native"]["state"] == "missing"
         assert out["reason"] == "native_cache_missing" and "generation" not in out["native"]
 
+        def again(lib_: Library, digest: str, calls: list[str] = calls) -> Any:
+            calls.append(digest)  # gone for the read, back for the second status lookup
+            return iter(()) if len(calls) % 3 == 2 else real(lib_, digest)
 
-def test_an_indexed_version_outlines_physical_pages_without_ragflow(
+        calls.clear()
+        monkeypatch.setattr(native_text, "candidates", again)
+        out = retrieval.read_paper(lib, r["paper_id"], version_id=r["version_id"], **kw)
+        assert out["native"]["state"] == "missing" and out["reason"] == "native_cache_changed"
+        assert "generation" not in out["native"] and "read again" in out["next_action"]
+
+
+def test_an_indexed_version_keeps_each_lead_in_its_own_coordinates(
     lib: Library, fake_rf: FakeRagflow, outline_pdf: bytes, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from typer.testing import CliRunner
+
+    from agent_native_research_library import cli
+
     r = ingest(lib, outline_pdf)
     pid, vid = r["paper_id"], r["version_id"]
-    # the parser placed the table on its page 9 and other text on page 3
-    index_version(lib, fake_rf, vid, [(9, "Table 1: Final loss | 2.73"), (3, "other text here")])
+    Worker(lib, types=["index"]).run_until([r["index_job_id"]], 10, poll_s=0.01)
+    doc = next(iter(fake_rf.docs))
+    # the parser put the table (physical page 3) on its page 9, other text on its page 3, and
+    # one chunk nowhere
+    fake_rf.docs[doc]["chunks"] = [
+        {"id": "t", "content": "Table 1: Final loss | 2.73", "positions": [[9, 0, 1, 0, 1]]},
+        {"id": "o", "content": "other text here", "positions": [[3, 0, 1, 0, 1]]},
+        {"id": "u", "content": "unplaced text", "positions": []},
+    ]
 
     def no_ragflow(*a: Any, **kw: Any) -> Any:
         raise AssertionError("an outline never contacts RAGFlow")
@@ -430,14 +501,45 @@ def test_an_indexed_version_outlines_physical_pages_without_ragflow(
     assert out["outline"] == EXPECTED and out["readiness"]["index"] == "indexed"
     assert observations(lib) == before
     monkeypatch.undo()
-    # the outline's page 3 is a physical page: the native read finds the table there ...
-    read = retrieval.read_paper(lib, pid, version_id=vid, page=3, source="native")
-    assert "Table 1: Final loss" in read["text"]
+
+    # a search answers from both corpora, each hit in its own coordinates
+    fake_rf.retrieve_results = [
+        {"id": "t", "document_id": doc, "content": "Table 1: Final loss | 2.73",
+         "positions": [[9, 0, 0, 0, 0]]}
+    ]  # fmt: skip
+    hits = retrieval.search_local(lib, "Final loss")["results"]
+    native = next(h for h in hits if h.get("text_source") == "native")
+    parsed = next(h for h in hits if h.get("text_source") != "native")
+    assert (native["page"], parsed["page"]) == (3, 9)
+    read = retrieval.read_paper(
+        lib, pid, version_id=vid, source="native", page=3, offset=native["offset"]
+    )
+    assert "Table 1: Final loss" in read["text"]  # the hit's region of physical page 3
     assert read["coverage"]["page_mapping"] == "physical PDF pages (1-based)"
-    assert observations(lib) == before + 1
-    # ... while an indexed read of page 3 follows the parser's positions
-    indexed = retrieval.read_paper(lib, pid, version_id=vid, page=3)
-    assert indexed["text_source"] == "index" and "Table 1" not in indexed["text"]
+    indexed = retrieval.read_paper(lib, pid, version_id=vid, source="index", page=9)
+    assert "Table 1: Final loss | 2.73" in indexed["text"]
+    with pytest.raises(LibraryError, match="beyond the document"):  # a parser page is not physical
+        retrieval.read_paper(lib, pid, version_id=vid, source="native", page=9)
+    # the parser's page 3 holds other text, and the unplaced chunk only an unpaged read finds
+    page_3 = retrieval.read_paper(lib, pid, version_id=vid, source="index", page=3)
+    assert page_3["text"] == "other text here"
+    whole = retrieval.read_paper(lib, pid, version_id=vid, source="index")
+    assert "unplaced text" in whole["text"]
+
+    # the CLI outline says how to reopen its physical pages, and that read finds the table
+    monkeypatch.setattr(cli, "_lib", lambda: lib)
+    runner = CliRunner()
+    res = runner.invoke(cli.app, ["read", pid, "--version", vid, "--outline"])
+    assert res.output.strip().splitlines()[-1] == (
+        "[outline: navigation only, nothing recorded as read; pages are physical: read one with "
+        "--source native --page <n>]"
+    )
+    reads = observations(lib)
+    base = ["read", pid, "--version", vid, "--page", "3", "--json"]
+    data = json.loads(runner.invoke(cli.app, [*base, "--source", "native"]).output)
+    assert "Table 1: Final loss" in data["text"] and observations(lib) == reads + 1
+    data = json.loads(runner.invoke(cli.app, base).output)  # auto reads the index: parser page 3
+    assert data["text_source"] == "index" and "Table 1" not in data["text"]
 
 
 def test_without_native_text_there_is_no_outline(lib: Library, outline_pdf: bytes) -> None:
@@ -520,8 +622,29 @@ def test_a_snapshot_outline_says_where_its_examination_stopped(
     monkeypatch.setattr(outline, "CANDIDATES_MAX", 3)
     out = retrieval.read_paper(lib, pid, version_id=vid, outline=True)
     assert [e["line"] for e in out["outline"]] == [1, 5, 7]
-    assert out["coverage"]["unexamined_from"] == 8 and out["coverage"]["next_line"] is None
-    assert "stops before line 8" in out["note"]
+    cov = out["coverage"]
+    assert (cov["unexamined_from"], cov["limit"], cov["next_line"]) == (14, "candidates", None)
+    assert "before line 14 only" in out["note"] and "at most 3 heading" in out["note"]
+    later = retrieval.read_paper(lib, pid, version_id=vid, outline=True, line_start=20)
+    assert later["outline"] == [] and later["coverage"]["unexamined_from"] == 14
+    with pytest.raises(LibraryError, match="max_chars of at least 2000"):
+        retrieval.read_paper(lib, pid, version_id=vid, outline=True, max_chars=1999)
+    assert retrieval.read_paper(lib, pid, version_id=vid, outline=True, max_chars=2000)["outline"]
+
+
+def test_a_pdf_outline_past_its_examined_pages_is_empty_and_says_so(
+    lib: Library, outline_pdf: bytes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    r = ingest(lib, outline_pdf)
+    monkeypatch.setattr(outline, "CANDIDATES_MAX", 3)
+    out = retrieval.read_paper(lib, r["paper_id"], version_id=r["version_id"], outline=True)
+    assert out["outline"] == EXPECTED[:1]
+    cov = out["coverage"]
+    assert (cov["last_page"], cov["unexamined_from"], cov["limit"]) == (1, 2, "candidates")
+    out = retrieval.read_paper(lib, r["paper_id"], version_id=r["version_id"], outline=True, page=4)
+    cov = out["coverage"]
+    assert out["outline"] == [] and (cov["first_page"], cov["last_page"]) == (4, None)
+    assert cov["gaps"] == [] and cov["next_page"] is None and "before page 2 only" in out["note"]
 
 
 def test_a_plain_snapshot_uses_numbered_headings() -> None:
@@ -564,15 +687,20 @@ def test_cli_read_outline(
     assert res.exit_code == 0, res.output
     lines = res.output.strip().splitlines()
     assert lines[:3] == ["p.1  Abstract", "p.1  1 Introduction", "p.2  2 Method"]
-    assert lines[-1] == "[outline: navigation only, nothing recorded as read]"
+    assert lines[-1] == (
+        "[outline: navigation only, nothing recorded as read; pages are physical: read one with "
+        "--source native --page <n>]"
+    )
+    res = runner.invoke(cli.app, [*base, "--max-chars", "1999"])
+    assert res.exit_code != 0 and "max_chars of at least 2000" in res.output
     long = ingest(lib, long_pdf, "arxiv:2402.54321v1")
     base = ["read", long["paper_id"], "--version", long["version_id"], "--outline"]
-    res = runner.invoke(cli.app, [*base, "--max-chars", "200", "--json"])
+    res = runner.invoke(cli.app, [*base, "--max-chars", "2000", "--json"])
     data = json.loads(res.output)
     nxt = data["coverage"]["next_page"]
     assert nxt > 1 and [e["page"] for e in data["outline"]] == list(range(1, nxt))
-    res = runner.invoke(cli.app, [*base, "--max-chars", "200"])
-    assert res.output.strip().endswith(f"continue with --page {nxt}]")
+    res = runner.invoke(cli.app, [*base, "--max-chars", "2000"])
+    assert res.output.strip().endswith(f"; continue the outline with --page {nxt}]")
 
 
 def test_cli_snapshot_outline_then_its_lines(
@@ -589,6 +717,7 @@ def test_cli_snapshot_outline_then_its_lines(
     assert res.exit_code == 0, res.output
     rows = res.output.strip().splitlines()
     assert rows[0] == "L1  # Muon: an optimizer" and rows[-2] == "L22  ## Results"
+    assert rows[-1].endswith("read lines with --line-start <n> --line-end <m>]")
     before = observations(lib)
     read = ["read", pid, "--version", vid, "--line-start", "22", "--line-end", "22", "--json"]
     data = json.loads(runner.invoke(cli.app, read).output)

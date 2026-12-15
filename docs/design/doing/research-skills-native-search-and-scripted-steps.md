@@ -218,14 +218,21 @@ Extraction p95 0.65 s and cached page read p95 9.7 ms (CP gate kept). Report: `r
 - Bounds:
   - A heading or caption shows at most 160 characters.
   - A page (or line) entry lists its items in document order up to 1,998 characters of JSON and counts the rest in `more`. The largest real entry was 1,502.
-  - A window holds whole entries up to `max_chars`, at least 2,000, so one entry always fits.
+  - A window holds whole entries up to `max_chars`. A budget below 2,000 is refused, so one entry always fits.
   - Gaps are reported as at most 20 runs of pages, never the document's whole list.
-  - After 50,000 heading and caption candidates the scan stops and says where (`unexamined_from`).
-  - Markdown lines are parsed by string operations in linear time.
-- Coordinates: outline and native pages are physical pages and are reopened with `source="native"`, also after indexing. Index chunks carry the parser's own page positions: a table or formula is found there by label and content, never by a native page or offset.
+  - The scan examines at most 200,000 lines and keeps at most 50,000 heading and caption candidates. At either limit it stops and says where and why (`unexamined_from`, `limit`).
+  - Snapshot lines are taken one at a time and Markdown is parsed by string operations, all in linear time.
+  - A corrupt cache reports job diagnostics and a recovery step, never the fields of a build that failed.
+- Coordinates: each lead is opened in its own coordinates, also after indexing.
+  - An outline page or a native search hit is a physical page: reopen it with `source="native"`. The CLI outline prints that instruction.
+  - Any other PDF hit names the parser's page: reopen it with `source="index"`.
+  - A table or formula is found in the index by label and content, never by a page or offset of the other source.
 - The evidence guide and the deep-research skill now set the reading rules. Locate first, with an outline or local search, and read bounded windows. Once indexed, take tables and formulas from `source="index"` and check decisive numbers against the native text. View a rendered page only for a plotted value, a disagreement or an unattributable row or column, and render it from the pinned `pdf_path`. Label plot readings as visual estimates. More than two page images per source, or twelve per run, need a reason. `LAYOUT_NOTE` and the `read_paper` tool text say the same.
 - Not yet measured: the effect on a live run. That needs another Gate B run.
-- Review: cycle 5 (pi gpt-6.3-astra). Round 1 found 2 high, 3 medium and 1 low; all fixed (`reports/DOING/code_review/response_outline_c5r1_*.md`).
+- Review: cycle 5 (pi gpt-6.3-astra), two rounds, the most AGENTS.md allows.
+  - Round 1 found 2 high, 3 medium and 1 low.
+  - Round 2 found 4 medium and 1 low.
+  - All were fixed, round 2 without a third review (`reports/DOING/code_review/response_outline_c5r*.md`).
 
 **Not done.** Production rollout (owner decision). The pair-confirmation change (2.4): the owner chose on 2026-12-14 to keep two separate approvals for now.
 
