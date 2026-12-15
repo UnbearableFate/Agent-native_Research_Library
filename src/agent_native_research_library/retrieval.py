@@ -17,6 +17,7 @@ from __future__ import annotations
 import threading
 import time
 import uuid
+from collections.abc import Callable, Iterable
 from typing import Any
 
 from . import native_text, text_index
@@ -532,16 +533,19 @@ def _list_chunks(
 
 TEXT_SOURCES = ("auto", "native", "index")
 LAYOUT_NOTE = (
-    "native PDF text: columns, tables, formulas and figure labels may be out of order or "
-    "incomplete. Once the version is indexed read tables and formulas with source=index (Markdown "
-    "tables, LaTeX) and check each decisive number against this text; view the rendered page "
-    "(pdf_path) only for a plotted value, a disagreement or an ambiguous row or column, or state "
-    "the gap"
+    "native PDF text of physical pages: columns, tables, formulas and figure labels may be out of "
+    "order or incomplete. An indexed version also has its tables as Markdown and formulas as LaTeX "
+    "(source=index), placed by the parser's own page positions: find them there by label and "
+    "content, never by this page or offset, and check each decisive number against this text. "
+    "View the rendered page (pdf_path) only for a plotted value, a disagreement or a row or column "
+    "you cannot attribute; else state the gap"
 )
 OUTLINE_NOTE = (
-    "navigation only: headings and captions found heuristically in the text lines (one can be "
-    "missing or, rarely, wrong); nothing was recorded as read. Read a page before relying on it"
+    "navigation only: headings and captions found heuristically in the text (one can be missing "
+    "or, rarely, wrong); nothing was recorded as read. Read the place before relying on it: an "
+    "outline page is a physical PDF page (read it with source=native), a line a snapshot line"
 )
+GAP_RANGES = 20  # gap ranges an outline's coverage lists; ``gaps_more`` counts the rest
 
 
 def read_paper(
@@ -575,8 +579,9 @@ def read_paper(
 
     ``outline`` returns no text but the headings and figure/table/algorithm captions of the pinned
     version (``outline.py``): per physical page from the native text of a PDF, from ``page`` on;
-    per line of a text snapshot, from ``line_start`` on; at most ``max_chars`` of entries, with
-    where to continue. It locates what to read and is never recorded as a read."""
+    per line of a text snapshot, from ``line_start`` on; whole entries up to ``max_chars`` of JSON
+    (``outline.WINDOW_MIN`` at least), with where to continue. It locates what to read and is never
+    recorded as a read."""
     reg = lib.registry
     task_id = optional_task_label(task_id)
     if source not in TEXT_SOURCES:
@@ -752,24 +757,12 @@ def _native_read(
     from the manifest), each checked against its hash; an entry that fails is skipped for an
     intact one of another build. No usable text means no text and no read, never a simulated
     one."""
-    text: native_text.NativeText | None = None
-    pages: list[tuple[int, str | None, str | None, int | None]] = []
-    count = 0
-    corrupt = False
-    for cand in native_text.candidates(lib, v["digest"]):
-        try:
-            count = cand.manifest["page_count"]
-            if page is not None and page > count:
-                raise LibraryError(
-                    "invalid_argument", f"page {page} is beyond the document ({count} pages)"
-                )
-            pages = _native_window(cand, page, offset, max_chars)
-        except native_text.NativeCorrupt:
-            corrupt = True
-            continue
-        text = cand
-        break
-    native = _served(native, text, corrupt)
+
+    def load(cand: native_text.NativeText) -> list[tuple[int, str | None, str | None, int | None]]:
+        _page_in(cand, page)
+        return _native_window(cand, page, offset, max_chars)
+
+    text, pages, native = _intact(lib, v, native, load)
     out["readiness"]["native"] = native["state"]
     if text is None:
         out.update(
@@ -783,6 +776,7 @@ def _native_read(
             note="no native text for this version yet; read the archived PDF directly",
         )
         return out
+    count = text.manifest["page_count"]
     chosen = [p for p in pages if page is None or p[0] == page]
     spans: list[dict[str, Any]] = []
     pos = 0
@@ -866,15 +860,58 @@ def _native_read(
     return out
 
 
+def _page_in(text: native_text.NativeText, page: int | None) -> None:
+    count = text.manifest["page_count"]
+    if page is not None and page > count:
+        raise LibraryError(
+            "invalid_argument", f"page {page} is beyond the document ({count} pages)"
+        )
+
+
+def _intact(
+    lib: Library,
+    v: dict[str, Any],
+    native: dict[str, Any],
+    load: Callable[[native_text.NativeText], Any],
+) -> tuple[native_text.NativeText | None, Any, dict[str, Any]]:
+    """The first native entry of ``v`` that ``load`` reads intact (an entry that fails its hash
+    check is skipped for one of another build), what it loaded, and the native status as served."""
+    corrupt = False
+    for cand in native_text.candidates(lib, v["digest"]):
+        try:
+            loaded = load(cand)
+        except native_text.NativeCorrupt:
+            corrupt = True
+            continue
+        return cand, loaded, _served(lib, v, native, cand, False)
+    return None, None, _served(lib, v, native, None, corrupt)
+
+
 def _served(
-    native: dict[str, Any], text: native_text.NativeText | None, corrupt: bool
+    lib: Library,
+    v: dict[str, Any],
+    native: dict[str, Any],
+    text: native_text.NativeText | None,
+    corrupt: bool,
 ) -> dict[str, Any]:
     """The native status as served: the entry actually used (maybe an intact one of another
-    build), or why none could be."""
+    build), or why none could be. ``native`` is the cheap status taken before the entries were
+    listed; when it said ready but none was found, the entry went away in between (a
+    revocation) and the status is taken again."""
     if text is None:
-        return (
-            {**native, "state": "corrupt", "reason": "native_cache_corrupt"} if corrupt else native
-        )
+        if corrupt:
+            return {**native, "state": "corrupt", "reason": "native_cache_corrupt"}
+        if native["state"] != "ready":
+            return native
+        again = native_text.status(lib, v, verify=False)
+        if again["state"] != "ready":
+            return again
+        return {  # ... and another arrived since: nothing was served either way
+            "job_id": again.get("job_id"),
+            "state": "missing",
+            "reason": "native_cache_changed",
+            "next_action": "read again (the native text changed during this read)",
+        }
     served = {
         **{k: x for k, x in native.items() if k not in ("reason", "next_action")},
         "state": "ready",
@@ -896,31 +933,19 @@ def _native_outline(
     """The outline of one pinned PDF from its native text: every page is read (and checked
     against its hash) because the numbering is judged over the whole document; an entry that
     fails is skipped for an intact one of another build. Never recorded as a read."""
-    text: native_text.NativeText | None = None
-    pages: list[tuple[int, str | None, str | None]] = []
-    count = 0
-    corrupt = False
-    for cand in native_text.candidates(lib, v["digest"]):
-        try:
-            count = cand.manifest["page_count"]
-            if start is not None and start > count:
-                raise LibraryError(
-                    "invalid_argument", f"page {start} is beyond the document ({count} pages)"
-                )
-            pages = [
-                (
-                    p["page"],
-                    cand.page_text(p["page"]) if p["gap"] in native_text.USABLE_GAPS else None,
-                    p["gap"],
-                )
-                for p in cand.manifest["pages"]
-            ]
-        except native_text.NativeCorrupt:
-            corrupt = True
-            continue
-        text = cand
-        break
-    native = _served(native, text, corrupt)
+
+    def load(cand: native_text.NativeText) -> list[tuple[int, str | None, str | None]]:
+        _page_in(cand, start)
+        return [
+            (
+                p["page"],
+                cand.page_text(p["page"]) if p["gap"] in native_text.USABLE_GAPS else None,
+                p["gap"],
+            )
+            for p in cand.manifest["pages"]
+        ]
+
+    text, pages, native = _intact(lib, v, native, load)
     out["readiness"]["native"] = native["state"]
     if text is None:
         out.update(
@@ -933,30 +958,57 @@ def _native_outline(
             note="no native text for this version yet, so no outline",
         )
         return out
+    count = text.manifest["page_count"]
     first = start or 1
-    shown, nxt = outlines.window(
-        outlines.pages([(n, body) for n, body, _ in pages]), "page", first, max_chars
-    )
-    last = nxt - 1 if nxt else count
+    found = outlines.pages([(n, body) for n, body, _ in pages])
+    shown, nxt = outlines.window(found.entries, "page", first, max_chars)
+    last = nxt - 1 if nxt else (found.stop - 1 if found.stop else count)
+    gaps, more = _gap_ranges((n, g) for n, _, g in pages if g and first <= n <= last)
+    coverage: dict[str, Any] = {
+        "page_count": count,
+        "first_page": first,
+        "last_page": last,
+        "next_page": nxt,
+        "truncated": nxt is not None,
+        "gaps": gaps,
+        "page_mapping": "physical PDF pages (1-based)",
+    }
+    if more:
+        coverage["gaps_more"] = more
+    if found.stop is not None:
+        coverage["unexamined_from"] = found.stop
     out.update(
         outline=shown,
         text_source="native_outline",
-        extraction=text.provenance(),
-        native=native,
+        # the document's gap list is summarized by ``coverage.gaps``, never repeated whole
+        native={k: x for k, x in native.items() if k != "gap_pages"},
         pdf_path=v["path"],
         read_scope=ReadScope.UNKNOWN.value,
-        coverage={
-            "page_count": count,
-            "first_page": first,
-            "last_page": last,
-            "next_page": nxt,
-            "truncated": nxt is not None,
-            "gaps": [{"page": n, "reason": g} for n, _, g in pages if g and first <= n <= last],
-            "page_mapping": "physical PDF pages (1-based)",
-        },
-        note=OUTLINE_NOTE,
+        coverage=coverage,
+        note=_outline_note(found.stop, "page"),
     )
     return out
+
+
+def _gap_ranges(gaps: Iterable[tuple[int, str]]) -> tuple[list[dict[str, Any]], int]:
+    """Runs of consecutive gap pages with one reason, the first ``GAP_RANGES`` of them, and how
+    many more there are."""
+    runs: list[dict[str, Any]] = []
+    for n, reason in gaps:
+        if runs and runs[-1]["reason"] == reason and runs[-1]["last"] == n - 1:
+            runs[-1]["last"] = n
+        else:
+            runs.append({"first": n, "last": n, "reason": reason})
+    return runs[:GAP_RANGES], max(0, len(runs) - GAP_RANGES)
+
+
+def _outline_note(stop: int | None, unit: str) -> str:
+    if stop is None:
+        return OUTLINE_NOTE
+    return (
+        f"{OUTLINE_NOTE}. The outline stops before {unit} {stop}: the text has more than "
+        f"{outlines.CANDIDATES_MAX} heading and caption candidates; search or read past it"
+    )
 
 
 def _snapshot_outline(
@@ -969,15 +1021,22 @@ def _snapshot_outline(
 ) -> dict[str, Any]:
     """The outline of a text snapshot, per line. Never recorded as a read."""
     body = text_index.body(lib, v)
-    count = len(body.split("\n"))
+    count = body.count("\n") + 1
     first = start or 1
     if first > count:
         raise LibraryError(
             "invalid_argument", f"line {first} is beyond the snapshot ({count} lines)"
         )
-    shown, nxt = outlines.window(
-        outlines.lines(body, markdown=v["media_type"] == "text/markdown"), "line", first, max_chars
-    )
+    found = outlines.lines(body, markdown=v["media_type"] == "text/markdown")
+    shown, nxt = outlines.window(found.entries, "line", first, max_chars)
+    coverage: dict[str, Any] = {
+        "line_count": count,
+        "first_line": first,
+        "next_line": nxt,
+        "truncated": nxt is not None,
+    }
+    if found.stop is not None:
+        coverage["unexamined_from"] = found.stop
     return {
         "paper_id": v["paper_id"],
         "version_id": v["version_id"],
@@ -990,13 +1049,8 @@ def _snapshot_outline(
         "text_source": "text_snapshot_outline",
         "local_path": str(lib.archive.artifact_path(v["digest"], v["media_type"])),
         "read_scope": ReadScope.UNKNOWN.value,
-        "coverage": {
-            "line_count": count,
-            "first_line": first,
-            "next_line": nxt,
-            "truncated": nxt is not None,
-        },
-        "note": OUTLINE_NOTE,
+        "coverage": coverage,
+        "note": _outline_note(found.stop, "line"),
     }
 
 

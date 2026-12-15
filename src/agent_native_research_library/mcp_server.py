@@ -269,15 +269,18 @@ def read_paper_tool(
 
     Pin the version (version_id) for anything you will cite. source = "native" reads the local
     native text of the pinned PDF (physical pages, page offsets, gaps; never contacts RAGFlow);
-    "index" reads the parsed index of that version (tables as Markdown, formulas as LaTeX);
-    "auto" reads the index when the version is indexed and the native text of a pinned version
-    that is not. No usable text means text=null with the reason and the archived pdf_path;
-    nothing is then recorded as read. outline=true (with version_id) returns no text but the
-    headings and figure/table/algorithm captions per page (per line of a text snapshot), from
-    page= (line_start=) on, with where to continue: it finds what to read, is never recorded as
-    a read and is not a citation. Tables and formulas: once indexed read source="index" and check
-    each decisive number against the native text; view the rendered page (pdf_path) only for a
-    plotted value, a disagreement or an ambiguous row or column, else state the gap."""
+    "index" reads the parsed index of that version (tables as Markdown, formulas as LaTeX; its
+    pages are the parser's positions, which need not be the physical ones); "auto" reads the
+    index when the version is indexed and the native text of a pinned version that is not. No
+    usable text means text=null with the reason and the archived pdf_path; nothing is then
+    recorded as read. outline=true (with version_id) returns no text but the headings and
+    figure/table/algorithm captions per physical page (per line of a text snapshot), from page=
+    (line_start=) on, whole entries up to max_chars (at least 2000), with where to continue: it
+    finds what to read, is never recorded as a read and is not a citation; reopen its pages with
+    source="native". Find a table or formula in the index by its label and content, never by a
+    native page or offset, and check each decisive number against the native text; view the
+    rendered page (pdf_path) only for a plotted value, a disagreement or a row or column you
+    cannot attribute, else state the gap."""
     return read_paper(
         lib(),
         paper_id,

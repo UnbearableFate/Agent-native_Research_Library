@@ -17,6 +17,12 @@ document order: of all candidates the outline keeps the one chain that advances 
 time with the most members (a missed heading costs half a step), so a numbered list item, a table
 row or a notation list rarely survives and never hides the headings around it. Letter (appendix)
 headings count only after the references or an appendix heading, when the document has one.
+
+Bounds: a heading or caption shows at most ``ITEM_CHARS`` characters, an entry (a page or line)
+lists its items in document order up to ``ENTRY_CHARS`` of JSON and counts the rest in ``more``,
+and a window holds whole entries up to its budget, never less than one. The examination stops
+after ``CANDIDATES_MAX`` heading and caption candidates and says where (``Outline.stop``), and every
+line is scanned in linear time, so a pathological text costs bounded time and memory.
 """
 
 from __future__ import annotations
@@ -24,13 +30,23 @@ from __future__ import annotations
 import json
 import re
 from collections import Counter
-from typing import Any
+from typing import Any, NamedTuple
 
-CAPTION_CHARS = 160  # a caption's text is cut (at a space) after this many characters
-ITEM_CAP = 15  # headings, and captions, listed per page or line; ``more`` counts the rest
+ITEM_CHARS = 160  # a heading's or caption's text is cut (at a space) after this many characters
+WINDOW_MIN = 2_000  # the smallest window (JSON characters): it always holds one entry
+ENTRY_CHARS = WINDOW_MIN - 2  # an entry's JSON, its list brackets aside
+CANDIDATES_MAX = 50_000  # heading and caption candidates examined per document
+_MORE = len(f', "more": {CANDIDATES_MAX}')  # the room an entry keeps for its ``more`` count
 
+
+class Outline(NamedTuple):
+    entries: list[dict[str, Any]]
+    stop: int | None  # the first page (line) not examined, after CANDIDATES_MAX; None: all were
+
+
+# ASCII-only case folding: "FİGURE" is no caption (and never an unknown kind)
 _CAPTION = re.compile(
-    r"^(?P<kind>(?i:figure|fig\.|table|tab\.|algorithm|alg\.))\s*"
+    r"^(?P<kind>(?ai:figure|fig\.|table|tab\.|algorithm|alg\.))\s*"
     r"(?P<num>[A-Z]?\d{1,3}(?:\.\d{1,2})?[a-z]?|[IVXL]{1,6})\b"
     r"(?P<sep>\s*[:.|]|\s+(?=[A-Z])|\s*$)"
 )
@@ -43,7 +59,7 @@ _KIND = {
     "alg.": "algorithm",
 }
 _NUMBERED = re.compile(r"^(?P<num>(?:[1-9]\d?|[A-Z])(?:\.\d{1,2}){0,3})\.?\s+(?P<title>\S.*)$")
-_APPENDIX = re.compile(r"^appendix\s+[A-Z](?:\.\d{1,2})*\b", re.IGNORECASE)
+_APPENDIX = re.compile(r"^(?ai:appendix)\s+[A-Z](?:\.\d{1,2})*\b")
 _BACK_MATTER = frozenset(
     {"references", "bibliography", "appendix", "appendices", "supplementary material",
      "supplementary materials"}
@@ -62,10 +78,7 @@ _FUNCTION = frozenset(
 )  # fmt: skip
 # a bare decimal (a table cell, not "1.1B"), dot leaders, math, space before punctuation, initials
 _PROSE = re.compile(r"(?<![\w.])\d+\.\d+(?![\w.%])|\.\s?\.|[;=<>]|\s[,.:;]|\b[A-Z]\.\s")
-_ANCHOR = re.compile(r"\s*\[[#¶§]\]\(#[^)]*\)\s*$")  # "## Results[#](#results)"
-_ATX = re.compile(r"^(#{1,6})\s+(.*?)(?:\s+#+)?\s*$")
-_SETEXT = re.compile(r"^\s{0,3}(=+|-+)\s*$")
-_FENCE = re.compile(r"^\s{0,3}(```|~~~)")
+_ANCHOR = re.compile(r"\[[#¶§]\]\(#[^()\s]*\)")  # "## Results[#](#results)": a permalink
 
 
 def _title_ok(title: str, *, letter: bool = False, dotted: bool = False) -> bool:
@@ -106,6 +119,60 @@ def _heading(line: str) -> tuple[str, list[str] | None] | None:
     return s, parts
 
 
+def _clip(text: str) -> str:
+    """``text``, cut at a space before ``ITEM_CHARS`` characters and marked `` …`` when longer."""
+    if len(text) <= ITEM_CHARS:
+        return text
+    cut = text[:ITEM_CHARS]
+    space = cut.rfind(" ")
+    return (cut[:space] if space > ITEM_CHARS // 2 else cut).rstrip() + " …"
+
+
+# Markdown, by string operations: a regular expression over a line with a long run of spaces can
+# take quadratic time, and a snapshot can hold megabytes of such lines.
+def _strip_anchor(title: str) -> str:
+    t = title.rstrip()
+    i = t.rfind("[")
+    if i >= 0 and t.endswith(")") and _ANCHOR.fullmatch(t, i):
+        t = t[:i].rstrip()
+    return t
+
+
+def _atx(row: str) -> str | None:
+    """``## Title`` of an ATX heading line (closing hashes and a permalink removed), or None."""
+    s = row.lstrip(" ")
+    if len(row) - len(s) > 3 or not s.startswith("#"):
+        return None
+    level = len(s) - len(s.lstrip("#"))
+    rest = s[level:]
+    if level > 6 or (rest and rest[0] not in " \t"):
+        return None
+    title = _strip_anchor(rest.strip())
+    bare = title.rstrip("#")
+    if bare != title and (not bare or bare[-1] in " \t"):  # "## Results ##"
+        title = bare.rstrip()
+    return "#" * level + " " + title if title else None
+
+
+def _underline(row: str) -> bool:
+    """A setext heading's underline: ``===`` or ``---``."""
+    s = row.strip()
+    return (
+        bool(s) and len(row) - len(row.lstrip(" ")) <= 3 and (not s.strip("=") or not s.strip("-"))
+    )
+
+
+def _fence(row: str) -> tuple[str, int] | None:
+    """``(marker, length)`` of a code fence line: three or more backticks or tildes."""
+    s = row.lstrip(" ")
+    if len(row) - len(s) > 3 or s[:1] not in ("`", "~"):
+        return None
+    n = len(s) - len(s.lstrip(s[0]))
+    if n < 3 or (s[0] == "`" and "`" in s[n:]):  # a backtick fence's info string has none
+        return None
+    return s[0], n
+
+
 def _width(rows: list[str]) -> int | None:
     """A page's full line length (its column width): the 80th percentile of its lines of 20+
     characters; None without such lines."""
@@ -121,7 +188,7 @@ def _caption(lines: list[str], i: int, width: int | None = None) -> dict[str, An
     m = _CAPTION.match(line)
     if m is None:
         return None
-    kind = _KIND[m.group("kind").lower()]
+    kind = _KIND[m.group("kind").lower()]  # ASCII by the pattern
     sep = m.group("sep").strip() or ("eol" if m.end() == len(line) else "name")
     pieces = [line]
     for nxt in lines[i + 1 : i + 4] if width else ():
@@ -131,22 +198,18 @@ def _caption(lines: list[str], i: int, width: int | None = None) -> dict[str, An
             or not nxt
             or _CAPTION.match(nxt)
             or _heading(nxt)
-            or sum(map(len, pieces)) > CAPTION_CHARS
+            or sum(map(len, pieces)) > ITEM_CHARS
         ):
             break
         pieces.append(nxt)
     text = pieces[0]
     for p in pieces[1:]:
         text += p if text.endswith("-") else " " + p
-    if len(text) > CAPTION_CHARS:
-        cut = text[:CAPTION_CHARS]
-        space = cut.rfind(" ")
-        text = (cut[:space] if space > CAPTION_CHARS // 2 else cut).rstrip() + " …"
     return {
         "kind": kind,
         "label": f"{kind.capitalize()} {m.group('num')}",
         "sep": sep,
-        "text": text,
+        "text": _clip(text),
     }
 
 
@@ -208,30 +271,39 @@ def _keep_style(caps: list[tuple[int, dict[str, Any]]]) -> list[tuple[int, dict[
 
 
 def _group(
-    items: list[tuple[int, str, Any]], key: str, where: dict[int, int]
+    items: list[tuple[int, str, Any]], key: str, where: dict[int, int], *, dedupe: bool
 ) -> list[dict[str, Any]]:
-    """``{key: n, headings, captions}`` per page or line, in order, without repeats."""
+    """``{key: n, headings, captions}`` per page or line, in order. An entry lists its items in
+    document order up to ``ENTRY_CHARS`` of JSON and counts the rest in ``more``. With ``dedupe``
+    (a PDF) a heading or caption listed before is a running header or a repeated line."""
     seen: set[tuple[str, str]] = set()
     rows: dict[int, dict[str, Any]] = {}
+    size: dict[int, int] = {}
     for pos, kind, value in sorted(items, key=lambda x: x[0]):
-        ident = (kind, value if kind == "heading" else value["label"] + "\0" + value["text"])
-        if ident in seen:  # a running header, a repeated caption line
-            continue
-        seen.add(ident)
-        row = rows.setdefault(where[pos], {key: where[pos], "headings": [], "captions": []})
+        if dedupe:
+            ident = (kind, value if kind == "heading" else value["label"] + "\0" + value["text"])
+            if ident in seen:
+                continue
+            seen.add(ident)
+        n = where[pos]
+        row = rows.get(n)
+        if row is None:
+            row = rows[n] = {key: n, "headings": [], "captions": []}
+            size[n] = len(json.dumps(row, ensure_ascii=False)) + _MORE
         field = "headings" if kind == "heading" else "captions"
-        if len(row[field]) < ITEM_CAP:
-            row[field].append(
-                value if kind == "heading" else {k: value[k] for k in ("label", "kind", "text")}
-            )
+        item = value if kind == "heading" else {k: value[k] for k in ("label", "kind", "text")}
+        cost = len(json.dumps(item, ensure_ascii=False)) + (2 if row[field] else 0)
+        if "more" in row or size[n] + cost > ENTRY_CHARS:
+            row["more"] = row.get("more", 0) + 1
         else:
-            row.setdefault("more", 0)
-            row["more"] += 1
+            row[field].append(item)
+            size[n] += cost
     return [rows[n] for n in sorted(rows)]
 
 
-def pages(texts: list[tuple[int, str | None]]) -> list[dict[str, Any]]:
-    """The outline of a PDF from ``(physical page, native text or None)`` in page order."""
+def pages(texts: list[tuple[int, str | None]]) -> Outline:
+    """The outline of a PDF from ``(physical page, native text or None)`` in page order. A page
+    is examined whole or not at all."""
     heads: list[tuple[int, str, list[str] | None]] = []
     caps: list[tuple[int, dict[str, Any]]] = []
     where: dict[int, int] = {}  # position (a line of the whole document) -> page
@@ -241,7 +313,11 @@ def pages(texts: list[tuple[int, str | None]]) -> list[dict[str, Any]]:
             continue
         rows = text.split("\n")
         width = _width(rows)
+        before = len(heads), len(caps)
         for i, row in enumerate(rows):
+            if len(heads) + len(caps) >= CANDIDATES_MAX:
+                del heads[before[0] :], caps[before[1] :]
+                return Outline(_assemble(heads, caps, where, "page", dedupe=True), page)
             c = _caption(rows, i, width)
             h = None if c is not None else _heading(row)
             if c is not None:
@@ -252,51 +328,43 @@ def pages(texts: list[tuple[int, str | None]]) -> list[dict[str, Any]]:
                 continue
             where[base + i] = page
         base += len(rows)
-    return _assemble(heads, caps, where, "page")
+    return Outline(_assemble(heads, caps, where, "page", dedupe=True), None)
 
 
-def lines(text: str, *, markdown: bool) -> list[dict[str, Any]]:
+def lines(text: str, *, markdown: bool) -> Outline:
     """The outline of a text snapshot, per line (1-based). Markdown headings (ATX and setext,
     outside code fences) when the snapshot has any, else the numbered headings of plain text."""
     rows = text.split("\n")
-    fenced: set[int] = set()
-    inside = False
-    for i, row in enumerate(rows):
-        if _FENCE.match(row):
-            fenced.add(i)
-            inside = not inside
-        elif inside:
-            fenced.add(i)
-    heads: list[tuple[int, str, list[str] | None]] = []
+    marked: list[tuple[int, str, list[str] | None]] = []  # Markdown headings
+    heads: list[tuple[int, str, list[str] | None]] = []  # plain-text headings
     caps: list[tuple[int, dict[str, Any]]] = []
     where: dict[int, int] = {}
-    if markdown:
-        for i, row in enumerate(rows):
-            if i in fenced:
-                continue
-            m = _ATX.match(row)
-            title = None
-            if m and m.group(2).strip():
-                title = m.group(1) + " " + _ANCHOR.sub("", m.group(2)).strip()
-            elif (
-                row.strip()
-                and i + 1 < len(rows)
-                and i + 1 not in fenced
-                and _SETEXT.match(rows[i + 1])
-                and not _SETEXT.match(row)
-                and not row.lstrip().startswith(("-", "*", "+", ">", "|"))
-            ):
-                title = _ANCHOR.sub("", row).strip()
-            if title:
-                heads.append((i, title, None))
-                where[i] = i + 1
-    marked = {pos for pos, _, _ in heads}
-    plain = not marked  # no Markdown heading: look for the numbered headings of plain text
+    fence: tuple[str, int] | None = None
+    stop = None
     for i, row in enumerate(rows):
-        if i in fenced or i in marked:
-            continue
+        if len(marked) + len(heads) + len(caps) >= CANDIDATES_MAX:
+            stop = i + 1
+            break
+        if markdown:
+            f = _fence(row)
+            if fence is not None:  # closed by the same marker, as long or longer, alone
+                if f and f[0] == fence[0] and f[1] >= fence[1] and not row.strip().strip(f[0]):
+                    fence = None
+                continue
+            if f is not None:
+                fence = f
+                continue
+            title = _atx(row)
+            if title is None and i + 1 < len(rows) and _underline(rows[i + 1]):
+                s = row.strip()
+                if s and not _underline(row) and not s.startswith(("-", "*", "+", ">", "|")):
+                    title = _strip_anchor(s) or None
+            if title is not None:
+                marked.append((i, _clip(title), None))
+                where[i] = i + 1
+                continue
         c = _caption(rows, i)
-        h = None if c is not None or not plain else _heading(row)
+        h = None if c is not None else _heading(row)
         if c is not None:
             caps.append((i, c))
         elif h is not None:
@@ -304,7 +372,7 @@ def lines(text: str, *, markdown: bool) -> list[dict[str, Any]]:
         else:
             continue
         where[i] = i + 1
-    return _assemble(heads, caps, where, "line")
+    return Outline(_assemble(marked or heads, caps, where, "line", dedupe=False), stop)
 
 
 def _assemble(
@@ -312,28 +380,31 @@ def _assemble(
     caps: list[tuple[int, dict[str, Any]]],
     where: dict[int, int],
     key: str,
+    *,
+    dedupe: bool,
 ) -> list[dict[str, Any]]:
     kept = _numbering(heads)
     items: list[tuple[int, str, Any]] = [
         (pos, "heading", text) for pos, text, parts in heads if parts is None or pos in kept
     ]
     items += [(pos, "caption", c) for pos, c in _keep_style(caps)]
-    return _group(items, key, where)
+    return _group(items, key, where, dedupe=dedupe)
 
 
 def window(
     entries: list[dict[str, Any]], key: str, start: int, max_chars: int
 ) -> tuple[list[dict[str, Any]], int | None]:
-    """The entries from ``start`` on that fit ``max_chars`` (as JSON; at least one), and where
-    the next call should start (None: the outline is complete)."""
+    """The entries from ``start`` on whose JSON list fits ``max_chars`` (``WINDOW_MIN`` at least,
+    which always holds one entry), and where the next call should start (None: no more)."""
+    budget = max(max_chars, WINDOW_MIN)
     out: list[dict[str, Any]] = []
-    used = 0
+    used = 2  # the brackets
     for e in entries:
         if e[key] < start:
             continue
-        size = len(json.dumps(e, ensure_ascii=False))
-        if out and used + size > max_chars:
+        cost = len(json.dumps(e, ensure_ascii=False)) + (2 if out else 0)
+        if used + cost > budget:
             return out, e[key]
         out.append(e)
-        used += size
+        used += cost
     return out, None

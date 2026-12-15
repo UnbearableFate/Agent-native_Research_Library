@@ -215,8 +215,17 @@ Extraction p95 0.65 s and cached page read p95 9.7 ms (CP gate kept). Report: `r
 - `read_paper(outline=true)` (MCP; CLI `read --outline`) lists the headings and the figure, table and algorithm captions of a pinned version: per page from a PDF's native text, per line of a text snapshot. Output is bounded by `max_chars`; `next_page`/`next_line` says where to continue. It is navigation only: nothing is recorded as read.
 - The heuristic is in `outline.py`. Per kind, captions keep the document's majority separator. Numbered headings are kept as the best document-order chain. Letter headings count only after the back matter.
 - On the seven Gate B PDFs it found every caption the papers define (422). One mention of another paper's "Table 5" is correctly absent. It also found the section structure, with one notation-table line listed as a heading.
+- Bounds:
+  - A heading or caption shows at most 160 characters.
+  - A page (or line) entry lists its items in document order up to 1,998 characters of JSON and counts the rest in `more`. The largest real entry was 1,502.
+  - A window holds whole entries up to `max_chars`, at least 2,000, so one entry always fits.
+  - Gaps are reported as at most 20 runs of pages, never the document's whole list.
+  - After 50,000 heading and caption candidates the scan stops and says where (`unexamined_from`).
+  - Markdown lines are parsed by string operations in linear time.
+- Coordinates: outline and native pages are physical pages and are reopened with `source="native"`, also after indexing. Index chunks carry the parser's own page positions: a table or formula is found there by label and content, never by a native page or offset.
 - The evidence guide and the deep-research skill now set the reading rules. Locate first, with an outline or local search, and read bounded windows. Once indexed, take tables and formulas from `source="index"` and check decisive numbers against the native text. View a rendered page only for a plotted value, a disagreement or an unattributable row or column, and render it from the pinned `pdf_path`. Label plot readings as visual estimates. More than two page images per source, or twelve per run, need a reason. `LAYOUT_NOTE` and the `read_paper` tool text say the same.
 - Not yet measured: the effect on a live run. That needs another Gate B run.
+- Review: cycle 5 (pi gpt-6.3-astra). Round 1 found 2 high, 3 medium and 1 low; all fixed (`reports/DOING/code_review/response_outline_c5r1_*.md`).
 
 **Not done.** Production rollout (owner decision). The pair-confirmation change (2.4): the owner chose on 2026-12-14 to keep two separate approvals for now.
 
