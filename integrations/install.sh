@@ -26,7 +26,7 @@ link_skill() {
 }
 link_skills() {
   local skill
-  for skill in ordinary-research-survey deep-research novelty-check; do
+  for skill in ordinary-research-survey deep-research novelty-check research-prefill; do
     link_skill "$1" "$skill"
   done
 }

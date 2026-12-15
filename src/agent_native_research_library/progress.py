@@ -154,7 +154,10 @@ def _item(lib: Library, c: Any, project: str, r: Any) -> dict[str, Any]:
     version = dict(v)
     if item["integrity"] is None:  # bound by paper/version id: the version row says it
         item["integrity"] = version.get("integrity")
-    if version["media_type"] == "application/pdf":
+    if not version["digest"]:
+        item["native"] = {"state": "not_applicable"}
+        item["index"] = {"state": "metadata_only"}
+    elif version["media_type"] == "application/pdf":
         gen = native_text.generation(lib)
         current = _job_by_key(c, native_text.job_key(vid, gen))
         latest = current or _latest_native_job(c, vid)

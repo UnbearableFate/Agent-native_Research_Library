@@ -1,9 +1,11 @@
 """Host dispatch hints only. Never launch agents or transmit a review packet from MCP."""
 
 import re
-from typing import Any
+from typing import Any, Literal, get_args
 
 from .config import AgentsConfig
+
+Workflow = Literal["ordinary-research-survey", "deep-research", "novelty-check", "research-prefill"]
 
 
 def model_family(model: str) -> str:
@@ -17,7 +19,15 @@ def model_family(model: str) -> str:
     return "other"
 
 
-def research_policy(agents: AgentsConfig, main_model: str) -> dict[str, Any]:
+def research_policy(
+    agents: AgentsConfig, main_model: str, workflow: Workflow = "ordinary-research-survey"
+) -> dict[str, Any]:
+    if workflow not in get_args(Workflow):
+        raise ValueError(f"unknown research workflow: {workflow}")
+    explicit = "max_parallel" in agents.scout.model_fields_set
+    scout = agents.scout.model_dump()
+    if not explicit and workflow != "ordinary-research-survey":
+        scout["max_parallel"] = 16
     family = model_family(main_model)
     review = agents.review
     candidates = []
@@ -79,7 +89,9 @@ def research_policy(agents: AgentsConfig, main_model: str) -> dict[str, Any]:
         )
     return {
         "main_family": family,
-        "scout": agents.scout.model_dump(),
+        "workflow": workflow,
+        "scout_limit_source": "explicit_config" if explicit else "workflow_default",
+        "scout": scout,
         "review": {
             **review.model_dump(exclude={"models"}),
             "candidates": sorted(candidates, key=lambda x: not x["cross_family"]),

@@ -1001,6 +1001,6 @@ def test_retired_skills_are_not_discoverable() -> None:
     skills = ROOT / "skills"
     for name in ("research-library", "novelty-check-lib"):
         assert not (skills / name / "SKILL.md").exists()
-    for name in ("ordinary-research-survey", "deep-research", "novelty-check"):
+    for name in ("ordinary-research-survey", "deep-research", "novelty-check", "research-prefill"):
         assert (skills / name / "SKILL.md").is_file()
     assert (skills / "novelty-check" / "LICENSE").read_text().startswith("MIT License")

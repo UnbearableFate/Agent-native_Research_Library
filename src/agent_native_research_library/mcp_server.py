@@ -88,10 +88,12 @@ def _wrap(fn):  # type: ignore[no-untyped-def]
 
 @mcp.tool
 @_wrap
-def get_research_policy(main_model: str) -> dict[str, Any]:
+def get_research_policy(
+    main_model: str, workflow: research_policy.Workflow = "ordinary-research-survey"
+) -> dict[str, Any]:
     """Host dispatch hints, cross-family first. Verify permissions and actual models before use.
     Each caller gets its own scout limit. No agent is launched or packet sent by this tool."""
-    return research_policy.research_policy(lib().cfg.agents, main_model)
+    return research_policy.research_policy(lib().cfg.agents, main_model, workflow)
 
 
 @mcp.tool
@@ -183,14 +185,15 @@ def submit_survey(submission_id: str, project: str, items: list[dict[str, Any]])
 
     Each item has item_id and source_kind (paper, blog, repo_doc, web_doc). For a new source
     supply source_url and optionally identifiers (array of DOI/arXiv IDs), version_label, title
-    and authors. For files add path in an approved import directory and media_type
+    and authors. Include actual abstract when available. For metadata alone omit path and
+    media_type. For files add path in an approved import directory and media_type
     (application/pdf, text/markdown, text/plain). Existing records can use paper_id/version_id.
     Use vN for an arXiv version and the full commit for a repo document. Optional note has
     basis (fulltext, abstract, metadata_only), basis_detail (120 chars), model and content.
     Model and agent labels are up to 64 ASCII letters/digits, spaces or _.:/- and start
     with a letter or digit. Required content fields are one_line (200 chars), problem (600)
     and main_method (1000). Up to 12 key_claims may include kind, text (300 chars), quote
-    (300) and locator (80). read_scope (sections | full_text, only for what was actually read)
+    (300) and locator (80). read_scope (unknown | abstract_only | sections | full_text)
     and locator record the submitter's read; source_urls lists alternate URLs; evidence_origins
     lists {source_url, locator} of the upstream report a retold experiment comes from; dates
     (published_at, updated_at, retrieved_at) keep their real precision. Check per-item receipts

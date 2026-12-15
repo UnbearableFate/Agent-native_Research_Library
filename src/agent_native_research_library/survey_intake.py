@@ -225,7 +225,14 @@ def _validate_existing(lib: Library, item: SurveyItem) -> None:
                 raise LibraryError("invalid_version", "version_id must be archived for this paper")
 
 
-def _accept(lib: Library, submission: str, project: str, item: SurveyItem) -> dict[str, Any]:
+def _accept(
+    lib: Library,
+    submission: str,
+    project: str,
+    item: SurveyItem,
+    *,
+    expected_digest: str | None = None,
+) -> dict[str, Any]:
     _validate_existing(lib, item)
     payload = item.model_dump(mode="json", exclude={"path"}, exclude_none=True)
     if len(_json(payload).encode()) > 256 * 1024:
@@ -233,6 +240,8 @@ def _accept(lib: Library, submission: str, project: str, item: SurveyItem) -> di
     if not item.paper_id:
         _record(payload)  # reject contradictory explicit labels before taking ownership of bytes
     with _capture(lib, item) as (tmp, digest, size):
+        if expected_digest is not None and digest != expected_digest:
+            raise LibraryError("changed_file", "staged bytes differ from the reserved intake")
         payload.update(digest=digest, size_bytes=size)
         fingerprint = hashlib.blake2b(
             _json([project, payload]).encode(), digest_size=32

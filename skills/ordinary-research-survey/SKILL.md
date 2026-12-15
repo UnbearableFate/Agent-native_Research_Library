@@ -5,6 +5,8 @@ description: Give a focused, source-grounded overview of a research or engineeri
 
 # Ordinary research survey
 
+Use [search-strategy.md](search-strategy.md) with `workflow="ordinary-research-survey"`. After local lookup split complementary gaps (for example controlled studies versus implementation defaults). Cross a decisive term on another channel if useful. Optional Prefill leads do not require a ledger, run directory or review. Verify decisive originals.
+
 Read `evidence.md` beside this file. Follow its language, attribution, model selection and intake rules. Use the user's language in conversation and English in stored research.
 
 1. Fix the question, time window and evidence needed. Look locally first. Divide gaps into complementary searches (e.g. controlled optimizer trials versus implementation defaults and engineering reports). No formal query ledger, dossier or reviewer is required.

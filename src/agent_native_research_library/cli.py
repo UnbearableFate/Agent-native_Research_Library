@@ -10,7 +10,7 @@ from typing import Annotated, Any
 
 import typer
 
-from . import service
+from . import prefill, service
 from .config import Config, load_config
 from .export import cli as export_cli
 from .library import Library, LibraryError
@@ -1203,6 +1203,59 @@ def review_show(
         for r in out["reviews"]
     ]
     _emit(out, json_out, "\n".join(lines) or "(no reviews)")
+
+
+prefill_app = typer.Typer(no_args_is_help=True, help="Supervised abstract-only discovery.")
+app.add_typer(prefill_app, name="prefill")
+
+
+@prefill_app.command("schema")
+def prefill_schema() -> None:
+    _emit(prefill.COMMAND.json_schema(), True)
+
+
+@prefill_app.command("apply")
+@_guard
+def prefill_apply(root: Path, run: str, command: Path, json_out: JsonOpt = False) -> None:
+    """Apply one trusted JSON command from COMMAND. Never execute a Scout's raw response."""
+    _emit(prefill.apply(_lib(), root, run, command.read_bytes()), json_out)
+
+
+@prefill_app.command("list")
+@_guard
+def prefill_list(root: Path, offset: int = 0, limit: int = 20, json_out: JsonOpt = False) -> None:
+    _emit(prefill.listing(_lib(), root, offset, limit), json_out)
+
+
+@prefill_app.command("inspect")
+@_guard
+def prefill_inspect(
+    root: Path,
+    run: str,
+    number: int,
+    tier: prefill.Tier | None = None,
+    family: str | None = None,
+    readiness: str | None = None,
+    section: str = "candidates",
+    offset: int = 0,
+    limit: int = 20,
+    json_out: JsonOpt = False,
+) -> None:
+    _emit(
+        prefill.inspect(
+            _lib(),
+            root,
+            run,
+            number,
+            tier=tier,
+            family=family,
+            readiness=readiness,
+            offset=offset,
+            limit=limit,
+            section=section,
+        ),
+        json_out,
+    )
 
 
 def main() -> None:

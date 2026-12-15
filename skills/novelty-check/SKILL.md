@@ -5,6 +5,8 @@ description: Check a concrete proposal against prior art claim by claim, indepen
 
 # Claim-level novelty check
 
+Use [search-strategy.md](../ordinary-research-survey/search-strategy.md) with `workflow="novelty-check"`. After saving and rereading claims, allocate public routes for each exact revision and cutoff. Prefill supplies identifiers and versions only, never coverage. Independently seek counterexamples; reconcile fresh claim receipts before the condition matrix and again before review. Do not disclose the private proposal or novel combination to public services.
+
 Read `../ordinary-research-survey/evidence.md` first. Apply its English persistence, user-language dialogue, authorization, model, receipt and intake rules. Use a trusted library for sensitive proposals or keep private work local and disclose missing persistence. Never treat labels as permission boundaries.
 
 1. **Freeze.** Fix project, proposal_id (e.g. H01), cutoff, setting, budget and inputs in a run brief. Read `get_novelty_state` and pin the matching domain knowledge: `list_dossiers` gives the `latest_confirmed_pair` (inventory and the confirmed survey revision it pins, with digests); read that inventory with `get_dossier`, follow its `base_survey` pin and check both digests and `pair_state` = `confirmed_pair`. An unresolved pin or a missing pair is a gap, not a prerequisite. Use `save_claims` with project-unique IDs such as H01.C1, kind mechanism/setup/finding, text, necessary conditions and hypothesis=true for untested findings. Describe a combination as its own mechanism including signal, timing and interaction. Reuse IDs for refinements, not new hypotheses. Reread revisions. Resume only matching work; repeat affected searches, screening, evidence and review after a change.

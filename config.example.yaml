@@ -4,7 +4,8 @@
 # Synthesis stays with the current main agent. Review targets are model@CLI.
 agents:
   scout:
-    max_parallel: 5  # Independent per caller (main and reviewer).
+    # Omit for Ordinary 5, Deep/Novelty/Prefill 16. Explicit value overrides all per caller.
+    # max_parallel: 5
     models: [gpt-6-luna, haiku-5.5]
     effort: xhigh
   review:
