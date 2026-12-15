@@ -484,11 +484,11 @@ def test_an_indexed_version_keeps_each_lead_in_its_own_coordinates(
     pid, vid = r["paper_id"], r["version_id"]
     Worker(lib, types=["index"]).run_until([r["index_job_id"]], 10, poll_s=0.01)
     doc = next(iter(fake_rf.docs))
-    # the parser put the table (physical page 3) on its page 9, other text on its page 3, and
-    # one chunk nowhere
+    # the parser put the table (physical page 3) on its page 9, other text on its pages 2 and 3,
+    # and one chunk nowhere
     fake_rf.docs[doc]["chunks"] = [
         {"id": "t", "content": "Table 1: Final loss | 2.73", "positions": [[9, 0, 1, 0, 1]]},
-        {"id": "o", "content": "other text here", "positions": [[3, 0, 1, 0, 1]]},
+        {"id": "o", "content": "other text here", "positions": [[2, 0, 1, 0, 1], [3, 0, 1, 0, 1]]},
         {"id": "u", "content": "unplaced text", "positions": []},
     ]
 
@@ -520,9 +520,11 @@ def test_an_indexed_version_keeps_each_lead_in_its_own_coordinates(
     assert "Table 1: Final loss | 2.73" in indexed["text"]
     with pytest.raises(LibraryError, match="beyond the document"):  # a parser page is not physical
         retrieval.read_paper(lib, pid, version_id=vid, source="native", page=9)
-    # the parser's page 3 holds other text, and the unplaced chunk only an unpaged read finds
-    page_3 = retrieval.read_paper(lib, pid, version_id=vid, source="index", page=3)
-    assert page_3["text"] == "other text here"
+    # the parser's pages 2 and 3 both give the whole spanning chunk, and the unplaced chunk only
+    # an unpaged read finds
+    for n in (2, 3):
+        parser_page = retrieval.read_paper(lib, pid, version_id=vid, source="index", page=n)
+        assert parser_page["text"] == "other text here"
     whole = retrieval.read_paper(lib, pid, version_id=vid, source="index")
     assert "unplaced text" in whole["text"]
 
