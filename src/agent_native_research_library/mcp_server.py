@@ -263,15 +263,21 @@ def read_paper_tool(
     project: str | None = None,
     task_id: str | None = None,
     source: str = "auto",
+    outline: bool = False,
 ) -> dict[str, Any]:
     """Bounded text of an archived paper with honest coverage and read scope.
 
     Pin the version (version_id) for anything you will cite. source = "native" reads the local
     native text of the pinned PDF (physical pages, page offsets, gaps; never contacts RAGFlow);
-    "index" reads the parsed index of that version; "auto" reads the index when the version is
-    indexed and the native text of a pinned version that is not. No usable text means text=null
-    with the reason and the archived pdf_path; nothing is then recorded as read. Tables, formulas
-    and multi-column layout in native text need a check of the rendered page or a stated gap."""
+    "index" reads the parsed index of that version (tables as Markdown, formulas as LaTeX);
+    "auto" reads the index when the version is indexed and the native text of a pinned version
+    that is not. No usable text means text=null with the reason and the archived pdf_path;
+    nothing is then recorded as read. outline=true (with version_id) returns no text but the
+    headings and figure/table/algorithm captions per page (per line of a text snapshot), from
+    page= (line_start=) on, with where to continue: it finds what to read, is never recorded as
+    a read and is not a citation. Tables and formulas: once indexed read source="index" and check
+    each decisive number against the native text; view the rendered page (pdf_path) only for a
+    plotted value, a disagreement or an ambiguous row or column, else state the gap."""
     return read_paper(
         lib(),
         paper_id,
@@ -285,6 +291,7 @@ def read_paper_tool(
         project=project,
         task_id=task_id,
         source=source,
+        outline=outline,
     )
 
 

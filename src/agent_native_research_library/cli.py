@@ -220,15 +220,24 @@ def read(
     max_chars: int = 8000,
     offset: int = 0,
     section: str | None = None,
+    line_start: int | None = None,
+    line_end: int | None = None,
     agent: str | None = None,
     project: str | None = None,
     source: Annotated[
         str,
         typer.Option(help="auto | native (pinned PDF, local text only) | index (that version)"),
     ] = "auto",
+    outline: Annotated[
+        bool,
+        typer.Option(
+            "--outline",
+            help="headings and figure/table captions per page (needs --version; not a read)",
+        ),
+    ] = False,
     json_out: JsonOpt = False,
 ) -> None:
-    """Bounded text of a paper (records an honest read observation)."""
+    """Bounded text of a paper (records an honest read observation), or its outline."""
     r = read_paper(
         _lib(),
         paper_id,
@@ -237,11 +246,33 @@ def read(
         max_chars=max_chars,
         offset=offset,
         section=section,
+        line_start=line_start,
+        line_end=line_end,
         agent=agent,
         project=project,
         source=source,
+        outline=outline,
     )
+    if outline:
+        _emit(r, json_out, _outline_text(r))
+        return
     _emit(r, json_out, (r.get("text") or r.get("note") or "") + f"\n[scope={r['read_scope']}]")
+
+
+def _outline_text(r: dict[str, Any]) -> str:
+    if r.get("outline") is None:
+        return f"{r.get('note') or ''}\n[scope={r['read_scope']}]"
+    by_page = "page_count" in r["coverage"]
+    rows = []
+    for e in r["outline"]:
+        tag = f"p.{e['page']}" if by_page else f"L{e['line']}"
+        rows += [f"{tag}  {h}" for h in e["headings"]]
+        rows += [f"{tag}  {c['text']}" for c in e["captions"]]
+        if e.get("more"):
+            rows.append(f"{tag}  (+{e['more']} more)")
+    nxt = r["coverage"].get("next_page" if by_page else "next_line")
+    more = f"; continue with {'--page' if by_page else '--line-start'} {nxt}" if nxt else ""
+    return "\n".join([*rows, f"[outline: navigation only, nothing recorded as read{more}]"])
 
 
 @app.command("record-access")

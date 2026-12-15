@@ -209,7 +209,16 @@ Extraction p95 0.65 s and cached page read p95 9.7 ms (CP gate kept). Report: `r
 - The miss is a query made only of common words (`present figure results ablation`): it found pages 8, 14, 40, 47 and 55 of the same paper, not page 46.
 - Report: `reports/native_search_spot_muon.json`. This is a retrieval spot check, not CP's Gate B workflow measurement.
 
-**Not done.** The live Gate B rerun and production rollout (owner decisions). The pair-confirmation change (2.4): the owner chose on 2026-12-14 to keep two separate approvals for now.
+**Live Gate B** ran once on afe9a4f (owner-approved, 2026-12-14). Results are in the CP doc and `reports/critical_path_gate_b_muon.json`. The agent viewed 62 rendered page images: 37 pages with figures, 13 with only tables, 12 of prose. They were about a third of its final context and an estimated 22–30 % of the run's cost. Five plot readings reached the drafts.
+
+**Follow-up: fewer page images** (owner-approved, 2026-12-15).
+- `read_paper(outline=true)` (MCP; CLI `read --outline`) lists the headings and the figure, table and algorithm captions of a pinned version: per page from a PDF's native text, per line of a text snapshot. Output is bounded by `max_chars`; `next_page`/`next_line` says where to continue. It is navigation only: nothing is recorded as read.
+- The heuristic is in `outline.py`. Per kind, captions keep the document's majority separator. Numbered headings are kept as the best document-order chain. Letter headings count only after the back matter.
+- On the seven Gate B PDFs it found every caption the papers define (422). One mention of another paper's "Table 5" is correctly absent. It also found the section structure, with one notation-table line listed as a heading.
+- The evidence guide and the deep-research skill now set the reading rules. Locate first, with an outline or local search, and read bounded windows. Once indexed, take tables and formulas from `source="index"` and check decisive numbers against the native text. View a rendered page only for a plotted value, a disagreement or an unattributable row or column, and render it from the pinned `pdf_path`. Label plot readings as visual estimates. More than two page images per source, or twelve per run, need a reason. `LAYOUT_NOTE` and the `read_paper` tool text say the same.
+- Not yet measured: the effect on a live run. That needs another Gate B run.
+
+**Not done.** Production rollout (owner decision). The pair-confirmation change (2.4): the owner chose on 2026-12-14 to keep two separate approvals for now.
 
 ## Item 2. One command for a draft survey/inventory pair
 
