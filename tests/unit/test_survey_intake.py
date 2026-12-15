@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from agent_native_research_library import annotations, service, survey_intake
+from agent_native_research_library import annotations, progress, service, survey_intake
 from agent_native_research_library.library import Library
 from agent_native_research_library.worker import Worker
 from tests.conftest import FakeRagflow, make_pdf
@@ -47,6 +47,7 @@ def test_durable_mixed_batch_partial_rejection_and_no_parse_for_text(
     lib: Library, fake_rf: FakeRagflow
 ) -> None:
     doc = item(lib)
+    doc["task_id"] = "docs/optimizer"
     doc["evidence_origins"] = [
         {"source_url": "https://example.org/experiment", "locator": "Table 4"}
     ]
@@ -73,6 +74,13 @@ def test_durable_mixed_batch_partial_rejection_and_no_parse_for_text(
     text, paper = survey_intake.get_survey_status(lib, "S1")["items"]
     assert text["index_state"] == "indexed" and text["import_state"] == "succeeded", text
     assert paper["import_state"] == "succeeded" and paper["index_state"] == "queued", paper
+    [snapshot] = progress.get_progress(lib, "project", task_prefix="docs/")["items"]
+    assert snapshot["native"] == {"state": "not_applicable"}
+    assert snapshot["index"] == {"state": "text_snapshot"}
+    mixed = progress.get_progress(lib, "project", submission_ids=["S1"])
+    assert mixed["items"][0] == snapshot
+    assert mixed["items"][1]["native"]["state"] == "pending"
+    assert mixed["totals_in_page"]["native"] == {"not_applicable": 1, "pending": 1}
     assert fake_rf.upload_calls == fake_rf.parse_calls == 0
     assert lib.registry.get_version(text["version_id"])["source_url"] == doc["source_url"]
     hits = annotations.search_annotations(lib, "setting", project="project")["hits"]

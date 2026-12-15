@@ -100,7 +100,8 @@ def _observe_native(lib: Library, items: list[dict[str, Any]]) -> None:
     """The native cache and search state of each PDF item, observed now: outside the registry
     snapshot, with one search-index read for the page (an optional, derived file must not hold
     the registry's read lock while it waits)."""
-    natives = [i["native"] for i in items if i["native"] is not None]
+    # Only bound PDFs carry a digest; text snapshots already have their final native state.
+    natives = [n for i in items if (n := i["native"]) is not None and "digest" in n]
     searches = native_search.entry_states(lib, [n["digest"] for n in natives])
     for n in natives:
         digest, latest = n.pop("digest"), n.pop("latest_job_state")

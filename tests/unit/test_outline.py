@@ -495,12 +495,12 @@ def test_an_indexed_version_keeps_each_lead_in_its_own_coordinates(
     def no_ragflow(*a: Any, **kw: Any) -> Any:
         raise AssertionError("an outline never contacts RAGFlow")
 
-    monkeypatch.setattr(fake_rf, "list_chunks", no_ragflow)
     before = observations(lib)
-    out = retrieval.read_paper(lib, pid, version_id=vid, outline=True)
+    with monkeypatch.context() as guard:
+        guard.setattr(fake_rf, "list_chunks", no_ragflow)
+        out = retrieval.read_paper(lib, pid, version_id=vid, outline=True)
     assert out["outline"] == EXPECTED and out["readiness"]["index"] == "indexed"
     assert observations(lib) == before
-    monkeypatch.undo()
 
     # a search answers from both corpora, each hit in its own coordinates
     fake_rf.retrieve_results = [
