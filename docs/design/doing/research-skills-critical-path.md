@@ -135,7 +135,7 @@ Keep the run brief and overview on the host; existing receipts are facts, not pl
 
 ## Gate C — measure before adding orchestration (P6, E4, E6)
 
-Follow-up proposal (not a Gate C result): [cross-search design](research-skills-cross-search-design.md) and [implementation plan](research-skills-cross-search-implementation.md) for workflow-specific Scout limits, overlapping search assignments and host trials.
+Follow-up proposal (not a Gate C result): [cross-search design](research-skills-cross-search-design.md) and [implementation plan](research-skills-cross-search-implementation.md) for workflow-specific Scout limits, overlapping search assignments, overnight [Prefill](research-skills-cross-search-design.md#overnight-prefill), morning reuse and host trials.
 
 Use a supported host and existing Scout dispatch only. Verify available tools against current MCP contracts first; do not assume installed legacy definitions still work. No edits to personal agent profiles. Test the main pool only until the reviewer can actually delegate within its own authorization and limit. Lack of support means untested, not a pass.
 
