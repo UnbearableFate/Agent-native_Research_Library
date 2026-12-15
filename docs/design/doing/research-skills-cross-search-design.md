@@ -1,6 +1,6 @@
 # Cross-search and overnight Prefill for four research workflows
 
-**Design decision · 2026-12-15 · `critical-path` at `a44e1e5` · not yet implemented.** See the [implementation and acceptance plan](research-skills-cross-search-implementation.md). This extends [Gate C](research-skills-critical-path.md#gate-c--measure-before-adding-orchestration-p6-e4-e6), not the library's responsibility for running agents.
+**Design decision · 2026-12-15 · `critical-path` · supervised implementation available; live overnight acceptance pending.** See the [implementation and acceptance plan](research-skills-cross-search-implementation.md). This extends [Gate C](research-skills-critical-path.md#gate-c--measure-before-adding-orchestration-p6-e4-e6), not the library's responsibility for running agents.
 
 ## Decision
 

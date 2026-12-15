@@ -1,12 +1,23 @@
 # Implementing cross-search, overnight Prefill and morning reuse
 
-**Implementation plan, not a release record.** Baseline: `critical-path` at `a44e1e5`, 2026-12-15. Read the [design and worked assignment matrix](research-skills-cross-search-design.md) first. The three installed workflows still default to five; Prefill is proposed. No new search backend, task database, model launcher or migration of stored research.
+**Implementation and acceptance record · 2026-12-15.** Baseline: `critical-path` at `a44e1e5`. Read the [design and worked assignment matrix](research-skills-cross-search-design.md) first. No new search backend, task database, model launcher or migration of stored research.
+
+## Delivered scope
+
+1. Workflow policy, installer and [shared cross-search protocol](../../../skills/ordinary-research-survey/search-strategy.md) ship together. Cross-search is a host procedure, not an MCP process launcher.
+2. [Supervised Prefill](../../../skills/research-prefill/SKILL.md) uses `research-library prefill schema|apply|list|inspect`. The CLI is the sole writer under a trusted private root. Use unique run IDs within a project, one coordinator per budget, one host controlling actual children and streams. No personal config is modified. The draft artifacts below are logical sections of **one atomically replaced run.json** (routes, grants with receipts, candidates with intake intents, events), not independently appended files. This makes recovery deterministic but costs a whole-manifest rewrite per command; use bounded runs, not an unbounded crawl. Snapshot directories contain the frozen manifest, a completion checksum and the handoff report. Use the schema and skill for actual fields.
+3. Discovery and handoff are optional. Consumers pin numbered snapshots explicitly. Inspect pages report frozen worker observations, never live guarantees. No automatic reading or importing of untrusted run directories.
+4. Offline acceptance and the [trace auditor](../../../scripts/check_scout_trace.py) are available. **Live host gates below remain untested**, including the 16-child trial, comparative quality/cost, stalled Scout, independent review pool and interrupted overnight vs cold Deep. No night-long spend or service access was authorized; the coordinator is not an unattended executor. Do not claim latency or recall improvement.
+
+For each live trial keep one ordered JSONL file per run, one object per lifecycle transition with `at` (absolute ISO timestamp), `caller` (`main` or `reviewer`), unique assignment `id` and `action` (`wait`, `launch`, `timeout`, `completed`, `cancelled`). Only record cancellation after host confirmation. Run `uv run --frozen python scripts/check_scout_trace.py deep-research 16 events.jsonl` with the actual workflow and host capacity, adding `--override N` for explicit policy. Check the reported peak, waits and unresolved IDs against the host log; a timeout does not release capacity. This audits supplied events, not completeness, provider policy or actual search quality. Keep matched-input metrics separately as specified below.
 
 Delivery order: **Phase 1** policy and shared cross-search (§§1–3); **Phase 2** a resumable, explicitly started Prefill (§4); **Phase 3** reuse by the other workflows (§5); **Phase 4** operational and overnight acceptance (§6). Do not advertise unattended support on the strength of a manual run.
 
+**Offline results (2026-12-15):** `uv run --frozen pytest -q` — 1,000 passed, 3 skipped, 9 deselected; `uv run --frozen ruff check` passed. `uv run --frozen mypy src` still reports 19 baseline errors in eight files, reproduced at `9fdd21d`. Both sample YAMLs resolved to 5/16/16/16. The documented start/reserve/finish/stop/inspect sequence worked against an isolated library with a fixture result. See the [review response and remaining trade-offs](../../../reports/DOING/code_review/response_prefill_635b0d1.md).
+
 ## 1. Resolve the ceiling in one place
 
-Today `ScoutConfig.max_parallel` defaults to `5`, `research_policy()` dumps the same Scout settings for every skill, and the MCP tool knows only `main_model`. Simply changing `5` to `16` would increase Ordinary and would not change installations that copied the old example. Do not infer the workflow from a project name or model ID.
+At baseline `ScoutConfig.max_parallel` defaults to `5`, `research_policy()` dumps the same Scout settings for every skill, and the MCP tool knows only `main_model`. Simply changing `5` to `16` would increase Ordinary and would not change installations that copied the old example. Do not infer the workflow from a project name or model ID.
 
 ### Proposed interface
 

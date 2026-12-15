@@ -14,7 +14,8 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 
-from . import progress, search_receipts, survey_intake
+from . import native_search, progress, search_receipts, survey_intake
+from .errors import LibraryMoved
 from .ingest import Permanent
 from .library import Library, LibraryError
 from .research_policy import research_policy
@@ -92,6 +93,7 @@ class Reserve(Strict):
     candidates: Count = 0
     bytes: Count = 0
     retry_after: Key | None = None
+    page_after: Key | None = None
 
 
 class Lead(Strict):
@@ -135,7 +137,7 @@ class Metadata(Strict):
 
 
 class Checkpoint(Strict):
-    op: Literal["resume", "snapshot", "pause", "stop"]
+    op: Literal["resume", "snapshot", "pause", "stop", "drain"]
     reason: Text
 
 
@@ -181,9 +183,9 @@ def _root(root: Path) -> Path:
     return root
 
 
-def _read(lib: Library, directory: Path) -> Row:
+def _read(lib: Library, directory: Path, *, frozen: bool = False) -> Row:
     data = _child(directory, "run.json").read_bytes()
-    if directory.name.isdecimal() and directory.parent.name == "snapshots":
+    if frozen:
         expected = _child(directory, "complete").read_text()
         _require(hashlib.blake2b(data).hexdigest() == expected, "invalid snapshot")
     state: Row = json.loads(data)
@@ -201,7 +203,7 @@ def _chain(lib: Library, root: Path, pin: Pin) -> list[Row]:
         _require(pin.run not in seen, "parent cycle")
         seen.add(pin.run)
         directory = _child(_child(_child(root, pin.run), "snapshots"), str(pin.number))
-        state = _read(lib, directory)
+        state = _read(lib, directory, frozen=True)
         _require(state["run"] == pin.run and state["number"] == pin.number, "wrong snapshot")
         if chain:
             _compatible(chain[-1]["brief"], state["brief"])
@@ -227,7 +229,9 @@ def _compatible(new: Row, old: Row) -> None:
 def _extend(s: Row, routes: list[Route]) -> None:
     for r in routes:
         _require(
-            r.id not in s["routes"] and r.provider in s["budget"]["provider_seconds"],
+            r.id not in s["routes"]
+            and r.id not in s.get("ancestor_routes", [])
+            and r.provider in s["budget"]["provider_seconds"],
             "duplicate route or unapproved provider",
         )
         _require(not r.since or r.since.isoformat() <= s["brief"]["cutoff"], "inverted route dates")
@@ -279,6 +283,8 @@ def _start(lib: Library, root: Path, run: str, cmd: Start, now: datetime) -> Row
                     _require(
                         all(r.id != key for r in cmd.routes), "expansion needs fresh route IDs"
                     )
+        if cmd.mode == "expand":
+            s["ancestor_routes"] = sorted({k for p in parents for k in p["routes"]})
         _extend(s, [Route.model_validate_json(_encode(r)) for r in prior.values()])
     _extend(s, cmd.routes)
     _require(s["routes"], "empty search plan")
@@ -310,20 +316,27 @@ def _merge(s: Row, g: Row, lead: Lead) -> None:
         for c in s["candidates"].values()
         if c["edition"] == [source, label] and any(a in c["aliases"] for a in aliases)
     ]
-    _require(len(matches) <= 1, "ambiguous identity bridge: split for manual resolution")
+    combined = aliases + [pair for c in matches for pair in c["aliases"]]
+    conflict = len(matches) > 1 or any(
+        ns != "url" and any(n == ns and v != value for n, v in combined) for ns, value in combined
+    )
+    if conflict:
+        for c in matches:
+            c["tier"] = "uncertain"
+            c["identity_conflict"] = True
+        raise ValueError("ambiguous identity or contradictory identifiers")
     if matches:
         c = matches[0]
         for ns, value in aliases:
-            _require(
-                ns == "url" or not any(n == ns and v != value for n, v in c["aliases"]),
-                "contradictory identifiers",
-            )
             if [ns, value] not in c["aliases"]:
                 c["aliases"].append([ns, value])
-        if c["tier"] != lead.tier:
-            c["tier"] = "uncertain"
-        if not c["paper"].get("abstract") and lead.abstract:
-            c["paper"] = _paper(data)
+        # Only abstract-based decisions can disagree; a title-only sighting is not a vote.
+        if lead.abstract and not c.get("identity_conflict"):
+            if not c["paper"].get("abstract"):
+                c["paper"] = _paper(data)
+                c["tier"] = lead.tier
+            elif c["tier"] != lead.tier:
+                c["tier"] = "uncertain"
     else:
         key = f"c{len(s['candidates']) + 1}"
         c = s["candidates"][key] = dict(
@@ -419,12 +432,14 @@ def _reserve(lib: Library, s: Row, r: Reserve, now: datetime) -> Row:
         limit = research_policy(lib.cfg.agents, "host", "research-prefill")["scout"]["max_parallel"]
         _require(sum(g["scout"] for g in live) < min(limit, b["scouts"]), "no scout slot")
     if r.route:
+        _require(r.route in s["routes"], "unknown route")
         _require(
             s["routes"][r.route]["provider"] == r.provider and not r.bytes,
             "invalid query allocation",
         )
     else:
         assert r.candidate
+        _require(r.candidate in s["candidates"] and not r.page_after, "invalid download target")
         c = s["candidates"][r.candidate]
         _require(
             c["tier"] in ("core", "related") and r.bytes and not r.candidates, "invalid download"
@@ -442,14 +457,23 @@ def _reserve(lib: Library, s: Row, r: Reserve, now: datetime) -> Row:
     previous = [
         g for g in s["grants"].values() if (g["route"], g["candidate"]) == (r.route, r.candidate)
     ]
-    _require(
-        not previous
-        and not r.retry_after
-        or previous
-        and previous[-1]["id"] == r.retry_after
-        and "charged" in previous[-1],
-        "live owner or missing retry reference",
-    )
+    if r.page_after:
+        _require(
+            not r.retry_after
+            and previous
+            and previous[-1]["id"] == r.page_after
+            and previous[-1].get("outcome") == "ok",
+            "invalid page continuation",
+        )
+    else:
+        _require(
+            not previous
+            and not r.retry_after
+            or previous
+            and previous[-1]["id"] == r.retry_after
+            and "charged" in previous[-1],
+            "live owner or missing retry reference",
+        )
     s["grants"][r.id] = dict(**r.model_dump(), started=now.isoformat())
     _require(all(v <= b[k] for k, v in _usage(s).items()), "budget exceeded")
     s["next"][r.provider] = now.timestamp() + b["provider_seconds"][r.provider]
@@ -457,9 +481,10 @@ def _reserve(lib: Library, s: Row, r: Reserve, now: datetime) -> Row:
 
 
 def _intent(lib: Library, s: Row, c: Row, path: str | None, limit: int = 0) -> None:
+    _require(not c.get("identity_conflict"), "unresolved identity conflict")
     _require(c["tier"] != "excluded", "excluded lead")
     _require(not path or c["tier"] in ("core", "related"), "screening changed; defer file")
-    if _reuse(lib, c):
+    if not path and _reuse(lib, c):
         return
     prior = any(i.get("status") != "rejected" for i in c["intents"])
     _require(path or not prior, "already submitted")
@@ -468,7 +493,13 @@ def _intent(lib: Library, s: Row, c: Row, path: str | None, limit: int = 0) -> N
         item_id=c["id"],
         source_kind="paper",
         task_id=s["run"] + "/screen/intake",
-        read_scope="abstract_only" if c["paper"].get("abstract") and not prior else "unknown",
+        read_scope="abstract_only"
+        if c["paper"].get("abstract")
+        and not any(
+            i["status"] != "rejected" and i["payload"]["read_scope"] == "abstract_only"
+            for i in c["intents"]
+        )
+        else "unknown",
     )
     digest = None
     if path:
@@ -476,6 +507,12 @@ def _intent(lib: Library, s: Row, c: Row, path: str | None, limit: int = 0) -> N
         with os.fdopen(survey_intake._open_source(lib, path), "rb") as f:
             _require(0 < os.fstat(f.fileno()).st_size <= limit, "invalid transfer size")
             digest = hashlib.file_digest(f, lambda: hashlib.blake2b(digest_size=32)).hexdigest()
+        if _reuse(lib, c):
+            version = lib.registry.get_version(c["reused"]["version_id"])
+            if version and version["digest"] == digest:
+                return
+            c["conflicting_download"] = digest
+            return
         payload.update(path=path, media_type="application/pdf")
     survey_intake.SurveyItem.model_validate(payload)
     c["intents"].append(
@@ -484,15 +521,20 @@ def _intent(lib: Library, s: Row, c: Row, path: str | None, limit: int = 0) -> N
 
 
 def _finish(lib: Library, s: Row, f: Finish, now: datetime) -> None:
+    _require(f.id in s["grants"], "unknown grant")
     g = s["grants"][f.id]
     _require("charged" not in g, "grant already closed")
     ok = f.outcome == "ok"
     charge = dict(
         tokens=f.tokens if f.tokens is not None else g["tokens"],
         bytes=f.bytes if f.bytes is not None else g["bytes"],
-        candidates=len(f.leads),
+        candidates=len(f.leads) if ok else g["candidates"],
     )
-    _require(all(v <= g[k] for k, v in charge.items()), "host exceeded grant; stop and reconcile")
+    excess = {k: v - g[k] for k, v in charge.items() if v > g[k]}
+    if excess:
+        g["excess"] = excess
+        s["stopped"] = True
+        s.setdefault("stop_reason", "Host exceeded grant; reconcile actual spend.")
     if g["route"]:
         r = s["routes"][g["route"]]
         _require(
@@ -514,16 +556,32 @@ def _finish(lib: Library, s: Row, f: Finish, now: datetime) -> None:
         )
         g["receipt"] = receipt.model_dump()
         for lead in f.leads:
-            _merge(s, g, lead)
+            try:
+                _merge(s, g, lead)
+            except (ValueError, Permanent, LibraryError) as exc:
+                g.setdefault("quarantine", []).append(
+                    dict(
+                        lead=lead.model_dump(mode="json"),
+                        error=getattr(exc, "code", type(exc).__name__),
+                    )
+                )
     else:
         _require(not f.leads and f.count is None and ok == bool(f.path), "invalid download result")
         if f.path:
-            _intent(lib, s, s["candidates"][g["candidate"]], f.path, charge["bytes"])
+            try:
+                _intent(lib, s, s["candidates"][g["candidate"]], f.path, charge["bytes"])
+            except LibraryMoved:
+                raise
+            except (ValueError, Permanent, LibraryError, OSError) as exc:
+                g["deferred_file"] = dict(
+                    path=f.path, error=getattr(exc, "code", type(exc).__name__)
+                )
     g.update(charged=charge, outcome=f.outcome, detail=f.detail, finished=now.isoformat())
     s["next"][g["provider"]] = max(s["next"][g["provider"]], now.timestamp() + f.cooldown)
 
 
-def _sync(lib: Library, s: Row, admit: bool) -> None:
+def _sync(lib: Library, s: Row, now: datetime | None, *, drain: bool) -> None:
+    deadline = datetime.fromisoformat(s["brief"]["deadline"])
     for g in s["grants"].values():
         if "receipt" in g and "receipt_ref" not in g:
             g["receipt_ref"] = search_receipts.record(
@@ -542,13 +600,32 @@ def _sync(lib: Library, s: Row, admit: bool) -> None:
                     "submission collision",
                 )
                 intent.update(status="accepted", job_id=found[0]["job_id"])
-            elif admit:
+            elif (drain and intent["digest"]) or (
+                not s["stopped"] and not s["paused"] and (now or datetime.now(UTC)) < deadline
+            ):
+                if (
+                    c.get("identity_conflict")
+                    or c["tier"] == "excluded"
+                    or (intent["digest"] and c["tier"] not in ("core", "related"))
+                ):
+                    intent.update(status="rejected", error="screening_changed")
+                    continue
+                try:
+                    _pressure(lib, s, 0)
+                except ValueError as exc:
+                    intent["deferred"] = str(exc)
+                    continue
+                intent.pop("deferred", None)
                 item = survey_intake.SurveyItem.model_validate(intent["payload"])
                 try:
                     result = survey_intake._accept(
                         lib, sid, s["project"], item, expected_digest=intent["digest"]
                     )
-                except (LibraryError, Permanent, ValueError, OSError) as exc:
+                except LibraryMoved:
+                    raise
+                except OSError as exc:
+                    intent["deferred"] = type(exc).__name__
+                except (LibraryError, Permanent, ValueError) as exc:
                     intent.update(status="rejected", error=getattr(exc, "code", type(exc).__name__))
                 else:
                     intent.update(status="accepted", job_id=result["job_id"])
@@ -565,17 +642,24 @@ def _observe(lib: Library, s: Row) -> None:
         offset = page["next_offset"]
     for c in s["candidates"].values():
         tags = {c["tier"]}
+        if c.get("identity_conflict"):
+            tags.add("identity_conflict")
+        if "conflicting_download" in c:
+            tags.add("byte_conflict")
         if "reused" in c:
             tags.add("reused")
             version = lib.registry.get_version(c["reused"]["version_id"])
             if version and version.get("digest"):
-                tags.update(["archived", version["state"]])
+                tags.update(["archived", "index:" + version["state"]])
+                tags.add("search:" + native_search.entry_state(lib, version["digest"])["search"])
         for i in c["intents"]:
             tags.add(i["status"])
             item = items.get(i["submission_id"])
             if not item:
                 continue
             i["progress"] = item
+            if (item["native"] or {}).get("search"):
+                tags.add("search:" + item["native"]["search"])
             tags.add(item["import_state"])
             if not item["version_id"]:
                 tags.add("unbound")
@@ -592,6 +676,8 @@ def _observe(lib: Library, s: Row) -> None:
                     tags.add("byte_conflict")
             else:
                 tags.add("metadata_only")
+        if "archived" in tags:
+            tags.discard("metadata_only")
         if c["tier"] in ("core", "related") and "archived" not in tags:
             tags.add("acquisition_gap")
         c["readiness"] = sorted(tags)
@@ -611,7 +697,14 @@ def _summary(s: Row) -> Row:
         project=s["project"],
         brief=s["brief"],
         checkpoint=s["checkpoint"],
-        reason=s["events"][-1]["op"],
+        operation=s["events"][-1]["op"],
+        reason=s["events"][-1].get("reason"),
+        stop_reason=s.get("stop_reason"),
+        limits=s["budget"],
+        outcomes=dict(Counter(g.get("outcome", "live") for g in s["grants"].values())),
+        quarantined=sum(len(g.get("quarantine", [])) for g in s["grants"].values()),
+        deferred_files=[g["id"] for g in s["grants"].values() if "deferred_file" in g],
+        overruns={g["id"]: g["excess"] for g in s["grants"].values() if "excess" in g},
         stopped=s["stopped"],
         paused=s["paused"],
         throttled=s["throttled"],
@@ -620,6 +713,11 @@ def _summary(s: Row) -> Row:
         counts=s.get("counts"),
         coverage=s.get("coverage"),
         observed_at=s.get("observed_at"),
+        pending_files=[
+            c["id"]
+            for c in s["candidates"].values()
+            if any(i["digest"] and i["status"] == "pending" for i in c["intents"])
+        ],
         candidates=len(s["candidates"]),
     )
 
@@ -627,6 +725,7 @@ def _summary(s: Row) -> Row:
 def _publish(directory: Path, s: Row) -> None:
     snapshots = _child(directory, "snapshots")
     snapshots.mkdir(exist_ok=True)
+    _fsync_path(directory)
     while True:
         s["number"] += 1
         dest = _child(snapshots, str(s["number"]))
@@ -661,6 +760,7 @@ def apply(
         _fsync_path(root)
     with _child(directory, "lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        fixed_clock = now
         now = now or datetime.now(UTC)
         path = _child(directory, "run.json")
         result: Row = {}
@@ -685,14 +785,21 @@ def apply(
                         result = _reserve(lib, s, cmd, now)
                     else:
                         _pressure(lib, s, 0)
+                        _require(cmd.candidate in s["candidates"], "unknown candidate")
                         _intent(lib, s, s["candidates"][cmd.candidate], None)
                 except BacklogPause:
                     _write(path, _encode(s))
                     raise
             elif isinstance(cmd, Finish):
                 _finish(lib, s, cmd, now)
+            elif cmd.op == "drain":
+                _require(
+                    s["stopped"] or now >= datetime.fromisoformat(s["brief"]["deadline"]),
+                    "drain requires closed run",
+                )
             elif cmd.op == "stop":
                 s["stopped"] = True
+                s.setdefault("stop_reason", cmd.reason)
             elif cmd.op == "pause":
                 s["paused"] = True
             elif cmd.op == "resume":
@@ -705,19 +812,20 @@ def apply(
             )
         )
         _write(path, _encode(s))
-        _sync(
-            lib,
-            s,
-            not s["stopped"]
-            and not s["paused"]
-            and now < datetime.fromisoformat(s["brief"]["deadline"]),
-        )
-        if isinstance(cmd, Checkpoint):
-            _observe(lib, s)
-            s["observed_at"] = s["checkpoint"]
-            if cmd.op in ("snapshot", "stop"):
-                _publish(directory, s)
-        _write(path, _encode(s))
+        if isinstance(cmd, (Reserve, Start, Extend)):
+            return _summary(s) | result
+        try:
+            _sync(lib, s, fixed_clock, drain=cmd.op == "drain")
+            if isinstance(cmd, Checkpoint):
+                _observe(lib, s)
+                s["observed_at"] = s["checkpoint"]
+                if cmd.op in ("snapshot", "stop"):
+                    _publish(directory, s)
+            _write(path, _encode(s))
+        except Exception as exc:
+            raise RuntimeError(
+                f"{cmd.op} committed; reconciliation incomplete ({type(exc).__name__}). Inspect the run before resuming; do not repeat the command."
+            ) from exc
         return _summary(s) | result
 
 
