@@ -5,11 +5,12 @@ import fcntl
 import json
 import os
 import shutil
+import signal
 import socket
 import sqlite3
 import subprocess
-import tempfile
-from contextlib import closing
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -199,11 +200,44 @@ def expire(root: Path, tier: str, identity: str, newest: Path) -> None:
             shutil.rmtree(p)
 
 
+@contextmanager
+def staging(root: Path, tier: str, identity: str) -> Iterator[Path]:
+    """Called under the per-tier lock. Recover interrupted work, never published points."""
+    stage = root / ".pending-anrl"
+    marker = stage / ".owner"
+    owner = f"{tier}:{identity}"
+
+    def clear() -> None:
+        # Keep the marker until the last potentially slow removal completes.
+        for child in stage.iterdir():
+            if child == marker:
+                continue
+            if child.is_symlink() or not child.is_dir():
+                child.unlink()
+            else:
+                shutil.rmtree(child)
+
+    private(stage)
+    if any(stage.iterdir()):
+        require(
+            marker.is_file() and not marker.is_symlink() and marker.read_text() == owner,
+            f"Unrecognized staging directory: {stage}",
+        )
+        clear()
+    else:
+        marker.write_text(owner)
+    try:
+        yield stage
+    finally:
+        clear()
+        marker.unlink()
+        stage.rmdir()
+
+
 def snapshot(lib: Library, tier: str, root: Path) -> Path:
     full = TIERS[tier][1]
     private(root)
-    with tempfile.TemporaryDirectory(dir=root, prefix=".pending-") as work:
-        stage = Path(work)
+    with staging(root, tier, lib.registry.library_id()) as stage:
         if full:
             result = maintenance.backup(lib, stage, include_archive=True)
             require(result["archive_ok_at_backup"], "Live archive failed verification")
@@ -260,6 +294,11 @@ def main() -> None:
     mount(dest / role, target, device)
     with (BASE / f".{role}.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+        def terminate(signum: int, _frame: object) -> None:
+            raise SystemExit(128 + signum)
+
+        signal.signal(signal.SIGTERM, terminate)
         snapshot(Library(cfg), role, dest / role)
 
 

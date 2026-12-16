@@ -33,7 +33,7 @@ for t in hourly daily nfs-daily nfs-weekly; do
 done
 ```
 
-`ConditionHost` limits shared user units to fern01. The guard opens an existing primary registry read-only before initialization. A missing/wrong disk must fail, not generate a new library or backup on the root filesystem. Guards run at service start, not continuously. Worker restart is automatic on failure. Persistent timers catch up a missed run, not every lost interval. Snapshot failures retry after five minutes with a start limit. There is no external notification channel. Check freshness as well as timer activation:
+`ConditionHost` limits shared user units to fern01. The guard opens an existing primary registry read-only before initialization. A missing/wrong disk must fail, not generate a new library or backup on the root filesystem. Guards run at service start, not continuously. Worker restart is automatic on failure. Persistent timers catch up a missed run, not every lost interval. Snapshot failures retry at the next calendar tick only, not in a restart loop. The start timeout is three hours; allow fifteen minutes for termination cleanup. Inspect failures and rerun a missed full tier manually rather than waiting a week. There is no external notification channel. Check freshness as well as timer activation:
 
 ```bash
 systemctl --user list-timers 'anrl-snapshot@*'
@@ -41,7 +41,13 @@ systemctl --user status anrl-worker.service
 journalctl --user -u 'anrl-snapshot@*.service' --since yesterday
 ```
 
-Investigate repeated failures, low space, unexpected mount IDs or stale verification dates before pruning anything. A killed job may leave `.pending-*`; verify it is not active before manual removal. To pause, stop timers first and let in-flight snapshots finish. Do not disable the old home's relocation marker.
+Investigate repeated failures, low space, unexpected mount IDs or stale verification dates before pruning anything. A killed job may leave `.pending-anrl`. The next run reclaims only its own marked scratch directory under the tier lock. Investigate a mismatched or missing marker manually; do not remove published points. To pause, stop timers first and let in-flight snapshots finish. Do not disable the old home's relocation marker.
+
+## Deployment check — 2026-12-16 UTC
+
+The migration branch was fast-forwarded into develop before creating the reliability branch. On fern01, `anrl-worker.service` replaced the transient `anrl-fern01-worker.service` with no live lease. User lingering was already enabled. All four timers were enabled and their next triggers inspected. No host reboot was performed. All four oneshot services ran against production; both full tiers restored 648 valid archive artifacts, zero unbound items. Initial daily and NFS weekly points: `20261216T090923Z` under their respective tiers. The NFS weekly run took about 196 seconds. After the interruption fix, hourly, daily and NFS daily jobs ran again; all seven registry digests were rechecked against their markers. The local daily import copy matched 224 source files. The migration snapshot and fern02 units were left intact.
+
+For deployment smoke checks, compare `systemctl --user show anrl-snapshot@daily.service -p Restart -p TimeoutStopUSec` with `Restart=no` and `TimeoutStopUSec=15min`. The worker instead uses `Restart=on-failure`. To exercise interruption recovery without touching production, run `uv run pytest tests/unit/test_fern01.py`.
 
 ## Restore
 

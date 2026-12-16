@@ -101,6 +101,8 @@ uv run research-library backup /absolute/offline/root --include-archive --includ
 uv run research-library --help
 ```
 
+For the fern01 deployment only, see the [backup schedule, worker guards and recovery procedure](docs/fern01-reliability.md). Hourly registry snapshots alone do not contain archived files.
+
 ## Installing the stack (blank host)
 
 Prerequisites: Linux, Docker with the NVIDIA runtime, an NVIDIA GPU (tested: L4 24 GB),

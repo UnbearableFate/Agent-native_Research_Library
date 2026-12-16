@@ -87,6 +87,22 @@ def test_fences_and_private_destination(
         ops.check_registry(lib.cfg.registry_file, lib.registry.library_id())
 
 
+def test_interruption_recovery_only_cleans_owned_staging(tmp_path: Path) -> None:
+    stage = tmp_path / ".pending-anrl"
+    stage.mkdir(mode=0o700)
+    (stage / "restore-test").mkdir()
+    (stage / ".owner").write_text("daily:other")
+    with pytest.raises(RuntimeError, match="Unrecognized"), ops.staging(tmp_path, "daily", "id"):
+        pytest.fail("foreign staging reclaimed")
+    assert (stage / "restore-test").exists()
+    (stage / ".owner").write_text("daily:id")
+    with pytest.raises(SystemExit), ops.staging(tmp_path, "daily", "id") as work:
+        assert not (work / "restore-test").exists()
+        (work / "partial").mkdir()
+        raise SystemExit(143)
+    assert not stage.exists()
+
+
 def test_retention_ignores_unverified_foreign_and_symlinks(tmp_path: Path) -> None:
     dates = []
     for n in range(62):
