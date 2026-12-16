@@ -1397,6 +1397,11 @@ def acquisition_extend(run: str, json_out: JsonOpt = False) -> None:
 def acquisition_control(
     run: str, action: Literal["pause", "resume", "cancel"], json_out: JsonOpt = False
 ) -> None:
+    if action == "cancel":
+        from .acquisition.host import cancel
+
+        _emit(dict(action=action, unresolved_grants=cancel(_lib(), run)), json_out)
+        return
     acquisition_ledger.control(_lib(), run, action)
     _emit(dict(action=action), json_out)
 

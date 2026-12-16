@@ -1,5 +1,6 @@
 """Trusted Linux launcher adapter; the host supplies sandbox, child start gate and authenticated usage."""
 
+import ctypes
 import os
 import signal
 from collections.abc import Callable, Iterable
@@ -43,6 +44,8 @@ def dispatch(
 
     `release` only writes the local start byte. An ambiguous start keeps the reservation.
     The host must not allow breakaway processes or give children direct owner privileges.
+    Persist grant and PID in start_gated. On ANY exception kill/reap the gated child,
+    then reconcile the grant; unbound grants need independent proof of non-execution.
     """
     grant = l.reserve(lib, run, role, model, ticket=ticket)
     pid = start_gated(grant)
@@ -51,6 +54,7 @@ def dispatch(
     with l.transaction(lib) as c:
         r = l.access(lib, c, run, "explore")
         agents = r["agents"]
+        # The policy may tighten between reservation and release.
         active = c.execute(
             "SELECT COUNT(*) FROM grants WHERE account=? AND ended=0 AND role!='review'",
             (r["account"],),
@@ -61,14 +65,43 @@ def dispatch(
             and (role != "review_scout" or agents.review.allow_scout),
             "authority_changed",
         )
+        current = c.execute(
+            "SELECT process FROM grants WHERE id=? AND ended=0", (grant,)
+        ).fetchone()
         require(
-            c.execute("SELECT process FROM grants WHERE id=? AND ended=0", (grant,)).fetchone()[0]
-            == l.identity(pid),
+            current and current[0] == l.identity(pid),
             "identity_changed",
         )
         release(grant)
         l.log(c, run, "dispatched", grant=grant)
     return grant
+
+
+def _pidfd(op: str, *args: int | None) -> int:
+    # Some standalone CPython builds omit both pidfd wrappers on Linux.
+    libc = ctypes.CDLL(None, use_errno=True)
+    require(hasattr(libc, op), "pidfd_unavailable")
+    result = int(getattr(libc, op)(*args))
+    if result < 0:
+        err = ctypes.get_errno()
+        raise OSError(err, os.strerror(err))
+    return result
+
+
+def cancel(lib: Library, run: str) -> list[str]:
+    """Fence first, then signal all known children. Return unresolved slots to the supervisor."""
+    l.control(lib, run, "cancel")
+    with l.transaction(lib) as c:
+        account = l.access(lib, c, run, "reconcile")["account"]
+        grants = [
+            x[0] for x in c.execute("SELECT id FROM grants WHERE account=? AND ended=0", (account,))
+        ]
+    from ..errors import LibraryError
+
+    for grant in grants:
+        with suppress(OSError, LibraryError):
+            terminate(lib, grant)
+    return grants
 
 
 def terminate(lib: Library, grant: str) -> None:
@@ -86,13 +119,13 @@ def terminate(lib: Library, grant: str) -> None:
                 with suppress(FileNotFoundError, ProcessLookupError):
                     child = int(path.parent.name)
                     if json.loads(l.identity(child))[4] == session:
-                        fd = os.pidfd_open(child)
+                        fd = _pidfd("pidfd_open", child, 0)
                         targets.append(fd)
                         require(json.loads(l.identity(child))[4] == session, "changed_session")
             require(l.identity(pid) == row[0], "unverified_session")
             for fd in targets:
                 with suppress(ProcessLookupError):
-                    signal.pidfd_send_signal(fd, signal.SIGTERM)
+                    _pidfd("pidfd_send_signal", fd, int(signal.SIGTERM), None, 0)
         finally:
             for fd in targets:
                 os.close(fd)
