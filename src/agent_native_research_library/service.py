@@ -328,8 +328,17 @@ def doctor(lib: Library) -> dict[str, Any]:
     def add(name: str, level: str, detail: str, **extra: Any) -> None:
         checks.append({"check": name, "level": level, "detail": detail, **extra})
 
-    from . import autonomy
+    import json
 
+    from . import autonomy
+    from .acquisition.policy import capabilities
+
+    managed = capabilities(lib)
+    add(
+        "acquisition-v2",
+        "ok" if managed["state"] in ("configured", "absent") else "warn",
+        json.dumps(managed),
+    )
     state, _ = autonomy.load(lib)
     add("autonomy", "ok" if state in ("active", "absent") else "warn", state)
     # which library this is (ADR 0011 D9)
