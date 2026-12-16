@@ -28,6 +28,7 @@ from . import (
     search_receipts,
     service,
     survey_intake,
+    working,
 )
 from .config import load_config
 from .library import Library, LibraryError
@@ -706,6 +707,30 @@ def save_draft_pair(request: draft_ops.Save) -> dict[str, Any]:
 def draft_receipt(target: draft_ops.Target, operation_id: str) -> dict[str, Any]:
     """Recover committed draft pins after a lost acknowledgement."""
     return draft_ops.receipt(lib(), target, operation_id)
+
+
+@_tool("research")
+def select_working_pair(request: working.Selection) -> dict[str, Any]:
+    """Local usability, exact pair pins and independent review facts. Not confirmation."""
+    return working.inspect(lib(), request)
+
+
+@_tool("research")
+def plan_working_refresh(request: working.Brief) -> dict[str, Any]:
+    """Use mode refresh to plan from validated lineage receipts, never unrelated drafts."""
+    return working.inspect(lib(), request)
+
+
+@_tool("dossier-write")
+def freeze_working_brief(request: working.Brief) -> dict[str, Any]:
+    """Freeze scope, required routes and parent before searching."""
+    return working.freeze(lib(), request)
+
+
+@_tool("dossier-write")
+def validate_working_pair(request: working.Validation) -> dict[str, Any]:
+    """Checkpoint exact heads and coverage. Dry run unless commit=true. Never confirms."""
+    return working.validate(lib(), request)
 
 
 def create_server(profiles: Iterable[str] = ("full",)) -> FastMCP:

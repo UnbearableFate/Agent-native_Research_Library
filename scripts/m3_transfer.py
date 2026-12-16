@@ -95,6 +95,7 @@ PAPER_COLS = {"paper_id", "closest_paper_id"}
 # Tables that refer to papers or versions and are not copied row by row, and why. A table added by
 # a later migration that is in neither list stops the copy instead of being left behind silently.
 NOT_COPIED = {
+    "autonomy_v1": "source-local receipts and eligibility stay in the source backup",
     "identifiers": "written by `papers` through upsert_paper",
     "paper_dates": "written by `papers` through record_dates",
     "versions": "made by the destination survey import",

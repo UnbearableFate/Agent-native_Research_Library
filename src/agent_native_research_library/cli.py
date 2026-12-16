@@ -119,6 +119,24 @@ def _guard(fn):  # type: ignore[no-untyped-def]
     return functools.wraps(fn)(wrapper)
 
 
+@dossier_app.command("working")
+@_guard
+def working_command(action: str, request: Path) -> None:
+    """Run select, plan, freeze or validate with a JSON request matching the MCP schema."""
+    from . import working as w
+
+    actions = {
+        "select": (w.Selection, w.inspect),
+        "plan": (w.Brief, w.inspect),
+        "freeze": (w.Brief, w.freeze),
+        "validate": (w.Validation, w.validate),
+    }
+    if action not in actions:
+        raise typer.BadParameter("unknown action")
+    cls, fn = actions[action]
+    _emit(fn(_lib(), cls.model_validate_json(request.read_bytes())), True)
+
+
 @dossier_app.command("upgrade-working")
 @_guard
 def upgrade_working(library_id: str) -> None:
