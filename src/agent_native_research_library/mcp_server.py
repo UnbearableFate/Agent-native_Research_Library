@@ -108,9 +108,29 @@ def get_research_policy(
 ) -> dict[str, Any]:
     """Host dispatch hints, cross-family first. Verify permissions and actual models before use.
     Each caller gets its own scout limit. No agent is launched or packet sent by this tool."""
+    state = autonomy.capabilities(lib())
+    ctx = get_context()
+    isolated = not ctx._is_modern_protocol() and ctx.request_context.request is None
+    writes = "dossier-write" in getattr(ctx.fastmcp, "research_profiles", ())
+    with lib().registry.read() as c:
+        ready = draft_ops.installed(c)
+    state.update(
+        extension_installed=ready,
+        staging_available=bool(ready and writes and isolated and state["grants"]["drafts"]),
+    )
+    if ready and state["grants"]["working"]:
+        state["supported"] += ["select_working_pair", "plan_working_refresh"]
+        if writes:
+            state["supported"] += ["freeze_working_brief", "validate_working_pair"]
+    if ready and writes and state["grants"]["drafts"]:
+        state["supported"] += [
+            name
+            for name in _groups["dossier-write"]
+            if "working" not in name and (isolated or "receipt" in name)
+        ]
     return {
         **research_policy.research_policy(lib().cfg.agents, main_model, workflow),
-        **autonomy.capabilities(lib()),
+        **state,
     }
 
 
@@ -748,6 +768,7 @@ def create_server(profiles: Iterable[str] = ("full",)) -> FastMCP:
     if "intake" in selected:
         instructions += "Use host tools for discovery and downloads, then submit_survey for intake."
     server: FastMCP = FastMCP("research-library", instructions=instructions.strip())
+    server.research_profiles = frozenset(selected)
     for group, tools in _groups.items():
         if group in selected:
             for name, fn in tools.items():

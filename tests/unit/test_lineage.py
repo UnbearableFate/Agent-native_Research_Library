@@ -2,6 +2,7 @@ import pytest
 
 from agent_native_research_library import (
     dossiers,
+    research_reviews,
     retrieval,
     search_receipts,
 )
@@ -46,7 +47,7 @@ def draft(lib, brief, txt, n=0):
         lib,
         LABEL,
         txt,
-        inventory_of(txt, extra=f"## P01 test {n}"),
+        inventory_of(txt).replace("P01 exploratory.", f"## P01 test {n}"),
         cutoff_date=DAY,
         expected_survey=int(bool(n)),
         expected_inventory=n,
@@ -66,6 +67,27 @@ def draft(lib, brief, txt, n=0):
         material_gaps=[],
         commit=True,
     )
+
+
+def test_foreign_seed(lib, operator):
+    common, _ = setup(lib)
+    txt = "# Survey"
+    s = dossiers.save_dossier(
+        lib, LABEL, "survey", txt, cutoff_date=DAY, confirmed=True, checkpoint=True
+    )
+    dossiers.save_dossier(
+        lib,
+        LABEL,
+        "problem_inventory",
+        inventory_of(txt),
+        cutoff_date=DAY,
+        confirmed=True,
+        checkpoint=True,
+        project="survey",
+        base_survey=f"{s['revision']}:{s['digest']}",
+    )
+    out = w.inspect(lib, w.Selection(**common))
+    assert not out["seed"] and "seed_invalid_project_or_digest" in out["reasons"]
 
 
 @pytest.mark.parametrize("case", ["empty", "unread", "unpinned", "valid", "no_history"])
@@ -103,6 +125,24 @@ def test_lineage(lib, operator, case, v3_bytes):
         )
     )
     assert w.inspect(lib, future)["plan"]["items"][0]["status"] == "pending"
+    assert w.inspect(lib, w.Selection(**common, scan_limit=1))["continuation"]["scan_limit"] == 2
+    research_reviews.record_review(
+        lib,
+        project="survey",
+        inputs=[
+            dict(name=k + ".md", digest=new["pair"][k]["digest"]) for k in ("survey", "inventory")
+        ],
+        status="not_completed",
+        session_model="model",
+        reason="late finding",
+        unresolved=["bad locator"],
+    )
+    assert w.inspect(lib, w.Selection(**common))["usable"]["key"] == result["key"]
+    fix = patch | dict(run="D")
+    w.freeze(lib, w.Brief(**fix))
+    third = w.validate(lib, draft(lib, fix, txt, 2))
+    assert third["committed"]
+    assert w.inspect(lib, w.Selection(**common))["usable"]["key"] == third["key"]
     with lib.registry.write() as c:
         c.execute("DELETE FROM search_runs")
     assert not w.inspect(lib, w.Selection(**common))["usable"]

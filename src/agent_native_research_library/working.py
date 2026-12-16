@@ -8,11 +8,11 @@ from pydantic import Field
 
 from . import audit, native_text, refresh
 from . import dossiers as ds
-from .autonomy import Strict, digest, require
+from .autonomy import LibraryError, Strict, digest, require
 from .draft_ops import Target, grant, installed, lookup, record
 from .storage import hash_file
 
-RULE = 1
+RULE = 2
 
 
 class Scope(Strict):
@@ -28,7 +28,7 @@ class Selection(Target):
     scope: Scope
     cutoff_date: str
     pin: str | None = None
-    scan_limit: int = Field(default=128, ge=1, le=4096)
+    scan_limit: int = Field(default=128, ge=1, le=1048576)
 
 
 class Route(Strict):
@@ -85,7 +85,7 @@ def reviews(c, t, p):
     ids = []
     blocked = False
     for r in c.execute(
-        "SELECT * FROM research_reviews WHERE project=? AND cutoff_date=?",
+        "SELECT * FROM research_reviews WHERE project=? AND (cutoff_date=? OR cutoff_date IS NULL)",
         (t.project, p["cutoff_date"]),
     ):
         inputs = json.loads(r["inputs_json"])
@@ -99,10 +99,14 @@ def reviews(c, t, p):
                 for x in inputs
             )
 
-        if hit("survey", "survey") and (
-            hit("inventory", "problem_inventory") or hit("inventory", "inventory")
-        ):
-            if r["status"] == "completed" and r["identity"] == "verified":
+        if {p[k]["digest"] for k in ("survey", "inventory")} <= {x["digest"] for x in inputs}:
+            if (
+                r["cutoff_date"] == p["cutoff_date"]
+                and hit("survey", "survey")
+                and (hit("inventory", "problem_inventory") or hit("inventory", "inventory"))
+                and r["status"] == "completed"
+                and r["identity"] == "verified"
+            ):
                 ids.append(r["review_id"])
             blocked |= bool(json.loads(r["unresolved_json"])) or any(
                 x["disposition"] in ("deferred", "partially_accepted")
@@ -164,7 +168,12 @@ def dependencies(lib, c, t, results, rows):
         )
     if not survey_read:
         errors.add("no_survey_read")
-    cards = set(re.findall(r"^#{1,6}\s+(P[0-9]+)\b", rows[1]["text"], re.M))
+    found = re.findall(
+        r"^[ \t]*(?:(?:#{1,6}|[-*+|]|\d+[.)])[ \t]*)?[*`_]*(P[0-9]+)\b", rows[1]["text"], re.M
+    )
+    cards = set(found)
+    if len(found) != len(cards):
+        errors.add("duplicate_cards")
     if (
         not cards
         or cards != set(t.cards)
@@ -181,6 +190,8 @@ def dependencies(lib, c, t, results, rows):
 def intact(lib, c, t, deps, verify=False):
     for dep in deps:
         for key, pid in dep["ids"].items():
+            if pid is None:
+                continue
             row = c.execute(
                 "SELECT paper_id FROM identifiers WHERE namespace=? AND value=?", key.split(":", 1)
             ).fetchone()
@@ -247,14 +258,22 @@ def select(lib, c, t):
         (t.project, t.label, t.cutoff_date),
     ):
         if ds.pair_state(c, dict(r))[0] == "confirmed_pair":
-            result["seed"] = pair(c, t, r["dossier_id"])[0]
+            try:
+                result["seed"] = pair(c, t, r["dossier_id"])[0]
+            except LibraryError as exc:
+                result["reasons"].append("seed_" + exc.code)
+                continue
             break
     anchor = digest(result["seed"]) if result["seed"] else None
     rows = c.execute(
         "SELECT payload FROM autonomy_v1 WHERE library=? AND project=? AND kind='validation' AND json_extract(payload,'$.label')=? ORDER BY rowid LIMIT ?",
         (t.library_id, t.project, t.label, t.scan_limit + 1),
     ).fetchall()
-    require(len(rows) <= t.scan_limit, "increase_scan_limit")
+    if len(rows) > t.scan_limit:
+        result.update(
+            continuation={"scan_limit": t.scan_limit * 2}, reasons=["increase_scan_limit"]
+        )
+        return result
     tip = anchor
     for row in rows:
         v = json.loads(row[0])
@@ -265,6 +284,15 @@ def select(lib, c, t):
         if v["scope_digest"] != scope or v["rule"] != RULE:
             result["reasons"].append("scope_or_rule_mismatch")
             continue
+        last = result["usable"]["key"] if result["usable"] else anchor
+        if key != tip and tip != last and v["parent"] == last:
+            result["reasons"].append("stale_suffix_rebased")
+            result["lineage"] = (
+                result["lineage"][: result["lineage"].index(last) + 1]
+                if last in result["lineage"]
+                else []
+            )
+            tip = last
         if key != tip and v["parent"] != tip:
             result["reasons"].append("divergent")
             continue
@@ -349,6 +377,7 @@ def brief(c, lib, t):
     require(t.pin is None, "explicit_pin_not_writable")
     refresh._segment("run", t.run)
     s = select(lib, c, t)
+    require("continuation" not in s, "increase_scan_limit")
     u = s["usable"]
     parent = u["key"] if u else digest(s["seed"]) if s["seed"] else None
     require(parent == t.parent, "stale_parent")
@@ -362,7 +391,9 @@ def brief(c, lib, t):
         require(route.task_id.startswith(t.run + "/"), "wrong_run")
     plan_id = plan(c, t, s)["plan_id"] if t.mode == "refresh" else None
     return dict(
-        input=Brief.model_validate({k: getattr(t, k) for k in Brief.model_fields}).model_dump(),
+        input=Brief.model_validate({k: getattr(t, k) for k in Brief.model_fields}).model_dump(
+            exclude={"scan_limit"}
+        ),
         plan_id=plan_id,
     ), u
 
@@ -406,7 +437,7 @@ def coverage(c, t, selection, u, errors):
 
 def validate(lib, t):
     policy = grant(lib, t, "working")
-    fp = digest(t.model_dump())
+    fp = digest(t.model_dump(exclude={"scan_limit"}))
     with lib.registry.read() as c:
         c.execute("BEGIN")
         old = lookup(c, t, "validation", t.operation_id, fp)
@@ -475,4 +506,9 @@ def validate(lib, t):
         )
         if out["committed"]:
             record(c, t, "validation", t.operation_id, fp, out)
+            chosen = select(lib, c, t)
+            require("continuation" not in chosen, "increase_scan_limit")
+            require(
+                chosen["usable"] and chosen["usable"]["validation"] == t.operation_id, "divergent"
+            )
         return out
