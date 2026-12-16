@@ -1,4 +1,5 @@
 import json
+import sqlite3
 
 import pytest
 from fastmcp import Client
@@ -28,6 +29,33 @@ def operator(lib, tmp_path, monkeypatch):
         )
     )
     return path
+
+
+def test_upgrade_restore(lib, operator, tmp_path):
+    path = tmp_path / "backup.db"
+    with lib.registry.read() as c, sqlite3.connect(path) as backup:
+        c.backup(backup)
+        assert not d.installed(backup)
+    for _ in range(2):
+        d.install(lib, lib.registry.library_id())
+    with sqlite3.connect(path) as backup, sqlite3.connect(lib.cfg.registry_file) as restored:
+        backup.backup(restored)
+        assert restored.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+    with lib.registry.read() as c:
+        assert not d.installed(c)
+
+
+async def test_capabilities(lib, operator):
+    d.install(lib, lib.registry.library_id())
+    for profiles, mode, available in [
+        (["full"], "legacy", False),
+        (["full", "dossier-write"], "legacy", True),
+        (["full", "dossier-write"], "2026-07-28", False),
+    ]:
+        async with Client(mcp.create_server(profiles), mode=mode) as client:
+            result = (await client.call_tool("get_research_policy", dict(main_model="test"))).data
+            assert result["staging_available"] == available
+            assert ("stage_dossier" in result["supported"]) == available
 
 
 async def test_live_grant(lib, operator):

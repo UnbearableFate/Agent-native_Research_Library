@@ -82,7 +82,7 @@ class Coordinator:
         self.lib, self.project = lib, project
         self.library = lib.registry.library_id()
         self.policy = authorize(lib, self.library, project, "cache")
-        self.sid = digest([self.library, project, run, access, self.policy, retention])
+        self.sid = digest([self.library, project, run, access])
         self.root = lib.cfg.home / "session-cache"
         self.root.mkdir(mode=0o700, exist_ok=True)
         info = self.root.lstat()
@@ -91,7 +91,9 @@ class Coordinator:
             "unsafe_cache",
         )
         with self.tx(initial=True) as c:
-            c.execute("CREATE TABLE IF NOT EXISTS sessions(s PRIMARY KEY,expires,closed)")
+            c.execute(
+                "CREATE TABLE IF NOT EXISTS sessions(s PRIMARY KEY,expires,closed,policy,retention)"
+            )
             c.execute(
                 "CREATE TABLE IF NOT EXISTS work(s,k,kind,request,owner,g INTEGER,state,attempt UNIQUE,at REAL,reserved INTEGER,h,detail,PRIMARY KEY(s,k,g))"
             )
@@ -102,7 +104,15 @@ class Coordinator:
             )
             self.clean(c)
             c.execute(
-                "INSERT OR IGNORE INTO sessions VALUES(?,?,0)", (self.sid, time.time() + retention)
+                "INSERT OR IGNORE INTO sessions VALUES(?,?,0,?,?)",
+                (self.sid, time.time() + retention, self.policy, retention),
+            )
+            require(
+                c.execute(
+                    "SELECT 1 FROM sessions WHERE s=? AND policy=? AND retention=?",
+                    (self.sid, self.policy, retention),
+                ).fetchone(),
+                "session_policy_changed",
             )
 
     @contextmanager
@@ -116,6 +126,13 @@ class Coordinator:
                 authorize(self.lib, self.library, self.project, "cache") == self.policy,
                 "policy_changed",
             )
+            if not initial:
+                require(
+                    c.execute(
+                        "SELECT 1 FROM sessions WHERE s=? AND policy=?", (self.sid, self.policy)
+                    ).fetchone(),
+                    "session_closed",
+                )
             if not initial and not recovery:
                 require(
                     c.execute(
@@ -306,6 +323,33 @@ class Coordinator:
                     next_offset=offset + limit if offset + limit < len(p.hits) else None,
                 )
             return data
+
+    def prefill_query(self, actor, request, limit, *, host, run, reservation):
+        """Reserve only the winning attempt. Never dispatch or refund here."""
+        from . import foreground, prefill
+
+        require(
+            type(request) is Query
+            and reservation.actor == actor
+            and reservation.route
+            and reservation.provider == request.provider,
+            "invalid_route",
+        )
+        result = self.claim(actor, request, limit)
+        if result["state"] != "GRANTED":
+            return result
+        grant = reservation.model_copy(update={"id": result["attempt"]})
+        # A timeout here leaves an ambiguous claim. Inspect the ledger by attempt ID.
+        reply = prefill.apply(
+            self.lib,
+            foreground.root_for(self.lib),
+            run,
+            grant.model_dump_json().encode(),
+            foreground_host=host,
+            cache_binding=(self.project, request.query, request.cutoff),
+        )
+        require(reply.get("reserved") == result["attempt"], "no_grant")
+        return dict(result, state="RESERVED")
 
     def flush(self, events):
         """Bind actual attempts to their original routes, never to consumers."""

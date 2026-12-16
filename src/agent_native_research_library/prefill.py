@@ -757,13 +757,15 @@ def apply(
     *,
     now: datetime | None = None,
     foreground_host: Any = None,
+    cache_binding: tuple[str, str, str] | None = None,
 ) -> Row:
     """One locked transaction. Durable intent precedes any registry write."""
     if foreground_host is not None:
         from . import foreground
 
         _require(now is None, "host clock required")
-        return foreground.apply(lib, root, run, command, foreground_host)
+        return foreground.apply(lib, root, run, command, foreground_host, cache_binding)
+    _require(cache_binding is None, "cache binding needs a verified host")
     cmd = COMMAND.validate_json(command)
     directory = _child(_root(root), run)
     if isinstance(cmd, Start):

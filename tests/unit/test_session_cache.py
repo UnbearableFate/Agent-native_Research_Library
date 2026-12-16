@@ -87,6 +87,29 @@ def remote(home, i, req):
     )
 
 
+@pytest.mark.parametrize("case", ["ordinary", "combined"])
+def test_cold_overlap(host, case):
+    import json
+
+    from tests.scenarios.replay_autonomy import DATA, ColdOverlap
+
+    provider = ColdOverlap()
+    editions = set()
+    for i, (route, query) in enumerate(DATA["overlap"]["assignments"]):
+        req = Q.model_copy(update=dict(provider=route, query=query))
+        result = claim(host, i, req)
+        a = result["attempt"]
+        if result["state"] == "GRANTED":
+            hits = [dict(edition=x) for x in provider.search(route, query)]
+            data = json.dumps(dict(count=len(hits), hits=hits)).encode()
+            host.publish(str(i), a, data, sc.checksum(data))
+        editions.update(x["edition"] for x in host.read(str(i), a)["hits"])
+    for edition in editions:
+        assert provider.extract(provider.download(edition)) == DATA["sources"][edition]
+    assert len(provider.routes) == len(set(provider.routes)) == 2
+    assert provider.downloads == 1 and provider.extracted_bytes == 69
+
+
 def test_routes(host):
     events = []
     docs = []

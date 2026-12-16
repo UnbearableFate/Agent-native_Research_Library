@@ -75,6 +75,44 @@ def test_untrusted_refund_and_cooldown(call):
     assert call(reserve(1))["closed"] == "overrun"
 
 
+def test_cache_winner_only(lib, call):
+    from agent_native_research_library.session_cache import Coordinator, checksum
+    from tests.unit.test_session_cache import Q
+
+    call(start())
+    host = Fake()
+    cache = Coordinator(lib, "prefill.demo", "session", "public", public_reuse_allowed=True)
+    req = Q.model_copy(update=dict(provider="p0", query="fixture 0", cutoff="2025-01-01"))
+
+    def ask(actor):
+        return cache.prefill_query(
+            actor, req, 1000, host=host, run="R", reservation=pf.Reserve(**reserve(actor=actor))
+        )
+
+    first = ask("a")
+    assert first["state"] == "RESERVED" and ask("b")["state"] == "IN_PROGRESS"
+    grant = first["attempt"]
+    assert call(dict(op="status"))["live"] == [grant]
+    call(dict(op="dispatch", id=grant))
+    call(finish(id=grant))
+    data = b'{"count":0,"hits":[]}'
+    cache.publish("a", grant, data, checksum(data))
+    assert ask("c")["state"] == "READY"
+    assert call(dict(op="status"))["usage"]["queries"] == 1
+
+
+def test_hysteresis(lib, call, monkeypatch):
+    call(start())
+    pending = 5
+    monkeypatch.setattr(lib.registry, "jobs_summary", lambda: dict(by_state={"queued": pending}))
+    for pending in (5, 3, 2):
+        with pytest.raises(pf.BacklogPause):
+            call(reserve())
+        assert not call(dict(op="status"))["live"]
+    pending = 1
+    assert call(reserve())["reserved"] == "g0"
+
+
 def test_shared(call):
     def attempt(i):
         try:

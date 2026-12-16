@@ -51,10 +51,37 @@ def ledger(lib):
         c.execute(
             "CREATE TABLE IF NOT EXISTS local_files(intent PRIMARY KEY,run,digest,bytes BLOB,accepted,settled)"
         )
-        yield c
+        try:
+            yield c
+        except pf.BacklogPause:
+            # Discard refused allocations, but preserve the shared low-water fence.
+            for (raw,) in c.execute("SELECT state FROM periods").fetchall():
+                budget = json.loads(raw)
+                for state in budget["runs"].values():
+                    state["throttled"] = True
+                budget["throttled"] = True
+                save(c, budget)
+            c.commit()
+            raise
         c.commit()
     finally:
         c.close()
+
+
+def acknowledge_closed_period(lib, budget_id, period, *, accounting_verified):
+    """Operator-only acknowledgement; never reopen or refund a period."""
+    require(accounting_verified is True, "unverified_accounting")
+    with ledger(lib) as c:
+        row = c.execute(
+            "SELECT state FROM periods WHERE id=?", (a.digest([budget_id, period]),)
+        ).fetchone()
+        require(row, "unknown_period")
+        b = json.loads(row[0])
+        require(
+            b["closed"] and not any(pf._active(s) for s in b["runs"].values()), "unsettled_period"
+        )
+        b["reconciled"] = True
+        save(c, b)
 
 
 def configuration(lib, host):
@@ -91,6 +118,12 @@ def capture(lib, c, s, g, now):
     stamp = clock()
     if not now <= stamp < datetime.fromisoformat(s["brief"]["deadline"]):
         return
+    require(
+        c.execute("SELECT coalesce(sum(length(bytes)),0) FROM local_files").fetchone()[0]
+        + len(data)
+        <= 512 << 20,
+        "custody_full",
+    )
     c.execute(
         "INSERT INTO local_files VALUES(?,?,?,?,?,NULL)",
         (i["submission_id"], s["run"], i["digest"], data, stamp.isoformat()),
@@ -144,7 +177,7 @@ def settle(lib, c, s, cfg, host, fp):
         i["status"] = "local_only"
 
 
-def apply(lib, root, run, command, host: Host):
+def apply(lib, root, run, command, host: Host, cache_binding=None):
     require(root == root_for(lib) and run and len(run) <= 32, "wrong_root_or_run")
     cmd = json.loads(command)
     op = cmd["op"]
@@ -169,7 +202,7 @@ def apply(lib, root, run, command, host: Host):
                     all(
                         datetime.fromisoformat(x["end"]) <= cfg.start
                         and not any(pf._active(s) for s in x["runs"].values())
-                        and not x["closed"]
+                        and (not x["closed"] or x.get("reconciled"))
                         for x in prior
                     ),
                     "unsettled_period",
@@ -223,11 +256,21 @@ def apply(lib, root, run, command, host: Host):
             s.setdefault("closure", "expiry")
         if op in ("reserve", "dispatch"):
             require(not s.get("closure"), "closed")
+            s["throttled"] = s["throttled"] or b.get("throttled", False)
             if op == "reserve":
                 req = pf.Reserve.model_validate_json(command)
+                if cache_binding:
+                    require(
+                        req.route in s["routes"]
+                        and (s["project"], s["routes"][req.route]["query"], s["brief"]["cutoff"])
+                        == cache_binding,
+                        "cache_route_mismatch",
+                    )
                 result = pf._reserve(lib, s, req, now)
                 if "reused" in result:
-                    return result
+                    require(configuration(lib, host)[1] == fp, "revoked")
+                    save(c, b)
+                    return dict(result, closed=None, usage=pf._usage(s))
                 g = s["grants"][req.id]
             else:
                 g = s["grants"][cmd["id"]]
@@ -260,6 +303,7 @@ def apply(lib, root, run, command, host: Host):
                 other["bytes"]
                 + sum(v["bytes"] for r in runs.values() if r is not s for v in pf._active(r)),
             )
+            b["throttled"] = False
             if op == "dispatch":
                 host.enforce(run, dict(g), deadline)
                 stamp = clock()
@@ -324,6 +368,8 @@ def apply(lib, root, run, command, host: Host):
         out = dict(
             closed=b["closed"] or s.get("closure"),
             usage=pf._usage(s),
+            live=[g["id"] for g in pf._active(s)],
+            dispatched=[g["id"] for g in s["grants"].values() if "dispatch" in g],
             candidates=list(s["candidates"]),
             settled=sum(
                 i["status"] == "local_only" for v in s["candidates"].values() for i in v["intents"]
