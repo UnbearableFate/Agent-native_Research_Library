@@ -6,7 +6,13 @@ dry=0
 files=()
 for arg in "$@"; do
   case "$arg" in
-    --pi) files+=("$HOME/.pi/agent/AGENTS.md");;
+    --pi)
+      dir="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}"
+      if [[ -f "$dir/AGENTS.override.md" || ( -f "$dir/CLAUDE.md" && ! -f "$dir/AGENTS.md" ) ]]; then
+        echo "Pi context override or fallback detected in $dir; merge $policy manually." >&2
+        exit 1
+      fi
+      files+=("$dir/AGENTS.md");;
     --codex) files+=("${CODEX_HOME:-$HOME/.codex}/AGENTS.md");;
     --claude) files+=("${CLAUDE_CONFIG_DIR:-$HOME/.claude}/CLAUDE.md");;
     --dry-run) dry=1;;
@@ -18,9 +24,16 @@ if ((${#files[@]} == 0)); then
   exit 2
 fi
 for file in "${files[@]}"; do
-  if [[ -f "$file" ]] && grep -Fq '<!-- research-library:begin -->' "$file"; then
-    echo "Keeping existing policy: $file"
-    continue
+  if [[ -f "$file" ]]; then
+    block=$(awk '/<!-- research-library:begin -->/{show=1} show; /<!-- research-library:end -->/{show=0}' "$file")
+    if [[ "$block" == "$(<"$policy")" ]]; then
+      echo "Policy already installed: $file"
+      continue
+    fi
+    if [[ -n "$block" ]] || grep -Eiq '^#+ Research Library( policy)?[[:space:]]*$|<!-- research-library:end -->' "$file"; then
+      echo "Existing or outdated policy in $file; manually merge $policy instead of appending." >&2
+      exit 1
+    fi
   fi
   if ((dry)); then echo "DRY: append $policy to $file"; continue; fi
   mkdir -p "$(dirname "$file")"
