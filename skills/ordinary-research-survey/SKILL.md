@@ -7,7 +7,7 @@ description: Give a focused, source-grounded overview of a research or engineeri
 
 No cache setup for direct work. For parallel public leads follow the shared coordinator rules; do not start a separate Prefill run.
 
-Answer concepts or analyze supplied material directly when no outside evidence is needed. Otherwise use [evidence.md](evidence.md). For published evidence, open the relevant local original first, then try authorized public discovery if coverage is incomplete. Report provider failure as a gap. End with findings and limits, not a follow-up question. No run directory, formal ledger, dossier or reviewer is required.
+Answer concepts or analyze supplied material directly when no outside evidence is needed. Otherwise use [evidence.md](evidence.md). For an open-ended request to find published evidence, open the relevant local original first and then run an authorized public search. One local hit is not broad coverage. Skip public search for a no-sharing request or local-only scope. Report provider failure as a gap. End with findings and limits, not a follow-up question. No run directory, formal ledger, dossier or reviewer is required.
 
 1. Infer the question and time window. Resolve known IDs directly. Before public discovery check local holdings, then pursue gaps and counterexamples. For complementary searches use [search-strategy.md](search-strategy.md) with `workflow="ordinary-research-survey"`. Stop when the answer is supported, further searches add little or the budget ends.
 2. Check decisive originals yourself. Compare matched conditions; separate measurements, author interpretation and implementation defaults. A dated snapshot establishes presence, not introduction; check the introducing release, PR or commit for a priority claim.
