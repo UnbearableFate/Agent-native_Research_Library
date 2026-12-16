@@ -11,7 +11,8 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field
 
 from . import audit, dossiers, refresh
-from .library import LibraryError
+from .errors import LibraryError
+from .library import Library
 from .prefill import Budget
 
 
@@ -47,12 +48,12 @@ def digest(value: Any) -> str:
     ).hexdigest()
 
 
-def require(ok, code):
+def require(ok: object, code: str) -> None:
     if not ok:
         raise LibraryError(code, code.replace("_", " "))
 
 
-def load(lib):
+def load(lib: Library) -> tuple[str, Policy | None]:
     path = Path.home() / ".config/research-library/autonomy.json"
     try:
         with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as f:
@@ -74,14 +75,15 @@ def load(lib):
         return "invalid", None
 
 
-def authorize(lib, expected, project, action):
+def authorize(lib: Library, expected: str, project: str, action: str) -> str:
     require(expected == lib.registry.library_id(), "wrong_library")
     _, p = load(lib)
     require(p and project in p.projects and getattr(p, action, False), "not_authorized")
+    assert p is not None
     return digest(p.model_dump(mode="json"))
 
 
-def capabilities(lib):
+def capabilities(lib: Library) -> dict[str, Any]:
     state, p = load(lib)
     return dict(
         library_id=lib.registry.library_id(),
@@ -91,7 +93,7 @@ def capabilities(lib):
     )
 
 
-def audit_dossier(lib, label, text):
+def audit_dossier(lib: Library, label: str, text: str) -> dict[str, Any]:
     require(0 < len(text) <= dossiers.MAX_TEXT, "invalid_size")
     result = audit.audit_text(lib, text, project=dossiers._label(label), evidence_mode="local_only")
     return dict(
@@ -103,7 +105,9 @@ def audit_dossier(lib, label, text):
     )
 
 
-def plan(lib, label, run, cutoff_date, project):
+def plan(
+    lib: Library, label: str, run: str, cutoff_date: str, project: str | None
+) -> dict[str, Any]:
     return dict(
         library_id=lib.registry.library_id(),
         selection="confirmed",

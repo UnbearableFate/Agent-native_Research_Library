@@ -125,7 +125,7 @@ def working_command(action: str, request: Path) -> None:
     """Run select, plan, freeze or validate with a JSON request matching the MCP schema."""
     from . import working as w
 
-    actions = {
+    actions: dict[str, tuple[type[w.Selection], Any]] = {
         "select": (w.Selection, w.inspect),
         "plan": (w.Brief, w.inspect),
         "freeze": (w.Brief, w.freeze),

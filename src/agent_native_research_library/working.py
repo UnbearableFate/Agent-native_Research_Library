@@ -2,14 +2,18 @@
 
 import json
 import re
+from sqlite3 import Connection
 from typing import Literal
 
 from pydantic import Field
 
 from . import audit, native_text, refresh
 from . import dossiers as ds
-from .autonomy import LibraryError, Strict, digest, require
-from .draft_ops import Target, grant, installed, lookup, record
+from .autonomy import Strict, digest, require
+from .draft_ops import Row, Target, grant, installed, lookup, record
+from .errors import LibraryError
+from .library import Library
+from .quotes import CHECKPOINT_DEADLINE_S, IndexCache
 from .storage import hash_file
 
 RULE = 2
@@ -56,7 +60,7 @@ class Validation(Brief):
     commit: bool = False
 
 
-def pair(c, t, iid, heads=False):
+def pair(c: Connection, t: Selection, iid: str, heads: bool = False) -> tuple[Row, list[Row]]:
     row = c.execute(
         "SELECT * FROM dossiers WHERE dossier_id=? AND label=? AND kind='problem_inventory'",
         (iid, t.label),
@@ -64,7 +68,10 @@ def pair(c, t, iid, heads=False):
     require(row, "missing_inventory")
     state, base = ds.pair_state(c, dict(row))
     require(base and state not in ("invalid_pin", "legacy_unpaired"), "invalid_pin")
+    assert base is not None
     s = ds._row(c, t.label, "survey", base["revision"])
+    if not s:
+        raise LibraryError("invalid_pin", "missing survey")
     rows = [s, dict(row)]
     for r in rows:
         require(
@@ -81,7 +88,7 @@ def pair(c, t, iid, heads=False):
     ), rows
 
 
-def reviews(c, t, p):
+def reviews(c: Connection, t: Selection, p: Row) -> Row:
     ids = []
     blocked = False
     for r in c.execute(
@@ -90,7 +97,7 @@ def reviews(c, t, p):
     ):
         inputs = json.loads(r["inputs_json"])
 
-        def hit(k, role, inputs=inputs):
+        def hit(k: str, role: str, inputs: list[Row] = inputs) -> bool:
             return any(
                 x["digest"] == p[k]["digest"]
                 and x.get("kind", x["name"]) == role
@@ -115,7 +122,7 @@ def reviews(c, t, p):
     return dict(completed=ids, blocked=blocked)
 
 
-def observation(c, t, pid, vid):
+def observation(c: Connection, t: Selection, pid: str, vid: str) -> str | None:
     row = c.execute(
         "SELECT event_id FROM observations WHERE project=? AND paper_id=? AND version_id=? AND event_id LIKE 'read:%' AND action='read' AND read_scope IN ('sections','full_text') ORDER BY rowid LIMIT 1",
         (t.label, pid, vid),
@@ -123,8 +130,10 @@ def observation(c, t, pid, vid):
     return row[0] if row else None
 
 
-def dependencies(lib, c, t, results, rows):
-    errors = set()
+def dependencies(
+    lib: Library, c: Connection, t: Validation, results: list[Row], rows: list[Row]
+) -> tuple[list[Row], set[str]]:
+    errors: set[str] = set()
     selectors = {}
     survey_read = False
     deps = []
@@ -187,7 +196,9 @@ def dependencies(lib, c, t, results, rows):
     return deps, errors
 
 
-def intact(lib, c, t, deps, verify=False):
+def intact(
+    lib: Library, c: Connection, t: Selection, deps: list[Row], verify: bool = False
+) -> bool:
     for dep in deps:
         for key, pid in dep["ids"].items():
             if pid is None:
@@ -225,7 +236,7 @@ def intact(lib, c, t, deps, verify=False):
     return True
 
 
-def history(c, t, ids):
+def history(c: Connection, t: Selection, ids: dict[str, str]) -> list[Row] | None:
     out = []
     for rid, fp in ids.items():
         r = c.execute(
@@ -238,12 +249,12 @@ def history(c, t, ids):
     return out
 
 
-def select(lib, c, t):
+def select(lib: Library, c: Connection, t: Selection) -> Row:
     ds._label(t.label)
     ds._cutoff(t.cutoff_date)
     require(installed(c), "upgrade_required")
     scope = digest(t.scope.model_dump())
-    result = dict(
+    result: Row = dict(
         library_id=t.library_id,
         scope_digest=scope,
         rule=RULE,
@@ -328,14 +339,16 @@ def select(lib, c, t):
     return result
 
 
-def plan(c, t, selection):
+def plan(c: Connection, t: Brief, selection: Row) -> Row:
     u = selection["usable"]
     require(u and u["receipts"], "no_working_history")
     require(t.cutoff_date > u["pair"]["cutoff_date"], "later_cutoff_required")
     attempts = history(c, t, u["receipts"])
+    if attempts is None:
+        raise LibraryError("stale_history", "missing history")
     items, bounded = refresh._obligations(attempts, t.run, t.cutoff_date)
     stored = refresh._new_run_receipts(c, t.project, t.run)
-    errors = []
+    errors: list[Row] = []
     for item in items:
         refresh._status(item, stored, t.run, errors)
     return dict(
@@ -362,7 +375,7 @@ def plan(c, t, selection):
     )
 
 
-def inspect(lib, t):
+def inspect(lib: Library, t: Selection) -> Row:
     grant(lib, t, "working")
     with lib.registry.read() as c:
         c.execute("BEGIN")
@@ -373,7 +386,7 @@ def inspect(lib, t):
         return s
 
 
-def brief(c, lib, t):
+def brief(c: Connection, lib: Library, t: Brief) -> tuple[Row, Row | None]:
     require(t.pin is None, "explicit_pin_not_writable")
     refresh._segment("run", t.run)
     s = select(lib, c, t)
@@ -398,7 +411,7 @@ def brief(c, lib, t):
     ), u
 
 
-def freeze(lib, t):
+def freeze(lib: Library, t: Brief) -> Row:
     with lib.registry.write() as c:
         grant(lib, t, "working")
         value, _ = brief(c, lib, t)
@@ -408,7 +421,9 @@ def freeze(lib, t):
         return dict(library_id=t.library_id, brief_id=digest(value), plan_id=value["plan_id"])
 
 
-def coverage(c, t, selection, u, errors):
+def coverage(
+    c: Connection, t: Validation, selection: Row, u: Row | None, errors: set[str]
+) -> dict[str, str]:
     ids = dict(u["receipts"]) if u and t.mode != "build" else {}
     if t.mode == "patch":
         return ids
@@ -435,7 +450,7 @@ def coverage(c, t, selection, u, errors):
     return ids
 
 
-def validate(lib, t):
+def validate(lib: Library, t: Validation) -> Row:
     policy = grant(lib, t, "working")
     fp = digest(t.model_dump(exclude={"scan_limit"}))
     with lib.registry.read() as c:
@@ -450,8 +465,8 @@ def validate(lib, t):
         )
         value, _ = brief(c, lib, t)
         require(lookup(c, t, "brief", t.run, digest(value)), "brief_required")
-    cache = ds.IndexCache(
-        lib, mode="available_index", deadline_s=ds.CHECKPOINT_DEADLINE_S, checkpoint=True
+    cache = IndexCache(
+        lib, mode="available_index", deadline_s=CHECKPOINT_DEADLINE_S, checkpoint=True
     )
     results = [
         audit.audit_text(

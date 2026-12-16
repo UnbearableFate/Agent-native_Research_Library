@@ -110,7 +110,11 @@ def get_research_policy(
     Each caller gets its own scout limit. No agent is launched or packet sent by this tool."""
     state = autonomy.capabilities(lib())
     ctx = get_context()
-    isolated = not ctx._is_modern_protocol() and ctx.request_context.request is None
+    isolated = (
+        not ctx._is_modern_protocol()
+        and ctx.request_context is not None
+        and ctx.request_context.request is None
+    )
     writes = "dossier-write" in getattr(ctx.fastmcp, "research_profiles", ())
     with lib().registry.read() as c:
         ready = draft_ops.installed(c)
@@ -712,7 +716,10 @@ def stage_dossier(target: draft_ops.Target, role: str, text: str) -> dict[str, A
     """Stage survey then inventory in this session. Handles expire after 900 seconds."""
     ctx = get_context()
     autonomy.require(
-        not ctx._is_modern_protocol() and ctx.request_context.request is None, "session_required"
+        not ctx._is_modern_protocol()
+        and ctx.request_context is not None
+        and ctx.request_context.request is None,
+        "session_required",
     )
     return draft_ops.stage(lib(), target, ctx.session_id, role, text)
 
@@ -768,7 +775,7 @@ def create_server(profiles: Iterable[str] = ("full",)) -> FastMCP:
     if "intake" in selected:
         instructions += "Use host tools for discovery and downloads, then submit_survey for intake."
     server: FastMCP = FastMCP("research-library", instructions=instructions.strip())
-    server.research_profiles = frozenset(selected)
+    vars(server)["research_profiles"] = frozenset(selected)
     for group, tools in _groups.items():
         if group in selected:
             for name, fn in tools.items():

@@ -10,9 +10,10 @@ import os
 import sqlite3
 import tempfile
 import time
+from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Any, Literal
 from uuid import uuid4
 
 from pydantic import Field
@@ -20,7 +21,14 @@ from pydantic import Field
 from . import search_receipts
 from . import survey_intake as intake
 from .autonomy import Strict, authorize, digest, require
+from .errors import LibraryError
 from .identifiers import parse_identifier
+from .library import Library
+
+if TYPE_CHECKING:
+    from .foreground import Host
+    from .prefill import Reserve
+Row = dict[str, Any]
 
 
 class Query(Strict):
@@ -52,29 +60,39 @@ class Page(Strict):
     hits: list[dict]
 
 
-def checksum(data):
+def checksum(data: bytes) -> str:
     return hashlib.blake2b(data, digest_size=32).hexdigest()
 
 
-def edition(lib, request):
+def edition(lib: Library, request: Document) -> tuple[str, str | None]:
     a = parse_identifier(request.arxiv)
     require(a.version and a.namespace.value == "arxiv", "unresolved_edition")
     pid = lib.registry.resolve_paper("arxiv", a.value)
     versions = [
         v
-        for v in (lib.registry.get_paper(pid)["versions"] if pid else [])
+        for v in ((lib.registry.get_paper(pid) or {}).get("versions", []) if pid else [])
         if v["source"] == "arxiv" and v["version_label"] == a.version and v.get("digest")
     ]
     require(
         len(versions) <= 1 and all(v["integrity"] == "ok" for v in versions), "edition_conflict"
     )
+    assert a.version
     return "arxiv:" + a.value + a.version, versions[0]["version_id"] if versions else None
 
 
 class Coordinator:
     """One trusted coordinator, possibly multiple local processes. No ambient caller roles."""
 
-    def __init__(self, lib, project, run, access, *, public_reuse_allowed, retention=86400):
+    def __init__(
+        self,
+        lib: Library,
+        project: str,
+        run: str,
+        access: str,
+        *,
+        public_reuse_allowed: bool,
+        retention: int = 86400,
+    ) -> None:
         require(
             public_reuse_allowed and project and run and access and 0 < retention <= 7 * 86400,
             "cache_disabled",
@@ -116,7 +134,7 @@ class Coordinator:
             )
 
     @contextmanager
-    def tx(self, initial=False, recovery=False):
+    def tx(self, initial: bool = False, recovery: bool = False) -> Iterator[sqlite3.Connection]:
         c = sqlite3.connect(self.root / "local.sqlite", timeout=15)
         c.row_factory = sqlite3.Row
         try:
@@ -146,7 +164,7 @@ class Coordinator:
         finally:
             c.close()
 
-    def clean(self, c):
+    def clean(self, c: sqlite3.Connection) -> None:
         for (s,) in c.execute(
             "SELECT s FROM sessions WHERE expires<=? AND NOT EXISTS (SELECT 1 FROM work WHERE s=sessions.s AND state IN ('GRANTED','UNCERTAIN')) AND NOT EXISTS (SELECT 1 FROM intents WHERE s=sessions.s AND status='pending') LIMIT 16",
             (time.time(),),
@@ -154,7 +172,7 @@ class Coordinator:
             for table in ["consumers", "intents", "objects", "work", "sessions"]:
                 c.execute(f"DELETE FROM {table} WHERE s=?", (s,))  # noqa: S608
 
-    def close(self):
+    def close(self) -> None:
         with self.tx() as c:
             require(
                 not c.execute(
@@ -166,17 +184,24 @@ class Coordinator:
             c.execute("UPDATE sessions SET closed=1,expires=0 WHERE s=?", (self.sid,))
             self.clean(c)
 
-    def batch(self, assignments):
+    def batch(self, assignments: list[Row]) -> list[Row]:
         require(0 < len(assignments) <= 100, "invalid_batch")
         out = []
         for args in assignments:
             try:
                 out.append(self.claim(**args))
-            except (ValueError, intake.LibraryError) as e:
+            except (ValueError, LibraryError) as e:
                 out.append(dict(error=getattr(e, "code", "invalid_request")))
         return out
 
-    def claim(self, actor, request, limit, *, attempt_scope="shared"):
+    def claim(
+        self,
+        actor: str,
+        request: Query | Document | Extraction,
+        limit: int,
+        *,
+        attempt_scope: str = "shared",
+    ) -> Row:
         require(
             type(request) in (Query, Document, Extraction)
             and 0 < len(actor) <= 128
@@ -239,11 +264,11 @@ class Coordinator:
             c.execute("INSERT OR IGNORE INTO consumers VALUES(?,?,?,?)", (s, k, g, actor))
             return dict(state=state, key=k, generation=g, attempt=attempt)
 
-    def object(self, c, h):
+    def object(self, c: sqlite3.Connection, h: str) -> bytes | None:
         row = c.execute("SELECT data FROM objects WHERE s=? AND h=?", (self.sid, h)).fetchone()
         return row[0] if row and checksum(row[0]) == h else None
 
-    def current(self, c, attempt):
+    def current(self, c: sqlite3.Connection, attempt: str) -> sqlite3.Row:
         r = c.execute("SELECT * FROM work WHERE s=? AND attempt=?", (self.sid, attempt)).fetchone()
         require(
             r
@@ -254,7 +279,7 @@ class Coordinator:
         )
         return r
 
-    def recover(self, attempt, *, exit_and_accounting_verified=False):
+    def recover(self, attempt: str, *, exit_and_accounting_verified: bool = False) -> None:
         with self.tx(recovery=True) as c:
             r = self.current(c, attempt)
             require(r["state"] not in ("READY", "RETRY"), "already_resolved")
@@ -263,7 +288,16 @@ class Coordinator:
                 ("RETRY" if exit_and_accounting_verified else "UNCERTAIN", attempt),
             )
 
-    def publish(self, actor, attempt, data: bytes, expected, *, status="READY", detail=""):
+    def publish(
+        self,
+        actor: str,
+        attempt: str,
+        data: bytes,
+        expected: str,
+        *,
+        status: str = "READY",
+        detail: str = "",
+    ) -> str:
         h = checksum(data)
         require(
             h == expected
@@ -297,7 +331,7 @@ class Coordinator:
             )
             return h
 
-    def read(self, actor, attempt, offset=0, limit=20):
+    def read(self, actor: str, attempt: str, offset: int = 0, limit: int = 20) -> bytes | Row:
         require(offset >= 0 and 0 < limit <= 100, "invalid_page")
         with self.tx() as c:
             r = self.current(c, attempt)
@@ -310,7 +344,8 @@ class Coordinator:
                 "not_assigned",
             )
             data = self.object(c, r["h"])
-            require(data, "corrupt_object")
+            if not data:
+                raise LibraryError("corrupt_object", "corrupt object")
             if r["kind"] == "Query":
                 require(
                     time.time() < r["at"] + json.loads(r["request"])["fresh_seconds"], "stale_query"
@@ -324,7 +359,16 @@ class Coordinator:
                 )
             return data
 
-    def prefill_query(self, actor, request, limit, *, host, run, reservation):
+    def prefill_query(
+        self,
+        actor: str,
+        request: Query,
+        limit: int,
+        *,
+        host: "Host",
+        run: str,
+        reservation: "Reserve",
+    ) -> Row:
         """Reserve only the winning attempt. Never dispatch or refund here."""
         from . import foreground, prefill
 
@@ -351,7 +395,7 @@ class Coordinator:
         require(reply.get("reserved") == result["attempt"], "no_grant")
         return dict(result, state="RESERVED")
 
-    def flush(self, events):
+    def flush(self, events: list[tuple[str, Row]]) -> Row:
         """Bind actual attempts to their original routes, never to consumers."""
         require(0 < len(events) <= 100, "invalid_batch")
         receipts = []
@@ -366,7 +410,7 @@ class Coordinator:
                     )
                     q = json.loads(r["request"])
                     ok = r["state"] == "READY"
-                    page = Page.model_validate_json(self.object(c, r["h"])) if ok else None
+                    page = Page.model_validate_json(self.object(c, r["h"]) or b"") if ok else None
                     receipt = dict(
                         context,
                         receipt_id="sc-" + attempt,
@@ -379,21 +423,21 @@ class Coordinator:
                         hits=[h["url"] for h in page.hits if h.get("url")][:50] if page else [],
                     )
                     receipts.append(receipt)
-                except (ValueError, TypeError, intake.LibraryError):
+                except (ValueError, TypeError, LibraryError):
                     receipts.append({})
             return search_receipts.record_many(self.lib, self.project, receipts)
 
-    def promote_batch(self, items):
+    def promote_batch(self, items: list[tuple[str, str]]) -> list[Row]:
         require(0 < len(items) <= 100, "invalid_batch")
         out = []
         for attempt, url in items:
             try:
                 out.append(self.promote(attempt, url))
-            except (OSError, ValueError, intake.LibraryError) as e:
+            except (OSError, ValueError, LibraryError) as e:
                 out.append(dict(error=getattr(e, "code", "handoff_failed")))
         return out
 
-    def promote(self, attempt, source_url):
+    def promote(self, attempt: str, source_url: str) -> Row:
         with self.tx() as c:
             r = self.current(c, attempt)
             require(r["kind"] == "Document" and r["state"] == "READY", "not_document")
@@ -401,7 +445,8 @@ class Coordinator:
             submission = "sc-" + attempt
             require(source_url == "https://arxiv.org/pdf/" + name[6:], "identity_conflict")
             data = self.object(c, r["h"])
-            require(data, "corrupt_object")
+            if not data:
+                raise LibraryError("corrupt_object", "corrupt object")
             args = (self.sid, r["k"], r["g"])
             c.execute(
                 "INSERT OR IGNORE INTO intents VALUES(?,?,?,?,?,'pending')",

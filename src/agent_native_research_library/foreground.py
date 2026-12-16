@@ -7,14 +7,19 @@ termination and metering may call this port. No such host is installed by defaul
 import json
 import os
 import sqlite3
+from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Protocol
 
 from . import autonomy as a
 from . import prefill as pf
 from . import survey_intake
 from .autonomy import require
+from .errors import LibraryError
+from .library import Library
+from .prefill import Row
 from .session_cache import checksum
 
 
@@ -28,16 +33,16 @@ class Host(Protocol):
     ) -> None: ...  # install hard limits; no I/O dispatch
 
 
-def clock():
+def clock() -> datetime:
     return datetime.now(UTC)
 
 
-def root_for(lib):
+def root_for(lib: Library) -> Path:
     return lib.cfg.home.resolve() / "foreground"
 
 
 @contextmanager
-def ledger(lib):
+def ledger(lib: Library) -> Iterator[sqlite3.Connection]:
     root = root_for(lib)
     root.mkdir(mode=0o700, exist_ok=True)
     st = root.lstat()
@@ -68,7 +73,9 @@ def ledger(lib):
         c.close()
 
 
-def acknowledge_closed_period(lib, budget_id, period, *, accounting_verified):
+def acknowledge_closed_period(
+    lib: Library, budget_id: str, period: str, *, accounting_verified: bool
+) -> None:
     """Operator-only acknowledgement; never reopen or refund a period."""
     require(accounting_verified is True, "unverified_accounting")
     with ledger(lib) as c:
@@ -84,9 +91,11 @@ def acknowledge_closed_period(lib, budget_id, period, *, accounting_verified):
         save(c, b)
 
 
-def configuration(lib, host):
+def configuration(lib: Library, host: Host) -> tuple[a.Foreground | None, str | None]:
     _, policy = a.load(lib)
-    cfg = policy.foreground if policy else None
+    if policy is None:
+        return None, None
+    cfg = policy.foreground
     if (
         not cfg
         or cfg.project not in policy.projects
@@ -97,11 +106,11 @@ def configuration(lib, host):
     return cfg, a.digest(policy.model_dump(mode="json"))
 
 
-def save(c, state):
+def save(c: sqlite3.Connection, state: Row) -> None:
     c.execute("INSERT OR REPLACE INTO periods VALUES(?,?)", (state["id"], json.dumps(state)))
 
 
-def capture(lib, c, s, g, now):
+def capture(lib: Library, c: sqlite3.Connection, s: Row, g: Row, now: datetime) -> None:
     cand = s["candidates"][g["candidate"]]
     if "deferred_file" in g or "conflicting_download" in cand or not cand["intents"]:
         return
@@ -133,7 +142,9 @@ def capture(lib, c, s, g, now):
     )
 
 
-def settle(lib, c, s, cfg, host, fp):
+def settle(
+    lib: Library, c: sqlite3.Connection, s: Row, cfg: a.Foreground, host: Host, fp: str
+) -> None:
     deadline = datetime.fromisoformat(s["brief"]["deadline"])
     require(deadline <= clock() < cfg.settle_until and not pf._active(s), "not_settleable")
     pf._pressure(lib, s, 0)
@@ -165,7 +176,7 @@ def settle(lib, c, s, cfg, host, fp):
             continue
         if pf._reuse(lib, candidate):
             require(
-                lib.registry.get_version(candidate["reused"]["version_id"])["digest"]
+                (lib.registry.get_version(candidate["reused"]["version_id"]) or {}).get("digest")
                 == proof["digest"],
                 "edition_conflict",
             )
@@ -177,7 +188,14 @@ def settle(lib, c, s, cfg, host, fp):
         i["status"] = "local_only"
 
 
-def apply(lib, root, run, command, host: Host, cache_binding=None):
+def apply(
+    lib: Library,
+    root: Path,
+    run: str,
+    command: bytes,
+    host: Host,
+    cache_binding: tuple[str, str, str] | None = None,
+) -> Row:
     require(root == root_for(lib) and run and len(run) <= 32, "wrong_root_or_run")
     cmd = json.loads(command)
     op = cmd["op"]
@@ -195,6 +213,7 @@ def apply(lib, root, run, command, host: Host, cache_binding=None):
                 cfg and op == "start" and cfg.start <= now < cfg.deadline <= cfg.settle_until,
                 "no_grant",
             )
+            assert cfg is not None
             key = a.digest([cfg.budget_id, cfg.period])
             b = next((x for x in prior if x["id"] == key), None)
             if not b:
@@ -229,6 +248,7 @@ def apply(lib, root, run, command, host: Host, cache_binding=None):
         runs = b["runs"]
         s = runs.get(run)
         if op == "start":
+            assert cfg is not None
             start = pf.Start.model_validate_json(command)
             limits = cfg.limits.model_dump()
             budget = start.budget.model_dump()
@@ -284,13 +304,14 @@ def apply(lib, root, run, command, host: Host, cache_binding=None):
                 ),
                 "invalid_usage",
             )
-            limits = cfg.limits
+            assert cfg is not None
+            ceilings = cfg.limits
             provider = g["provider"]
             require(
                 len(active) + other["slots"] <= cfg.slots
-                and sum(v["scout"] for v in active) + other["scouts"] <= limits.scouts
+                and sum(v["scout"] for v in active) + other["scouts"] <= ceilings.scouts
                 and sum(bool(v["candidate"]) for v in active) + other["downloads"]
-                <= limits.downloads,
+                <= ceilings.downloads,
                 "shared_capacity",
             )
             require(
@@ -312,7 +333,7 @@ def apply(lib, root, run, command, host: Host, cache_binding=None):
                     "expired_or_revoked",
                 )
                 g["dispatch"] = stamp.isoformat()
-                b["next"][provider] = stamp.timestamp() + limits.provider_seconds[provider]
+                b["next"][provider] = stamp.timestamp() + ceilings.provider_seconds[provider]
         if op == "finish":
             f = pf.Finish.model_validate_json(command)
             g = s["grants"][f.id]
@@ -357,10 +378,11 @@ def apply(lib, root, run, command, host: Host, cache_binding=None):
                             capture(lib, c, s, g, now)
                             if configuration(lib, host)[1] != fp:
                                 b["closed"] = "revoked"
-                    except (ValueError, OSError, KeyError, a.LibraryError):
+                    except (ValueError, OSError, KeyError, LibraryError):
                         g["capture_failed"] = True
         if op == "settle":
             require(s.get("closure") == "expiry", "not_normal_expiry")
+            assert cfg is not None and fp is not None
             settle(lib, c, s, cfg, host, fp)
         if op != "finish" and not b["closed"]:
             require(configuration(lib, host)[1] == fp, "revoked")

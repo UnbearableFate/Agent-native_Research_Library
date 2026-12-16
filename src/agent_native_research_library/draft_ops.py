@@ -4,12 +4,16 @@ import json
 import secrets
 import threading
 import time
-from typing import Literal
+from sqlite3 import Connection
+from typing import Any, Literal
 
 from pydantic import Field
 
 from . import dossiers
 from .autonomy import Strict, authorize, digest, require
+from .library import Library
+
+Row = dict[str, Any]
 
 
 class Target(Strict):
@@ -36,7 +40,7 @@ class Save(Target):
     strict: bool = False
 
 
-def install(lib, expected):
+def install(lib: Library, expected: str) -> Row:
     """Opt-in registry extension. Never applied by Registry startup or legacy clients."""
     require(expected == lib.registry.library_id(), "wrong_library")
     with lib.registry.write() as c:
@@ -46,7 +50,7 @@ def install(lib, expected):
     return dict(library_id=expected, extension=1)
 
 
-def installed(c):
+def installed(c: Connection) -> bool:
     return bool(
         c.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='autonomy_v1'"
@@ -54,7 +58,9 @@ def installed(c):
     )
 
 
-def lookup(c, t, kind, op, fingerprint=None):
+def lookup(
+    c: Connection, t: Target, kind: str, op: str, fingerprint: str | None = None
+) -> Row | None:
     require(installed(c), "upgrade_required")
     row = c.execute(
         "SELECT fingerprint,payload FROM autonomy_v1 WHERE library=? AND project=? AND kind=? AND op=?",
@@ -62,25 +68,27 @@ def lookup(c, t, kind, op, fingerprint=None):
     ).fetchone()
     if row:
         require(fingerprint is None or row[0] == fingerprint, "operation_conflict")
-        return json.loads(row[1])
+        result: Row = json.loads(row[1])
+        return result
+    return None
 
 
-def record(c, t, kind, op, fingerprint, data):
+def record(c: Connection, t: Target, kind: str, op: str, fingerprint: str, data: Row) -> None:
     c.execute(
         "INSERT INTO autonomy_v1 VALUES (?,?,?,?,?,?)",
         (t.library_id, t.project, kind, op, fingerprint, json.dumps(data)),
     )
 
 
-def grant(lib, t, action="drafts"):
+def grant(lib: Library, t: Target, action: str = "drafts") -> str:
     return authorize(lib, t.library_id, t.project, action)
 
 
 _lock = threading.Lock()
-_stages = {}
+_stages: dict[str, tuple[float, int, tuple[str, ...], str]] = {}
 
 
-def stage(lib, t, session, role, text):
+def stage(lib: Library, t: Target, session: str, role: str, text: str) -> Row:
     policy = grant(lib, t)
     require(
         session
@@ -106,13 +114,13 @@ def stage(lib, t, session, role, text):
     )
 
 
-def receipt(lib, t, operation_id):
+def receipt(lib: Library, t: Target, operation_id: str) -> Row:
     grant(lib, t)
     with lib.registry.read() as c:
         return {"receipt": lookup(c, t, "save", operation_id), "library_id": t.library_id}
 
 
-def save(lib, t, session):
+def save(lib: Library, t: Save, session: str) -> Row:
     policy = grant(lib, t)
     args = t.model_dump(exclude={"operation_id", "library_id", "inventory", "survey"})
     fp = digest([args, t.survey.digest, t.inventory.digest])
@@ -121,7 +129,7 @@ def save(lib, t, session):
         if previous:
             return previous
 
-    def texts():
+    def texts() -> Row:
         values = {}
         with _lock:
             for role in ("survey", "inventory"):
@@ -134,10 +142,11 @@ def save(lib, t, session):
                     and dossiers._digest(v[3]) == part.digest,
                     "invalid_stage",
                 )
+                assert v is not None
                 values[role + "_text"] = v[3]
         return values
 
-    def commit(c, out):
+    def commit(c: Connection, out: Row) -> Row:
         require(policy == grant(lib, t), "policy_changed")
         texts()
         require(
