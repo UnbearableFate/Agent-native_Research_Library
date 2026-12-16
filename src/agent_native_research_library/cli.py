@@ -1377,6 +1377,21 @@ def acquisition_pump(run: str, json_out: JsonOpt = False) -> None:
     _emit(acquisition_transfer.pump(_lib(), run), json_out)
 
 
+@acquisition_app.command("reconcile")
+@_guard
+def acquisition_reconcile(run: str, json_out: JsonOpt = False) -> None:
+    """Owner only: reconcile existing receipts and release staging even after rollback."""
+    _emit(acquisition_transfer.reconcile(_lib(), run), json_out)
+
+
+@acquisition_app.command("extend")
+@_guard
+def acquisition_extend(run: str, json_out: JsonOpt = False) -> None:
+    """Owner only: explicitly resume after a policy budget increase."""
+    acquisition_ledger.extend(_lib(), run)
+    _emit(dict(extended=True), json_out)
+
+
 @acquisition_app.command("control")
 @_guard
 def acquisition_control(

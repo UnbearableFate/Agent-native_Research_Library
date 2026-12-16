@@ -14,6 +14,7 @@ from typing import Any, Literal
 from pydantic import Field
 
 from ..autonomy import Strict, digest, require
+from ..errors import LibraryError
 from ..library import Library
 from . import policy
 
@@ -25,15 +26,19 @@ CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY,account TEXT,request TEXT,sp
     UNIQUE(account,request));
 CREATE TABLE IF NOT EXISTS usage(account TEXT,event TEXT,role TEXT,actual INTEGER,estimate INTEGER,
     PRIMARY KEY(account,event));
+CREATE TABLE IF NOT EXISTS stops(account TEXT PRIMARY KEY,budget INTEGER);
+CREATE TABLE IF NOT EXISTS queue(id TEXT PRIMARY KEY,account TEXT,run TEXT,role TEXT,model TEXT,grant_id TEXT);
 CREATE TABLE IF NOT EXISTS grants(id TEXT PRIMARY KEY,account TEXT,run TEXT,role TEXT,model TEXT,
     process TEXT,ended INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS works(run TEXT,id TEXT,metadata TEXT,reason TEXT,local INTEGER,
     state TEXT DEFAULT 'pending',intake TEXT DEFAULT 'pending',error TEXT,hash TEXT,
-    paper TEXT,version TEXT,job TEXT,retry REAL DEFAULT 0,attempt INTEGER DEFAULT 0,
+    paper TEXT,version TEXT,job TEXT,representation_gap TEXT,retry REAL DEFAULT 0,attempt INTEGER DEFAULT 0,
     PRIMARY KEY(run,id));
+CREATE TABLE IF NOT EXISTS decisions(run TEXT,id TEXT,group_id TEXT,withdrawn INTEGER,reason TEXT,PRIMARY KEY(run,id));
 CREATE TABLE IF NOT EXISTS events(run TEXT,kind TEXT,payload TEXT,at TEXT DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS routes(run TEXT,id TEXT,spec TEXT,state TEXT,receipt TEXT,result TEXT,
     PRIMARY KEY(run,id));
+CREATE TABLE IF NOT EXISTS pressure(id INTEGER PRIMARY KEY,blocked INTEGER);
 CREATE TABLE IF NOT EXISTS pacing(provider TEXT PRIMARY KEY,until REAL,delay REAL);
 """
 
@@ -45,6 +50,7 @@ class Scope(Strict):
     cutoff: str
     exclusions: list[str] = Field(default_factory=list)
     cohort: policy.Name = "main"
+    parent: policy.Name | None = None
     providers: list[policy.Name] = Field(default_factory=list)
 
 
@@ -97,6 +103,10 @@ def transaction(lib: Library, *, init: bool = False) -> Iterator[sqlite3.Connect
             c.execute("BEGIN IMMEDIATE")
         yield c
         c.commit()
+    except sqlite3.OperationalError as exc:
+        if "locked" in str(exc) or "busy" in str(exc):
+            raise LibraryError("busy", "Retry ledger operation") from exc
+        raise
     finally:
         c.close()
 
@@ -121,6 +131,13 @@ def open_run(lib: Library, issuer: str, task: str, request: str, spec: Scope) ->
         and set(spec.providers) <= set(p.providers),
         "not_authorized",
     )
+    from ..novelty import project_label
+
+    project_label(spec.project)
+    require(
+        date.fromisoformat(spec.cutoff).isoformat() == spec.cutoff and spec.question.strip(),
+        "invalid_scope",
+    )
     account = digest([issuer, p.library_id, task])
     with transaction(lib) as c:
         row = c.execute(
@@ -129,6 +146,14 @@ def open_run(lib: Library, issuer: str, task: str, request: str, spec: Scope) ->
         if row:
             require(json.loads(row["spec"]) == spec.model_dump(), "request_conflict")
             return str(row["id"])
+        if spec.parent:
+            prior = access(lib, c, spec.parent, "read")
+            require(
+                prior["scope"].project == spec.project
+                and prior["scope"].cohort == spec.cohort
+                and prior["answer"],
+                "invalid_parent",
+            )
         c.execute("INSERT OR IGNORE INTO accounts(id) VALUES(?)", (account,))
         require(
             not c.execute("SELECT closed FROM accounts WHERE id=?", (account,)).fetchone()[0],
@@ -158,8 +183,10 @@ def access(lib: Library, c: sqlite3.Connection, run: str, mode: str = "observe")
         (run,),
     ).fetchone()
     require(row, "unknown_run")
-    p, a = policy.read(lib)
     s = Scope.model_validate_json(row["spec"])
+    if mode == "reconcile":
+        return dict(row) | dict(scope=s)
+    p, a = policy.read(lib)
     require(
         s.project in p.projects
         and s.workflow in p.workflows
@@ -269,13 +296,15 @@ def observe(
                 account,
             ),
         )
-        from ..errors import LibraryError
-
         try:
             budget = policy.read(lib)[0].token_budget
         except LibraryError:
             budget = None
         if budget:
+            c.execute(
+                "INSERT OR IGNORE INTO stops SELECT id,? FROM accounts WHERE id=? AND closed IS NULL AND spent+estimated>=?",
+                (budget, account, budget),
+            )
             c.execute(
                 "UPDATE accounts SET closed='budget_reached' WHERE id=? AND closed IS NULL AND spent+estimated>=?",
                 (account, budget),
@@ -292,18 +321,68 @@ def observe(
         )
 
 
+def extend(lib: Library, run: str) -> None:
+    with transaction(lib) as c:
+        r = access(lib, c, run, "read")
+        budget = r["policy"].token_budget
+        previous = c.execute("SELECT budget FROM stops WHERE account=?", (r["account"],)).fetchone()
+        require(
+            previous
+            and r["closed"] == "budget_reached"
+            and budget > max(previous[0], r["spent"] + r["estimated"]),
+            "increase_required",
+        )
+        c.execute("DELETE FROM stops WHERE account=?", (r["account"],))
+        c.execute("UPDATE accounts SET closed=NULL WHERE id=?", (r["account"],))
+        log(c, run, "extended", budget=budget, revision=digest(r["policy"].model_dump()))
+
+
 def identity(pid: int) -> str:
     boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
     statline = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
-    return json.dumps([pid, boot, statline[19]])
+    return json.dumps([pid, boot, statline[19], int(statline[2]), int(statline[3])])
 
 
-def reserve(
-    lib: Library, run: str, role: Literal["scout", "review", "review_scout"], model: str
-) -> str:
+Role = Literal["scout", "review", "review_scout"]
+
+
+def schedule(lib: Library, run: str, role: Role, model: str, assignment: str) -> str:
     with transaction(lib) as c:
         r = access(lib, c, run, "explore")
         a = r["agents"]
+        require(
+            assignment
+            and (
+                (role == "review" and model in a.review.models)
+                or (role in ("scout", "review_scout") and model in a.scout.models)
+            ),
+            "unsupported_assignment",
+        )
+        ticket = digest([run, assignment])
+        c.execute(
+            "INSERT OR IGNORE INTO queue(id,account,run,role,model) VALUES(?,?,?,?,?)",
+            (ticket, r["account"], run, role, model),
+        )
+        require(
+            tuple(c.execute("SELECT role,model FROM queue WHERE id=?", (ticket,)).fetchone())
+            == (role, model),
+            "assignment_conflict",
+        )
+        return ticket
+
+
+def reserve(lib: Library, run: str, role: Role, model: str, *, ticket: str | None = None) -> str:
+    with transaction(lib) as c:
+        r = access(lib, c, run, "explore")
+        a = r["agents"]
+        first = c.execute(
+            "SELECT q.id,q.run,q.role,q.model FROM queue q JOIN runs r ON r.id=q.run WHERE q.account=? AND q.grant_id IS NULL AND r.state='running' ORDER BY q.rowid LIMIT 1",
+            (r["account"],),
+        ).fetchone()
+        require(
+            (not first and not ticket) or (first and tuple(first) == (ticket, run, role, model)),
+            "queue_scout",
+        )
         live = [
             x[0]
             for x in c.execute(
@@ -325,7 +404,16 @@ def reserve(
                 live.count("scout") + live.count("review_scout") < a.scout.max_parallel,
                 "queue_scout",
             )
+        if role == "review_scout":
+            require(
+                c.execute(
+                    "SELECT 1 FROM grants WHERE run=? AND role='review' AND ended=0", (run,)
+                ).fetchone(),
+                "wrong_pool",
+            )
         grant = secrets.token_hex(24)
+        if ticket:
+            c.execute("UPDATE queue SET grant_id=? WHERE id=?", (grant, ticket))
         c.execute(
             "INSERT INTO grants(id,account,run,role,model) VALUES(?,?,?,?,?)",
             (grant, r["account"], run, role, model),
@@ -355,11 +443,22 @@ def bind(lib: Library, grant: str, pid: int) -> None:
 
 def reconcile(lib: Library, grant: str, *, confirmed_unlaunched: bool = False) -> None:
     with transaction(lib) as c:
-        row = c.execute("SELECT process,run FROM grants WHERE id=?", (grant,)).fetchone()
+        row = c.execute(
+            "SELECT process,run FROM grants WHERE id=? AND ended=0", (grant,)
+        ).fetchone()
         require(row, "invalid_grant")
         if row[0]:
-            with suppress(FileNotFoundError):
-                require(identity(json.loads(row[0])[0]) != row[0], "still_running")
+            pid, boot, start, group, session = json.loads(row[0])
+            if boot == Path("/proc/sys/kernel/random/boot_id").read_text().strip():
+                with suppress(FileNotFoundError):
+                    require(json.loads(identity(pid))[2] != start, "still_running")
+                if session == pid:
+                    for path in Path("/proc").glob("[0-9]*/stat"):
+                        with suppress(FileNotFoundError, ProcessLookupError):
+                            require(
+                                int(path.read_text().rsplit(")", 1)[1].split()[3]) != session,
+                                "live_descendant",
+                            )
         else:
             require(confirmed_unlaunched, "unknown_exit")
         c.execute("UPDATE grants SET ended=1 WHERE id=?", (grant,))

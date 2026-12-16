@@ -59,7 +59,14 @@ def retry(value: str) -> float:
 
 @contextmanager
 def request(
-    lib: Library, run: str, mode: str, url: str, transport: httpx.BaseTransport | None
+    lib: Library,
+    run: str,
+    mode: str,
+    url: str,
+    transport: httpx.BaseTransport | None,
+    *,
+    work_key: str | None = None,
+    route_key: str | None = None,
 ) -> Iterator[httpx.Response]:
     with lock(lib, "provider:arxiv"):
         with transaction(lib) as c:
@@ -70,7 +77,35 @@ def request(
             require(not previous or previous[0] <= start, "cooldown")
             delay = previous[1] if previous else 3.0
             c.execute("INSERT OR REPLACE INTO pacing VALUES('arxiv',?,?)", (start + delay, delay))
-            log(c, run, "dispatch", provider="arxiv", mode=mode)
+            if work_key:
+                require(
+                    not c.execute(
+                        "SELECT 1 FROM decisions WHERE run=? AND id=? AND withdrawn=1",
+                        (run, work_key),
+                    ).fetchone(),
+                    "withdrawn",
+                )
+                c.execute(
+                    "UPDATE works SET state='active',attempt=attempt+1 WHERE run=? AND id=?",
+                    (run, work_key),
+                )
+            if route_key:
+                require(
+                    c.execute(
+                        "UPDATE routes SET state='active' WHERE run=? AND id=? AND state='pending'",
+                        (run, route_key),
+                    ).rowcount,
+                    "stale_route",
+                )
+            log(
+                c,
+                run,
+                "dispatch",
+                provider="arxiv",
+                mode=mode,
+                work_key=work_key,
+                route_key=route_key,
+            )
         wait = 0.0
         ok = False
         try:
@@ -111,7 +146,10 @@ def download(
     ident = parse_identifier(identifier)
     require(ident.namespace == "arxiv" and ident.version, "edition_required")
     url = f"https://arxiv.org/pdf/{ident.value}{ident.version}"
-    with request(lib, run, "transfer", url, transport) as response, target.open("xb") as out:
+    with (
+        request(lib, run, "transfer", url, transport, work_key=digest(str(ident))) as response,
+        target.open("xb") as out,
+    ):
         require(
             response.headers.get("content-type", "").split(";")[0] == "application/pdf", "not_pdf"
         )
@@ -163,12 +201,12 @@ def template(route: Route, cutoff: str, key: str) -> SearchReceipt:
 
 
 def fetch(
-    lib: Library, run: str, route: Route, transport: httpx.BaseTransport | None
+    lib: Library, run: str, route: Route, transport: httpx.BaseTransport | None, key: str
 ) -> dict[str, Any]:
     url = "https://export.arxiv.org/api/query?" + str(
         httpx.QueryParams(search_query=route.query, start=route.cursor, max_results=50)
     )
-    with request(lib, run, "explore", url, transport) as response:
+    with request(lib, run, "explore", url, transport, route_key=key) as response:
         data = bytearray()
         for block in response.iter_bytes(65536):
             data.extend(block)
@@ -213,15 +251,21 @@ def execute(
             row = c.execute("SELECT * FROM routes WHERE run=? AND id=?", (run, key)).fetchone()
             require(row, "missing_route")
             state = row["state"]
-            r = access(lib, c, run, "explore" if state == "pending" else "read")
+            r = access(lib, c, run, "explore" if state == "pending" else "reconcile")
             route = Route.model_validate_json(row["spec"])
             receipt = template(route, r["scope"].cutoff, key)
-            if state == "pending":
-                c.execute("UPDATE routes SET state='active' WHERE id=?", (key,))
+
         result = {}
         if state == "pending":
             try:
-                result = fetch(lib, run, route, transport)
+                result = fetch(lib, run, route, transport, key)
+                for hit in result["hits"]:
+                    date = hit["published"]
+                    hit["cutoff_status"] = (
+                        "unknown"
+                        if not date
+                        else ("later" if date[:10] > r["scope"].cutoff else "eligible")
+                    )
                 receipt = receipt.model_copy(
                     update=dict(
                         status="ok",
@@ -231,31 +275,25 @@ def execute(
                     )
                 )
             except LibraryError as e:
-                if e.code in (
-                    "cooldown",
-                    "busy",
-                    "budget_reached",
-                    "revoked",
-                    "cancelled",
-                    "not_running",
-                ):
-                    with transaction(lib) as c:
-                        c.execute("UPDATE routes SET state='pending' WHERE id=?", (key,))
-                    raise
+                with transaction(lib) as c:
+                    if (
+                        c.execute("SELECT state FROM routes WHERE id=?", (key,)).fetchone()[0]
+                        == "pending"
+                    ):
+                        raise
                 receipt.detail = e.code
         if row["receipt"]:
             receipt = SearchReceipt.model_validate_json(row["receipt"])
             result = json.loads(row["result"])
         else:
             with transaction(lib) as c:
-                access(lib, c, run, "read")
+                access(lib, c, run, "reconcile")
                 c.execute(
                     "UPDATE routes SET receipt=?,result=?,state='ready' WHERE id=?",
                     (receipt.model_dump_json(), json.dumps(result), key),
                 )
                 log(c, run, "page", key=key, status=receipt.status, count=receipt.count)
-                if result.get("hits"):
-                    c.execute("UPDATE runs SET epoch=epoch+1 WHERE id=?", (run,))
+
         if state != "projected":
             record(lib, r["scope"].project, receipt)
             with transaction(lib) as c:

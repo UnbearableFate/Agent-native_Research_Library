@@ -2,6 +2,7 @@
 
 import json
 import re
+from datetime import date
 from typing import Any
 
 from pydantic import Field
@@ -17,7 +18,8 @@ class Work(Strict):
     identifier: str
     title: str = Field(min_length=1, max_length=1000)
     author: str = ""
-    year: int | None = None
+    year: int | None = Field(default=None, ge=1, le=9999)
+    published: str | None = None
 
     def key(self) -> str:
         return digest(str(parse_identifier(self.identifier)))
@@ -46,6 +48,14 @@ def screen(lib: Library, run: str, work: Work, reason: str) -> str:
         r = access(lib, c, run, "explore")
         require(r["local"] and reason.strip() and work.title.strip(), "local_or_reason_missing")
         require(not work.year or 0 < work.year <= int(r["scope"].cutoff[:4]), "outside_cutoff")
+        if work.published:
+            day = date.fromisoformat(work.published)
+            require(
+                day.isoformat() == work.published
+                and (not work.year or day.year == work.year)
+                and work.published <= r["scope"].cutoff,
+                "outside_cutoff",
+            )
         old = c.execute("SELECT metadata FROM works WHERE run=? AND id=?", (run, key)).fetchone()
         if old:
             require(Work.model_validate_json(old[0]) == work, "metadata_conflict")
@@ -57,6 +67,30 @@ def screen(lib: Library, run: str, work: Work, reason: str) -> str:
         log(c, run, "included", key=key, reason=reason)
         c.execute("UPDATE runs SET epoch=epoch+1 WHERE id=?", (run,))
     return key
+
+
+def adjudicate(
+    lib: Library, run: str, key: str, group: str | None, withdrawn: bool, reason: str
+) -> None:
+    """Correct relevance or link aliases without erasing original transfer history."""
+    with transaction(lib) as c:
+        access(lib, c, run, "explore")
+        require(
+            reason.strip()
+            and c.execute("SELECT 1 FROM works WHERE run=? AND id=?", (run, key)).fetchone(),
+            "unknown_work",
+        )
+        if group:
+            require(
+                c.execute("SELECT 1 FROM works WHERE run=? AND id=?", (run, group)).fetchone(),
+                "unknown_group",
+            )
+        if c.execute(
+            "INSERT INTO decisions VALUES(?,?,?,?,?) ON CONFLICT(run,id) DO UPDATE SET group_id=excluded.group_id,withdrawn=excluded.withdrawn,reason=excluded.reason WHERE group_id IS NOT excluded.group_id OR withdrawn!=excluded.withdrawn OR reason!=excluded.reason",
+            (run, key, group, withdrawn, reason),
+        ).rowcount:
+            log(c, run, "adjudicated", key=key, group=group, withdrawn=withdrawn, reason=reason)
+            c.execute("UPDATE runs SET epoch=epoch+1 WHERE id=?", (run,))
 
 
 def norm(text: str) -> str:
@@ -78,6 +112,10 @@ def breadth(rows: list[dict[str, Any]]) -> dict[str, int]:
     for i, row in enumerate(rows):
         w = Work.model_validate_json(row["metadata"])
         keys: list[Any] = [identity_key(parse_identifier(w.identifier))]
+        if row.get("id"):
+            keys.append(("group", row["id"]))
+        if row.get("group_id"):
+            keys.append(("group", row["group_id"]))
         if row["paper"]:
             keys.append(("paper", row["paper"]))
         if w.author and w.year:
@@ -99,7 +137,11 @@ def progress(lib: Library, run: str, cursor: int = 0) -> dict[str, Any]:
     with transaction(lib) as c:
         r = access(lib, c, run)
         rows = [
-            dict(x) for x in c.execute("SELECT * FROM works WHERE run=? ORDER BY rowid", (run,))
+            dict(x)
+            for x in c.execute(
+                "SELECT w.*,d.group_id,coalesce(d.withdrawn,0) withdrawn,d.reason correction FROM works w LEFT JOIN decisions d USING(run,id) WHERE w.run=? ORDER BY w.rowid",
+                (run,),
+            )
         ]
         changes = [
             dict(x)
@@ -124,7 +166,7 @@ def progress(lib: Library, run: str, cursor: int = 0) -> dict[str, Any]:
         ).fetchone()[0]
     for item in rows:
         item["paper"] = resolve(lib, Work.model_validate_json(item["metadata"])) or item["paper"]
-    b = breadth(rows)
+    b = breadth([x for x in rows if not x["withdrawn"]])
     policy = r["policy"]
     budget = policy.token_budget
     target = policy.workflows[r["scope"].workflow].min_papers
@@ -137,7 +179,15 @@ def progress(lib: Library, run: str, cursor: int = 0) -> dict[str, Any]:
             item["index_state"] = (
                 version["state"] if version and version["digest"] == item["hash"] else "conflict"
             )
-        items.append(item | w)
+        items.append(
+            item
+            | w
+            | dict(
+                date_precision="day"
+                if w.get("published")
+                else ("year" if w.get("year") else "unknown")
+            )
+        )
     return dict(
         state=r["state"],
         scope=r["scope"].model_dump(),
@@ -182,7 +232,7 @@ def publish(
         for ref in refs:
             require(
                 c.execute(
-                    "SELECT 1 FROM events WHERE run=? AND kind='read' AND json_extract(payload,'$.ref')=?",
+                    "SELECT 1 FROM events e JOIN works w ON w.run=e.run AND w.id=json_extract(e.payload,'$.key') LEFT JOIN decisions d ON d.run=w.run AND d.id=w.id WHERE e.run=? AND e.kind='read' AND json_extract(e.payload,'$.ref')=? AND w.hash=json_extract(e.payload,'$.hash') AND w.state!='conflict' AND coalesce(d.withdrawn,0)=0",
                     (run, ref),
                 ).fetchone(),
                 "invalid_evidence",

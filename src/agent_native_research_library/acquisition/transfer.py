@@ -38,9 +38,9 @@ def stage(lib: Library, run: str, key: str) -> Path:
     return root(lib) / "staging" / digest([run, key])
 
 
-def update(lib: Library, run: str, key: str, **fields: Any) -> None:
+def update(lib: Library, run: str, key: str, *, reconcile: bool = False, **fields: Any) -> None:
     with transaction(lib) as c:
-        access(lib, c, run, "transfer")
+        access(lib, c, run, "reconcile" if reconcile else "transfer")
         names = ",".join(f"{k}=?" for k in fields)
         c.execute(f"UPDATE works SET {names} WHERE run=? AND id=?", (*fields.values(), run, key))  # noqa: S608 - internal field names
         if fields.get("state") == "conflict":
@@ -53,6 +53,7 @@ def archived(lib: Library, w: Work) -> dict[str, Any] | None:
     if not pid:
         return None
     ident = parse_identifier(w.identifier)
+    broken = False
     for v in lib.registry.versions_of(pid):
         if not v["digest"] or v.get("media_type") != "application/pdf":
             continue
@@ -60,10 +61,11 @@ def archived(lib: Library, w: Work) -> dict[str, Any] | None:
             v["source"] != ident.namespace or v["version_label"] != ident.version
         ):
             continue
-        require(v["integrity"] == "ok", "identity_conflict")
         path = lib.archive.artifact_path(v["digest"], "application/pdf")
-        require(path.is_file() and hash_file(path) == v["digest"], "archive_conflict")
-        return v
+        if v["integrity"] == "ok" and path.is_file() and hash_file(path) == v["digest"]:
+            return v
+        broken = True
+    require(not (broken and ident.version), "archive_conflict")
     return None
 
 
@@ -88,13 +90,20 @@ def extract(lib: Library, path: Path, out: Path) -> dict[str, Any]:
     return dict(data)
 
 
-def verify(lib: Library, path: Path, work: Work) -> str:
+def verify(lib: Library, path: Path, work: Work) -> tuple[str, str | None]:
     with path.open("rb") as f:
         require(f.read(5) == b"%PDF-", "not_pdf")
         f.seek(max(0, path.stat().st_size - 1024))
-        require(f.read().rstrip().endswith(b"%%EOF"), "incomplete")
+        tail = f.read().rstrip()
+        require(tail.endswith(b"%%EOF") and b"startxref" in tail, "incomplete")
     with tempfile.TemporaryDirectory(dir=root(lib)) as folder:
-        summary = extract(lib, path, Path(folder))
+        try:
+            summary = extract(lib, path, Path(folder))
+        except LibraryError as exc:
+            if exc.code not in ("parser_failed", "corrupt"):
+                raise
+            return hash_file(path), "unparsed_stamp_unchecked"
+        stamps = []
         first = Path(folder) / "p00001.txt"
         if first.exists():
             import re
@@ -103,7 +112,7 @@ def verify(lib: Library, path: Path, work: Work) -> str:
             stamps = re.findall(r"arXiv:\s*(\d{4}\.\d{4,5}v\d+)", text)
             ident = parse_identifier(work.identifier)
             require(not stamps or ident.value + str(ident.version) in stamps, "edition_conflict")
-    return str(summary["digest"])
+    return str(summary["digest"]), None if stamps else "no_edition_stamp"
 
 
 def quota(lib: Library, path: Path, h: str) -> None:
@@ -115,6 +124,16 @@ def quota(lib: Library, path: Path, h: str) -> None:
                 (h,),
             ).fetchone()
         require(known or used + path.stat().st_size <= limit, "quota_exceeded")
+
+
+def check_pressure(lib: Library) -> None:
+    jobs = lib.registry.jobs_summary()["by_state"]
+    backlog = sum(jobs.get(k, 0) for k in ("queued", "leased", "retry_wait"))
+    with transaction(lib) as c:
+        prior = c.execute("SELECT blocked FROM pressure WHERE id=1").fetchone()
+        blocked = backlog >= 512 or bool(prior and prior[0] and backlog >= 256)
+        c.execute("INSERT OR REPLACE INTO pressure VALUES(1,?)", (blocked,))
+    require(not blocked, "pressure")
 
 
 def acquire(lib: Library, run: str, key: str, transport: httpx.BaseTransport | None = None) -> None:
@@ -163,9 +182,9 @@ def acquire(lib: Library, run: str, key: str, transport: httpx.BaseTransport | N
                     os.link(stage(lib, joined[0], key), temp)
                     require(hash_file(temp) == joined[1], "archive_conflict")
                 else:
-                    update(lib, run, key, state="active", attempt=row["attempt"] + 1)
+                    check_pressure(lib)
                     provider.download(lib, run, w.identifier, temp, transport)
-                h = verify(lib, temp, w)
+                h, gap = verify(lib, temp, w)
                 quota(lib, temp, h)
                 temp.chmod(0o400)
                 _fsync_path(temp)
@@ -173,9 +192,11 @@ def acquire(lib: Library, run: str, key: str, transport: httpx.BaseTransport | N
                 temp.replace(path)
                 _fsync_path(path.parent)
             else:
-                h = verify(lib, path, w)
+                h, gap = verify(lib, path, w)
                 quota(lib, path, h)
-            update(lib, run, key, state="verified", hash=h, error=None, retry=0)
+            update(
+                lib, run, key, state="verified", hash=h, error=None, retry=0, representation_gap=gap
+            )
         except (OSError, LibraryError) as e:
             code = e.code if isinstance(e, LibraryError) else "storage"
             if code in ("cancelled", "revoked", "absent", "not_running", "invalid_policy"):
@@ -196,7 +217,8 @@ def acquire(lib: Library, run: str, key: str, transport: httpx.BaseTransport | N
             after = (
                 pace[0]
                 if pace and code == "cooldown"
-                else time.time() + min(3600, 5 * 2 ** min(row["attempt"], 10))
+                else time.time()
+                + (1 if code == "busy" else min(3600, 5 * 2 ** min(row["attempt"], 10)))
             )
             update(lib, run, key, state=state, error=code, retry=after)
         finally:
@@ -204,15 +226,21 @@ def acquire(lib: Library, run: str, key: str, transport: httpx.BaseTransport | N
 
 
 @contextmanager
-def admission(lib: Library, run: str) -> Iterator[None]:
+def admission(lib: Library, run: str, key: str) -> Iterator[None]:
     with transaction(lib) as c:
         access(lib, c, run, "transfer")
+        require(
+            not c.execute(
+                "SELECT 1 FROM decisions WHERE run=? AND id=? AND withdrawn=1", (run, key)
+            ).fetchone(),
+            "withdrawn",
+        )
         yield
 
 
-def handoff(lib: Library, run: str, key: str) -> None:
+def handoff(lib: Library, run: str, key: str, *, existing_only: bool = False) -> None:
     with provider.lock(lib, "handoff:" + digest([run, key])):
-        r, w, row = lookup(lib, run, key, "transfer")
+        r, w, row = lookup(lib, run, key, "reconcile")
         if row["state"] != "verified" or row["intake"] in ("archived", "failed"):
             return
         ident = parse_identifier(w.identifier)
@@ -223,6 +251,9 @@ def handoff(lib: Library, run: str, key: str) -> None:
         )
         items = survey_intake.get_survey_status(lib, submission)["items"]
         if not items:
+            if existing_only:
+                return
+            lookup(lib, run, key, "transfer")
             item = survey_intake.SurveyItem(
                 item_id=key,
                 source_kind="paper",
@@ -239,7 +270,7 @@ def handoff(lib: Library, run: str, key: str) -> None:
                     r["scope"].project,
                     item,
                     expected_digest=row["hash"],
-                    admission=admission(lib, run),
+                    admission=admission(lib, run, key),
                 )
             except LibraryError as e:
                 if e.code == "changed_file":
@@ -247,7 +278,7 @@ def handoff(lib: Library, run: str, key: str) -> None:
                 else:
                     update(lib, run, key, error=e.code, retry=time.time() + 60)
                 return
-            update(lib, run, key, intake="accepted", job=ack["job_id"], error=None)
+            update(lib, run, key, reconcile=True, intake="accepted", job=ack["job_id"], error=None)
             return
         item = items[0]
         job = lib.registry.get_job(item["job_id"])
@@ -256,7 +287,16 @@ def handoff(lib: Library, run: str, key: str) -> None:
             "receipt_conflict",
         )
         if item["import_state"] == "permanent_failure":
-            update(lib, run, key, intake="failed", error=item["error_code"], job=item["job_id"])
+            update(
+                lib,
+                run,
+                key,
+                reconcile=True,
+                intake="failed",
+                error=item["error_code"],
+                job=item["job_id"],
+            )
+            path.unlink(missing_ok=True)
         elif item["import_state"] == "succeeded":
             v = lib.registry.get_version(item["version_id"])
             if (
@@ -266,12 +306,22 @@ def handoff(lib: Library, run: str, key: str) -> None:
                 or v["version_label"] != ident.version
                 or v["integrity"] != "ok"
             ):
-                update(lib, run, key, state="conflict", intake="failed", error="binding_conflict")
+                update(
+                    lib,
+                    run,
+                    key,
+                    reconcile=True,
+                    state="conflict",
+                    intake="failed",
+                    error="binding_conflict",
+                )
+                path.unlink(missing_ok=True)
                 return
             update(
                 lib,
                 run,
                 key,
+                reconcile=True,
                 intake="archived",
                 version=v["version_id"],
                 paper=v["paper_id"],
@@ -280,7 +330,7 @@ def handoff(lib: Library, run: str, key: str) -> None:
             )
             path.unlink(missing_ok=True)
         elif row["intake"] != "accepted":
-            update(lib, run, key, intake="accepted", job=item["job_id"], error=None)
+            update(lib, run, key, reconcile=True, intake="accepted", job=item["job_id"], error=None)
 
 
 def read(
@@ -338,13 +388,58 @@ def read(
         )
 
 
+def reconcile(lib: Library, run: str) -> dict[str, Any]:
+    """Owner-only rollback/status path. No fresh request, submission or body access."""
+    with transaction(lib) as c:
+        r = access(lib, c, run, "reconcile")
+        keys = [x[0] for x in c.execute("SELECT id FROM works WHERE run=?", (run,))]
+        routes = [
+            x[0]
+            for x in c.execute(
+                "SELECT id FROM routes WHERE run=? AND state IN ('active','ready')", (run,)
+            )
+        ]
+    errors = {}
+    for key in keys:
+        try:
+            with provider.lock(lib, "edition:" + key):
+                handoff(lib, run, key, existing_only=True)
+                _, _, row = lookup(lib, run, key, "reconcile")
+                path = stage(lib, run, key)
+                path.with_suffix(".part").unlink(missing_ok=True)
+                if (
+                    r["state"] == "cancelled"
+                    or row["state"] == "conflict"
+                    or row["intake"] in ("failed", "archived", "not_needed")
+                ):
+                    path.unlink(missing_ok=True)
+        except (LibraryError, OSError) as exc:
+            errors[key] = exc.code if isinstance(exc, LibraryError) else "storage"
+    for key in routes:
+        try:
+            provider.execute(lib, run, key)
+        except LibraryError as exc:
+            errors[key] = exc.code
+    with transaction(lib) as c:
+        return dict(
+            state=r["state"],
+            errors=errors,
+            items=[
+                dict(x)
+                for x in c.execute(
+                    "SELECT id,state,intake,job,version,error FROM works WHERE run=?", (run,)
+                )
+            ],
+        )
+
+
 def pump(lib: Library, run: str, transport: httpx.BaseTransport | None = None) -> dict[str, Any]:
     """One resumable pass, not a polling loop. Import is always the normal worker's job."""
     with transaction(lib) as c:
         access(lib, c, run, "transfer")
         keys = list(
             c.execute(
-                "SELECT id,state,intake FROM works WHERE run=? AND retry<=? AND (state IN ('active','pending','retry_wait') OR (state='verified' AND intake IN ('pending','accepted'))) ORDER BY state='verified' DESC,attempt,rowid",
+                "SELECT id,state,intake FROM works WHERE run=? AND (intake='accepted' OR NOT EXISTS(SELECT 1 FROM decisions d WHERE d.run=works.run AND d.id=works.id AND withdrawn=1)) AND retry<=? AND (state IN ('active','pending','retry_wait') OR (state='verified' AND intake IN ('pending','accepted'))) ORDER BY state='verified' DESC,attempt,rowid",
                 (run, time.time()),
             )
         )
@@ -358,6 +453,7 @@ def pump(lib: Library, run: str, transport: httpx.BaseTransport | None = None) -
                 acquire(lib, run, key, transport)
                 _, _, row = lookup(lib, run, key, "transfer")
                 blocked = row["error"] in (
+                    "busy",
                     "cooldown",
                     "pressure",
                     "provider_outage",

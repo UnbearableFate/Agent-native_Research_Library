@@ -89,6 +89,14 @@ def capabilities(lib: Library) -> dict[str, Any]:
         return {"state": exc.code}
     return dict(
         state="configured",
+        schema=2,
+        providers=p.providers,
+        implemented_providers=["arxiv"],
+        installation_limits=dict(
+            max_pdf_bytes=lib.cfg.library.max_pdf_bytes,
+            max_archive_bytes=lib.cfg.library.max_archive_bytes,
+        ),
+        policy_source="owner acquisition-v2.yaml",
         installed=(root(lib) / "ledger.sqlite").is_file(),
         limit_scope="host_task",
         token_budget=p.token_budget,

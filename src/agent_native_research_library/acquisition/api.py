@@ -23,6 +23,14 @@ class Screen(Strict):
     reason: str
 
 
+class Decision(Strict):
+    op: Literal["adjudicate"]
+    key: str
+    group: str | None = None
+    withdrawn: bool = False
+    reason: str
+
+
 class Progress(Strict):
     op: Literal["progress", "assess"]
     cursor: int = 0
@@ -49,7 +57,9 @@ class Page(Strict):
     key: str
 
 
-Command = Annotated[Local | Screen | Progress | Read | Publish | Page, Field(discriminator="op")]
+Command = Annotated[
+    Local | Screen | Decision | Progress | Read | Publish | Page, Field(discriminator="op")
+]
 commands = TypeAdapter(Command)
 
 
@@ -58,6 +68,9 @@ def apply(lib: Library, run: str, command: Command) -> dict[str, Any]:
         return service.local(lib, run, command.query, command.top_k)
     if isinstance(command, Screen):
         return {"key": service.screen(lib, run, command.work, command.reason)}
+    if isinstance(command, Decision):
+        service.adjudicate(lib, run, command.key, command.group, command.withdrawn, command.reason)
+        return {"key": command.key}
     if isinstance(command, Progress):
         return service.progress(lib, run, command.cursor)
     if isinstance(command, Read):
