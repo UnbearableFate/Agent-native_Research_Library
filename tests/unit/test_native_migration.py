@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from agent_native_research_library import maintenance
+from agent_native_research_library import maintenance, native_search
 from agent_native_research_library.library import Library, LibraryError
 
 
@@ -39,7 +39,19 @@ def test_native_cache_survives_transfer(lib: Library, tmp_path: Path, move: bool
 def test_broken_native_snapshot_aborts_move(lib: Library, tmp_path: Path) -> None:
     lib.cfg.native_dir.mkdir(exist_ok=True)
     (lib.cfg.native_dir / "search.sqlite3").write_bytes(b"not a sqlite database")
-    with pytest.raises((sqlite3.DatabaseError, LibraryError)):
+    with pytest.raises(LibraryError, match="native search snapshot failed"):
         maintenance.relocate(lib, tmp_path / "new")
     assert lib.registry.relocation() is None
     assert not (tmp_path / "new").exists()
+
+
+def test_native_backup_rejects_worker_and_index_respects_move(lib: Library, tmp_path: Path) -> None:
+    lib.registry.enqueue_job("noop", "lease-test", {})
+    assert lib.registry.lease_job("w1", 300, types=["noop"])
+    with pytest.raises(LibraryError) as exc:
+        maintenance.backup(lib, tmp_path / "bk", include_archive=True, include_native=True)
+    assert exc.value.code == "worker_busy"
+    lib.registry.set_meta("moving_to", str(tmp_path / "dest"))
+    with pytest.raises(LibraryError) as exc, native_search._writer(lib):
+        pytest.fail("index write allowed")
+    assert exc.value.code == "library_moved"

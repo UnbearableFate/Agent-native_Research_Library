@@ -105,18 +105,40 @@ def _copy_native(source: Path, target: Path) -> None:
         shutil.copytree(
             source / "pdfium", target / "pdfium", ignore=shutil.ignore_patterns(".staging")
         )
+        for copied in (target / "pdfium").rglob("*"):
+            if copied.is_file() and hash_file(copied) != hash_file(
+                source / copied.relative_to(target)
+            ):
+                raise LibraryError("copy_failed", f"native publication mismatch: {copied}")
     index = source / "search.sqlite3"
-    if index.is_file():
+    if not index.is_file():
+        return
+    try:
         with (
             contextlib.closing(
                 sqlite3.connect(index.resolve().as_uri() + "?mode=ro", uri=True)
             ) as src,
             contextlib.closing(sqlite3.connect(target / index.name)) as dst,
         ):
+            (target / index.name).chmod(0o600)
             src.backup(dst)
             dst.execute("PRAGMA journal_mode=DELETE")
             if dst.execute("PRAGMA quick_check").fetchone() != ("ok",):
                 raise LibraryError("copy_failed", "native search snapshot failed quick_check")
+    except sqlite3.Error as e:
+        raise LibraryError("copy_failed", f"native search snapshot failed: {e}") from e
+
+
+def _require_idle(c: sqlite3.Connection) -> None:
+    busy = c.execute(
+        "SELECT DISTINCT lease_owner FROM jobs WHERE state='leased' AND lease_expires>?",
+        (utcnow(),),
+    ).fetchall()
+    if busy:
+        raise LibraryError(
+            "worker_busy",
+            f"a worker holds a job lease ({', '.join(str(r[0]) for r in busy)}); stop the worker first",
+        )
 
 
 def backup(
@@ -133,6 +155,9 @@ def backup(
     """
     if include_native and not include_archive:
         raise LibraryError("invalid_argument", "--include-native requires --include-archive")
+    if include_native:
+        with lib.registry.write() as c:
+            _require_idle(c)
     if keep is not None and keep < 1:
         raise LibraryError("invalid_argument", "--keep must be at least 1")
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
@@ -279,16 +304,7 @@ def relocate(lib: Library, new_home: Path, *, cancel: bool = False) -> dict[str,
             raise LibraryError(
                 "invalid_state", "another relocation of this library started; run relocate again"
             )
-        busy = c.execute(
-            "SELECT DISTINCT lease_owner FROM jobs WHERE state='leased' AND lease_expires>?",
-            (utcnow(),),
-        ).fetchall()
-        if busy:
-            raise LibraryError(
-                "worker_busy",
-                f"a worker holds a job lease ({', '.join(str(r[0]) for r in busy)}); stop the "
-                "worker, then run relocate again",
-            )
+        _require_idle(c)
         c.execute(
             "INSERT INTO library_meta (key,value,updated_at) VALUES ('moving_to',?,?) "
             "ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",

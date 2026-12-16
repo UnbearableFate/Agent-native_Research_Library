@@ -25,7 +25,7 @@ from typing import Any
 
 from . import native_text
 from .library import Library
-from .registry import NETWORK_FS, filesystem_type
+from .registry import NETWORK_FS, _refuse_if_moved, filesystem_type
 from .schemas import utcnow
 from .text_index import _terms
 
@@ -103,6 +103,10 @@ _CREATE = (
 def _writer(lib: Library) -> Iterator[sqlite3.Connection]:
     """A connection whose schema is current (created or rebuilt here, by a writer only). Raises
     ``Unavailable`` without FTS5."""
+    # Do not take the registry write lock across potentially slow FTS rebuilds.
+    # Workers must be stopped before an offline snapshot or relocation.
+    with lib.registry.read() as registry:
+        _refuse_if_moved(registry)
     path(lib).parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     conn = _connect(lib)
     try:

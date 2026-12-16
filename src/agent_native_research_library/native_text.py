@@ -448,7 +448,9 @@ def extract(lib: Library, version: dict[str, Any]) -> dict[str, Any]:
         manifest = _manifest(
             lib, work, summary, digest, gen, ident, opts, time.monotonic() - started
         )
-        final = _publish(lib, work, digest, gen, manifest)
+        # Serialize publication with relocation, just like revoke().
+        with lib.registry.write():
+            final = _publish(lib, work, digest, gen, manifest)
     finally:
         shutil.rmtree(work, ignore_errors=True)
     return {
@@ -670,7 +672,7 @@ def backfill(
         args += version_ids
     with lib.registry.read() as c:
         rows = c.execute(sql + " ORDER BY created_at, rowid", args).fetchall()
-    out = {
+    out: dict[str, Any] = {
         "generation": gen,
         "current": 0,
         "queued": 0,
