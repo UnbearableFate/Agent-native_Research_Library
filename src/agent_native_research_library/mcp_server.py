@@ -17,6 +17,7 @@ from pydantic import StrictBool, StrictInt  # attestations: no "yes" -> True coe
 
 from . import annotations as notes
 from . import (
+    autonomy,
     dossiers,
     novelty,
     progress,
@@ -103,7 +104,24 @@ def get_research_policy(
 ) -> dict[str, Any]:
     """Host dispatch hints, cross-family first. Verify permissions and actual models before use.
     Each caller gets its own scout limit. No agent is launched or packet sent by this tool."""
-    return research_policy.research_policy(lib().cfg.agents, main_model, workflow)
+    return {
+        **research_policy.research_policy(lib().cfg.agents, main_model, workflow),
+        **autonomy.capabilities(lib()),
+    }
+
+
+@_tool("research")
+def audit_dossier(label: str, text: str) -> dict[str, Any]:
+    """Local draft digest and audit (first 100 problems); not a checkpoint or a write."""
+    return autonomy.audit_dossier(lib(), label, text)
+
+
+@_tool("research")
+def plan_refresh(
+    label: str, run: str, cutoff_date: str, project: str | None = None
+) -> dict[str, Any]:
+    """Plan from a confirmed pair using local history only. No searches or writes."""
+    return autonomy.plan(lib(), label, run, cutoff_date, project)
 
 
 @_tool("research")
