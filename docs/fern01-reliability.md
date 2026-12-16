@@ -1,0 +1,50 @@
+# fern01 reliability (P0)
+
+These are host-specific user units, not a generic installer. The primary library is on XFS under `/mnt/sda/yu/research-library`; the second XFS disk and NFS are independent backup destinations. The disks share a host; NFS is not necessarily off-site. Neither target is immutable. The shared home also contains fern02-only units: do not replace or start them on fern01.
+
+## Schedule and recovery points (UTC)
+
+| Timer instance | Schedule | Content | Recent copies |
+|---|---|---|---|
+| hourly | HH:05 | SQLite registry only on sdb | 48 |
+| daily | 01:20 | Registry, metadata, archive including the pending survey inbox, supplementary imports on sdb | 14 |
+| nfs-daily | 02:20 | SQLite registry only on NFS | 14 |
+| nfs-weekly | Sunday 03:20 | Registry, metadata, archive including the pending survey inbox on NFS | 8 |
+
+Local root: `/mnt/sdb/shared/yu/research-library`; remote root: `/home/yu/backups/research-library/fern01-auto`. Each tier has its own directory. Full tiers also retain the latest successful point in each of the last 8 represented ISO weeks and 12 represented months, without duplicating overlapping points. Rotation runs only after a successful new publication, using that tier's timestamped verification markers and library ID. Keep milestones outside these directories. The migration backup is never rotated. Budget for complete copies, including a second temporary archive for restore testing; there is no incremental deduplication. Imports are best-effort regular files, not transactional intake. The service does not archive the legacy import directory, cache, logs, secrets, config, or RAGFlow. Keep operational credentials separately.
+
+An hourly point protects registry records only. It may reference files newer than the last full backup. Never blindly overlay it on an older archive. Whole-library recovery depends on a verified full snapshot. No scheduled offline native copy: stopping writers is required for `--include-native`. A full recovery must regenerate native data; previously withdrawn generations need operator review before re-extraction. Keep manual offline milestones where that history matters.
+
+## Install/update
+
+Run on fern01 with lingering enabled and the tested release `453263d` retained. Validate the UUIDs, NFS export, host, dataset, ID and paths in `scripts/fern01.py` before deploying. Worker and timers use the same pinned runtime, not the development tree. Upgrade both service files with the script when changing the release. Never run older incompatible code after a schema upgrade.
+
+```bash
+install -d -m 700 ~/.local/share/anrl/ops
+install -m 600 scripts/fern01.py ~/.local/share/anrl/ops/
+install -m 600 ops/fern01/* ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemd-analyze --user verify ops/fern01/*
+# Ensure no leases or other fern01 worker; stop the transient migration unit if active.
+systemctl --user enable --now anrl-worker.service
+for t in hourly daily nfs-daily nfs-weekly; do
+  systemctl --user start "anrl-snapshot@$t.service" || exit 1
+  systemctl --user enable --now "anrl-snapshot@$t.timer" || exit 1
+done
+```
+
+`ConditionHost` limits shared user units to fern01. The guard opens an existing primary registry read-only before initialization. A missing/wrong disk must fail, not generate a new library or backup on the root filesystem. Guards run at service start, not continuously. Worker restart is automatic on failure. Persistent timers catch up a missed run, not every lost interval. Snapshot failures retry after five minutes with a start limit. There is no external notification channel. Check freshness as well as timer activation:
+
+```bash
+systemctl --user list-timers 'anrl-snapshot@*'
+systemctl --user status anrl-worker.service
+journalctl --user -u 'anrl-snapshot@*.service' --since yesterday
+```
+
+Investigate repeated failures, low space, unexpected mount IDs or stale verification dates before pruning anything. A killed job may leave `.pending-*`; verify it is not active before manual removal. To pause, stop timers first and let in-flight snapshots finish. Do not disable the old home's relocation marker.
+
+## Restore
+
+Every run uses SQLite online backup, checks integrity, foreign keys and identity, restores to an isolated empty directory, and for full snapshots rehashes archive and outstanding submissions. Only verified results are published by same-filesystem rename. `verified.json` records the registry BLAKE2b digest (project `storage.hash_file`), not a signature. Metadata and imports are auxiliary, not a guarantee of point-in-time filesystem state.
+
+For recovery, stop writers, timers and worker; keep the failed home. Select a verified **full** point. Recheck the registry digest, use `research-library restore SNAPSHOT --home EMPTY_HOME`, verify identity, integrity, survey inbox and `verify-archive` against an isolated configuration. Do not run a second worker or write to the production dataset from the rehearsal. Restore imports separately if needed. Check dataset ownership and fingerprint; reconcile or rebuild the derived index only if necessary. Review native withdrawals before `native backfill`. Switch one authoritative home only, update the pinned guard and config if paths change, then restart and validate doctor, worker and MCP before resuming writes.

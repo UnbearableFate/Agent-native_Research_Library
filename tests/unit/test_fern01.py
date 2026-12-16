@@ -1,0 +1,115 @@
+import json
+import sqlite3
+from contextlib import closing
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from agent_native_research_library.library import Library
+from scripts import fern01 as ops
+from tests.conftest import submit_pdf
+
+
+@pytest.mark.parametrize("tier", ["hourly", "nfs-daily", "daily", "nfs-weekly"])
+def test_verified_snapshot(
+    lib: Library, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tier: str
+) -> None:
+    monkeypatch.setattr(ops, "BASE", tmp_path)
+    (tmp_path / "imports").mkdir()
+    (tmp_path / "imports/paper").write_text("staging")
+    submit_pdf(lib, wait=True, timeout=30)
+    submit_pdf(lib, "arxiv:2402.22222v3", wait=False)
+    root = tmp_path / tier
+    backup = ops.snapshot(lib, tier, root)
+    info = json.loads((backup / "verified.json").read_text())
+    assert info["library_id"] == lib.registry.library_id()
+    assert info["digest"] == ops.hash_file(backup / "registry.sqlite3")
+    assert (backup / "imports/paper").exists() == (tier == "daily")
+    if ops.TIERS[tier][1]:
+        assert info["archive"] == "ok" and info["artifacts"] == 1 and info["pending"] == 1
+    else:
+        assert not (backup / "archive").exists()
+    with closing(sqlite3.connect(backup / "registry.sqlite3")) as c:
+        assert c.execute("PRAGMA journal_mode").fetchone() == ("delete",)
+    assert not list(root.glob(".pending-*"))
+    assert lib.registry.relocation() is None
+
+
+def test_failed_restore_never_publishes_or_rotates(
+    lib: Library, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "tier"
+    root.mkdir(mode=0o700)
+    sentinel = root / "previous"
+    sentinel.touch()
+
+    def broken(snap: Path, scratch: Path) -> None:
+        raise OSError("restore failed")
+
+    monkeypatch.setattr(ops.maintenance, "restore", broken)
+    monkeypatch.setattr(ops, "expire", lambda *args: pytest.fail("rotation after failure"))
+    with pytest.raises(OSError, match="restore failed"):
+        ops.snapshot(lib, "hourly", root)
+    assert list(root.iterdir()) == [sentinel]
+
+
+def test_corrupt_inbox_rejected(lib: Library, tmp_path: Path) -> None:
+    submit_pdf(lib, wait=False)
+    snap = Path(ops.maintenance.backup(lib, tmp_path / "bk", include_archive=True)["path"])
+    next((snap / "archive/survey-inbox").glob("[0-9a-f]*")).unlink()
+    with pytest.raises(RuntimeError, match="survey item"):
+        ops.rehearse(lib, snap, tmp_path / "scratch", True)
+
+
+def test_fences_and_private_destination(
+    lib: Library, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(ops.socket, "gethostname", lambda: "other-node")
+    with pytest.raises(RuntimeError, match="Not fern01"):
+        ops.preflight()
+    with pytest.raises(RuntimeError, match="Wrong filesystem"):
+        ops.mount(tmp_path, "/mnt/sdb", "wrong-device")
+    target = tmp_path / "unsafe"
+    target.mkdir()
+    target.chmod(0o755)
+    with pytest.raises(RuntimeError, match="Unsafe"):
+        ops.private(target)
+    target.chmod(0o700)
+    link = tmp_path / "redirect"
+    link.symlink_to(target)
+    with pytest.raises(RuntimeError, match="Unsafe"):
+        ops.private(link)
+    with pytest.raises(RuntimeError, match="Wrong or relocated"):
+        ops.check_registry(lib.cfg.registry_file, "other-id")
+    lib.registry.set_meta("moving_to", "elsewhere")
+    with pytest.raises(RuntimeError, match="Wrong or relocated"):
+        ops.check_registry(lib.cfg.registry_file, lib.registry.library_id())
+
+
+def test_retention_ignores_unverified_foreign_and_symlinks(tmp_path: Path) -> None:
+    dates = []
+    for n in range(62):
+        p = tmp_path / (datetime(2026, 10, 1, tzinfo=UTC) - timedelta(days=n)).strftime(ops.STAMP)
+        p.mkdir()
+        (p / "verified.json").write_text(
+            json.dumps(
+                dict(
+                    tier="daily",
+                    stamp=p.name,
+                    library_id="id" if n != 60 else "other",
+                    registry="ok",
+                    archive="ok",
+                )
+            )
+        )
+        dates.append(p)
+    unknown = tmp_path / "20220101T000000Z"
+    unknown.mkdir()
+    link = tmp_path / "20220102T000000Z"
+    link.symlink_to(dates[0])
+    ops.expire(tmp_path, "daily", "id", dates[0])
+    assert all(p.exists() for p in dates[:14])
+    assert dates[31].exists() and dates[1].exists()  # August and September month ends
+    assert dates[60].exists() and unknown.exists() and link.is_symlink()
+    assert not dates[59].exists()

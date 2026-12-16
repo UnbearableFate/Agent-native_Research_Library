@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily fern01 archive and imports to secondary XFS
+ConditionHost=fern01
+
+[Timer]
+OnCalendar=*-*-* 01:20:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target

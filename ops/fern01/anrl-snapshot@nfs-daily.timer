@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily fern01 registry to NFS
+ConditionHost=fern01
+
+[Timer]
+OnCalendar=*-*-* 02:20:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target

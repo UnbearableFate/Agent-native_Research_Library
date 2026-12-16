@@ -1,0 +1,10 @@
+[Unit]
+Description=Weekly fern01 archive to NFS
+ConditionHost=fern01
+
+[Timer]
+OnCalendar=Sun *-*-* 03:20:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,10 @@
+[Unit]
+Description=Hourly fern01 registry to secondary XFS
+ConditionHost=fern01
+
+[Timer]
+OnCalendar=*-*-* *:05:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,17 @@
+[Unit]
+Description=Research Library verified fern01 worker
+ConditionHost=fern01
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+UMask=0077
+Environment=RESEARCH_LIBRARY_CONFIG=/mnt/sda/yu/research-library/fern01.yaml
+ExecStartPre=%h/.local/share/anrl/releases/453263d/venv/bin/python -I %h/.local/share/anrl/ops/fern01.py worker
+ExecStart=%h/.local/share/anrl/releases/453263d/venv/bin/research-library worker
+Restart=on-failure
+RestartSec=60s
+TimeoutStopSec=180s
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,16 @@
+[Unit]
+Description=Verified Research Library snapshot (%i)
+ConditionHost=fern01
+StartLimitIntervalSec=30min
+StartLimitBurst=3
+
+[Service]
+Type=oneshot
+UMask=0077
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+TimeoutStartSec=3h
+Restart=on-failure
+RestartSec=5min
+ExecStart=%h/.local/share/anrl/releases/453263d/venv/bin/python -I %h/.local/share/anrl/ops/fern01.py %i
