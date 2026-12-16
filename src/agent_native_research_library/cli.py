@@ -119,6 +119,15 @@ def _guard(fn):  # type: ignore[no-untyped-def]
     return functools.wraps(fn)(wrapper)
 
 
+@dossier_app.command("upgrade-working")
+@_guard
+def upgrade_working(library_id: str) -> None:
+    """Explicitly install the optional working registry extension after backup."""
+    from .draft_ops import install
+
+    _emit(install(_lib(), library_id), True)
+
+
 @app.command()
 @_guard
 def doctor(json_out: JsonOpt = False) -> None:

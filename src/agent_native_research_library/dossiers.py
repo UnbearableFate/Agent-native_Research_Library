@@ -364,6 +364,7 @@ def save_pair(
     evidence_mode: str = "available_index",
     checkpoint: bool = False,
     review_id: str | None = None,
+    _commit: Any = None,
 ) -> dict[str, Any]:
     """Store an unconfirmed survey and the problem inventory derived from it in one write
     transaction: both revisions or neither. The inventory declares its base survey in one line
@@ -424,7 +425,8 @@ def save_pair(
                 )
             links = [_link(c, rid, r, now) for r in again] if rid is not None else None
             state = pair_state(c, again[1])[0]
-        return _pair_out(again[0], again[1], state, True, True, None, None, links)
+            out = _pair_out(again[0], again[1], state, True, True, None, None, links)
+            return _commit(c, out) if _commit else out
     resolver = audit._Resolver(lib)
     cache = IndexCache(
         lib,
@@ -505,7 +507,8 @@ def save_pair(
         )
         links = [_link(c, rid, r, now) for r in (survey, inventory)] if review is not None else None
         state = pair_state(c, inventory)[0]
-    return _pair_out(survey, inventory, state, False, reused, rs, ri, links)
+        out = _pair_out(survey, inventory, state, False, reused, rs, ri, links)
+        return _commit(c, out) if _commit else out
 
 
 def _reusable(row: dict[str, Any], digest: str, cutoff: str, want: tuple[int, bool]) -> bool:
