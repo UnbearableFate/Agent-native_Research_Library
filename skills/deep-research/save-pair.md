@@ -1,0 +1,18 @@
+# Reusable pair: audit, review and save
+
+Use the same trusted library configuration as MCP and the project used for receipts (`$label`) throughout. Without that assurance, keep authorized local drafts. Record the expected survey and inventory heads before preparing edits (zero for absent rows). Work in the run directory. Never supply secrets or private inputs to an unauthorized service.
+
+1. During drafting run `research-library audit "$file" --evidence-mode local_only --all --project "$label"` on each file. Use the frozen survey digest in the inventory. This local check cannot clear pending quotes. Qualify or withhold unresolved decisive claims.
+2. Before independent review checkpoint each frozen file: `research-library audit "$file" --checkpoint --all --project "$label" --json`. This reads the complete same-version index of each quoted indexed version within a bounded deadline. Keep both digests. A conclusive miss blocks review; correct and refreeze. An unavailable index, incomplete listing or timeout never counts as success. Only for transient failure with budget remaining retry once per unchanged pair across the task, including resumes. Track this in `overview.md`; the limit includes save-time checkpoint retries. Otherwise retain drafts and the reason.
+3. If authorized and available, use the shared independent review protocol with scope, comparison evidence and draft cards. Record `record_research_review` against the exact frozen digests or `not_completed` and why where possible. Resolve challenges against originals. If bytes change, update `Base survey:` as needed, refreeze and repeat checks. Never attach a review of other bytes.
+4. After successful checks save both drafts atomically. Omit `--review-id "$review"` without a matching recorded review.
+
+```sh
+research-library dossier save-pair "$label" --survey survey.md --inventory problem_inventory.md --cutoff "$cutoff" --project "$label" --task-id "$run" --expected-survey "$survey_head" --expected-inventory "$inventory_head" --review-id "$review" --checkpoint --json
+```
+
+On failure neither revision is partially saved. For incomplete checkpoints keep local drafts or, if authorized, use `--evidence-mode local_only` without `--checkpoint` for draft-only revisions. On `stale_head` read changes, rebase and refreeze. To finish interrupted legacy single-file saves verify the matching survey and pass its observed head. After a lost acknowledgment reconcile exact stored pins first; replay identical inputs only as needed within retry limits. A `duplicate` is not a new audit. Check returned revisions and digests; record them in `overview.md`.
+
+## Only for explicitly requested confirmation
+
+Ordinary work ends with unconfirmed drafts. Never solicit approval as a routine step. Use the returned heads and confirm only the exact bytes explicitly approved by the owner. First, for an approved survey: `research-library dossier save "$label" --kind survey --file survey.md --cutoff "$cutoff" --project "$label" --task-id "$run" --expected-latest "$survey_head" --confirmed --checkpoint --json`. This reruns the checkpoint and may create a new revision. Pin the inventory to that confirmed revision and digest. Its `Base survey:` line names the digest and does not change. Only with approval of that exact inventory, use the same command with `--kind problem_inventory --file problem_inventory.md --base-survey "$survey_rev:$survey_digest" --expected-latest "$inventory_head"` replacing survey-specific flags. Until then the previous confirmed pair, or none, stays published. Verify `latest_confirmed_pair` via `list_dossiers` and record both pins.

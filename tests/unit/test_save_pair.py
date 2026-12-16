@@ -378,9 +378,11 @@ def test_the_skill_commands_run_as_written(
     from agent_native_research_library import search_receipts
 
     skill = (Path(__file__).resolve().parents[2] / "skills/deep-research/SKILL.md").read_text()
-    pair_cmd = re.search(r"^research-library dossier save-pair .*$", skill, re.M)
+    assert "[save-pair.md](save-pair.md)" in skill
+    protocol = (Path(__file__).resolve().parents[2] / "skills/deep-research/save-pair.md").read_text()
+    pair_cmd = re.search(r"^research-library dossier save-pair .*$", protocol, re.M)
     confirm_cmd = re.search(
-        r'`(research-library dossier save "\$label" --kind survey [^`]*)`', skill
+        r'`(research-library dossier save "\$label" --kind survey [^`]*)`', protocol
     )
     refresh_cmd = re.search(r"`(research-library refresh plan [^`]*)`", skill)
     assert pair_cmd and confirm_cmd and refresh_cmd

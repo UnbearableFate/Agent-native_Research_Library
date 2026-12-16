@@ -18,7 +18,7 @@ Install all four together with `integrations/install.sh`. Configure `agents` as 
 1. Run `uv sync`. Copy [config.example.yaml](config.example.yaml) to `~/.config/research-library/config.yaml`. Set `library.import_dirs` to existing directories shared by the MCP server and your agent. The default list is empty. Set `RESEARCH_LIBRARY_CONFIG` to use a different config. Service credentials belong in `~/.config/research-library/secrets.env` (mode 0600).
 2. Start `uv run research-library worker` with that same config. Start the PDF stack below for PDF indexing and semantic retrieval. Text ingestion, local text search and line reads work with the parser offline.
 3. Register the stdio MCP server and link the skill with `integrations/install.sh --codex` or `--claude`. Use `--dry-run` to preview. When upgrading a registration pointing at another checkout, update the host's MCP command to this checkout's absolute `.venv/bin/research-library-mcp` and restart the session. Remove previously installed capture hooks and old agent templates from your host configuration.
-4. Ask for a topical survey, for example “Which optimizer states does 8-bit Adam compress, and what remains in full precision?” The [ordinary-research-survey skill](skills/ordinary-research-survey/SKILL.md) covers deduplication, version-pinned citations, note fields and a sample submission.
+4. Ask for a topical survey, for example “Which optimizer states does 8-bit Adam compress, and what remains in full precision?” The [ordinary-research-survey skill](skills/ordinary-research-survey/SKILL.md) links to guidance on deduplication, version-pinned citations and intake.
 
 ## Agent discovery and tool profiles
 
