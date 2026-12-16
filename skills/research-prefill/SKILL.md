@@ -1,9 +1,13 @@
 ---
 name: research-prefill
-description: Explicitly prepare a research library by public discovery, abstract-only relevance screening and bounded intake. No synthesis or full-text evidence review.
+description: Explicitly prepare a research library by public discovery, metadata and abstract screening and incremental intake. No synthesis or full-text evidence review.
 ---
 
 # Supervised Prefill
+
+**Explicit request with matching managed `research-prefill` task:** follow [acquisition.md](../ordinary-research-survey/acquisition.md) instead of the legacy protocol below. No v1 root, deadline or quota questions. Screen clear metadata even without an abstract. Reuse holdings; pursue every relevant lawful original including corrections, minority settings and late discoveries; record access gaps. Read no bodies. Report preparation only. Intent without a job receipt is pending, not queued. Stop here; never mix protocols.
+
+## Legacy v1 only (no managed task)
 
 Only start on explicit request. Use [search-strategy.md](../ordinary-research-survey/search-strategy.md) with `workflow="research-prefill"`. Converse in the user's language. Keep authored artifacts in English and actual queries, metadata and abstracts verbatim. Do not read bodies, generate summaries or notes, verify claims, review evidence, or write dossiers, hypotheses or novelty records. Background extraction and indexing are not reads.
 

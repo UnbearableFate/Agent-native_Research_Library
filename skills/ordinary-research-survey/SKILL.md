@@ -5,6 +5,8 @@ description: Give a focused, source-grounded overview of a research or engineeri
 
 # Ordinary research survey
 
+For a host-managed full survey follow [acquisition.md](acquisition.md) with `ordinary-research-survey`. Direct lookups stay lightweight. Reuse local originals first. Pursue all relevant lawful originals independently of which ones you read. Only a receipt with job ID establishes acceptance.
+
 No cache setup for direct work. For parallel public leads follow the shared coordinator rules; do not start a separate Prefill run.
 
 Answer concepts or analyze supplied material directly when no outside evidence is needed. Otherwise use [evidence.md](evidence.md). For an open-ended request to find published evidence, open the relevant local original first and then run an authorized public search. One local hit is not broad coverage. Skip public search for a no-sharing request or local-only scope. Report provider failure as a gap. End with findings and limits, not a follow-up question. No run directory, formal ledger, dossier or reviewer is required.

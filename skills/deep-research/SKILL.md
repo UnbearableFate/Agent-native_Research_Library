@@ -5,6 +5,8 @@ description: Build, refresh or patch reusable research knowledge for a target do
 
 # Deep research: target domain
 
+For a matching managed `deep-research` task follow [acquisition.md](../ordinary-research-survey/acquisition.md). Reuse local originals, collect all relevant lawful editions, choose reading depth per question. Preserve inventory links and pinned evidence; provisional reads alone do not satisfy saved-artifact checks. At budget stop finish partial findings, no new reviewer launch; already identified transfers remain eligible under host authority.
+
 Follow [evidence.md](../ordinary-research-survey/evidence.md). Infer the mode and deliverable. For **analysis alone**, check existing knowledge, investigate (§2) and answer with sources, counterexamples and limitations. No dossier, run directory or review required. For **reusable knowledge**, follow the full workflow. Keep private novelty work separate. Do not generate cross-domain ideas here.
 
 ## 1. Scope and reuse

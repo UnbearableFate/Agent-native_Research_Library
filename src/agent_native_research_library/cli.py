@@ -6,11 +6,16 @@ import json
 import logging
 import sys
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 import typer
 
 from . import prefill, service
+from .acquisition import api as acquisition_api
+from .acquisition import ledger as acquisition_ledger
+from .acquisition import policy as acquisition_policy
+from .acquisition import provider as acquisition_provider
+from .acquisition import transfer as acquisition_transfer
 from .config import Config, load_config
 from .export import cli as export_cli
 from .library import Library, LibraryError
@@ -1294,6 +1299,91 @@ def prefill_inspect(
         ),
         json_out,
     )
+
+
+acquisition_app = typer.Typer(
+    no_args_is_help=True,
+    help="Opt-in v2. Owner-only controls; only schema/apply for a delegated run.",
+)
+app.add_typer(acquisition_app, name="acquisition")
+
+
+@acquisition_app.command("schema")
+def acquisition_schema() -> None:
+    _emit(
+        dict(
+            scope=acquisition_ledger.Scope.model_json_schema(),
+            route=acquisition_provider.Route.model_json_schema(),
+            command=acquisition_api.commands.json_schema(),
+        ),
+        True,
+    )
+
+
+@acquisition_app.command("status")
+@_guard
+def acquisition_status(json_out: JsonOpt = False) -> None:
+    _emit(acquisition_policy.capabilities(_lib()), json_out)
+
+
+@acquisition_app.command("install")
+@_guard
+def acquisition_install(library_id: str, json_out: JsonOpt = False) -> None:
+    lib = _lib()
+    acquisition_ledger.install(lib, library_id)
+    _emit(acquisition_policy.capabilities(lib), json_out)
+
+
+@acquisition_app.command("open")
+@_guard
+def acquisition_open(
+    issuer: str, task: str, request: str, scope: Path, json_out: JsonOpt = False
+) -> None:
+    """Trusted host only. Never obtain task identity or workflow authority from a model."""
+    spec = acquisition_ledger.Scope.model_validate_json(scope.read_bytes())
+    _emit(dict(run=acquisition_ledger.open_run(_lib(), issuer, task, request, spec)), json_out)
+
+
+@acquisition_app.command("apply")
+@_guard
+def acquisition_apply(run: str, command: Path, json_out: JsonOpt = False) -> None:
+    _emit(
+        acquisition_api.apply(
+            _lib(), run, acquisition_api.commands.validate_json(command.read_bytes())
+        ),
+        json_out,
+    )
+
+
+@acquisition_app.command("route")
+@_guard
+def acquisition_route(run: str, route: Path, json_out: JsonOpt = False) -> None:
+    """Host only: approve a public query and queue it. No external I/O."""
+    spec = acquisition_provider.Route.model_validate_json(route.read_bytes())
+    _emit(dict(key=acquisition_provider.enqueue(_lib(), run, spec)), json_out)
+
+
+@acquisition_app.command("dispatch")
+@_guard
+def acquisition_dispatch(run: str, key: str, json_out: JsonOpt = False) -> None:
+    """Host only: issue a previously authorized metadata page or reconcile its receipt."""
+    _emit(acquisition_provider.execute(_lib(), run, key), json_out)
+
+
+@acquisition_app.command("pump")
+@_guard
+def acquisition_pump(run: str, json_out: JsonOpt = False) -> None:
+    """Host only: one pass of eligible deterministic transfers and durable handoffs."""
+    _emit(acquisition_transfer.pump(_lib(), run), json_out)
+
+
+@acquisition_app.command("control")
+@_guard
+def acquisition_control(
+    run: str, action: Literal["pause", "resume", "cancel"], json_out: JsonOpt = False
+) -> None:
+    acquisition_ledger.control(_lib(), run, action)
+    _emit(dict(action=action), json_out)
 
 
 def main() -> None:

@@ -5,6 +5,8 @@ description: Check a concrete proposal against prior art claim by claim, indepen
 
 # Claim-level novelty check
 
+Quick has no managed target or assessment write. For managed formal checks follow [acquisition.md](../ordinary-research-survey/acquisition.md), using `novelty-check.standard` or `novelty-check.rigorous` for breadth, `novelty-check` for model policy. Reuse local originals first and collect every relevant lawful edition. Choose reading depth yourself. Share breadth across the portfolio, never receipt credit across claim revisions.
+
 Follow [evidence.md](../ordinary-research-survey/evidence.md). Never disclose private claims or novel combinations in public queries, briefs or amendments. Use trusted storage or keep work private and disclose missing persistence. If private data cannot be stored, skip all state, save and export steps; never send it to an untrusted library. Use only safe public terms even with `search_local`. Infer depth; honor explicit screening and stop limits. If asked not to send anything out, skip public discovery entirely. Never say a record was saved without a successful write. For any requested challenge, read the closest local original yourself before dispatch and compare the review against it.
 
 - **Quick** for nearest-work screening: check public components against holdings and permitted sources. Give leads, dates, distinguishing uncertainties and limits, not a verdict. Never call `save_assessment`, change prior records or enter the formal write sequence. If a close match warrants more, flag it; only start a separate formal comparison when within scope.

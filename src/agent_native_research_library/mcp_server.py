@@ -30,6 +30,8 @@ from . import (
     survey_intake,
     working,
 )
+from .acquisition import api as acquisition_api
+from .acquisition import policy as acquisition_policy
 from .config import load_config
 from .library import Library, LibraryError
 from .ragflow import RagflowError
@@ -42,6 +44,7 @@ _groups: dict[str, dict[str, Callable[..., Any]]] = {
     "research": {},
     "novelty": {},
     "dossier-write": {},
+    "acquisition": {},
 }
 
 
@@ -107,7 +110,7 @@ def get_research_policy(
     main_model: str, workflow: research_policy.Workflow = "ordinary-research-survey"
 ) -> dict[str, Any]:
     """Host dispatch hints, cross-family first. Verify permissions and actual models before use.
-    Each caller gets its own scout limit. No agent is launched or packet sent by this tool."""
+    Direct v1 is per caller. Managed v2 shares slots per host task. No launch or packet sent."""
     state = autonomy.capabilities(lib())
     ctx = get_context()
     isolated = (
@@ -134,6 +137,7 @@ def get_research_policy(
         ]
     return {
         **research_policy.research_policy(lib().cfg.agents, main_model, workflow),
+        "acquisition_v2": acquisition_policy.capabilities(lib()),
         **state,
     }
 
@@ -758,6 +762,14 @@ def freeze_working_brief(request: working.Brief) -> dict[str, Any]:
 def validate_working_pair(request: working.Validation) -> dict[str, Any]:
     """Checkpoint exact heads and coverage. Dry run unless commit=true. Never confirms."""
     return working.validate(lib(), request)
+
+
+@_tool("acquisition")
+def acquisition(run: str, command: acquisition_api.Command) -> dict[str, Any]:
+    """Use a host-issued private run handle. Local search before screening all relevant works.
+    Progress separates usage, breadth, acquisition and answer. Read verified native text by key;
+    publish only a foreground snapshot. No host grants, launches or remote access here."""
+    return acquisition_api.apply(lib(), run, command)
 
 
 def create_server(profiles: Iterable[str] = ("full",)) -> FastMCP:

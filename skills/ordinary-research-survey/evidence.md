@@ -4,6 +4,8 @@ Write all prompts, authored notes, handoffs, review records, proposals, dossiers
 
 Infer scope, depth, IDs and workspace from trusted context; use today as cutoff unless specified. Respect requested stops. At a limit return useful partial results without extending the budget. Ask only when a consequential choice has no safe default; do not ask to switch skills, save permitted drafts, retry safely or use a fallback. Keep recovery logs separate from the answer. Report findings, sources, uncertainty and material persistence or review failures.
 
+Use local holdings first. Queue every relevant lawful original incrementally, even if unread. Choose reading depth independently. For managed tasks use [acquisition.md](acquisition.md) instead of per-caller pools and manual transfer coordination. A new positive, provisional read or proposed submission is not acceptance.
+
 ## Dispatch
 
 Work directly by default. For useful authorized dispatch follow [search-strategy.md](search-strategy.md) with the calling skill's literal workflow name; obtain policy there, not twice. The current agent owns synthesis and decisions. Use only authorized delegation; take the first available Scout model supporting the configured effort in list order, or search directly. Limit simultaneous Scouts per caller to `scout.max_parallel`, independently for main and reviewer. Scouts cannot delegate. Give each a public question, time range, prior hits, trusted work directory and limits. Ask for English summaries, actual agent/model IDs (unknown if unverifiable), exact queries, results, misses, failures, paths, source/version identifiers, read scope, verbatim passages and locations, not decisions. Do not load all PDFs into the main context.
