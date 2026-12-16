@@ -1,0 +1,111 @@
+import json
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from agent_native_research_library import foreground as fg
+from agent_native_research_library import prefill as pf
+from agent_native_research_library.errors import LibraryError
+from tests.unit.test_prefill import finish, lead, reserve, start
+from tests.unit.test_working import operator as operator
+
+
+class Fake:
+    def verified(self, *args):
+        return True
+
+    def usage(self):
+        return dict(slots=0, scouts=0, downloads=0, bytes=0, next={})
+
+    def enforce(self, *args):
+        pass
+
+    def terminated(self, *args):
+        return True
+
+
+@pytest.fixture
+def call(lib, operator, monkeypatch):
+    now = datetime(2025, 1, 2, tzinfo=UTC)
+    root = fg.root_for(lib)
+    limits = start()["budget"]
+    limits["tokens"] = 1000
+    for k in ("queries", "candidates", "files", "bytes", "retries"):
+        limits[k] *= 2
+    p = json.loads(operator.read_text())
+    p["projects"].append("prefill.demo")
+    p["foreground"] = dict(
+        budget_id="x",
+        period="A",
+        start=now.isoformat(),
+        deadline="2025-01-03T00:00:00Z",
+        settle_until="2025-01-04T00:00:00Z",
+        root=str(root),
+        project="prefill.demo",
+        limits=limits,
+        slots=2,
+    )
+    operator.write_text(json.dumps(p))
+    monkeypatch.setattr(fg, "clock", lambda: now + timedelta(seconds=run.t))
+
+    def run(cmd, name="R"):
+        return pf.apply(lib, root, name, json.dumps(cmd).encode(), foreground_host=Fake())
+
+    run.t = 0
+    return run
+
+
+def test_shared(call):
+    def attempt(i):
+        try:
+            return call(start(), str(i))
+        except LibraryError:
+            return None
+
+    with ThreadPoolExecutor(3) as pool:
+        assert sum(bool(r) for r in pool.map(attempt, range(3))) == 2
+
+
+@pytest.mark.parametrize("reason", ["expiry", "late", "stop", "pause", "revoked", "overrun"])
+def test_settle(lib, call, operator, reason):
+    call(start())
+    call(reserve())
+    dispatch = dict(op="dispatch", id="g0")
+    call(dispatch)
+    with pytest.raises(LibraryError):
+        call(dispatch)
+    [cid] = call(finish(leads=[lead()]))["candidates"]
+    call.t = 3
+    call(reserve(1, route=None, candidate=cid, candidates=0, bytes=4000))
+    call(dict(op="dispatch", id="g1"))
+    root = lib.cfg.library.import_dirs[0]
+    root.mkdir(exist_ok=True)
+    path = root / "x.pdf"
+    path.write_bytes(b"%PDF-fixture")
+    if reason == "late":
+        call.t = 86401
+    report = dict(
+        op="finish",
+        id="g1",
+        outcome="ok",
+        detail="fixture",
+        path=str(path),
+        tokens=11 if reason == "overrun" else None,
+    )
+    call(report)
+    call(report)
+    if reason in ("stop", "pause"):
+        call(dict(op=reason))
+    if reason == "revoked":
+        operator.unlink()
+    call.t = 86402
+    if reason in ("stop", "pause"):
+        with pytest.raises(LibraryError):
+            call(dict(op="settle"))
+    else:
+        for _ in range(2):
+            r = call(dict(op="settle"))
+            assert r.get("settled", 0) == int(reason == "expiry")
+    with lib.registry.read() as c:
+        assert not c.execute("SELECT 1 FROM jobs").fetchone()

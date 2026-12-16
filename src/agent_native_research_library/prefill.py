@@ -750,9 +750,20 @@ def _publish(directory: Path, s: Row) -> None:
 
 
 def apply(
-    lib: Library, root: Path, run: str, command: bytes, *, now: datetime | None = None
+    lib: Library,
+    root: Path,
+    run: str,
+    command: bytes,
+    *,
+    now: datetime | None = None,
+    foreground_host: Any = None,
 ) -> Row:
     """One locked transaction. Durable intent precedes any registry write."""
+    if foreground_host is not None:
+        from . import foreground
+
+        _require(now is None, "host clock required")
+        return foreground.apply(lib, root, run, command, foreground_host)
     cmd = COMMAND.validate_json(command)
     directory = _child(_root(root), run)
     if isinstance(cmd, Start):

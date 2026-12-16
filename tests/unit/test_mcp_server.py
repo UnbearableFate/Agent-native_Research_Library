@@ -11,6 +11,8 @@ EXPECTED = {
     "get_research_policy",
     "audit_dossier",
     "plan_refresh",
+    "select_working_pair",
+    "plan_working_refresh",
     "record_search_receipt",
     "record_search_receipts",
     "get_progress",

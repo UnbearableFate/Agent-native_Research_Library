@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import stat
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -11,10 +12,23 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from . import audit, dossiers, refresh
 from .library import LibraryError
+from .prefill import Budget
 
 
 class Strict(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True, allow_inf_nan=False)
+
+
+class Foreground(Strict):
+    budget_id: str = Field(min_length=1, max_length=80)
+    period: str = Field(min_length=1, max_length=80)
+    start: datetime
+    deadline: datetime
+    settle_until: datetime
+    root: str
+    project: str
+    limits: Budget
+    slots: int = Field(gt=0, le=64)
 
 
 class Policy(Strict):
@@ -23,6 +37,7 @@ class Policy(Strict):
     drafts: bool = False
     working: bool = False
     cache: bool = False
+    foreground: Foreground | None = None
 
 
 def digest(value: Any) -> str:
@@ -63,7 +78,7 @@ def authorize(lib, expected, project, action):
     require(expected == lib.registry.library_id(), "wrong_library")
     _, p = load(lib)
     require(p and project in p.projects and getattr(p, action, False), "not_authorized")
-    return digest(p.model_dump())
+    return digest(p.model_dump(mode="json"))
 
 
 def capabilities(lib):
