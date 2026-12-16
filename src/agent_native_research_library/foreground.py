@@ -22,6 +22,7 @@ class Host(Protocol):
     def verified(self, library: str, project: str) -> bool: ...
     def usage(self) -> dict: ...  # other foreground slots, scouts, downloads, next dispatch, bytes
     def terminated(self, run: str, grant: str) -> bool: ...
+    def metered(self, run: str, grant: str) -> dict[str, int] | None: ...
     def enforce(
         self, run: str, grant: dict, deadline: datetime
     ) -> None: ...  # install hard limits; no I/O dispatch
@@ -179,7 +180,11 @@ def apply(lib, root, run, command, host: Host):
                     end=cfg.deadline.isoformat(),
                     runs={},
                     closed=None,
-                    next={},
+                    next={
+                        provider: max(x["next"].get(provider, 0) for x in prior)
+                        for provider in cfg.limits.provider_seconds
+                        if prior
+                    },
                     last=now.isoformat(),
                 )
         if fp != b["fp"] or now < datetime.fromisoformat(b["last"]):
@@ -197,6 +202,7 @@ def apply(lib, root, run, command, host: Host):
             require(
                 s is None
                 and start.parent is None
+                and start.deadline.tzinfo is not None
                 and start.deadline <= cfg.deadline
                 and "prefill." + start.domain == cfg.project,
                 "invalid_slice",
@@ -228,6 +234,13 @@ def apply(lib, root, run, command, host: Host):
                 require("charged" not in g and "dispatch" not in g, "already_dispatched")
             active = [v for r in runs.values() for v in pf._active(r)]
             other = host.usage()
+            require(
+                all(
+                    type(other[k]) is int and other[k] >= 0
+                    for k in ("bytes", "slots", "scouts", "downloads")
+                ),
+                "invalid_usage",
+            )
             limits = cfg.limits
             provider = g["provider"]
             require(
@@ -264,6 +277,13 @@ def apply(lib, root, run, command, host: Host):
                 require(g["report"] == a.digest(cmd), "conflicting_report")
             else:
                 require("dispatch" in g or f.outcome in ("not_run", "cancelled"), "not_dispatched")
+                measured = host.metered(run, f.id) or {}
+                charges = {}
+                for k in ("tokens", "bytes"):
+                    v = measured.get(k, g[k])
+                    require(type(v) is int and v >= 0, "invalid_usage")
+                    charges[k] = max(v, getattr(f, k) or 0)
+                f = f.model_copy(update=charges)
                 if (
                     b["closed"]
                     or s.get("closure")
@@ -286,7 +306,13 @@ def apply(lib, root, run, command, host: Host):
                 )
                 if f.path and not b["closed"] and not s.get("closure"):
                     try:
-                        capture(lib, c, s, g, now)
+                        if configuration(lib, host)[1] != fp:
+                            b["closed"] = "revoked"
+                        else:
+                            pf._pressure(lib, s, g["bytes"])
+                            capture(lib, c, s, g, now)
+                            if configuration(lib, host)[1] != fp:
+                                b["closed"] = "revoked"
                     except (ValueError, OSError, KeyError, a.LibraryError):
                         g["capture_failed"] = True
         if op == "settle":

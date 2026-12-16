@@ -12,6 +12,9 @@ from tests.unit.test_working import operator as operator
 
 
 class Fake:
+    def metered(self, *args):
+        return None
+
     def verified(self, *args):
         return True
 
@@ -54,6 +57,22 @@ def call(lib, operator, monkeypatch):
 
     run.t = 0
     return run
+
+
+def test_untrusted_refund_and_cooldown(call):
+    call(start())
+    call(start(), "S")
+    call(reserve())
+    call(reserve(), "S")
+    dispatch = dict(op="dispatch", id="g0")
+    call(dispatch)
+    with pytest.raises(LibraryError):
+        call(dispatch, "S")
+    assert call(finish(tokens=0))["usage"]["tokens"] == 10
+    call.t = 2
+    call(dispatch, "S")
+    assert call(finish(tokens=12), "S")["closed"] == "overrun"
+    assert call(reserve(1))["closed"] == "overrun"
 
 
 def test_shared(call):
