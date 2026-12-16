@@ -11,7 +11,7 @@ import re
 import stat
 import tempfile
 from collections.abc import Iterator
-from contextlib import ExitStack, contextmanager
+from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
@@ -232,6 +232,7 @@ def _accept(
     item: SurveyItem,
     *,
     expected_digest: str | None = None,
+    admission: AbstractContextManager[None] | None = None,
 ) -> dict[str, Any]:
     _validate_existing(lib, item)
     payload = item.model_dump(mode="json", exclude={"path"}, exclude_none=True)
@@ -287,7 +288,7 @@ def _accept(
             # Only after the library owns durable bytes can the item and its job become visible.
             jid = new_id()
             now = utcnow()
-            with reg.write(durable=True) as conn:
+            with admission or nullcontext(), reg.write(durable=True) as conn:
                 conn.execute(
                     "INSERT INTO jobs(job_id,idempotency_key,type,payload_json,state,next_run,project,created_at,updated_at)"
                     " VALUES (?,?,'survey_import',?,'queued',?,?,?,?)",

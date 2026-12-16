@@ -1,0 +1,371 @@
+"""Durable per-edition acquisition and independent reader/intake outboxes."""
+
+import json
+import os
+import shutil
+import tempfile
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+from .. import native_text, survey_intake
+from ..autonomy import digest, require
+from ..errors import LibraryError
+from ..identifiers import parse_identifier
+from ..library import Library
+from ..storage import _fsync_path, hash_file
+from . import provider
+from .ledger import access, log, transaction
+from .policy import root
+from .service import Work, resolve
+
+
+def lookup(
+    lib: Library, run: str, key: str, mode: str
+) -> tuple[dict[str, Any], Work, dict[str, Any]]:
+    with transaction(lib) as c:
+        r = access(lib, c, run, mode)
+        row = c.execute("SELECT * FROM works WHERE run=? AND id=?", (run, key)).fetchone()
+        require(row, "unknown_work")
+        return r, Work.model_validate_json(row["metadata"]), dict(row)
+
+
+def stage(lib: Library, run: str, key: str) -> Path:
+    return root(lib) / "staging" / digest([run, key])
+
+
+def update(lib: Library, run: str, key: str, **fields: Any) -> None:
+    with transaction(lib) as c:
+        access(lib, c, run, "transfer")
+        names = ",".join(f"{k}=?" for k in fields)
+        c.execute(f"UPDATE works SET {names} WHERE run=? AND id=?", (*fields.values(), run, key))  # noqa: S608 - internal field names
+        if fields.get("state") == "conflict":
+            c.execute("UPDATE runs SET epoch=epoch+1 WHERE id=?", (run,))
+        log(c, run, "changed", key=key, **fields)
+
+
+def archived(lib: Library, w: Work) -> dict[str, Any] | None:
+    pid = resolve(lib, w)
+    if not pid:
+        return None
+    ident = parse_identifier(w.identifier)
+    for v in lib.registry.versions_of(pid):
+        if not v["digest"] or v.get("media_type") != "application/pdf":
+            continue
+        if ident.version and (
+            v["source"] != ident.namespace or v["version_label"] != ident.version
+        ):
+            continue
+        require(v["integrity"] == "ok", "identity_conflict")
+        path = lib.archive.artifact_path(v["digest"], "application/pdf")
+        require(path.is_file() and hash_file(path) == v["digest"], "archive_conflict")
+        return v
+    return None
+
+
+def extract(lib: Library, path: Path, out: Path) -> dict[str, Any]:
+    opts = native_text.settings(lib) | dict(
+        timeout_s=lib.cfg.native.timeout_s, memory_mb=lib.cfg.native.memory_mb
+    )
+    try:
+        code, raw, _ = native_text._run_child(
+            native_text.child_argv(path, out, opts), lib.cfg.native.timeout_s
+        )
+        data = json.loads(raw)
+    except (ValueError, native_text.ExtractionFailed) as exc:
+        raise LibraryError("parser_failed", "No usable parser result") from exc
+    require(
+        not code
+        and data.get("ok")
+        and data["page_count"] > 0
+        and data["digest"] == hash_file(path),
+        "corrupt",
+    )
+    return dict(data)
+
+
+def verify(lib: Library, path: Path, work: Work) -> str:
+    with path.open("rb") as f:
+        require(f.read(5) == b"%PDF-", "not_pdf")
+        f.seek(max(0, path.stat().st_size - 1024))
+        require(f.read().rstrip().endswith(b"%%EOF"), "incomplete")
+    with tempfile.TemporaryDirectory(dir=root(lib)) as folder:
+        summary = extract(lib, path, Path(folder))
+        first = Path(folder) / "p00001.txt"
+        if first.exists():
+            import re
+
+            text = first.read_text()
+            stamps = re.findall(r"arXiv:\s*(\d{4}\.\d{4,5}v\d+)", text)
+            ident = parse_identifier(work.identifier)
+            require(not stamps or ident.value + str(ident.version) in stamps, "edition_conflict")
+    return str(summary["digest"])
+
+
+def quota(lib: Library, path: Path, h: str) -> None:
+    limit = lib.cfg.library.max_archive_bytes
+    if limit:
+        with lib.registry.read() as c:
+            used, known = c.execute(
+                "SELECT COALESCE(SUM(bytes),0),COALESCE(MAX(digest=?),0) FROM (SELECT digest,MAX(size_bytes) AS bytes FROM (SELECT digest,size_bytes FROM versions WHERE digest IS NOT NULL UNION ALL SELECT digest,size_bytes FROM survey_items WHERE digest IS NOT NULL) GROUP BY digest)",
+                (h,),
+            ).fetchone()
+        require(known or used + path.stat().st_size <= limit, "quota_exceeded")
+
+
+def acquire(lib: Library, run: str, key: str, transport: httpx.BaseTransport | None = None) -> None:
+    with provider.lock(lib, "edition:" + key):
+        r, w, row = lookup(lib, run, key, "transfer")
+        if row["state"] not in ("pending", "active", "retry_wait") or row["retry"] > time.time():
+            return
+        path = stage(lib, run, key)
+        temp = path.with_suffix(".part")
+        temp.unlink(missing_ok=True)
+        try:
+            if v := archived(lib, w):
+                update(
+                    lib,
+                    run,
+                    key,
+                    state="reused",
+                    paper=v["paper_id"],
+                    version=v["version_id"],
+                    hash=v["digest"],
+                    intake="not_needed",
+                    error=None,
+                )
+                path.unlink(missing_ok=True)
+                return
+            ident = parse_identifier(w.identifier)
+            require(ident.namespace == "arxiv" and ident.version, "edition_required")
+            require("arxiv" in r["scope"].providers, "provider_denied")
+            require(
+                any(
+                    path.is_relative_to(d.expanduser().resolve())
+                    for d in lib.cfg.library.import_dirs
+                ),
+                "import_not_allowed",
+            )
+            require(
+                shutil.disk_usage(path.parent).free > lib.cfg.library.max_pdf_bytes * 2, "pressure"
+            )
+            with transaction(lib) as c:
+                joined = c.execute(
+                    "SELECT w.run,w.hash FROM works w JOIN runs r ON w.run=r.id WHERE w.id=? AND w.run!=? AND w.state='verified' AND w.intake IN ('pending','accepted') AND r.account=? AND json_extract(r.spec,'$.project')=? AND json_extract(r.spec,'$.cohort')=?",
+                    (key, run, r["account"], r["scope"].project, r["scope"].cohort),
+                ).fetchone()
+            if not path.exists():
+                if joined and stage(lib, joined[0], key).is_file():
+                    os.link(stage(lib, joined[0], key), temp)
+                    require(hash_file(temp) == joined[1], "archive_conflict")
+                else:
+                    update(lib, run, key, state="active", attempt=row["attempt"] + 1)
+                    provider.download(lib, run, w.identifier, temp, transport)
+                h = verify(lib, temp, w)
+                quota(lib, temp, h)
+                temp.chmod(0o400)
+                _fsync_path(temp)
+                lookup(lib, run, key, "transfer")
+                temp.replace(path)
+                _fsync_path(path.parent)
+            else:
+                h = verify(lib, path, w)
+                quota(lib, path, h)
+            update(lib, run, key, state="verified", hash=h, error=None, retry=0)
+        except (OSError, LibraryError) as e:
+            code = e.code if isinstance(e, LibraryError) else "storage"
+            if code in ("cancelled", "revoked", "absent", "not_running", "invalid_policy"):
+                raise
+            state = "conflict" if code.endswith("conflict") else "retry_wait"
+            if code in (
+                "unavailable",
+                "too_large",
+                "edition_required",
+                "provider_denied",
+                "redirect_denied",
+                "not_pdf",
+                "corrupt",
+            ):
+                state = "unavailable"
+            with transaction(lib) as c:
+                pace = c.execute("SELECT until FROM pacing WHERE provider='arxiv'").fetchone()
+            after = (
+                pace[0]
+                if pace and code == "cooldown"
+                else time.time() + min(3600, 5 * 2 ** min(row["attempt"], 10))
+            )
+            update(lib, run, key, state=state, error=code, retry=after)
+        finally:
+            temp.unlink(missing_ok=True)
+
+
+@contextmanager
+def admission(lib: Library, run: str) -> Iterator[None]:
+    with transaction(lib) as c:
+        access(lib, c, run, "transfer")
+        yield
+
+
+def handoff(lib: Library, run: str, key: str) -> None:
+    with provider.lock(lib, "handoff:" + digest([run, key])):
+        r, w, row = lookup(lib, run, key, "transfer")
+        if row["state"] != "verified" or row["intake"] in ("archived", "failed"):
+            return
+        ident = parse_identifier(w.identifier)
+        path = stage(lib, run, key)
+        submission = (
+            "aq-"
+            + digest([r["account"], r["scope"].project, r["scope"].cohort, key, row["hash"]])[:48]
+        )
+        items = survey_intake.get_survey_status(lib, submission)["items"]
+        if not items:
+            item = survey_intake.SurveyItem(
+                item_id=key,
+                source_kind="paper",
+                source_url=f"https://arxiv.org/abs/{ident.value}{ident.version}",
+                identifiers=[str(ident)],
+                version_label=ident.version,
+                path=str(path),
+                media_type="application/pdf",
+            )
+            try:
+                ack = survey_intake._accept(
+                    lib,
+                    submission,
+                    r["scope"].project,
+                    item,
+                    expected_digest=row["hash"],
+                    admission=admission(lib, run),
+                )
+            except LibraryError as e:
+                if e.code == "changed_file":
+                    update(lib, run, key, state="conflict", intake="failed", error=e.code)
+                else:
+                    update(lib, run, key, error=e.code, retry=time.time() + 60)
+                return
+            update(lib, run, key, intake="accepted", job=ack["job_id"], error=None)
+            return
+        item = items[0]
+        job = lib.registry.get_job(item["job_id"])
+        require(
+            job and job["payload"]["digest"] == row["hash"] and item["item_id"] == key,
+            "receipt_conflict",
+        )
+        if item["import_state"] == "permanent_failure":
+            update(lib, run, key, intake="failed", error=item["error_code"], job=item["job_id"])
+        elif item["import_state"] == "succeeded":
+            v = lib.registry.get_version(item["version_id"])
+            if (
+                not v
+                or v["digest"] != row["hash"]
+                or v["paper_id"] != resolve(lib, w)
+                or v["version_label"] != ident.version
+                or v["integrity"] != "ok"
+            ):
+                update(lib, run, key, state="conflict", intake="failed", error="binding_conflict")
+                return
+            update(
+                lib,
+                run,
+                key,
+                intake="archived",
+                version=v["version_id"],
+                paper=v["paper_id"],
+                job=item["job_id"],
+                error=None,
+            )
+            path.unlink(missing_ok=True)
+        elif row["intake"] != "accepted":
+            update(lib, run, key, intake="accepted", job=item["job_id"], error=None)
+
+
+def read(
+    lib: Library, run: str, key: str, page: int = 1, offset: int = 0, limit: int = 8000
+) -> dict[str, Any]:
+    r, w, row = lookup(lib, run, key, "read")
+    require(r["scope"].workflow != "research-prefill", "preparation_only")
+    require(
+        row["state"] in ("reused", "verified") and page >= 1 and offset >= 0 and 0 < limit <= 50000,
+        "not_readable",
+    )
+    path = stage(lib, run, key)
+    if row["version"] or not path.exists():
+        path = lib.archive.artifact_path(row["hash"], "application/pdf")
+    with tempfile.TemporaryDirectory(dir=root(lib)) as folder:
+        pinned = Path(folder) / "pinned.pdf"
+        try:
+            os.link(path, pinned)
+        except FileNotFoundError:
+            os.link(lib.archive.artifact_path(row["hash"], "application/pdf"), pinned)
+        quota(lib, pinned, row["hash"])
+        summary = extract(lib, pinned, Path(folder))
+        require(
+            summary["digest"] == row["hash"] and page <= summary["page_count"], "stale_or_invalid"
+        )
+        file = Path(folder) / f"p{page:05d}.txt"
+        text = file.read_text()[offset : offset + limit] if file.is_file() else ""
+    with transaction(lib) as c:
+        access(lib, c, run, "read")
+        current = c.execute("SELECT * FROM works WHERE run=? AND id=?", (run, key)).fetchone()
+        require(
+            current["hash"] == row["hash"] and current["state"] != "conflict", "binding_conflict"
+        )
+        pin = dict(
+            key=key,
+            identifier=w.identifier,
+            hash=row["hash"],
+            actor=r["scope"].cohort,
+            representation="native",
+            page=page,
+            offset=offset,
+            chars=len(text),
+            scope="sections",
+            gap=summary["pages"][page - 1]["gap"],
+        )
+        ref = digest([run, pin, text]) if text.strip() else None
+        if ref:
+            log(c, run, "read", ref=ref, **pin)
+        return pin | dict(
+            ref=ref,
+            text=text or None,
+            paper_id=current["paper"],
+            version_id=current["version"],
+            pages=summary["page_count"],
+        )
+
+
+def pump(lib: Library, run: str, transport: httpx.BaseTransport | None = None) -> dict[str, Any]:
+    """One resumable pass, not a polling loop. Import is always the normal worker's job."""
+    with transaction(lib) as c:
+        access(lib, c, run, "transfer")
+        keys = list(
+            c.execute(
+                "SELECT id,state,intake FROM works WHERE run=? AND retry<=? AND (state IN ('active','pending','retry_wait') OR (state='verified' AND intake IN ('pending','accepted'))) ORDER BY state='verified' DESC,attempt,rowid",
+                (run, time.time()),
+            )
+        )
+    errors = {}
+    blocked = False
+    for key, state, _intake in keys:
+        try:
+            if state != "verified":
+                if blocked:
+                    continue
+                acquire(lib, run, key, transport)
+                _, _, row = lookup(lib, run, key, "transfer")
+                blocked = row["error"] in (
+                    "cooldown",
+                    "pressure",
+                    "provider_outage",
+                    "quota_exceeded",
+                )
+            handoff(lib, run, key)
+        except (LibraryError, OSError) as e:
+            errors[key] = e.code if isinstance(e, LibraryError) else "storage"
+            if errors[key] not in ("busy", "storage", "receipt_conflict"):
+                raise
+    return dict(eligible=len(keys), deferred=blocked, errors=errors)

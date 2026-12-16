@@ -52,7 +52,7 @@ def start(lib, request="x", task="task"):
     )
 
 
-@pytest.fixture
+@pytest.fixture(name='run')
 def run(lib, grant):
     l.install(lib, lib.registry.library_id())
     run = start(lib)
