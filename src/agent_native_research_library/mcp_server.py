@@ -284,7 +284,7 @@ def read_paper_tool(
     parser's page). Find a table or formula in the index by its label and content, never by a
     page or offset of the other source. Choose the clearest representation; cross-check decisive
     numbers, ambiguous layout and conflicts with another representation, including the pinned
-    page image (pdf_path) as needed. Report unresolved gaps. Returned text logs its read scope."""
+    page image (pdf_path) as needed. Report unresolved gaps. Returned text normally logs its read scope; check read_not_recorded."""
     return read_paper(
         lib(),
         paper_id,
@@ -365,7 +365,7 @@ def search_annotations(
 def get_novelty_state(
     project: str, proposal_id: str | None = None, evidence_mode: str = "available_index"
 ) -> dict[str, Any]:
-    """Resume a formal novelty check: the claims, evidence (with stale/abstract-only/unverified
+    """Start or resume a formal novelty check: the claims, evidence (with stale/abstract-only/unverified
     flags), queries already run with their last date, judgements, reviews and the configured
     search-subagent model of one proposal of the project (proposal_id; default ""), plus an index
     of all its proposals. It saves re-reading papers; it does not replace searching. Pending quote

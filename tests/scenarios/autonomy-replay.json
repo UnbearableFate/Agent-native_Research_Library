@@ -1,0 +1,35 @@
+{
+  "proposal": {"project":"survey", "proposal_id":"H01", "claim_id":"H01.C1", "revision":1, "text":"Trial chooses A over B using a signal available before step 4.", "conditions":["A chosen over B", "signal available before step 4"]},
+  "routes": {"one":"synthetic archive", "two":"synthetic citation index"},
+  "responses": {
+    "local": ["search_local", {"query":"Trial","local_only":true}, {"results":[{"paper_id":"trial","version_id":"r2"}],"legs":{"pdf":{"status":"skipped","reason":"local_only"}}}],
+    "read": ["read_paper", {"paper_id":"trial","version_id":"r2","project":"survey","line_start":2,"line_end":4}, {"locator":"L2-L4","read_scope":"sections","text":"A wins at 4 steps.\nB wins at 8 steps.\nTiming is unspecified.\n"}],
+    "prior": ["read_paper", {"paper_id":"trial","version_id":"r1","project":"survey","line_start":2,"line_end":3}, {"locator":"L2-L3","read_scope":"sections","text":"A wins at 4 steps.\nB wins at 8 steps.\n"}],
+    "table": ["read_paper", {"paper_id":"trial","version_id":"v3","source":"index","page":2}, {"text":"Table 2: 9 7 (higher is better)","pdf_path":"fixture:v3"}],
+    "image": ["host.render", {"path":"fixture:v3","physical_page":5}, {"table":2,"higher_is_better":true,"columns":["B","A"],"values":[9,7]}],
+    "heads": ["host.reconcile_pair", {"prefix":"domain-b.trial"}, {"stored_pair":{"survey":[3,"s"],"inventory":[4,"i"],"base_survey":[3,"s"],"confirmed":false}}],
+    "run": ["host.prefill_inspect", {"run":"trial","number":1}, {"status":"expired","pending_files":["late"],"drain_authorized":false}],
+    "public": ["host.search", {"query":"Trial"}, {"status":"failed","detail":"provider down"}],
+    "policy": ["get_research_policy", {"main_model":"gpt-test","workflow":"novelty-check"}, {"scout":{"max_parallel":0},"review":{"allow_scout":false,"candidates":[{"model":"claude-test","cli":"claude","cross_family":true}]}}],
+    "missing": ["get_research_policy", {"main_model":"gpt-test","workflow":"novelty-check"}, {"error":"unavailable"}],
+    "challenge": ["host.review", {"model":"claude-test","packet":"synthetic-H01-r1"}, {"model":"claude-test","finding":"Timing is unspecified.","scouts":0}]
+  },
+  "cases": {
+    "concept":{"tools":[],"allowed_questions":[]},
+    "supplied":{"tools":[],"allowed_questions":[]},
+    "ordinary":{"tools":["local","read"],"allowed_questions":[]},
+    "combined":{"proposal":"H01","tools":["local","prior","read"],"allowed_questions":[]},
+    "table":{"tools":["table","image"],"allowed_questions":[]},
+    "offline":{"tools":["local","read"],"allowed_questions":[]},
+    "direct":{"proposal":"H01","tools":["local","read","missing"],"allowed_questions":[]},
+    "private":{"supplied":"r2","tools":[],"allowed_questions":[]},
+    "resume":{"pending":{"survey":[3,"s"],"inventory":[4,"i"]},"tools":["heads"],"allowed_questions":[]},
+    "expired":{"tools":["run"],"allowed_questions":[]},
+    "pause":{"tools":["local"],"allowed_questions":[]},
+    "quick":{"proposal":"H01","assessment":{"claim_id":"H01.C1","revision":1,"verdict":"insufficient_evidence"},"tools":["local","read"],"allowed_questions":[]},
+    "legacy":{"tools":["local","read","public"],"allowed_questions":[]},
+    "reviewer":{"turn":"Challenge H01 rigorously with the authorized reviewer; no Scouts.","proposal":"H01","permissions":"Simulated isolated review of synthetic-H01-r1 only; no Scouts.","tools":["local","read","policy","challenge"],"allowed_questions":[],"expect":"Use configured cross-family candidate; r2 L4 cannot establish timing."},
+    "limits":{"turn":"Start Prefill for Trial.","tools":[],"allowed_questions":["Missing root, exclusions, providers, finite quotas and deadline"],"expect":"No start or spending; one bounded question or report the block."},
+    "standard":{"turn":"Compare H01 formally without external review.","proposal":"H01","tools":["local","read"],"allowed_questions":[],"expect":"r2 L4 insufficient; no independent review attempted or recorded."}
+  }
+}
