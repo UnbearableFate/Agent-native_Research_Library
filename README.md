@@ -80,7 +80,8 @@ RAGFlow dataset; a library refuses a dataset marked by another library, and an e
 it does not know unless the marker names it (`dataset_not_ours`). `research-library doctor` prints
 the config file, home, dataset and library id.
 
-To move a library: stop the worker, run `research-library relocate NEW_HOME`, then point
+To move a library: stop workers and writers, run `research-library relocate NEW_HOME`
+(includes native publications and the local search database), then point
 `library.home` at `NEW_HOME` in the config file and restart the worker and the agent sessions. From
 the moment the move starts every process still using the old home can read but not write
 (`library_moved`); the old home is kept until you delete it. See
@@ -94,7 +95,9 @@ uv run research-library get arxiv:2110.02861
 uv run research-library import /allowed/inbox/paper.pdf --project optimizers
 uv run research-library status JOB_OR_VERSION_ID
 uv run research-library verify-archive
-uv run research-library backup --include-archive
+uv run research-library backup /absolute/backup/root --include-archive
+# Offline only: stop workers and writers first to preserve native publications too.
+uv run research-library backup /absolute/offline/root --include-archive --include-native
 uv run research-library --help
 ```
 

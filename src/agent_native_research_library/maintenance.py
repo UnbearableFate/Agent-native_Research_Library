@@ -92,13 +92,47 @@ def prune_backups(dest_root: Path, keep: int, *, protect: Path | None = None) ->
     return sorted(d.name for d in doomed)
 
 
+def _copy_native(source: Path, target: Path) -> None:
+    """Copy a quiescent native cache, preserving publication IDs and revocations.
+
+    Skip unpublished scratch files. SQLite backup includes committed WAL frames;
+    never transfer locks, journals or shared memory between filesystems.
+    """
+    if not source.is_dir():
+        return
+    target.mkdir(mode=0o700)
+    if (source / "pdfium").is_dir():
+        shutil.copytree(
+            source / "pdfium", target / "pdfium", ignore=shutil.ignore_patterns(".staging")
+        )
+    index = source / "search.sqlite3"
+    if index.is_file():
+        with (
+            contextlib.closing(
+                sqlite3.connect(index.resolve().as_uri() + "?mode=ro", uri=True)
+            ) as src,
+            contextlib.closing(sqlite3.connect(target / index.name)) as dst,
+        ):
+            src.backup(dst)
+            dst.execute("PRAGMA journal_mode=DELETE")
+            if dst.execute("PRAGMA quick_check").fetchone() != ("ok",):
+                raise LibraryError("copy_failed", "native search snapshot failed quick_check")
+
+
 def backup(
-    lib: Library, dest_root: Path, *, include_archive: bool = False, keep: int | None = None
+    lib: Library,
+    dest_root: Path,
+    *,
+    include_archive: bool = False,
+    include_native: bool = False,
+    keep: int | None = None,
 ) -> dict[str, Any]:
     """Write ``dest_root/<UTC stamp>/`` (registry snapshot, metadata, manifest[, archive]).
 
     Built in a temp dir and renamed into place; an existing backup is never overwritten.
     """
+    if include_native and not include_archive:
+        raise LibraryError("invalid_argument", "--include-native requires --include-archive")
     if keep is not None and keep < 1:
         raise LibraryError("invalid_argument", "--keep must be at least 1")
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
@@ -127,6 +161,8 @@ def backup(
             )
         else:
             lib.registry.backup_to(tmp / "registry.sqlite3")
+        if include_native:
+            _copy_native(lib.cfg.native_dir, tmp / "native")
         meta = lib.cfg.metadata_dir
         if meta.is_dir():
             shutil.copytree(meta, tmp / "metadata")
@@ -135,6 +171,7 @@ def backup(
             "created_at": stamp,
             "format": 1,
             "includes_archive": include_archive,
+            "includes_native": (tmp / "native").is_dir(),
             "archive_artifacts": ver["artifacts"],
             "archive_ok_at_backup": ver["ok"],
             "archive_missing": ver["missing"],
@@ -158,15 +195,19 @@ def restore(src: Path, home: Path) -> dict[str, Any]:
     if not mf.is_file() or not (src / "registry.sqlite3").is_file():
         raise LibraryError("invalid_backup", f"{src} is not a research-library backup")
     home = home.expanduser()
-    if (home / "registry.sqlite3").exists() or (home / "archive").exists():
+    if any((home / name).exists() for name in ("registry.sqlite3", "archive", "native")):
         raise LibraryError("not_empty", f"{home} already holds a library; refusing to overwrite")
     manifest = json.loads(mf.read_text())
+    if manifest.get("includes_native") and not (src / "native").is_dir():
+        raise LibraryError("invalid_backup", "missing native cache declared by manifest")
     home.mkdir(parents=True, exist_ok=True, mode=0o700)
     shutil.copy2(src / "registry.sqlite3", home / "registry.sqlite3")
     if (src / "metadata").is_dir():
         shutil.copytree(src / "metadata", home / "metadata")
     if (src / "archive").is_dir():
         shutil.copytree(src / "archive", home / "archive")
+    if manifest.get("includes_native"):
+        _copy_native(src / "native", home / "native")
     _repoint_paths(home / "registry.sqlite3", home)
     return {"restored_to": str(home), "includes_archive": manifest.get("includes_archive", False)}
 
@@ -268,6 +309,7 @@ def relocate(lib: Library, new_home: Path, *, cancel: bool = False) -> dict[str,
                     tmp / sub,
                     ignore=shutil.ignore_patterns(".capture-*", ".publish.lock"),
                 )
+        _copy_native(lib.cfg.native_dir, tmp / "native")
         copied = Archive(tmp)
         con = sqlite3.connect(tmp / "registry.sqlite3")
         try:

@@ -353,6 +353,12 @@ def verify_archive_cmd(json_out: JsonOpt = False) -> None:
 def backup(
     dest: Annotated[Path, typer.Argument(help="directory that will hold the timestamped backup")],
     include_archive: Annotated[bool, typer.Option(help="also copy archived PDFs")] = False,
+    include_native: Annotated[
+        bool,
+        typer.Option(
+            help="include native cache with --include-archive; stop workers and writers first"
+        ),
+    ] = False,
     keep: Annotated[
         int | None,
         typer.Option(help="after a successful backup, delete this tool's older backups beyond N"),
@@ -362,7 +368,12 @@ def backup(
     """Consistent registry snapshot + metadata (+ archive). Never overwrites; no secrets."""
     from . import maintenance
 
-    _emit(maintenance.backup(_lib(), dest, include_archive=include_archive, keep=keep), json_out)
+    _emit(
+        maintenance.backup(
+            _lib(), dest, include_archive=include_archive, include_native=include_native, keep=keep
+        ),
+        json_out,
+    )
 
 
 @app.command()
@@ -388,8 +399,8 @@ def relocate(
     json_out: JsonOpt = False,
 ) -> None:
     """Move this library to NEW_HOME: running processes stop writing to the old home, the
-    registry, archive and metadata are copied and checked, the old home is marked as moved.
-    Stop the worker first. Edits neither the config file nor the RAGFlow dataset."""
+    registry, archive, metadata and native cache are copied, the old home is marked as moved.
+    Stop workers and writers first. Edits neither the config file nor the RAGFlow dataset."""
     from . import maintenance
 
     if new_home is None and not cancel:
