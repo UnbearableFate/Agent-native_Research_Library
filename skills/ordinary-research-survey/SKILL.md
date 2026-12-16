@@ -5,6 +5,8 @@ description: Give a focused, source-grounded overview of a research or engineeri
 
 # Ordinary research survey
 
+No cache setup for direct work. For parallel public leads follow the shared coordinator rules; do not start a separate Prefill run.
+
 Answer concepts or analyze supplied material directly when no outside evidence is needed. Otherwise use [evidence.md](evidence.md). No run directory, formal ledger, dossier or reviewer is required.
 
 1. Infer the question and time window. Resolve known IDs directly. Before public discovery check local holdings, then pursue gaps and counterexamples. For complementary searches use [search-strategy.md](search-strategy.md) with `workflow="ordinary-research-survey"`. Stop when the answer is supported, further searches add little or the budget ends.

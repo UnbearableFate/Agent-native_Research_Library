@@ -10,6 +10,8 @@ Per caller, live ceiling = min(policy `scout.max_parallel`, owner cap, available
 
 ## Plan and run
 
+For parallel public work a trusted coordinator may batch session claims. Dispatch only GRANTED owners after normal permission and budget checks. Defer IN_PROGRESS and unknown owners. READY is a lead from the original attempt, never another search, receipt, independent judgment or read. Return route, counts, recommended IDs, gaps and a page handle. Keep independent work isolated. Without a coordinator use private assignments; never bypass pending work.
+
 Start from local holdings (metadata only for Prefill). Group keywords by mechanism, synonyms, historical and adjacent terminology, negatives, setting and implementation. Cross families with genuinely different permitted channels. For a simple lookup answer from the available original. For parallel or replayable searches keep a compact run-local plan and per-assignment attempts (Prefill uses its coordinator; Ordinary may use context). One row per cell: ID, task, round, family, channel, window, purpose, required/optional, owner, attempt IDs or gap. Append follow-ups; preserve initial denominator and failures.
 
 Example for A/B/C: first assign A+B on arXiv, A+C on OpenReview and B+C on a citation index. Then swap searchers for C on arXiv, B on OpenReview and A on the index. This is six then three cells, not nine independent confirmations. One owner per cell. Group compatible work; do not fill idle slots with redundant queries. Reserve capacity for alternative terms discovered independently without seeding every Scout with the same hits. Deduplicate by work and edition, not title. Mirrors and repeated citations are not independent experiments.
