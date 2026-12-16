@@ -42,6 +42,7 @@ class FixtureGateway:
             raise ValueError("invalid limit")
         self.remaining = total
         self.forwarded = 0
+        self.overshoot = 0
         self.stopped = False
 
     def invoke(self, body, generation_bound, upstream):
@@ -61,7 +62,10 @@ class FixtureGateway:
             reported_input += (
                 usage["cache_creation_input_tokens"] + usage["cache_read_input_tokens"]
             )
-        if actual > reserved or reported_input != input_size:
+        excess = max(0, actual - reserved)
+        self.overshoot = max(self.overshoot, excess)
+        if reported_input > input_size or actual - reported_input > generation_bound:
+            self.remaining -= excess
             raise ValueError("untrusted provider contract")
         self.remaining += reserved - actual
         self.stopped = False

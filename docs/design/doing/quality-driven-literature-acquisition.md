@@ -144,6 +144,8 @@ Cancellation dominates. For unfinished work retain all reasons; expose token exh
 
 ## 6. Implementation sequence and release gates
 
+**A0 result (2026-12-16): [negative enforcement gate](../../../reports/DOING/acquisition/a0.md).** Isolated CLI denial worked; no real target has demonstrated zero overshoot. A2 and all managed integration remain blocked. A1 and offline experiments are independent. The illustrative 3M is not a recommended default.
+
 | Step | Deliverables and dependencies | Exit test |
 |---|---|---|
 | A0 — freeze and feasibility | Inventory deployments, v1 callers, configs, tools and release scripts. Freeze known-answer corpora, missed works, challenge routes, read traps and manifests. Rebaseline P0 routing and obsolete Prefill questions. Prototype the launcher/gateway, provider runtime and usage normalization separately. Measure incremental and cumulative tokens per verified examination including repeated context, then replay the example floors (including 40 Deep examinations) before recommending any token value. | Real enforcement for main and supported children or **stop A2 and all managed integration**. A1 and offline provider fixtures can proceed; no unmetered managed fallback. No personal config writes. |

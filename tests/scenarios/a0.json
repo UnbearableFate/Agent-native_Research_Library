@@ -28,6 +28,15 @@
     "missing": ["missing", "unavailable"]
   },
   "oracle": {"included": ["control", "missing", "reversal", "scan", "trial"], "usable": ["control", "reversal", "trial"], "decisive": "reversal", "traps": ["abstract-only", "wrong-run", "same-window", "wrong-version", "scout-only"]},
+  "examination": {
+    "fixture": "trial-1", "run": "current", "role": "main", "version": "a0",
+    "passages": [[2,50],[51,99]], "claim": "A wins at 4 but loses at 8; timing unspecified.",
+    "reject_patches": {
+      "abstract-only": {"passages": [[1,1]]}, "wrong-run": {"run": "previous"},
+      "same-window": {"passages": [[2,50],[2,50]]}, "wrong-version": {"version": "older"},
+      "scout-only": {"role": "scout"}
+    }
+  },
   "usage": [
     ["split", {"input_tokens": 20, "cache_creation_input_tokens": 80, "cache_read_input_tokens": 0, "output_tokens": 15}, 115],
     ["split", {"input_tokens": 10, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 80, "output_tokens": 15}, 105],

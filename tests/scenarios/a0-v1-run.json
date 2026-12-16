@@ -1,0 +1,10 @@
+{
+  "format":1,"library":"fixture-library","run":"R","project":"prefill.trial",
+  "brief":{"op":"start","domain":"trial","scope":"Trial","exclusions":"private","cutoff":"2025-01-01","deadline":"2025-01-03T00:00:00Z","mode":"bootstrap","parent":null,"gap":null},
+  "budget":{"queries":2,"candidates":3,"files":1,"bytes":5000,"tokens":500,"retries":2,"scouts":1,"downloads":1,"min_free":1,"low":2,"high":5,"provider_seconds":{"fixture":1}},
+  "started":"2025-01-02T00:00:00+00:00",
+  "routes":{"base":{"id":"base","family":"keyword","provider":"fixture","query":"Trial","since":null}},
+  "grants":{},"next":{},"candidates":{},
+  "events":[{"at":"2025-01-02T00:00:00+00:00","op":"start","domain":"trial","scope":"Trial","exclusions":"private","cutoff":"2025-01-01","deadline":"2025-01-03T00:00:00Z","mode":"bootstrap","parent":null,"gap":null}],
+  "stopped":false,"paused":false,"throttled":false,"number":0,"checkpoint":"2025-01-02T00:00:00+00:00"
+}

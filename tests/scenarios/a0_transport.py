@@ -22,18 +22,29 @@ def probe(cli, model):
         def log_message(self, *_):
             pass
 
-        def do_POST(self):
-            n = int(self.headers.get("Content-Length", "0"))
-            payload = json.loads(self.rfile.read(n))
-            events.append(
-                {
-                    "route": self.path.split("?")[0],
-                    "model": payload.get("model"),
-                    "body_bytes": n,
-                    "max_tokens": payload.get("max_tokens"),
-                    "max_output_tokens": payload.get("max_output_tokens"),
-                }
-            )
+        def __getattr__(self, name):
+            if name.startswith("do_"):
+                return self.deny
+            raise AttributeError(name)
+
+        def deny(self):
+            event = {"method": self.command, "route": self.path.split("?")[0], "model": None}
+            events.append(event)
+            length = self.headers.get("Content-Length", "")
+            if (
+                length.isdecimal()
+                and len(length) <= 7
+                and not self.headers.get("Transfer-Encoding")
+            ):
+                raw = self.rfile.read(int(length))
+                event["body_bytes"] = len(raw)
+                try:
+                    payload = json.loads(raw)
+                except ValueError:
+                    payload = None
+                if isinstance(payload, dict):
+                    for key in ("model", "max_tokens", "max_output_tokens"):
+                        event[key] = payload.get(key)
             self.send_response(403)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
@@ -111,6 +122,20 @@ def probe(cli, model):
             thread.join()
 
 
+def check_denial(result):
+    route = "/v1/messages" if result["cli"] == "claude" else "/v1/responses"
+    events = result["observed"]
+    if not (
+        result["exit"] == 1
+        and result["saw_denial"]
+        and len(events) == 1
+        and events[0]["method"] == "POST"
+        and events[0]["route"] == route
+        and events[0]["model"] == result["target"]
+    ):
+        raise RuntimeError("unexpected A0 denial trace; no capability established")
+
+
 def launch():
     pi = Path(shutil.which("pi")).resolve().parents[1] / "install"
     release = (pi / "releases" / (pi / "current-version").read_text().strip()).resolve()
@@ -165,9 +190,13 @@ def launch():
 
 if __name__ == "__main__":
     if Path(sys.argv[0]) == Path("/probe.py") and os.getcwd() == "/tmp":
-        for target in ("claude-sonnet-5-5", "claude-opus-5-5", "haiku-5.5"):
-            print(json.dumps(probe("claude", target)), flush=True)
-        for target in ("gpt-6.3-astra", "gpt-6-luna"):
-            print(json.dumps(probe("pi", target)), flush=True)
+        for cli, targets in (
+            ("claude", ("claude-sonnet-5-5", "claude-opus-5-5", "haiku-5.5")),
+            ("pi", ("gpt-6.3-astra", "gpt-6-luna")),
+        ):
+            for target in targets:
+                result = probe(cli, target)
+                print(json.dumps(result), flush=True)
+                check_denial(result)
     else:
         launch()
