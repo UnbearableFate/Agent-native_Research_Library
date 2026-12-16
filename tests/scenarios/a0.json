@@ -1,0 +1,40 @@
+{
+  "baseline": "cc53e8f",
+  "mode": "offline fixture only",
+  "legacy_start": {
+    "op": "start", "domain": "trial", "scope": "Trial", "exclusions": "private",
+    "cutoff": "2025-01-01", "deadline": "2025-01-03T00:00:00Z",
+    "budget": {"queries": 2, "candidates": 3, "files": 1, "bytes": 5000, "tokens": 500, "retries": 2, "scouts": 1, "downloads": 1, "min_free": 1, "low": 2, "high": 5, "provider_seconds": {"fixture": 1}},
+    "routes": [{"id": "base", "family": "keyword", "provider": "fixture", "query": "Trial"}]
+  },
+  "v2_routing_overlay": {
+    "limits": {"managed_authorized": "open explicit prefill without a limits question", "unmetered": "blocked: unenforceable_host", "allowed_questions": []},
+    "expired": {"legacy": "preserve expiry and no drain", "managed": "no expiry event; reconcile active work under current authority"},
+    "ordinary": {"intent": "survey", "adapter": "ordinary-research-survey", "nested_prefill": false},
+    "quick": {"managed": false, "save_assessment": false},
+    "concept": {"managed": false},
+    "supplied": {"managed": false}
+  },
+  "routes": {
+    "base": [["trial-preprint", "trial-journal"], ["control", "unrelated"]],
+    "historical-alias": [["reversal", "scan"]],
+    "forward-citation": [["reversal", "missing"]],
+    "challenge": [["control", "trial-journal"]]
+  },
+  "works": {
+    "trial-preprint": ["trial", "valid"], "trial-journal": ["trial", "valid"],
+    "control": ["control", "valid"], "unrelated": [null, "exclude"],
+    "reversal": ["reversal", "valid"], "scan": ["scan", "no-text"],
+    "missing": ["missing", "unavailable"]
+  },
+  "oracle": {"included": ["control", "missing", "reversal", "scan", "trial"], "usable": ["control", "reversal", "trial"], "decisive": "reversal", "traps": ["abstract-only", "wrong-run", "same-window", "wrong-version", "scout-only"]},
+  "usage": [
+    ["split", {"input_tokens": 20, "cache_creation_input_tokens": 80, "cache_read_input_tokens": 0, "output_tokens": 15}, 115],
+    ["split", {"input_tokens": 10, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 80, "output_tokens": 15}, 105],
+    ["inclusive", {"input_tokens": 100, "cached_tokens": 80, "output_tokens": 40, "reasoning_tokens": 25}, 140],
+    ["disjoint", {"input_tokens": 100, "output_tokens": 15, "reasoning_tokens": 25}, 140]
+  ],
+  "profiles": {
+    "ordinary": [30,20,10], "deep": [150,100,40], "standard": [50,30,15], "rigorous": [100,60,30], "prefill": [500,300,0]
+  }
+}
