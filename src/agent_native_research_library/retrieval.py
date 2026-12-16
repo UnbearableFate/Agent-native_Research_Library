@@ -536,9 +536,9 @@ LAYOUT_NOTE = (
     "native PDF text of physical pages: columns, tables, formulas and figure labels may be out of "
     "order or incomplete. An indexed version also has its tables as Markdown and formulas as LaTeX "
     "(source=index), placed by the parser's own page positions: find them there by label and "
-    "content, never by this page or offset, and check each decisive number against this text. "
-    "View the rendered page (pdf_path) only for a plotted value, a disagreement or a row or column "
-    "you cannot attribute; else state the gap"
+    "content, never by this page or offset. Cross-check decisive numbers, disagreements and "
+    "ambiguous layout against another representation such as the pinned page image (pdf_path); "
+    "report unresolved gaps"
 )
 OUTLINE_NOTE = (
     "navigation only: headings and captions found heuristically in the text (one can be missing "

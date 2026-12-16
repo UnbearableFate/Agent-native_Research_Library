@@ -1,14 +1,15 @@
 # Agent-native Research Library
 
-A shared local research library for agents. An ordinary survey searches existing material first, delegates web discovery to the host agent, and submits selected originals and structured reading notes in one batch. The agent answers from the evidence it has read as soon as the library acknowledges receipt. A worker handles archival and indexing in the background.
+A shared local research library for agents. Answer concepts and supplied-text questions directly when no outside evidence is needed. Resolve known identifiers directly and check holdings before public discovery. Queue permitted originals incrementally; answer from actual reads without waiting for indexing. Report consequential gaps, including failed intake. A worker handles archival and indexing in the background.
 
 ## Choose the research workflow
 
 - `ordinary-research-survey`: answer a focused question and queue selected sources.
-- `deep-research`: build, refresh or patch a domain survey and a version-linked problem inventory. See the [Muon live acceptance scenario](tests/scenarios/deep-research-muon.md).
-- `novelty-check`: compare a proposal claim by claim and return public corrections for domain review. A domain search is not a novelty search.
-
+- `deep-research`: investigate a domain; for reusable knowledge build, refresh or patch a survey and a version-linked problem inventory. See the [Muon live acceptance scenario](tests/scenarios/deep-research-muon.md).
+- `novelty-check`: screen for nearby work without changing verdicts, compare claims formally or add rigorous independent challenge. A domain search is not a novelty search.
 - `research-prefill`: explicitly start a supervised, abstract-only discovery run. [Commands and example](skills/research-prefill/SKILL.md). No scheduling, full-text review or synthesis.
+
+Infer the workflow and depth. Ask only if a consequential choice has no safe default. Work directly without a policy lookup when no dispatch is needed. Honor stronger host rules; updating this checkout does not replace installed instructions.
 
 Install all four together with `integrations/install.sh`. Configure `agents` as in `config.example.yaml`. `get_research_policy` returns ordered host dispatch hints, not a process launcher. Review targets use `model@CLI`; prefer a verified different model family. The main agent synthesizes. Main and reviewer each have their own Scout limit. Pass the exact skill name as `workflow`: Ordinary and legacy calls default to 5, Deep, Novelty and Prefill to 16. An explicit `agents.scout.max_parallel` overrides **all** workflows; remove a copied `5` to adopt these defaults. Host permission, capacity and provider limits can reduce them to zero. See the [shared search guide](skills/ordinary-research-survey/search-strategy.md). `record_search_receipt` and `get_search_receipts` preserve host-reported attempts, not independently verified coverage. Use the CLI against the same library to audit and save dossiers; drafts are not confirmed knowledge.
 
