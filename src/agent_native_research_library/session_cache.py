@@ -307,6 +307,48 @@ class Coordinator:
                 )
             return data
 
+    def flush(self, events):
+        """Bind actual attempts to their original routes, never to consumers."""
+        require(0 < len(events) <= 100, "invalid_batch")
+        receipts = []
+        with self.tx() as c:
+            for attempt, context in events:
+                try:
+                    r = self.current(c, attempt)
+                    require(
+                        r["kind"] == "Query"
+                        and r["state"] in ("READY", "failed", "not_run", "partial"),
+                        "not_finished",
+                    )
+                    q = json.loads(r["request"])
+                    ok = r["state"] == "READY"
+                    page = Page.model_validate_json(self.object(c, r["h"])) if ok else None
+                    receipt = dict(
+                        context,
+                        receipt_id="sc-" + attempt,
+                        source=q["provider"],
+                        query=q["query"],
+                        cutoff_date=q["cutoff"],
+                        status="ok" if ok else "not_run" if r["state"] == "not_run" else "failed",
+                        count=page.count if page else None,
+                        detail=r["detail"][:1000],
+                        hits=[h["url"] for h in page.hits if h.get("url")][:50] if page else [],
+                    )
+                    receipts.append(receipt)
+                except (ValueError, TypeError, intake.LibraryError):
+                    receipts.append({})
+            return search_receipts.record_many(self.lib, self.project, receipts)
+
+    def promote_batch(self, items):
+        require(0 < len(items) <= 100, "invalid_batch")
+        out = []
+        for attempt, url in items:
+            try:
+                out.append(self.promote(attempt, url))
+            except (OSError, ValueError, intake.LibraryError) as e:
+                out.append(dict(error=getattr(e, "code", "handoff_failed")))
+        return out
+
     def promote(self, attempt, source_url):
         with self.tx() as c:
             r = self.current(c, attempt)
@@ -340,8 +382,3 @@ class Coordinator:
                 )
                 c.execute("UPDATE intents SET status='accepted' WHERE s=? AND k=? AND g=?", args)
         return dict(result, submission_id=submission)
-
-
-def flush_attempts(lib, project, actual_events):
-    """Coordinator supplies real, public provider events, not cache consumption events."""
-    return search_receipts.record_many(lib, project, actual_events)

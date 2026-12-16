@@ -87,6 +87,23 @@ def remote(home, i, req):
     )
 
 
+def test_routes(host):
+    events = []
+    docs = []
+    for i in range(3):
+        q = Q.model_copy(update={"provider": str(i), "cutoff": "2025-01-01"})
+        a = claim(host, i, q)["attempt"]
+        data = b'{"count":1,"hits":[{"url":"https://arxiv.org/abs/2402.12345v3"}]}'
+        host.publish(str(i), a, data, sc.checksum(data))
+        docs.append(claim(host, i, D)["attempt"])
+        events.append((a, dict(task_id=f"run/{i}", purpose="survey")))
+    assert len(set(docs)) == 1
+    events.insert(1, ("bad", {}))
+    out = host.flush(events)
+    assert out["errors"] == 1 and out["recorded"] == 3
+    assert host.flush(events)["duplicates"] == 3
+
+
 def test_recovery(host, operator):
     a = claim(host, 0, Q)["attempt"]
     host.recover(a)

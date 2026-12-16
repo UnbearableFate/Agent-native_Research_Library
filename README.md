@@ -47,12 +47,13 @@ if the host exposes all four directly, splitting saves no context.
 |---|---:|---|
 | `core` | 7 | Search papers and notes, inspect metadata, read originals, list/get dossiers, record access |
 | `intake` | 4 | Submit materials, inspect submission receipts, progress and ingestion |
-| `research` | 7 | Dispatch policy, search receipts, save notes, research reviews |
+| `research` | 11 | Dispatch policy, search receipts, save notes, research reviews, local audit, selection and plans |
+| `dossier-write` | 5 | Explicit opt-in only: stage, save drafts, check receipts, freeze and validate |
 | `novelty` | 7 | Proposal state, claims, evidence, assessment, review and report |
 
 Groups are disjoint, not standalone workflows. Repeat `--profile` to combine groups
 in one process, e.g. `--profile core --profile intake --profile research` for surveys.
-`full` includes every group. Profiles limit tool registration, not data permissions;
+`full` excludes `dossier-write`. See [autonomy controls](docs/autonomy.md) for opt-in grants, recovery and host-only APIs. Profiles limit tool registration, not data permissions;
 `core` is not read-only. Keep audit, publication and maintenance on the CLI.
 
 ## MCP workflow
