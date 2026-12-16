@@ -19,6 +19,36 @@ Install all four together with `integrations/install.sh`. Configure `agents` as 
 3. Register the stdio MCP server and link the skill with `integrations/install.sh --codex` or `--claude`. Use `--dry-run` to preview. When upgrading a registration pointing at another checkout, update the host's MCP command to this checkout's absolute `.venv/bin/research-library-mcp` and restart the session. Remove previously installed capture hooks and old agent templates from your host configuration.
 4. Ask for a topical survey, for example “Which optimizer states does 8-bit Adam compress, and what remains in full precision?” The [ordinary-research-survey skill](skills/ordinary-research-survey/SKILL.md) covers deduplication, version-pinned citations, note fields and a sample submission.
 
+## Agent discovery and tool profiles
+
+Quick lookups do not require a skill. After registering `research-library`, preview
+`integrations/install-policy.sh --pi --dry-run` and drop `--dry-run` to append the
+[short discovery policy](integrations/research-library.md) to global instructions.
+`--claude` and `--codex` are also supported. This opt-in step does not register servers,
+replace existing policies or install skills. To remove it, delete the marked block.
+For Pi, register a single server with `pi mcp add research-library -- "$PWD/.venv/bin/research-library-mcp"`
+from the checkout if not already configured. Reload or restart the host after changes.
+
+The default `research-library-mcp` still exposes all 25 tools. Prefer a single lazy
+or deferred registration if the host already defers individual schemas. For hosts
+that load every schema on connection, use the [split example](integrations/pi/mcp.split.example.json):
+merge the entries into the host MCP configuration, replacing all command paths with
+the same absolute executable and using the same library config. Replace rather than
+duplicate the original full registration. Keep the three add-ons lazy or deferred;
+if the host exposes all four directly, splitting saves no context.
+
+| `--profile` | Tools | Purpose |
+|---|---:|---|
+| `core` | 7 | Search papers and notes, inspect metadata, read originals, list/get dossiers, record access |
+| `intake` | 4 | Submit materials, inspect receipts, progress and ingestion |
+| `research` | 7 | Dispatch policy, search receipts, save notes, research reviews |
+| `novelty` | 7 | Proposal state, claims, evidence, assessment, review and report |
+
+Groups are disjoint, not standalone workflows. Repeat `--profile` to combine groups
+in one process, e.g. `--profile core --profile intake --profile research` for surveys.
+`full` includes every group. Profiles limit tool registration, not data permissions;
+`core` is not read-only. Keep audit, publication and maintenance on the CLI.
+
 ## MCP workflow
 
 | Operation | Result |

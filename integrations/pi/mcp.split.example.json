@@ -1,0 +1,24 @@
+{
+  "mcpServers": {
+    "research-library": {
+      "command": "/absolute/path/to/checkout/.venv/bin/research-library-mcp",
+      "args": ["--profile", "core"],
+      "description": "Search local papers and prior surveys, read originals and record access."
+    },
+    "research-library-intake": {
+      "command": "/absolute/path/to/checkout/.venv/bin/research-library-mcp",
+      "args": ["--profile", "intake"],
+      "description": "Submit research materials and inspect ingestion progress."
+    },
+    "research-library-research": {
+      "command": "/absolute/path/to/checkout/.venv/bin/research-library-mcp",
+      "args": ["--profile", "research"],
+      "description": "Research policy, search receipts, annotations and independent reviews."
+    },
+    "research-library-novelty": {
+      "command": "/absolute/path/to/checkout/.venv/bin/research-library-mcp",
+      "args": ["--profile", "novelty"],
+      "description": "Proposal claims, evidence checks, novelty assessments and reports."
+    }
+  }
+}
