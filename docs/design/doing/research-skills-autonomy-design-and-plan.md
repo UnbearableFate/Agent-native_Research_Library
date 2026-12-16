@@ -1,6 +1,6 @@
 # Autonomous research: design and execution plan
 
-**Status:** P2.0 Research Session Cache added after the [independent design review of `29fc09c`](../../../reports/DOING/code_review/claude-fable-5-2_29fc09c_261216-1022.md) and [follow-up](../../../reports/DOING/code_review/claude-fable-5-2_29fc09c_261216-1034.md). D1-A and D2-A stand (§5). Not implemented or activated. **Behavior baseline:** `develop` at `7efb48d`, 2026-12-16. **Scope:** the discovery policy, MCP and shared services, four research skills, and their host integration. This plan grants no permission to run research, share data, spend money or modify an installation.
+**Status:** P2.0 Research Session Cache added after the [independent design review of `29fc09c`](../../../reports/DOING/code_review/claude-fable-5-2_29fc09c_261216-1022.md) and [follow-up](../../../reports/DOING/code_review/claude-fable-5-2_29fc09c_261216-1034.md). D1-A and D2-A stand (§5). P0 implemented in the checkout, not activated; behavioral acceptance pending. P1 and P2 not implemented. **Behavior baseline:** `develop` at `7efb48d`, 2026-12-16. **Scope:** the discovery policy, MCP and shared services, four research skills, and their host integration. This plan grants no permission to run research, share data, spend money or modify an installation.
 
 ## 1. Outcome and boundaries
 
@@ -156,6 +156,12 @@ Ship small, reversible increments. The review found that zero strict errors did 
 | **P2.2b — enable foreground expansion** | Only on a verified host with an active finite grant, align the integration block, MCP help and skill with D2-A. | Missing controls or a stricter host means no expansion. No background execution. |
 
 P0 ships independently. P1.2b requires the policy and dry run; MCP validation also requires the opt-in write profile. P2.0 needs P1.1a policy and library identity, not the dossier migration. Deliver P2.0 before cache-backed P2.1 and P2.2 integration. P2.2b depends on verified P2.2a controls, not merely cache availability or a prompt change. Review the write, migration and enforcement changes against the cases below before activation. Repository development review rules are unchanged.
+
+### Implementation record — 2026-12-16
+
+- P0.0: `edbe14a` froze the scenarios and a scripted core MCP trace before prompt changes. P0.1–P0.2: `e193e23`, `0466de2` changed dispatch, reading guidance, workflow depth and draft recovery without changing the database or tool surface. The executable Deep example test now follows the linked save protocol.
+- [P0 review](../../../reports/DOING/code_review/claude-opus-5-5_e193e23_261216-1129.md): `1403e3f` addresses F1 (reviewer-only dispatch obtains policy) and F2 (no Prefill start on inferred grants). F3 is partially addressed by exact-match offline cases and read-observation checks. [Comparison and limits](../../../tests/scenarios/autonomy.md). Final offline run: 1,024 passed, 9 deselected; Ruff passed. The review did not cover the final fixes.
+- **Open release gate:** actual baseline and candidate agent turns, question scoring, coverage and resource comparison remain unverified. The scripted replay does not establish autonomous behavior. Do not claim P0 behavioral exit, update global instructions or activate a release based on those tests alone. Next independent development increment: P1.1a. No new privileges are active.
 
 ### Verification and release
 
