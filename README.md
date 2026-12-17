@@ -22,7 +22,7 @@ Install all four together with `integrations/install.sh`. Configure `agents` as 
 3. Register the stdio MCP server and link the skill with `integrations/install.sh --codex` or `--claude`. Use `--dry-run` to preview. When upgrading a registration pointing at another checkout, update the host's MCP command to this checkout's absolute `.venv/bin/research-library-mcp` and restart the session. Remove previously installed capture hooks and old agent templates from your host configuration.
 4. Ask for a topical survey, for example “Which optimizer states does 8-bit Adam compress, and what remains in full precision?” The [ordinary-research-survey skill](skills/ordinary-research-survey/SKILL.md) links to guidance on deduplication, version-pinned citations and intake.
 
-For trusted clients of the **same owner** on fern01, use the [SSH stdio launcher](docs/fern01-reliability.md#remote-clients) instead of a checkout MCP command or local worker. Access for **different Unix users** and their agents, locally or over SSH, is [planned, not deployed](docs/design/doing/unix-user-service.md).
+For trusted clients of the **same owner** on fern01, use the [SSH stdio launcher](docs/fern01-reliability.md#remote-clients) instead of a checkout MCP command or local worker. Access for **different Unix users** and their agents, locally or over SSH, is [planned, not deployed](docs/design/doing/unix-user-service.md). The [one-command and agent-guided setup template](docs/anrl-setup.md) describes the intended user experience, not a currently available installer.
 
 ## Agent discovery and tool profiles
 
