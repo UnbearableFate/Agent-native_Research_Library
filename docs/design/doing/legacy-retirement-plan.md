@@ -1,6 +1,6 @@
 # Single acquisition engine: deletion and cutover plan
 
-**2026-12-17 · Proposed, not executed.** Source and installed baseline `fc985e5`. This is the consolidated recommendation, not permission to change a host, activate providers or delete data. It supersedes the *proposed* coexistence strategy for the next implementation, not the description of the currently installed release.
+**2026-12-17 · Implemented on `feature/single-acquisition`; production switch held.** Installed baseline `fc985e5`. See the [gate record](../../../reports/DOING/acquisition/retirement.md) for candidate tests, review fixes and the remaining R0, R4 and R5 deployment conditions. This plan is not permission to change a host, activate providers or delete data. The branch supersedes the proposed coexistence strategy; the installed release is unchanged.
 
 Evidence: [primary investigation, probes and inventory](legacy-retirement-inventory.md) (C/P/M/S/H IDs) and [independent Claude Opus 5.5 max investigation](legacy-retirement-independent-opus.md) (O/L/K/U/B IDs). The independent investigation used the repository, not personal configuration. References below are to the baseline. For current operations see [acquisition](../../acquisition.md), [autonomy](../../autonomy.md) and [the canary boundary](../../../reports/DOING/acquisition/a5.md).
 
