@@ -3,7 +3,7 @@ from concurrent.futures import ProcessPoolExecutor
 
 import pytest
 
-from agent_native_research_library import session_cache as sc
+from agent_native_research_library.acquisition import cache as sc
 from agent_native_research_library.errors import LibraryError
 from tests.unit.test_native_evidence import v3_bytes as v3_bytes
 from tests.unit.test_working import operator as operator
@@ -60,23 +60,19 @@ def test_race(lib, host, v3_bytes):
                 host.publish(str(winner), attempt, data, sc.checksum(data))
             assert all(host.read(str(i), attempt) for i in range(16))
             assert claim(host, 0, req)["state"] == "READY"
-            if req == D:
-                doc = attempt
-    url = "https://arxiv.org/pdf/2402.12345v3"
-    lib.cfg.library.import_dirs[0].mkdir(exist_ok=True)
-    assert host.promote(doc, url)["job_id"] == host.promote(doc, url)["job_id"]
+    assert not hasattr(host, "promote")
     with lib.registry.read() as c:
         assert not c.execute("SELECT 1 FROM search_runs").fetchone()
     host.close()
 
 
 def remote(home, i, req):
-    from agent_native_research_library.config import Config
+    from agent_native_research_library.config import load_config
     from agent_native_research_library.library import Library
 
     return claim(
         sc.Coordinator(
-            Library(Config(library={"home": home})),
+            Library(load_config()),
             "survey",
             "run",
             "public",
@@ -121,10 +117,8 @@ def test_routes(host):
         docs.append(claim(host, i, D)["attempt"])
         events.append((a, dict(task_id=f"run/{i}", purpose="survey")))
     assert len(set(docs)) == 1
-    events.insert(1, ("bad", {}))
-    out = host.flush(events)
-    assert out["errors"] == 1 and out["recorded"] == 3
-    assert host.flush(events)["duplicates"] == 3
+    assert len({a for a, _ in events}) == 3
+    assert not hasattr(host, "flush")
 
 
 def test_recovery(host, operator):

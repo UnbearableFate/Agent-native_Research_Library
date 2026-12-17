@@ -28,12 +28,64 @@ class Work(Strict):
 def local(lib: Library, run: str, query: str, top_k: int = 10) -> dict[str, Any]:
     with transaction(lib) as c:
         access(lib, c, run, "explore")
+        if access(lib, c, run, "explore")["scope"].workflow == "research-prefill":
+            return _metadata(lib, c, run, query, 0, top_k)
     result = search_local(lib, query, local_only=True, level="paper", top_k=top_k)
     with transaction(lib) as c:
         access(lib, c, run, "explore")
         c.execute("UPDATE runs SET local=1 WHERE id=?", (run,))
         log(c, run, "local", query=query, top_k=top_k)
     return result
+
+
+def holdings(
+    lib: Library, run: str, query: str = "", after: int = 0, limit: int = 100
+) -> dict[str, Any]:
+    with transaction(lib) as c:
+        return _metadata(lib, c, run, query, after, limit)
+
+
+def _metadata(lib: Library, c: Any, run: str, query: str, after: int, limit: int) -> dict[str, Any]:
+    scope = access(lib, c, run, "explore")["scope"]
+    require(0 < limit <= 250 and after >= 0, "invalid_page")
+    with lib.registry.read() as db:
+        rows = db.execute(
+            """SELECT rowid AS cursor,paper_id,title,authors_json,year,abstract FROM papers
+            WHERE rowid>? AND (year IS NULL OR year<=?) AND
+            (instr(lower(coalesce(title,'')||' '||coalesce(abstract,'')),lower(?)) OR EXISTS
+            (SELECT 1 FROM identifiers i WHERE i.paper_id=papers.paper_id AND instr(lower(i.value),lower(?))))
+            ORDER BY rowid LIMIT ?""",
+            (after, int(scope.cutoff[:4]), query, query, limit + 1),
+        ).fetchall()
+        items = [
+            dict(
+                row,
+                identifiers=[
+                    dict(x)
+                    for x in db.execute(
+                        "SELECT namespace,value FROM identifiers WHERE paper_id=?",
+                        (row["paper_id"],),
+                    )
+                ],
+                versions=[
+                    dict(x)
+                    for x in db.execute(
+                        "SELECT version_id,source,version_label,media_type,integrity,state,digest IS NOT NULL AS has_artifact FROM versions WHERE paper_id=?",
+                        (row["paper_id"],),
+                    )
+                ],
+            )
+            for row in rows[:limit]
+        ]
+    access(lib, c, run, "explore")
+    c.execute("UPDATE runs SET local=1 WHERE id=?", (run,))
+    log(c, run, "holdings", query=query, after=after, limit=limit)
+    return dict(
+        results=items,
+        next_after=items[-1]["cursor"] if len(rows) > limit else None,
+        scope="metadata_only",
+        date_check="year_only",
+    )
 
 
 def resolve(lib: Library, w: Work) -> str | None:

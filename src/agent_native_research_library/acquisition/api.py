@@ -17,6 +17,13 @@ class Local(Strict):
     top_k: int = 10
 
 
+class Holdings(Strict):
+    op: Literal["holdings"]
+    query: str = ""
+    after: int = 0
+    limit: int = 100
+
+
 class Screen(Strict):
     op: Literal["screen"]
     work: service.Work
@@ -58,12 +65,15 @@ class Page(Strict):
 
 
 Command = Annotated[
-    Local | Screen | Decision | Progress | Read | Publish | Page, Field(discriminator="op")
+    Local | Holdings | Screen | Decision | Progress | Read | Publish | Page,
+    Field(discriminator="op"),
 ]
 commands = TypeAdapter(Command)
 
 
 def apply(lib: Library, run: str, command: Command) -> dict[str, Any]:
+    if isinstance(command, Holdings):
+        return service.holdings(lib, run, command.query, command.after, command.limit)
     if isinstance(command, Local):
         return service.local(lib, run, command.query, command.top_k)
     if isinstance(command, Screen):

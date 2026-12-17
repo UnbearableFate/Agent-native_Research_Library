@@ -1,6 +1,6 @@
 [project]
 name = "agent-native-research-library"
-version = "0.1.0"
+version = "0.2.0"
 description = "Agent-native research library: shared paper archive, registry and retrieval facade over RAGFlow + MinerU + SPECTER3"
 readme = "README.md"
 authors = [

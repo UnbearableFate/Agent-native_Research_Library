@@ -335,7 +335,7 @@ def doctor(lib: Library) -> dict[str, Any]:
 
     managed = capabilities(lib)
     add(
-        "acquisition-v2",
+        "acquisition",
         "ok" if managed["state"] in ("configured", "absent") else "warn",
         json.dumps(managed),
     )

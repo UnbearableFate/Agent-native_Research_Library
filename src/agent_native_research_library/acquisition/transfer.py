@@ -111,7 +111,10 @@ def verify(lib: Library, path: Path, work: Work) -> tuple[str, str | None]:
             text = first.read_text()
             stamps = re.findall(r"arXiv:\s*(\d{4}\.\d{4,5}v\d+)", text)
             ident = parse_identifier(work.identifier)
-            require(not stamps or ident.value + str(ident.version) in stamps, "edition_conflict")
+            if ident.namespace == "arxiv":
+                require(
+                    not stamps or ident.value + str(ident.version) in stamps, "edition_conflict"
+                )
     return str(summary["digest"]), None if stamps else "no_edition_stamp"
 
 
@@ -238,6 +241,92 @@ def admission(lib: Library, run: str, key: str) -> Iterator[None]:
         yield
 
 
+def source(work: Work) -> str:
+    ident = parse_identifier(work.identifier)
+    if ident.namespace == "doi":
+        from urllib.parse import quote
+
+        return "https://doi.org/" + quote(ident.value, safe="/")
+    require(ident.namespace == "arxiv", "unsupported_source")
+    return f"https://arxiv.org/abs/{ident.value}{ident.version or ''}"
+
+
+def deliver(lib: Library, run: str, key: str, doi: str, body: bytes, expected_digest: str) -> None:
+    """Trusted adapter only: authenticated DOI resolver delivery, not a model-supplied URL."""
+    with provider.lock(lib, "edition:" + key):
+        r, w, row = lookup(lib, run, key, "transfer")
+        ident = parse_identifier(w.identifier)
+        require(
+            ident.namespace == "doi"
+            and ident == parse_identifier(doi)
+            and "doi" in r["scope"].providers,
+            "provider_denied",
+        )
+        path = stage(lib, run, key)
+        require(
+            any(path.is_relative_to(d.expanduser().resolve()) for d in lib.cfg.library.import_dirs),
+            "import_not_allowed",
+        )
+        require(0 < len(body) <= lib.cfg.library.max_pdf_bytes, "too_large")
+        if row["hash"]:
+            require(row["hash"] == expected_digest, "edition_conflict")
+            return
+        check_pressure(lib)
+        temp = path.with_suffix(".part")
+        temp.unlink(missing_ok=True)
+        try:
+            with temp.open("xb") as f:
+                f.write(body)
+            h, gap = verify(lib, temp, w)
+            require(
+                h == expected_digest and not (path.exists() and hash_file(path) != h),
+                "edition_conflict",
+            )
+            quota(lib, temp, h)
+            temp.chmod(0o400)
+            _fsync_path(temp)
+            with admission(lib, run, key):
+                temp.replace(path)
+                _fsync_path(path.parent)
+            update(
+                lib,
+                run,
+                key,
+                state="verified",
+                intake="pending",
+                hash=h,
+                retry=0,
+                error=None,
+                representation_gap=gap,
+            )
+        finally:
+            temp.unlink(missing_ok=True)
+    handoff(lib, run, key)
+
+
+def metadata(lib: Library, run: str, key: str) -> dict[str, Any]:
+    r, w, row = lookup(lib, run, key, "transfer")
+    require(row["state"] == "unavailable", "not_unavailable")
+    ident = parse_identifier(w.identifier)
+    require(ident.namespace in r["scope"].providers, "provider_denied")
+    item = survey_intake.SurveyItem(
+        item_id=key,
+        source_kind="paper",
+        source_url=source(w),
+        identifiers=[str(ident)],
+        version_label=ident.version,
+        title=w.title,
+        published_at=w.published,
+    )
+    submission = "meta-" + digest([run, key])[:48]
+    ack = survey_intake._accept(
+        lib, submission, r["scope"].project, item, admission=admission(lib, run, key)
+    )
+    with transaction(lib) as c:
+        log(c, run, "metadata_accepted", key=key, job=ack["job_id"], submission=submission)
+    return dict(ack, submission_id=submission)
+
+
 def handoff(lib: Library, run: str, key: str, *, existing_only: bool = False) -> None:
     with provider.lock(lib, "handoff:" + digest([run, key])):
         r, w, row = lookup(lib, run, key, "reconcile")
@@ -257,7 +346,8 @@ def handoff(lib: Library, run: str, key: str, *, existing_only: bool = False) ->
             item = survey_intake.SurveyItem(
                 item_id=key,
                 source_kind="paper",
-                source_url=f"https://arxiv.org/abs/{ident.value}{ident.version}",
+                source_url=source(w),
+                title=w.title,
                 identifiers=[str(ident)],
                 version_label=ident.version,
                 path=str(path),
@@ -303,7 +393,7 @@ def handoff(lib: Library, run: str, key: str, *, existing_only: bool = False) ->
                 not v
                 or v["digest"] != row["hash"]
                 or v["paper_id"] != resolve(lib, w)
-                or v["version_label"] != ident.version
+                or v["version_label"] != (ident.version or "unversioned")
                 or v["integrity"] != "ok"
             ):
                 update(

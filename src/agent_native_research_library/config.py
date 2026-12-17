@@ -18,8 +18,9 @@ from pathlib import Path
 from typing import Annotated, Literal
 from urllib.parse import urlparse
 
-import yaml
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
+
+from .settings import Grants, Research, parse
 
 DEFAULT_HOME = Path("~/.local/share/research-library")
 DEFAULT_SECRETS = Path("~/.config/research-library/secrets.env")
@@ -122,7 +123,7 @@ ReviewTarget = Annotated[
 
 
 class ScoutConfig(_Model):
-    max_parallel: int = Field(5, ge=1, strict=True)
+    max_parallel: int = Field(0, ge=1, strict=True)
     models: list[ModelName] = Field(default_factory=lambda: ["gpt-6-luna", "haiku-5.5"])
     effort: Effort = "xhigh"
 
@@ -148,6 +149,8 @@ class AgentsConfig(_Model):
 
 
 class Config(_Model):
+    research: Research | None = None
+    grants: Grants | None = None
     agents: AgentsConfig = Field(default_factory=AgentsConfig)
     library: LibraryConfig = Field(default_factory=LibraryConfig)
     ragflow: RagflowConfig = Field(default_factory=RagflowConfig)
@@ -250,27 +253,8 @@ def load_config(path: Path | None = None) -> Config:
     path = path or find_config_file()
     data: dict = {}
     if path is not None:
-        data = yaml.safe_load(path.read_text()) or {}
-    # Accept configuration files written before discovery moved to the host.
-    # All remaining options still pass the ordinary strict schema validation.
-    if isinstance(data, dict):
-        data.pop("search", None)
-        agents = data.get("agents")
-        if isinstance(agents, dict):
-            for key in ("search_model", "search_effort", "notes_enabled", "max_parallel_search"):
-                agents.pop(key, None)
-        library = data.get("library")
-        if isinstance(library, dict):
-            for key in (
-                "approved_hosts",
-                "contact",
-                "max_new_fetches_per_hour",
-                "arxiv_version_dates",
-                "refetch_failed_after_s",
-                "refetch_metadata_only_after_s",
-                "max_wait_seconds",
-            ):
-                library.pop(key, None)
+        with path.open("rb") as f:
+            data = parse(f.read(65537))
     cfg = Config.model_validate(data)
     cfg._source = path.expanduser().resolve() if path is not None else None
     return cfg

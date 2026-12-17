@@ -14,25 +14,27 @@ from agent_native_research_library.errors import LibraryError
 @pytest.fixture
 def grant(lib, tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
-    path = tmp_path / ".config/research-library/acquisition-v2.yaml"
+    path = tmp_path / ".config/research-library/config.yaml"
+    lib.cfg._source = path
+    lib.cfg.agents.scout.max_parallel = 1
+    lib.cfg.library.import_dirs = [p.root(lib) / "staging"]
     path.parent.mkdir(parents=True)
     path.write_text(
         yaml.safe_dump(
             dict(
-                acquisition=dict(
-                    version=2,
+                library=lib.cfg.library.model_dump(mode="json"),
+                agents=lib.cfg.agents.model_dump(),
+                research=dict(
                     library_id=lib.registry.library_id(),
                     projects=["demo"],
                     providers=["arxiv"],
                     token_budget=1000,
                     workflows={"deep-research": dict(min_papers=2)},
-                )
+                ),
             )
         )
     )
     path.chmod(0o600)
-    lib.cfg.agents.scout.max_parallel = 1
-    lib.cfg.library.import_dirs = [p.root(lib) / "staging"]
     return path
 
 
@@ -52,7 +54,7 @@ def start(lib, request="x", task="task"):
     )
 
 
-@pytest.fixture(name='run')
+@pytest.fixture(name="run")
 def run(lib, grant):
     l.install(lib, lib.registry.library_id())
     run = start(lib)

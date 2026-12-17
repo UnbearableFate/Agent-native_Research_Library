@@ -15,19 +15,24 @@ from tests.unit.test_save_pair import LABEL, SURVEY, inventory_of
 def operator(lib, tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setattr(mcp, "_lib", lib)
-    path = tmp_path / ".config/research-library/autonomy.json"
+    path = tmp_path / ".config/research-library/config.yaml"
+    lib.cfg._source = path
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
         json.dumps(
             dict(
-                library_id=lib.registry.library_id(),
-                projects=["survey"],
-                drafts=True,
-                working=True,
-                cache=True,
+                library=lib.cfg.library.model_dump(mode="json"),
+                grants=dict(
+                    library_id=lib.registry.library_id(),
+                    projects=["survey"],
+                    drafts=True,
+                    working=True,
+                    cache=True,
+                ),
             )
         )
     )
+    path.chmod(0o600)
     return path
 
 

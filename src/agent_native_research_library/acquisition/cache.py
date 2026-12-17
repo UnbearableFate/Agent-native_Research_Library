@@ -8,26 +8,19 @@ import hashlib
 import json
 import os
 import sqlite3
-import tempfile
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
-from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal
+from typing import Any, Literal
 from uuid import uuid4
 
 from pydantic import Field
 
-from . import search_receipts
-from . import survey_intake as intake
-from .autonomy import Strict, authorize, digest, require
-from .errors import LibraryError
-from .identifiers import parse_identifier
-from .library import Library
+from ..autonomy import Strict, authorize, digest, require
+from ..errors import LibraryError
+from ..identifiers import parse_identifier
+from ..library import Library
 
-if TYPE_CHECKING:
-    from .foreground import Host
-    from .prefill import Reserve
 Row = dict[str, Any]
 
 
@@ -358,116 +351,3 @@ class Coordinator:
                     next_offset=offset + limit if offset + limit < len(p.hits) else None,
                 )
             return data
-
-    def prefill_query(
-        self,
-        actor: str,
-        request: Query,
-        limit: int,
-        *,
-        host: "Host",
-        run: str,
-        reservation: "Reserve",
-    ) -> Row:
-        """Reserve only the winning attempt. Never dispatch or refund here."""
-        from . import foreground, prefill
-
-        require(
-            type(request) is Query
-            and reservation.actor == actor
-            and reservation.route
-            and reservation.provider == request.provider,
-            "invalid_route",
-        )
-        result = self.claim(actor, request, limit)
-        if result["state"] != "GRANTED":
-            return result
-        grant = reservation.model_copy(update={"id": result["attempt"]})
-        # A timeout here leaves an ambiguous claim. Inspect the ledger by attempt ID.
-        reply = prefill.apply(
-            self.lib,
-            foreground.root_for(self.lib),
-            run,
-            grant.model_dump_json().encode(),
-            foreground_host=host,
-            cache_binding=(self.project, request.query, request.cutoff),
-        )
-        require(reply.get("reserved") == result["attempt"], "no_grant")
-        return dict(result, state="RESERVED")
-
-    def flush(self, events: list[tuple[str, Row]]) -> Row:
-        """Bind actual attempts to their original routes, never to consumers."""
-        require(0 < len(events) <= 100, "invalid_batch")
-        receipts = []
-        with self.tx() as c:
-            for attempt, context in events:
-                try:
-                    r = self.current(c, attempt)
-                    require(
-                        r["kind"] == "Query"
-                        and r["state"] in ("READY", "failed", "not_run", "partial"),
-                        "not_finished",
-                    )
-                    q = json.loads(r["request"])
-                    ok = r["state"] == "READY"
-                    page = Page.model_validate_json(self.object(c, r["h"]) or b"") if ok else None
-                    receipt = dict(
-                        context,
-                        receipt_id="sc-" + attempt,
-                        source=q["provider"],
-                        query=q["query"],
-                        cutoff_date=q["cutoff"],
-                        status="ok" if ok else "not_run" if r["state"] == "not_run" else "failed",
-                        count=page.count if page else None,
-                        detail=r["detail"][:1000],
-                        hits=[h["url"] for h in page.hits if h.get("url")][:50] if page else [],
-                    )
-                    receipts.append(receipt)
-                except (ValueError, TypeError, LibraryError):
-                    receipts.append({})
-            return search_receipts.record_many(self.lib, self.project, receipts)
-
-    def promote_batch(self, items: list[tuple[str, str]]) -> list[Row]:
-        require(0 < len(items) <= 100, "invalid_batch")
-        out = []
-        for attempt, url in items:
-            try:
-                out.append(self.promote(attempt, url))
-            except (OSError, ValueError, LibraryError) as e:
-                out.append(dict(error=getattr(e, "code", "handoff_failed")))
-        return out
-
-    def promote(self, attempt: str, source_url: str) -> Row:
-        with self.tx() as c:
-            r = self.current(c, attempt)
-            require(r["kind"] == "Document" and r["state"] == "READY", "not_document")
-            name = json.loads(r["request"])["arxiv"]
-            submission = "sc-" + attempt
-            require(source_url == "https://arxiv.org/pdf/" + name[6:], "identity_conflict")
-            data = self.object(c, r["h"])
-            if not data:
-                raise LibraryError("corrupt_object", "corrupt object")
-            args = (self.sid, r["k"], r["g"])
-            c.execute(
-                "INSERT OR IGNORE INTO intents VALUES(?,?,?,?,?,'pending')",
-                (*args, submission, source_url),
-            )
-        require(self.lib.cfg.library.import_dirs, "import_not_allowed")
-        root = Path(self.lib.cfg.library.import_dirs[0]).expanduser().resolve()
-        with tempfile.NamedTemporaryFile(dir=root) as f:
-            f.write(data)
-            f.flush()
-            item = intake.SurveyItem(
-                item_id=attempt,
-                source_kind="paper",
-                source_url=source_url,
-                identifiers=[name],
-                path=f.name,
-                media_type="application/pdf",
-            )
-            with self.tx() as c:
-                result = intake._accept(
-                    self.lib, submission, self.project, item, expected_digest=r["h"]
-                )
-                c.execute("UPDATE intents SET status='accepted' WHERE s=? AND k=? AND g=?", args)
-        return dict(result, submission_id=submission)

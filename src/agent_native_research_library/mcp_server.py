@@ -44,7 +44,6 @@ _groups: dict[str, dict[str, Callable[..., Any]]] = {
     "research": {},
     "novelty": {},
     "dossier-write": {},
-    "acquisition": {},
 }
 
 
@@ -111,6 +110,14 @@ def get_research_policy(
 ) -> dict[str, Any]:
     """Host dispatch hints, cross-family first. Verify permissions and actual models before use.
     Direct v1 is per caller. Managed v2 shares slots per host task. No launch or packet sent."""
+    from .config import AgentsConfig
+
+    managed = acquisition_policy.capabilities(lib())
+    agents = (
+        AgentsConfig.model_validate(managed["agents"])
+        if managed.get("agents", {}).get("scout", {}).get("max_parallel")
+        else AgentsConfig()
+    )
     state = autonomy.capabilities(lib())
     ctx = get_context()
     isolated = (
@@ -136,8 +143,8 @@ def get_research_policy(
             if "working" not in name and (isolated or "receipt" in name)
         ]
     return {
-        **research_policy.research_policy(lib().cfg.agents, main_model, workflow),
-        "acquisition_v2": acquisition_policy.capabilities(lib()),
+        **research_policy.research_policy(agents, main_model, workflow),
+        "acquisition": managed,
         **state,
     }
 
@@ -416,8 +423,8 @@ def get_novelty_state(
     project: str, proposal_id: str | None = None, evidence_mode: str = "available_index"
 ) -> dict[str, Any]:
     """Start or resume a formal novelty check: the claims, evidence (with stale/abstract-only/unverified
-    flags), queries already run with their last date, judgements, reviews and the configured
-    search-subagent model of one proposal of the project (proposal_id; default ""), plus an index
+    flags), queries already run with their last date, judgements and reviews
+    of one proposal of the project (proposal_id; default ""), plus an index
     of all its proposals. It saves re-reading papers; it does not replace searching. Pending quote
     checks are retried first.
     evidence_mode = "local_only" checks quotes against the native PDF text and text snapshots
@@ -764,7 +771,7 @@ def validate_working_pair(request: working.Validation) -> dict[str, Any]:
     return working.validate(lib(), request)
 
 
-@_tool("acquisition")
+@_tool("research")
 def acquisition(run: str, command: acquisition_api.Command) -> dict[str, Any]:
     """Use a host-issued private run handle. Local search before screening all relevant works.
     Progress separates usage, breadth, acquisition and answer. Read verified native text by key;

@@ -1,0 +1,98 @@
+"""Offline inventory and restore drill. No Library construction, network or grant replay."""
+
+import argparse
+import hashlib
+import json
+import os
+import shutil
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+
+GENERATED = {
+    "literature-search": "583f443ac15e92125dc4c630a8079de24ceb35327a3939fcf931d7ee98b5dcc6",
+    "literature-scout": "f06b15a653aa5bb85aeb6afaf46cc66c27cc494e991c2c9984cbe4e28fafbe20",
+    "paper-note": "d9cd73fb307e03fddc982ee7139bad457560e03df49d7cb56c745d652e83f106",
+}
+
+
+def inventory(home: Path, roots: list[Path]) -> dict:
+    agents = Path.home() / ".claude/agents"
+    result = {}
+    for name, expected in GENERATED.items():
+        f = agents / (name + ".md")
+        result[name] = (
+            "unknown"
+            if f.is_symlink()
+            else "absent"
+            if not f.is_file()
+            else "quarantine_candidate"
+            if hashlib.blake2b(f.read_bytes(), digest_size=32).hexdigest() == expected
+            else "preserve"
+        )
+    stores = [home / name for name in ("foreground", "session-cache", "acquisition-v2")]
+    counts = {}
+    for root in roots + stores:
+        if root.is_symlink() or not root.is_dir():
+            counts[str(root)] = "unknown" if root in roots or os.path.lexists(root) else "absent"
+            continue
+        # Never infer completion from a snapshot or an empty manifest list.
+        counts[str(root)] = {
+            "entries": sum(1 for _ in root.iterdir()),
+            "manual_reconciliation_required": True,
+        }
+    return dict(
+        definitions=result,
+        roots=counts,
+        manual_roots_declared=bool(roots),
+        release=str((Path.home() / ".local/share/anrl/current").resolve()),
+    )
+
+
+def drill(home: Path, dest: Path) -> dict:
+    """Requires quiesced, self-contained source. Use only on an offline copy."""
+    if dest.resolve().is_relative_to(home.resolve()):
+        raise ValueError("nested destination")
+    dest.mkdir(mode=0o700)
+    for p in home.rglob("*"):
+        if p.is_symlink() or not (p.is_dir() or p.is_file()):
+            raise ValueError("unsafe tree")
+    snap = dest / "snapshot"
+    shutil.copytree(home, snap)
+    restored = dest / "offline"
+    shutil.copytree(snap, restored)
+    checked = 0
+    for p in home.rglob("*"):
+        if not p.is_file():
+            continue
+        f = restored / p.relative_to(home)
+        with p.open("rb") as a, f.open("rb") as b:
+            if (
+                hashlib.file_digest(a, "blake2b").digest()
+                != hashlib.file_digest(b, "blake2b").digest()
+            ):
+                raise ValueError("copy mismatch")
+            checked += 1
+    databases = 0
+    for f in restored.rglob("*"):
+        if f.is_file() and f.suffix in (".sqlite", ".sqlite3", ".db"):
+            with closing(sqlite3.connect(f.as_uri() + "?mode=ro", uri=True)) as c:
+                if c.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+                    raise ValueError("database mismatch")
+                databases += 1
+    return dict(files=checked, databases=databases)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("home", type=Path)
+    parser.add_argument("--root", type=Path, action="append", default=[])
+    parser.add_argument("--offline-drill", type=Path)
+    args = parser.parse_args()
+    print(
+        json.dumps(
+            drill(args.home, args.offline_drill.resolve())
+            if args.offline_drill
+            else inventory(args.home, args.root)
+        )
+    )

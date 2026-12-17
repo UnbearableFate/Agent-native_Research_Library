@@ -86,7 +86,13 @@ def test_negative(lib, run, outcome):
         if outcome == "edition_conflict":
             body = pdf_of("arXiv:2101.12345v1 This paper is the wrong edition for the task.")
         if outcome == "quota_exceeded":
+            import yaml
+
             lib.cfg.library.max_archive_bytes = 3
+            path = lib.cfg.config_file
+            settings = yaml.safe_load(path.read_text())
+            settings["library"]["max_archive_bytes"] = 3
+            path.write_text(yaml.safe_dump(settings))
         if outcome == "provider_outage":
             return httpx.Response(429, headers={"Retry-After": "5000"})
         headers = {

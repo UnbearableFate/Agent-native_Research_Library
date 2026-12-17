@@ -10,7 +10,7 @@ from typing import Annotated, Any, Literal
 
 import typer
 
-from . import prefill, service
+from . import service
 from .acquisition import api as acquisition_api
 from .acquisition import ledger as acquisition_ledger
 from .acquisition import policy as acquisition_policy
@@ -166,9 +166,6 @@ def doctor(json_out: JsonOpt = False) -> None:
 @_guard
 def search(
     query: str,
-    local: Annotated[
-        bool, typer.Option("--local", help="Search the local archive (default).")
-    ] = True,
     top_k: int = 10,
     level: str = "passage",
     project: Annotated[str | None, typer.Option(help="restrict search to a project")] = None,
@@ -1248,62 +1245,9 @@ def review_show(
     _emit(out, json_out, "\n".join(lines) or "(no reviews)")
 
 
-prefill_app = typer.Typer(no_args_is_help=True, help="Supervised abstract-only discovery.")
-app.add_typer(prefill_app, name="prefill")
-
-
-@prefill_app.command("schema")
-def prefill_schema() -> None:
-    _emit(prefill.COMMAND.json_schema(), True)
-
-
-@prefill_app.command("apply")
-@_guard
-def prefill_apply(root: Path, run: str, command: Path, json_out: JsonOpt = False) -> None:
-    """Apply one trusted JSON command from COMMAND. Never execute a Scout's raw response."""
-    _emit(prefill.apply(_lib(), root, run, command.read_bytes()), json_out)
-
-
-@prefill_app.command("list")
-@_guard
-def prefill_list(root: Path, offset: int = 0, limit: int = 20, json_out: JsonOpt = False) -> None:
-    _emit(prefill.listing(_lib(), root, offset, limit), json_out)
-
-
-@prefill_app.command("inspect")
-@_guard
-def prefill_inspect(
-    root: Path,
-    run: str,
-    number: int,
-    tier: prefill.Tier | None = None,
-    family: str | None = None,
-    readiness: str | None = None,
-    section: str = "candidates",
-    offset: int = 0,
-    limit: int = 20,
-    json_out: JsonOpt = False,
-) -> None:
-    _emit(
-        prefill.inspect(
-            _lib(),
-            root,
-            run,
-            number,
-            tier=tier,
-            family=family,
-            readiness=readiness,
-            offset=offset,
-            limit=limit,
-            section=section,
-        ),
-        json_out,
-    )
-
-
 acquisition_app = typer.Typer(
     no_args_is_help=True,
-    help="Opt-in v2. Owner-only controls; only schema/apply for a delegated run.",
+    help="Owner-only controls; only schema/apply for a delegated run.",
 )
 app.add_typer(acquisition_app, name="acquisition")
 

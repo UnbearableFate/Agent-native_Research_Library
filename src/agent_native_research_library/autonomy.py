@@ -2,43 +2,14 @@
 
 import hashlib
 import json
-import os
-import stat
-from datetime import datetime
-from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field
-
 from . import audit, dossiers, refresh
+from .authority import snapshot
 from .errors import LibraryError
 from .library import Library
-from .prefill import Budget
-
-
-class Strict(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True, frozen=True, allow_inf_nan=False)
-
-
-class Foreground(Strict):
-    budget_id: str = Field(min_length=1, max_length=80)
-    period: str = Field(min_length=1, max_length=80)
-    start: datetime
-    deadline: datetime
-    settle_until: datetime
-    root: str
-    project: str
-    limits: Budget
-    slots: int = Field(gt=0, le=64)
-
-
-class Policy(Strict):
-    library_id: str
-    projects: list[str] = Field(min_length=1)
-    drafts: bool = False
-    working: bool = False
-    cache: bool = False
-    foreground: Foreground | None = None
+from .settings import Grants as Policy
+from .settings import Strict as Strict
 
 
 def digest(value: Any) -> str:
@@ -54,25 +25,15 @@ def require(ok: object, code: str) -> None:
 
 
 def load(lib: Library) -> tuple[str, Policy | None]:
-    path = Path.home() / ".config/research-library/autonomy.json"
     try:
-        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as f:
-            info = os.fstat(f.fileno())
-            if (
-                not stat.S_ISREG(info.st_mode)
-                or info.st_uid != os.getuid()
-                or info.st_mode & 0o022
-                or info.st_size > 65536
-            ):
-                return "invalid", None
-            p = Policy.model_validate_json(f.read(65537))
+        p = snapshot(lib.cfg).grants
+        if p is None:
+            return "absent", None
         if p.library_id != lib.registry.library_id():
             return "wrong_library", None
         return "active", p
-    except FileNotFoundError:
-        return "absent", None
-    except (OSError, ValueError):
-        return "invalid", None
+    except LibraryError as exc:
+        return ("absent" if exc.code == "absent" else "invalid"), None
 
 
 def authorize(lib: Library, expected: str, project: str, action: str) -> str:

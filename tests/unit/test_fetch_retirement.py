@@ -48,13 +48,11 @@ def test_upgrade_retires_fetch_jobs_and_fences_old_clients(
         old.requeue_job(ids["queued"])
 
 
-def test_existing_config_loads_without_provider_options(tmp_path: Path) -> None:
+def test_existing_config_rejects_removed_provider_options(tmp_path: Path) -> None:
     cfg_file = tmp_path / "config.yaml"
     cfg_file.write_text(
         "library:\n  home: /tmp/old-library\n  approved_hosts: [arxiv.org]\n"
         "search:\n  default_sources: [arxiv]\nagents:\n  max_parallel_search: 2\n"
     )
-    cfg = load_config(cfg_file)
-    assert cfg.home == Path("/tmp/old-library")
-    assert "max_parallel_search" not in cfg.agents.model_dump() and "search" not in cfg.model_dump()
-    assert cfg.agents.scout.max_parallel == 5
+    with pytest.raises(ValueError, match="extra_forbidden"):
+        load_config(cfg_file)

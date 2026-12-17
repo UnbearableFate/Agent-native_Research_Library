@@ -196,6 +196,8 @@ def backup(
             "created_at": stamp,
             "format": 1,
             "includes_archive": include_archive,
+            "private_host_state_included": False,
+            "separate_backup_required": private_stores(lib.cfg.home),
             "includes_native": (tmp / "native").is_dir(),
             "archive_artifacts": ver["artifacts"],
             "archive_ok_at_backup": ver["ok"],
@@ -254,6 +256,14 @@ def _repoint_paths(registry_file: Path, home: Path) -> None:
         con.close()
 
 
+def private_stores(home: Path) -> list[str]:
+    return [
+        name
+        for name in ("foreground", "session-cache", "acquisition-v2")
+        if os.path.lexists(home / name)
+    ]
+
+
 def relocate(lib: Library, new_home: Path, *, cancel: bool = False) -> dict[str, Any]:
     """Move this library to an empty ``new_home`` (ADR 0011 D9).
 
@@ -272,6 +282,10 @@ def relocate(lib: Library, new_home: Path, *, cancel: bool = False) -> dict[str,
     copy is not complete."""
     reg = lib.registry
     old = lib.cfg.home.resolve()
+    if not cancel and private_stores(old):
+        raise LibraryError(
+            "private_state", "Reconcile and move private host state separately first"
+        )
     mark = reg.relocation()
     if cancel:
         if mark is None or mark["state"] != "moving":

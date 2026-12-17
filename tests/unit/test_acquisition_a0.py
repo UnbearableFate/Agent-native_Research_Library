@@ -1,14 +1,8 @@
 """A0 feasibility fixtures only. No managed release can pass on these checks."""
 
-import json
-from datetime import UTC, datetime
-from pathlib import Path
-
 import pytest
-from pydantic import ValidationError
 
-from agent_native_research_library import prefill, retrieval, survey_intake
-from agent_native_research_library.prefill import Start
+from agent_native_research_library import retrieval, survey_intake
 from agent_native_research_library.worker import Worker
 from tests.scenarios.a0 import (
     FIXTURE,
@@ -25,9 +19,7 @@ from tests.scenarios.replay_autonomy import REPLAY
 
 def test_keep_v1_and_new_routing_expectations_distinct():
     start = FIXTURE["legacy_start"]
-    assert Start.model_validate_json(json.dumps(start)).budget.files == 1
-    with pytest.raises(ValidationError):
-        Start.model_validate_json(json.dumps({k: v for k, v in start.items() if k != "deadline"}))
+    assert "deadline" in start and start["budget"]["files"] == 1
     overlay = FIXTURE["v2_routing_overlay"]
     assert overlay.keys() <= REPLAY["cases"].keys()
     assert REPLAY["cases"]["limits"]["allowed_questions"]
@@ -36,19 +28,11 @@ def test_keep_v1_and_new_routing_expectations_distinct():
     assert not overlay["ordinary"]["nested_prefill"]
 
 
-def test_v1_manifest_compatibility(lib, tmp_path):
-    root = tmp_path / "legacy"
-    root.mkdir(mode=0o700)
-    prefill.apply(
-        lib,
-        root,
-        "R",
-        json.dumps(FIXTURE["legacy_start"]).encode(),
-        now=datetime(2025, 1, 2, tzinfo=UTC),
-    )
-    actual = json.loads((root / "R/run.json").read_text())
-    frozen = json.loads((Path(__file__).parents[1] / "scenarios/a0-v1-run.json").read_text())
-    assert actual == frozen | {"library": lib.registry.library_id()}
+def test_retired_modules_absent():
+    from importlib.util import find_spec
+
+    for module in ("prefill", "foreground"):
+        assert find_spec("agent_native_research_library." + module) is None
 
 
 def test_cached_tokens_every_time_and_reasoning_only_once():

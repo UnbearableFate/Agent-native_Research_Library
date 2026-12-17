@@ -71,7 +71,7 @@ async def test_deep_research_muon_family(
 
         policy = await call("get_research_policy", main_model="claude-opus-5-5")
         assert policy["review"]["candidates"][0]["cli"] == "pi"
-        assert policy["scout"]["max_parallel"] == 5
+        assert policy["scout"]["max_parallel"] == 0
         assert not (await call("list_dossiers", prefix=DOMAIN))["dossiers"]
         query = dict(QUERY, query=request_text.removeprefix("深度研究"))
         first = await call("record_search_receipt", project=DOMAIN, receipt=query)

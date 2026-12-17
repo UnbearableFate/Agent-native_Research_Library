@@ -9,6 +9,7 @@ from agent_native_research_library.library import Library
 
 EXPECTED = {
     "get_research_policy",
+    "acquisition",
     "audit_dossier",
     "plan_refresh",
     "select_working_pair",

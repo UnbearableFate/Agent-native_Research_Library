@@ -161,7 +161,8 @@ def test_launch_failure(lib, run, monkeypatch, failure):
     def gate(handle):
         grants.append(handle)
         if failure == "authority_changed":
-            monkeypatch.setattr(lib.cfg.agents.scout, "models", ["haiku-5.5"])
+            path = lib.cfg.config_file
+            path.write_text(path.read_text().replace("gpt-6-luna", "haiku-5.5"))
         return child.pid
 
     with subprocess.Popen(
@@ -281,9 +282,11 @@ async def test_profile(lib, run, tmp_path, monkeypatch):
     file.write_text('{"op":"progress"}')
     result = CliRunner().invoke(cli.app, ["acquisition", "apply", run, str(file), "--json"])
     assert result.exit_code == 0, result.exception
-    async with Client(mcp_server.create_server(["acquisition"])) as client:
-        assert [x.name for x in await client.list_tools()] == ["acquisition"]
+    with pytest.raises(ValueError):
+        mcp_server.create_server(["acquisition"])
+    async with Client(mcp_server.create_server(["research"])) as client:
+        assert "acquisition" in [x.name for x in await client.list_tools()]
         reply = await client.call_tool("acquisition", dict(run=run, command=dict(op="progress")))
         assert reply.data == json.loads(result.stdout)
     async with Client(mcp_server.create_server()) as client:
-        assert "acquisition" not in [x.name for x in await client.list_tools()]
+        assert "acquisition" in [x.name for x in await client.list_tools()]

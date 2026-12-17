@@ -24,10 +24,9 @@ def research_policy(
 ) -> dict[str, Any]:
     if workflow not in get_args(Workflow):
         raise ValueError(f"unknown research workflow: {workflow}")
-    explicit = "max_parallel" in agents.scout.model_fields_set
+    explicit = agents.scout.max_parallel > 0
     scout = agents.scout.model_dump()
-    if not explicit and workflow != "ordinary-research-survey":
-        scout["max_parallel"] = 16
+
     family = model_family(main_model)
     review = agents.review
     candidates = []
@@ -90,7 +89,8 @@ def research_policy(
     return {
         "main_family": family,
         "workflow": workflow,
-        "scout_limit_source": "explicit_config" if explicit else "workflow_default",
+        "scout_limit_source": "explicit_config" if explicit else "disabled",
+        "limit_scope": "host_task",
         "scout": scout,
         "review": {
             **review.model_dump(exclude={"models"}),

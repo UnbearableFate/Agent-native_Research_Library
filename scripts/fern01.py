@@ -116,6 +116,7 @@ def registry_snapshot(lib: Library, dest: Path) -> Path:
                 "created_at": stamp,
                 "format": 1,
                 "includes_archive": False,
+                "private_host_state_included": False,
                 "includes_native": False,
                 "note": "Registry only; not a standalone library.",
             }
