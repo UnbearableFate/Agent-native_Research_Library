@@ -12,6 +12,7 @@ from agent_native_research_library.errors import DatasetNotOurs, LibraryMoved
 from agent_native_research_library.library import Library, LibraryError, dataset_marker
 from agent_native_research_library.worker import Worker
 from tests.conftest import FakeRagflow, submit_pdf
+from tests.historical_search import record_search_run
 
 REF = Config().ragflow.embedding_model_ref
 
@@ -120,14 +121,14 @@ def test_relocate_copies_checks_and_stops_writes_to_the_old_home(
     p2 = service.get_paper(lib2, pid)
     assert Path(p2["versions"][0]["path"]).is_relative_to(new)
     lib2.ensure_dataset(lib.cfg.ragflow.primary_dataset)  # the dataset follows the library id
-    lib2.registry.record_search_run("after the move", "online", [])
+    record_search_run(lib2.registry, "after the move", "online", [])
     # the old home: reads still work, every write fails, in every process
     assert service.get_paper(lib, pid)["paper_id"] == pid
     read = retrieval.read_paper(lib, pid, project="repo")
     assert read["text"] and "library moved" in read["read_not_recorded"]
     for one in (lib, bystander):
         with pytest.raises(LibraryMoved) as e:
-            one.registry.record_search_run("too late", "online", [])
+            record_search_run(one.registry, "too late", "online", [])
         assert e.value.code == "library_moved" and str(new) in e.value.message
     with pytest.raises(LibraryError) as e2:
         maintenance.relocate(lib, tmp_path / "again")
@@ -144,7 +145,7 @@ def test_relocate_refuses_while_a_worker_holds_a_lease(
         maintenance.relocate(lib, tmp_path / "moved")
     assert e.value.code == "worker_busy"
     assert lib.registry.relocation() is None  # no mark left: the library keeps working
-    lib.registry.record_search_run("still here", "online", [])
+    record_search_run(lib.registry, "still here", "online", [])
     assert not (tmp_path / "moved").exists()
 
 
@@ -178,7 +179,7 @@ def test_relocate_refuses_a_target_that_is_not_empty_or_inside_the_home(
 def test_an_interrupted_move_can_be_cancelled(lib: Library, tmp_path: Path) -> None:
     lib.registry.set_meta("moving_to", str(tmp_path / "half"))  # as a killed relocate leaves it
     with pytest.raises(LibraryMoved):
-        lib.registry.record_search_run("q", "online", [])
+        record_search_run(lib.registry, "q", "online", [])
     checks = {c["check"]: c for c in service.doctor(lib)["checks"]}
     assert (
         checks["relocation"]["level"] == "fail" and "interrupted" in checks["relocation"]["detail"]
@@ -187,7 +188,7 @@ def test_an_interrupted_move_can_be_cancelled(lib: Library, tmp_path: Path) -> N
         maintenance.relocate(lib, tmp_path / "elsewhere")
     assert e.value.code == "invalid_state"
     maintenance.relocate(lib, tmp_path, cancel=True)
-    lib.registry.record_search_run("q", "online", [])
+    record_search_run(lib.registry, "q", "online", [])
 
 
 def test_a_move_that_stopped_after_the_copy_was_in_place_is_finished_by_a_rerun(

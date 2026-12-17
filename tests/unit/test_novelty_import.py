@@ -8,9 +8,11 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
-from agent_native_research_library import novelty, novelty_import
+from agent_native_research_library import novelty
 from agent_native_research_library.cli import app
 from agent_native_research_library.library import Library, LibraryError
+from scripts import novelty_import
+from scripts.novelty_migrate import novelty_app
 
 FULL = """# Revisiting Replay and Gradient Alignment
 - Authors: Ada A, Bob B, Cy C
@@ -246,14 +248,16 @@ def test_bad_project_label_is_rejected(lib: Library, legacy: Path) -> None:
 def test_adopt_attaches_rows_by_exact_label_and_keeps_the_label(lib: Library, legacy: Path) -> None:
     novelty_import.import_legacy(lib, legacy, project="demo", apply=True)
     with pytest.raises(LibraryError):  # the claim must exist first
-        novelty.adopt_imported_evidence(lib, "demo", "H05-C2", "C1")
+        novelty_import.adopt_imported_evidence(lib, "demo", "H05-C2", "C1")
     novelty.save_claims(
         lib, "demo", [{"claim_id": "C1", "kind": "mechanism", "text": "x", "conditions": []}]
     )
-    assert novelty.adopt_imported_evidence(lib, "demo", "H05-C2", "C1")["attached"] == 1
-    assert novelty.adopt_imported_evidence(lib, "demo", "H05-C2", "C1")["attached"] == 0  # once
+    assert novelty_import.adopt_imported_evidence(lib, "demo", "H05-C2", "C1")["attached"] == 1
     assert (
-        novelty.adopt_imported_evidence(lib, "demo", "C1", "C1")["attached"] == 0
+        novelty_import.adopt_imported_evidence(lib, "demo", "H05-C2", "C1")["attached"] == 0
+    )  # once
+    assert (
+        novelty_import.adopt_imported_evidence(lib, "demo", "C1", "C1")["attached"] == 0
     )  # no partial match
     st = novelty.get_novelty_state(lib, "demo")
     [row] = st["evidence"]
@@ -281,13 +285,13 @@ def test_cli_import_is_a_dry_run_unless_applied(
 
     monkeypatch.setattr(cli, "_lib", lambda: lib)
     runner = CliRunner()
-    dry = runner.invoke(app, ["novelty", "import", str(legacy), "--json"])
+    dry = runner.invoke(novelty_app, ["import", str(legacy), "--json"])
     assert dry.exit_code == 0, dry.output
     d = json.loads(dry.output)
     assert d["applied"] is False and d["project"] == "my-research-repo"  # the repository's name
     assert novelty.get_novelty_state(lib, "my-research-repo")["imported_unattached"] == []
     done = runner.invoke(
-        app, ["novelty", "import", str(legacy), "--apply", "--project", "demo", "--json"]
+        novelty_app, ["import", str(legacy), "--apply", "--project", "demo", "--json"]
     )
     assert done.exit_code == 0, done.output
     assert json.loads(done.output)["evidence_added"] == 4

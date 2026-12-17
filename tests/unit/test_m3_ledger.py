@@ -6,6 +6,7 @@ import pytest
 
 from agent_native_research_library import novelty, service
 from agent_native_research_library.library import Library, LibraryError
+from tests.historical_search import record_search_run
 from tests.unit.test_novelty import claim
 
 OK = [{"source": "arxiv", "status": "ok"}, {"source": "openalex", "status": "ok"}]
@@ -15,7 +16,8 @@ HALF = [{"source": "arxiv", "status": "ok"}, {"source": "openalex", "status": "f
 def run(lib: Library, query: str, sources: list[dict[str, Any]], day: str, **kw: Any) -> None:
     kw.setdefault("project", "lib.R261210")
     kw.setdefault("purpose", "window")
-    lib.registry.record_search_run(
+    record_search_run(
+        lib.registry,
         query,
         "online",
         sources,

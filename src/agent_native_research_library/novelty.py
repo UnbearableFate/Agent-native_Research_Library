@@ -155,29 +155,6 @@ def default_project(start: Path | str | None = None) -> str:
     return project_label(name[:64])
 
 
-def adopt_imported_evidence(
-    lib: Library, project: str, claim_label: str, claim_id: str
-) -> dict[str, Any]:
-    """Attach imported (legacy) evidence rows with an exact old claim label to a claim.
-
-    The old label stays on the row as provenance. Rows stay ``paraphrase`` and unverified: this
-    changes what they belong to, not how far they can be trusted."""
-    proj = project_label(project)
-    cid = check_claim_id(claim_id)
-    if not claim_label or not claim_label.strip():
-        raise LibraryError("invalid_argument", "claim_label must name the old claim label")
-    with lib.registry.write() as c:
-        claim = _latest_claims(c, proj).get(cid)
-        if claim is None:
-            raise LibraryError("not_found", f"project {proj} has no claim {cid}")
-        cur = c.execute(
-            "UPDATE novelty_evidence SET claim_id=?, claim_revision=? WHERE project=? AND "
-            "claim_label=? AND claim_id IS NULL AND legacy_key IS NOT NULL",
-            (cid, claim["revision"], proj, claim_label[:200]),
-        )
-    return {"project": proj, "claim_id": cid, "claim_label": claim_label, "attached": cur.rowcount}
-
-
 # -- claims & proposal ---------------------------------------------------------------------------
 def save_claims(
     lib: Library,
@@ -810,8 +787,7 @@ def _assessment_warnings(
             [
                 q
                 for q in query_ledger(c, proj, claim_id=cid)
-                if (q["mode"] == "online" and claim["revision"] == 1)
-                or (
+                if (
                     q["mode"] == "host"
                     and q["claim_revision"] == claim["revision"]
                     and q["cutoff_date"] == cutoff

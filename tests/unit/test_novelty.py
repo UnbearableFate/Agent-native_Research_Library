@@ -20,6 +20,7 @@ from agent_native_research_library.schemas import (
 )
 from agent_native_research_library.worker import Worker
 from tests.conftest import PINNED, FakeRagflow, submit_pdf
+from tests.historical_search import record_search_run
 from tests.unit.test_ingest import drain
 
 ABSTRACT = (
@@ -575,7 +576,8 @@ def test_no_equivalent_found_warns_without_searches(lib: Library, project: str) 
     assert any(
         "no online search in which at least one source answered" in w for w in out["warnings"]
     )
-    lib.registry.record_search_run(
+    record_search_run(
+        lib.registry,
         "q",
         "online",
         [{"source": "arxiv", "status": "ok"}],
@@ -587,8 +589,9 @@ def test_no_equivalent_found_warns_without_searches(lib: Library, project: str) 
         cutoff_date="2026-12-10",
     )
     out = assess(lib, verdict="no_equivalent_found")
-    assert any("unbounded" in w for w in out["warnings"])
-    lib.registry.record_search_run(
+    assert any("no online search" in w for w in out["warnings"])
+    record_search_run(
+        lib.registry,
         "q2",
         "online",
         [{"source": "arxiv", "status": "ok"}],
@@ -597,7 +600,10 @@ def test_no_equivalent_found_warns_without_searches(lib: Library, project: str) 
         purpose="unbounded",
         cutoff_date="2026-12-10",
     )
-    assert assess(lib, verdict="no_equivalent_found")["warnings"] == []
+    assert any(
+        "no online search" in w for w in assess(lib, verdict="no_equivalent_found")["warnings"]
+    )
+    assert any(q["mode"] == "online" for q in novelty.get_novelty_state(lib, project)["queries"])
 
 
 # -- reviews ----------------------------------------------------------------------------------------------
@@ -673,8 +679,10 @@ def test_a_later_failure_is_not_hidden_by_an_earlier_success(lib: Library, proje
     ok = [{"source": "arxiv", "status": "ok"}, {"source": "openalex", "status": "ok"}]
     bad = [{"source": "arxiv", "status": "ok"}, {"source": "openalex", "status": "failed"}]
     kw = {"project": "demo", "claim_id": "C1", "purpose": "window"}
-    reg.record_search_run("gated retrieval", "online", ok, created_at="2026-10-01T10:00:00Z", **kw)
-    reg.record_search_run("gated retrieval", "online", bad, created_at="2026-12-01T10:00:00Z", **kw)
+    record_search_run(reg, "gated retrieval", "online", ok, created_at="2026-10-01T10:00:00Z", **kw)
+    record_search_run(
+        reg, "gated retrieval", "online", bad, created_at="2026-12-01T10:00:00Z", **kw
+    )
     [q] = novelty.get_novelty_state(lib, project)["queries"]
     assert q["last_run"] == "2026-12-01" and q["last_full_run"] == "2026-10-01"
     assert q["sources_failed"] == ["openalex"]  # the October success does not cover December
@@ -685,7 +693,7 @@ def test_a_later_failure_is_not_hidden_by_an_earlier_success(lib: Library, proje
         "runs_ok": 1,
         "runs_failed": 1,
     }
-    reg.record_search_run("gated retrieval", "online", ok, created_at="2026-12-09T10:00:00Z", **kw)
+    record_search_run(reg, "gated retrieval", "online", ok, created_at="2026-12-09T10:00:00Z", **kw)
     [q] = novelty.get_novelty_state(lib, project)["queries"]
     assert q["last_full_run"] == "2026-12-09" and q["sources_failed"] == []
 
@@ -780,7 +788,8 @@ def test_report_draft_covers_table_coverage_and_warnings(lib: Library, project: 
         remaining=["learned threshold"],
         locator={"section": "3.2"},
     )
-    lib.registry.record_search_run(
+    record_search_run(
+        lib.registry,
         "gated retrieval",
         "online",
         [{"source": "arxiv", "status": "ok"}, {"source": "openalex", "status": "failed"}],
@@ -909,7 +918,7 @@ def test_migration_0007_on_a_populated_registry(tmp_path: Any) -> None:
         ),
         "t",
     ).paper_id
-    old = reg.record_search_run("an old query", "online", [{"source": "arxiv", "status": "ok"}])
+    old = record_search_run(reg, "an old query", "online", [{"source": "arxiv", "status": "ok"}])
     with reg.write() as c:  # a registry as it was at version 6, with data in it
         undo_0008(c)
         for t in (
@@ -941,7 +950,7 @@ def test_migration_0007_on_a_populated_registry(tmp_path: Any) -> None:
         assert (row["query"], row["project"], row["claim_id"]) == ("an old query", None, None)
         assert c.execute("SELECT COUNT(*) FROM novelty_claims").fetchone()[0] == 0
         assert c.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 15
-    again.record_search_run("new", "online", [], project="p", claim_id="C1", purpose="window")
+    record_search_run(again, "new", "online", [], project="p", claim_id="C1", purpose="window")
 
 
 def undo_0008(c: Any) -> None:

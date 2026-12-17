@@ -12,6 +12,7 @@ from typer.testing import CliRunner
 from agent_native_research_library import cli, dossiers, service
 from agent_native_research_library.library import Library, LibraryError
 from tests.conftest import FakeRagflow
+from tests.historical_search import record_search_papers, record_search_run
 from tests.unit.test_novelty import (
     index_version,
     make_paper,
@@ -107,8 +108,8 @@ def test_staleness_counts_every_historical_search_hit(lib: Library) -> None:
     save(lib)
     x, _ = make_paper(lib, "2612.00005", archived=False)
     y, _ = make_paper(lib, "2612.00006", archived=False)
-    run = lib.registry.record_search_run("refresh", "online", [], project=LABEL)
-    lib.registry.record_search_papers(run, [x, y])
+    run = record_search_run(lib.registry, "refresh", "online", [], project=LABEL)
+    record_search_papers(lib.registry, run, [x, y])
     with lib.registry.write() as c:  # both first public after the cut-off
         c.execute(
             "UPDATE papers SET first_public_date='2026-12-05' WHERE paper_id IN (?,?)", (x, y)

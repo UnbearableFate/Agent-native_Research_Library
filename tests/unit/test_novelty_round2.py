@@ -9,13 +9,15 @@ from typing import Any
 
 import pytest
 
-from agent_native_research_library import novelty, novelty_import, quotes, retrieval
+from agent_native_research_library import novelty, quotes, retrieval
 from agent_native_research_library.library import Library, LibraryError
 from agent_native_research_library.ragflow import RagflowError
 from agent_native_research_library.schemas import PaperDate
+from scripts import novelty_import
 from tests.conftest import FakeRagflow
+from tests.historical_search import record_search_run
 from tests.unit.test_novelty import claim, ev, index_version, make_paper
-from tests.unit.test_novelty_review import OK, run
+from tests.unit.test_novelty_review import OK
 
 QUOTE = "The decoder halts retrieval when the score exceeds a learned threshold"
 LONG_PAPER = [
@@ -296,7 +298,8 @@ def test_the_document_is_tokenised_once_for_many_rows(
 def test_a_recorded_unbounded_run_that_ended_early_does_not_support_no_equivalent_found(
     lib: Library, proj: str
 ) -> None:
-    lib.registry.record_search_run(
+    record_search_run(
+        lib.registry,
         "q",
         "online",
         OK,
@@ -308,11 +311,46 @@ def test_a_recorded_unbounded_run_that_ended_early_does_not_support_no_equivalen
         cutoff_date="2026-12-10",
         created_at="2026-12-01T10:00:00Z",
     )
+    from agent_native_research_library.search_receipts import SearchReceipt, record
+
+    record(
+        lib,
+        "p",
+        SearchReceipt(
+            receipt_id="early",
+            task_id="sample",
+            query="q",
+            source="arxiv",
+            purpose="unbounded",
+            cutoff_date="2026-12-10",
+            window_to=2015,
+            claim_id="C1",
+            claim_revision=1,
+            status="ok",
+            count=0,
+        ),
+    )
     r = novelty.save_assessment(
         lib, project="p", claim_id="C1", verdict="no_equivalent_found", cutoff_date="2026-12-10"
     )
     assert any("no unbounded search" in w for w in r["warnings"])
-    run(lib, "q2", OK, "2026-12-02", purpose="unbounded", year_from=None)
+
+    record(
+        lib,
+        "p",
+        SearchReceipt(
+            receipt_id="current",
+            task_id="sample",
+            query="q2",
+            source="arxiv",
+            purpose="unbounded",
+            cutoff_date="2026-12-10",
+            claim_id="C1",
+            claim_revision=1,
+            status="ok",
+            count=0,
+        ),
+    )
     r2 = novelty.save_assessment(
         lib, project="p", claim_id="C1", verdict="no_equivalent_found", cutoff_date="2026-12-10"
     )
@@ -429,7 +467,7 @@ def test_an_empty_claim_label_is_stored_as_unlabelled_and_cannot_be_adopted(
     state = novelty.get_novelty_state(lib, "p")
     assert state["imported_unattached"][0]["claim_labels"] == ["(unlabelled)"]
     with pytest.raises(LibraryError):
-        novelty.adopt_imported_evidence(lib, "p", "", "C1")
+        novelty_import.adopt_imported_evidence(lib, "p", "", "C1")
 
 
 # -- nit: known dates do not take the writer lock -------------------------------------------------------

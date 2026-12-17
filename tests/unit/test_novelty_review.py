@@ -10,11 +10,13 @@ from typing import Any
 
 import pytest
 
-from agent_native_research_library import novelty, novelty_import, quotes, retrieval
+from agent_native_research_library import novelty, quotes, retrieval
 from agent_native_research_library.library import Library, LibraryError
 from agent_native_research_library.ragflow import RagflowError
 from agent_native_research_library.schemas import PaperDate
+from scripts import novelty_import
 from tests.conftest import FakeRagflow
+from tests.historical_search import record_search_run
 from tests.unit.test_novelty import (
     claim,
     ev,
@@ -37,7 +39,8 @@ def run(
     year_from: int | None = 2025,
     claim_id: str = "C1",
 ) -> None:
-    lib.registry.record_search_run(
+    record_search_run(
+        lib.registry,
         query,
         "online",
         sources,
@@ -106,7 +109,7 @@ def test_distinct_queries_count_once_per_text_across_windows(lib: Library, proj:
 def test_unbounded_label_with_a_window_does_not_satisfy_the_check(lib: Library, proj: str) -> None:
     run(lib, "q", OK, "2026-12-01", purpose="unbounded", year_from=2025)  # label lies
     r = novelty.save_assessment(lib, project=proj, claim_id="C1", verdict="no_equivalent_found")
-    assert any("no unbounded search" in w for w in r["warnings"])
+    assert any("no online search" in w for w in r["warnings"])
 
 
 def test_a_search_where_every_source_failed_counts_for_nothing(lib: Library, proj: str) -> None:
@@ -115,10 +118,10 @@ def test_a_search_where_every_source_failed_counts_for_nothing(lib: Library, pro
     assert any("no online search in which at least one source answered" in w for w in r["warnings"])
 
 
-def test_an_answered_unbounded_search_satisfies_the_check(lib: Library, proj: str) -> None:
+def test_an_answered_historical_search_never_satisfies_the_check(lib: Library, proj: str) -> None:
     run(lib, "q", ARXIV_FAIL, "2026-12-01", purpose="unbounded", year_from=None)
     r = novelty.save_assessment(lib, project=proj, claim_id="C1", verdict="no_equivalent_found")
-    assert r["warnings"] == []
+    assert any("no online search" in w for w in r["warnings"])
 
 
 def test_evidence_for_an_older_claim_revision_does_not_count(
@@ -144,7 +147,7 @@ def test_adopted_imported_rows_do_not_silence_the_warnings(lib: Library, tmp_pat
     )
     novelty.save_claims(lib, "p", [claim("C1")])
     novelty_import.import_legacy(lib, root, project="p", apply=True)
-    novelty.adopt_imported_evidence(lib, "p", "C1", "C1")
+    novelty_import.adopt_imported_evidence(lib, "p", "C1", "C1")
     pid = lib.resolve_paper_id("arxiv:2401.00001")
     r = novelty.save_assessment(
         lib, project="p", claim_id="C1", verdict="prior_art", closest_paper_id=pid
@@ -505,8 +508,14 @@ def test_library_exports_never_contain_novelty_or_annotation_text(
         closest_paper_id=pid,
         coverage_gaps=sentinel,
     )
-    lib.registry.record_search_run(
-        f"query {sentinel}", "online", OK, project="p", claim_id="C1", purpose="window"
+    record_search_run(
+        lib.registry,
+        f"query {sentinel}",
+        "online",
+        OK,
+        project="p",
+        claim_id="C1",
+        purpose="window",
     )
     annotations.save_annotation(
         lib,
@@ -603,7 +612,7 @@ def test_unknown_check_date_is_stored_empty_and_shown_as_unknown(
     with lib.registry.read() as c:
         assert c.execute("SELECT verified_on FROM novelty_evidence").fetchone()[0] is None
     novelty.save_claims(lib, "p", [claim("C1")])
-    novelty.adopt_imported_evidence(lib, "p", "C1", "C1")
+    novelty_import.adopt_imported_evidence(lib, "p", "C1", "C1")
     assert "date unknown" in novelty.export_review_packet(lib, "p")["text"]
 
 

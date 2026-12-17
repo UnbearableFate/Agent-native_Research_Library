@@ -24,11 +24,16 @@ import re
 from pathlib import Path
 from typing import Any
 
-from .identifiers import InvalidIdentifier, parse_identifier
-from .library import Library, LibraryError
-from .novelty import MAX_EXCERPT, project_label
-from .registry import new_id
-from .schemas import PaperDate, PaperIdentifier, PaperRecord, utcnow
+from agent_native_research_library.identifiers import InvalidIdentifier, parse_identifier
+from agent_native_research_library.library import Library, LibraryError
+from agent_native_research_library.novelty import (
+    MAX_EXCERPT,
+    _latest_claims,
+    check_claim_id,
+    project_label,
+)
+from agent_native_research_library.registry import new_id
+from agent_native_research_library.schemas import PaperDate, PaperIdentifier, PaperRecord, utcnow
 
 _ABSTRACT_ONLY = re.compile(
     r"仅.{0,8}摘要|abstract[- ]only|only (the )?abstract|snippets? only|search[- ]result"
@@ -484,3 +489,26 @@ def import_legacy(lib: Library, root: Path, *, project: str, apply: bool = False
         queries_already_imported=old_queries,
     )
     return report
+
+
+def adopt_imported_evidence(
+    lib: Library, project: str, claim_label: str, claim_id: str
+) -> dict[str, Any]:
+    """Attach imported (legacy) evidence rows with an exact old claim label to a claim.
+
+    The old label stays on the row as provenance. Rows stay ``paraphrase`` and unverified: this
+    changes what they belong to, not how far they can be trusted."""
+    proj = project_label(project)
+    cid = check_claim_id(claim_id)
+    if not claim_label or not claim_label.strip():
+        raise LibraryError("invalid_argument", "claim_label must name the old claim label")
+    with lib.registry.write() as c:
+        claim = _latest_claims(c, proj).get(cid)
+        if claim is None:
+            raise LibraryError("not_found", f"project {proj} has no claim {cid}")
+        cur = c.execute(
+            "UPDATE novelty_evidence SET claim_id=?, claim_revision=? WHERE project=? AND "
+            "claim_label=? AND claim_id IS NULL AND legacy_key IS NOT NULL",
+            (cid, claim["revision"], proj, claim_label[:200]),
+        )
+    return {"project": proj, "claim_id": cid, "claim_label": claim_label, "attached": cur.rowcount}

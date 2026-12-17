@@ -15,6 +15,7 @@ from agent_native_research_library import novelty
 from agent_native_research_library.config import Config
 from agent_native_research_library.library import Library, LibraryError
 from tests.conftest import FakeRagflow
+from tests.historical_search import record_search_run
 from tests.unit.test_novelty import claim, ev, index_version, make_paper, undo_0008
 
 H1, H2 = "R261210-H01", "R261210-H02"
@@ -65,7 +66,8 @@ def test_state_reads_one_proposal_and_indexes_all(lib: Library, fake_rf: FakeRag
     pid, vid = make_paper(lib)
     index_version(lib, fake_rf, vid)
     ev(lib, pid, project="repo", claim_id=f"{H1}.C1")
-    lib.registry.record_search_run(
+    record_search_run(
+        lib.registry,
         "q one",
         "online",
         [{"source": "arxiv", "status": "ok"}],
@@ -74,7 +76,8 @@ def test_state_reads_one_proposal_and_indexes_all(lib: Library, fake_rf: FakeRag
         purpose="window",
         cutoff_date="2026-12-10",
     )
-    lib.registry.record_search_run(
+    record_search_run(
+        lib.registry,
         "q two",
         "online",
         [{"source": "arxiv", "status": "ok"}],
@@ -83,7 +86,8 @@ def test_state_reads_one_proposal_and_indexes_all(lib: Library, fake_rf: FakeRag
         purpose="window",
         cutoff_date="2026-12-10",
     )
-    lib.registry.record_search_run(
+    record_search_run(
+        lib.registry,
         "survey q",
         "online",
         [{"source": "arxiv", "status": "ok"}],

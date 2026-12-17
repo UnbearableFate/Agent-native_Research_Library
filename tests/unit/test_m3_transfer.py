@@ -22,6 +22,7 @@ from agent_native_research_library.schemas import (
     PaperRecord,
 )
 from tests.conftest import FakeRagflow, submit_pdf
+from tests.historical_search import record_search_papers, record_search_run
 from tests.unit.test_annotations import note
 from tests.unit.test_ingest import drain
 
@@ -68,8 +69,13 @@ def source(lib: Library, fake_rf: FakeRagflow) -> Library:
         lib, paper_id=pid, kind="summary", content=note(), basis="fulltext", model="m",
         version_id=vid, basis_detail=f"pages 1-3 of version {vid}", agent="literature-scout",
     )  # fmt: skip
-    run = reg.record_search_run(
-        "video world model optimizer", "online", [], project=LABEL, task_id="R261210/survey-b/x"
+    run = record_search_run(
+        reg,
+        "video world model optimizer",
+        "online",
+        [],
+        project=LABEL,
+        task_id="R261210/survey-b/x",
     )
     other = reg.upsert_paper(
         PaperRecord(
@@ -79,7 +85,7 @@ def source(lib: Library, fake_rf: FakeRagflow) -> Library:
         ),
         "search:openalex",
     ).paper_id
-    reg.record_search_papers(run, [pid, other])
+    record_search_papers(reg, run, [pid, other])
     novelty.save_claims(
         lib,
         "m3-pilot",
@@ -405,8 +411,10 @@ def test_two_source_papers_that_are_one_destination_paper(source: Library, dest:
         ).paper_id
         for i in (1, 2)
     ]
-    run = reg.record_search_run("merged", "online", [], project=LABEL, task_id="R261210/survey-b/y")
-    reg.record_search_papers(run, ids)
+    run = record_search_run(
+        reg, "merged", "online", [], project=LABEL, task_id="R261210/survey-b/y"
+    )
+    record_search_papers(reg, run, ids)
     dest.registry.upsert_paper(
         PaperRecord(
             identifiers=[

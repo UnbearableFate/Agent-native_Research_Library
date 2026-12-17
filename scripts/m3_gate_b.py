@@ -177,11 +177,13 @@ def main() -> int:
                     from agent_native_research_library.config import load_config
                     from agent_native_research_library.library import Library
                     lib = Library(load_config(Path({str(cfg_a)!r})))
-                    lib.registry.record_search_run("before the move", "online", [])
+                    with lib.registry.write() as db:
+                        db.execute("INSERT INTO search_runs(run_id,query,mode,sources_json,created_at) VALUES('gate-before','before the move','online','[]','fixture')")
                     print("ready", flush=True)
                     sys.stdin.readline()
                     try:
-                        lib.registry.record_search_run("after the move", "online", [])
+                        with lib.registry.write() as db:
+                            db.execute("INSERT INTO search_runs(run_id,query,mode,sources_json,created_at) VALUES('gate-after','after the move','online','[]','fixture')")
                         print("wrote")
                     except Exception as e:
                         print(getattr(e, "code", type(e).__name__))
