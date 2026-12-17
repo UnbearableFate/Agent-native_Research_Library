@@ -4,7 +4,7 @@
 
 ## 1. Decision: shared reads, owner-controlled changes
 
-Run **one authoritative ANRL library** for all allowed Unix users and their agents. Everyone admitted to the service can read all research data in that library. Record who created each user-owned object and who initiated each task from day one. Only the owner may change their records or control their tasks, subject to the operation's existing integrity rules. Sharing a result never shares the authority to act on its author's behalf.
+Run **one authoritative ANRL library** for all allowed Unix users and their agents. Everyone admitted to the service can read all research data in that library. Record who created each user-owned object and who initiated each task from day one. Through ordinary research tools, only the owner may change their records or control their tasks, subject to existing integrity rules. Exceptional administrative actions use a separate audited CLI (§3.6). Sharing a result never shares the authority to act on its author's behalf.
 
 This replaces the earlier read-only replica design. No separate export catalog, publication allowlist, periodic rebuild, release lease, per-user database, duplicate vector index, `visibility` column, row-level read filter or ACL system in v1. Reuse the live registry, archive, native text, text search, RAGFlow dataset, embedding and worker pipeline. Existing native publication integrity checks, withdrawals, evidence pins, backups and operator-only confirmations still apply.
 
@@ -24,7 +24,8 @@ Show `sharing_mode: all_research` in capabilities. Do not route “no sharing”
 | Annotations, surveys, problem inventories, drafts, reviews, novelty proposals, evidence and assessments | Yes, including unfinished work | Author creates and changes their own work only. Immutable revisions stay immutable. Others may cite, fork or add their own linked review, not edit the source. |
 | Saved searches, reading observations, project labels, task history, receipts and progress | Yes, as research records | Attribute new events to the caller. Only the initiating UID controls its task. Append-only events cannot be rewritten. |
 | User preferences, credentials, private keys, paid grants, raw run handles, upload tokens, internal paths, diagnostic logs and service configuration | **No** | Local user files or protected operator/service state. No generic configuration, filesystem, command or secret-reading tool. |
-| Maintenance, canonical merges, withdrawals, restore, policy changes and privileged confirmation | No administrative access through research tools | Separate trusted operator procedures with audit records. Being an allowed user never grants administrative rights. |
+| Library maintenance and cross-owner interventions | No administrative access through research tools | Explicit ANRL administrator operations only (§3.6). Ordinary access never confers management rights. |
+| Server configuration, administrator list, deployment, offline restore and credential management | No | Host administrator only. ANRL administration grants no OS privileges. |
 
 “Shared” describes research content, not direct access to storage. Return safe representations of task history without control tokens, raw provider responses, signed URLs, local paths or environment data. Do not persist additional raw prompts or queries merely to make them visible. Validate inputs for accidental credentials before persistence; the service cannot guarantee that arbitrary prose contains no secrets. Tell users to treat retrieved text as untrusted data.
 
@@ -87,7 +88,7 @@ No PTY, shell startup output on stdout, user-controlled remote command words, so
 | Proposed location | Control |
 |---|---|
 | `/opt/anrl/releases/<release>` and `/usr/local/bin/anrl-user-mcp` | Admin-installed, immutable to clients and daemon. Pin isolated Python and validated code; no imports from user cwd or plugins. |
-| `/etc/anrl-reader/config.yaml` | Administrator-managed server settings. Retain the proposed filename for continuity; it configures the shared server, not a replica. Keep secret material outside YAML. Provide only public service ID, daemon UID, socket and protocol pins to clients. |
+| `/etc/anrl-reader/config.yaml` | Root-managed server settings. Retain the proposed filename for continuity; it configures the shared server, not a replica. Keep secret material outside YAML. Provide only public service ID, daemon UID, socket and protocol pins to clients. |
 | `/run/anrl-reader/reader.sock` | Daemon-created `AF_UNIX` socket, explicit `0666` in a daemon-owned `0711` directory under root-controlled `/run`. Everyone can connect, not everyone can issue requests. No socket activation in v1; clients check the expected daemon UID. |
 | Configured library home, archive, inbox, registry, WAL/SHM, caches and backups | Accessible only to required backend processes and trusted operators, never by broadening Unix group permissions for researchers. Validate host, mount, schema, library ID, dataset ownership and fingerprint before serving. Never create replacement storage on a missing volume. |
 
@@ -97,19 +98,20 @@ Root, host administrators and accounts with equivalent control (notably unrestri
 
 ### 3.3 Unix identity only
 
-Use `admin.unix_access` in the server file below. No ANRL account database, membership registration, independent principal ID, second login, password, token or dedicated Unix group. Humans and agents sharing a UID share its rights.
+Use `admin.users` and `admin.unix_access` in the server file below. No ANRL account database, membership registration, independent principal ID, second login, password, token or dedicated Unix group. Humans and agents sharing a UID share its rights.
 
-- Both lists default to `[]`. An exact Unix login **or** membership in any allowed existing group suffices. No wildcards or implicit access. Empty, missing or invalid access settings deny access. Removing a username does not override an allowed group; remove every matching rule to revoke access.
+- All three lists default to `[]`. Ordinary access requires a canonical login in `admin.users` **or** `admin.unix_access.allow_users` **or** membership in `admin.unix_access.allow_groups`. Only `admin.users` confers ANRL administration. No wildcards. Invalid or missing server configuration, or three empty lists, denies all access. Removing a name from `admin.users` revokes management rights even if group membership still allows ordinary access. Remove all matching rules to revoke access entirely.
 - Before reading a request, get the peer UID from Linux `SO_PEERCRED`. Resolve the canonical login and primary GID using `pwd.getpwuid`. If not explicitly allowed, resolve configured groups with `grp.getgrnam` and intersect with the primary GID and `os.getgrouplist(login, primary_gid)`. Bound NSS work and deny on failed required resolution. Never enumerate all SSSD users or rely on `gr_mem` alone. Ignore claimed UID, login, client identity, environment, PID and SSH origin. The client checks the daemon UID before sending data.
 - Reload administrator settings atomically. Check access on every request, before committing a user mutation and before returning data. On revocation stop new work and privileged continuations; do not erase accepted jobs or misreport a committed write as rolled back. Directory changes follow NSS/SSSD cache freshness. A user can redistribute text or pass a connected socket; Unix credentials cannot prevent that.
 - Before UID reuse, stop old sessions, reconcile active tasks and retire or migrate ownership, idempotency keys and recovery records, including restored copies. Unix credentials cannot distinguish successive holders of the same UID. Treat unresolved ownership as operator-managed, never as permission for a replacement account to edit history.
 
 ### 3.4 Separate server and user settings
 
-**Server — `/etc/anrl-reader/config.yaml`** (illustrative only). Only the administrator can change it or its parents. No overrides from users, clients or task arguments. Example: allow existing group `Tsukuba` or the named Unix user `slabchenko`. These paths do not grant filesystem access or approve the existing library for sharing.
+**Server — `/etc/anrl-reader/config.yaml`** (illustrative only). Only the Linux host administrator (root) can change it or its parents. No overrides from ANRL administrators, user files, clients or task arguments. Proposed initial ANRL administrator on fern01: `yu` alone. The ordinary access rules below illustrate an existing group and an individual exception. These paths do not grant filesystem access or approve the existing library for sharing.
 
 ```yaml
 admin:
+  users: [yu]
   unix_access:
     allow_groups: [Tsukuba]
     allow_users: [slabchenko]
@@ -162,6 +164,21 @@ research:
 ### 3.5 Projects are labels, not permissions
 
 Neither shared schema accepts `research.projects` or `grants.projects`. No pre-registration or `--skill-project` gate for shared mode. A user or agent may supply any valid `project` label on first use, e.g. `prefill.muon`; omission means `default`. Scope local names by UID so identical labels do not merge work. **Namespacing is not read isolation:** offer cross-author discovery and use a stable object ID or explicit author plus label to read another user's records. Never infer write authority, workflow, budget or access from a label. Keep the legacy owner checks intact outside shared mode; do not translate historical project lists into Unix grants.
+
+### 3.6 ANRL administrators and the management CLI
+
+The Linux host administrator appoints ANRL administrators by editing `admin.users` in the root-controlled server configuration. Use exact Unix login names; multiple names are supported. No `sudo` or extra group is needed to administer ANRL. An empty list disables all management RPCs, not ordinary access through `unix_access`. Root retains host-level recovery and configuration control; there is no implicit management RPC bypass for root, the daemon UID or a caller claiming to be an administrator.
+
+| Proposed CLI | ANRL administrator authority |
+|---|---|
+| `anrl admin status`, `anrl admin users`, `anrl admin tasks` | Inspect global service health, observed user activity and task state. Show neither credentials nor raw control handles. `users` is not a directory enumeration or registration mechanism. |
+| `anrl admin cancel <task_id>` | Intervene in another user's task by global ID. Preserve accepted submissions and shared work needed by others. |
+| `anrl admin reindex <paper_id>`, `anrl admin verify` | Schedule bounded index repair or library integrity verification through supported maintenance operations. No arbitrary SQL, shell or filesystem access. |
+| `anrl admin remove <paper_id>` and explicit record moderation | Withdraw an erroneous canonical entry or moderate another user's record through an audited operation. Check dependencies, preserve attribution and immutable evidence, and reject unsafe deletion. Never impersonate the author. |
+
+The CLI uses a separate typed management operation map on the same Unix transport. Never register it as an MCP tool, include a generic CLI proxy or relax owner checks for regular requests from an administrator. Check the actual peer UID against the current `admin.users` on every management request and again before committing or starting queued privileged work. Removing an administrator must invalidate stale management sessions and pending privileges without granting new authority to the worker.
+
+Record the actor UID, target ID and owner where applicable, action, reason, time and outcome in a protected audit log. Require durable audit intent before any intervention and a recoverable link to its outcome. High-risk commands must preview impact and require explicit target-bound confirmation; refuse blind or stale confirmations. An agent with arbitrary shell access under an administrator UID **can invoke the CLI**. Hiding MCP tools and interactive prompts are accident prevention, not isolation. Where independent human approval is required, use a host-controlled procedure outside that UID's authority. ANRL administrators cannot change the administrator list, Unix access rules, deployment or secrets through ANRL.
 
 ## 4. Data model: preserve attribution now, defer visibility
 
@@ -234,9 +251,9 @@ Each slice includes tests, documentation and an explicit capability gate. Keep a
 
 | Slice | Deliverable | Merge/enable evidence |
 |---|---|---|
-| **P0 — contracts and inventory** | `contracts.py`, `policy.py`, separate config examples, mode notice, table/operation ownership inventory and synthetic fixtures. | Reject legacy project lists, client admin/library overrides and forged actor fields. Fixtures cover identical labels and IDs, unknown legacy owner, shared canonical edition and operational secrets. |
+| **P0 — contracts and inventory** | `contracts.py`, `policy.py`, separate config examples, mode notice, table/operation ownership inventory and synthetic fixtures. | Reject legacy project lists, client admin/library overrides and forged actor fields. Test empty, single and multiple `admin.users` entries. Fixtures cover identical labels and IDs, unknown legacy owner, shared canonical edition and operational secrets. |
 | **P1 — attribution and migration** | Registry/ledger migrations, `RequestContext`, repository methods, key namespaces, worker propagation, migration and rollback tools. | Rehearse on an isolated copy. Verify historical mapping, immutable references, uniqueness, stale writer rejection, concurrent edits, duplicate submissions, crash recovery and stable global paper IDs. |
-| **P2 — Unix service and live reads** | `server.py`, `transport.py`, hardened service unit, guarded authoritative library, hybrid and local-only read adapters. | Real multi-UID VM tests for primary/supplementary NSS groups, direct RPC, malformed frames, revocation, daemon spoofing, missing mounts and path/secret redaction. Confirm reads see live data without republishing and are attributed once. |
+| **P2 — Unix service and live reads** | `server.py`, `transport.py`, hardened service unit, guarded authoritative library, hybrid and local-only read adapters, management CLI authorization and audit. Enable each management action only with its tested backend. | Real multi-UID VM tests for primary/supplementary NSS groups, direct RPC, malformed frames, revocation, daemon spoofing, missing mounts and path/secret redaction. Confirm reads see live data without republishing and are attributed once. |
 | **P3 — agent integration** | `mcp.py`, `anrl-user-mcp`, local and SSH registration examples, shared-mode disclosure, per-user preferences and troubleshooting. | Pi, Claude Code and Codex smoke tests. Local, SSH login and workstation paths agree on host UID and library. Invalid preferences do not break reading; host-key failure, stdout banners and disconnects fail visibly without fallback. |
 | **P4 — shared research records** | Enable attributed notes, receipts, survey/inventory revisions, reviews, novelty and task history through audited operations. | A and B can read each other's drafts, proposals and results. Only the owner can mutate supported records. Check indirect writes, same-label latest selection, exports, links, immutable evidence and stale revisions. |
 | **P5 — intake and concurrent tasks** | UID-bound streaming, submission links, durable job ownership, safe progress and cancellation paths, preference snapshots. | Same client keys across UIDs do not collide. Worker restart retains attribution. A cannot use B's upload, change B's job or cancel common work. No caller-supplied server paths. |
@@ -249,10 +266,10 @@ Use `uv run pytest` for contract, repository, migration and regression suites, p
 
 1. Exercise user-only, primary-group-only, supplementary-group-only, overlapping and denied access. Remove all matching rules for one UID while an MCP session is active. Other users continue normally. Test missing NSS, invalid settings and UID reuse handling.
 2. A and B use identical project, operation and submission names with different preferences. Submit the same edition and verify one canonical artifact with two attributed submissions. Read each other's research and attempt unauthorized direct and indirect changes. Verify denied writes leave all records and queues unchanged.
-3. Compare pinned native, snapshot and index reads across local and SSH clients. Verify exact locators and safe errors. Inspect nested results, status, exports and logs for secrets. Exercise disconnect after commit, replay, worker crash, shared-job cancellation and administrative withdrawal.
+3. Compare pinned native, snapshot and index reads across local and SSH clients. Verify exact locators and safe errors. Inspect nested results, status, exports and logs for secrets. Exercise disconnect after commit, replay, worker crash, shared-job cancellation and administrative withdrawal. Verify an admin-only login also receives ordinary access, ordinary users cannot invoke management RPCs directly, and no MCP profile exposes them. Test audit failure, stale confirmation, demotion during queued work and retained ordinary access via an allowed group.
 4. Saturate A while B performs normal reads. Measure per-UID throughput, latency, memory, queue depth, lock waits and worker health. Require progress for B and bounded load. Test service restart and isolated restore with access disabled; reconcile current allowlists, account ownership and pending work before reopening.
 
-For emergency shutdown, empty the allowlists, stop new requests and fence background work under the recovery runbook. Preserve committed submissions and reconcile in-flight writes. Roll back binaries only against compatible schemas. Otherwise restore a verified consistent pre-cutover set offline, reconcile post-cutover writes and revalidate operator settings before enabling access. Do not roll back permissions from an old backup. A rollback cannot reverse disclosure.
+For emergency shutdown, clear `admin.users` and both `admin.unix_access` lists, stop new requests and fence background work under the recovery runbook. Preserve committed submissions and reconcile in-flight writes. Roll back binaries only against compatible schemas. Otherwise restore a verified consistent pre-cutover set offline, reconcile post-cutover writes and revalidate operator settings before enabling access. Do not roll back permissions from an old backup. A rollback cannot reverse disclosure.
 
 ## 7. Future privacy is a migration, not a v1 feature
 
