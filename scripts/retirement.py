@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import sqlite3
+import tomllib
 from contextlib import closing
 from pathlib import Path
 
@@ -14,6 +15,52 @@ GENERATED = {
     "literature-scout": "f06b15a653aa5bb85aeb6afaf46cc66c27cc494e991c2c9984cbe4e28fafbe20",
     "paper-note": "d9cd73fb307e03fddc982ee7139bad457560e03df49d7cb56c745d652e83f106",
 }
+
+
+def registrations(relative: str, body: bytes) -> dict:
+    """Compare names and profiles; never echo arbitrary commands, arguments or env values."""
+    if relative not in {".claude.json", ".pi/agent/mcp.json", ".codex/config.toml"}:
+        return {}
+    split = relative.startswith(".pi/")
+    base = "research-library"
+    expected = {base: ["--profile", "core"] if split else []}
+    if split:
+        expected.update(
+            {base + "-" + name: ["--profile", name] for name in ("research", "intake", "novelty")}
+        )
+    try:
+        records = (
+            tomllib.loads(body.decode()).get("mcp_servers", {})
+            if relative.endswith("toml")
+            else json.loads(body).get("mcpServers", {})
+        )
+        return dict(
+            profiles={
+                name: (
+                    "absent"
+                    if name not in records
+                    else "match"
+                    if records[name].get("args", []) == args
+                    else "check"
+                )
+                for name, args in expected.items()
+            },
+            check_command=[
+                name
+                for name in expected
+                if name in records
+                and records[name].get("command")
+                != str(Path.home() / ".local/bin/research-library-mcp")
+            ],
+            config_overrides=[
+                name
+                for name in expected
+                if name in records and "RESEARCH_LIBRARY_CONFIG" in records[name].get("env", {})
+            ],
+            unexpected=sum(key.startswith(base) and key not in expected for key in records),
+        )
+    except (TypeError, ValueError, AttributeError, RecursionError):
+        return {"profiles": "unknown"}
 
 
 def inventory(home: Path, roots: list[Path]) -> dict:
@@ -58,6 +105,7 @@ def inventory(home: Path, roots: list[Path]) -> dict:
             continue
         body = file.read_bytes()
         hooks[relative] = dict(
+            **registrations(relative, body),
             references=body.count(b"research-library"),
             hooks=body.count(b"hooks"),
             policy_matches=(
@@ -90,6 +138,8 @@ def inventory(home: Path, roots: list[Path]) -> dict:
 
 def drill(home: Path, dest: Path) -> dict:
     """Requires quiesced, self-contained source. Use only on an offline copy."""
+    if home.is_symlink() or not home.is_dir():
+        raise ValueError("unsafe source")
     if dest.resolve().is_relative_to(home.resolve()):
         raise ValueError("nested destination")
     dest.mkdir(mode=0o700)

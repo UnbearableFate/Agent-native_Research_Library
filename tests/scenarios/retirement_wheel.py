@@ -1,6 +1,7 @@
 """Run with an isolated wheel-only interpreter (-I). Stdio probes, not live clients."""
 
 import asyncio
+import hashlib
 import json
 import os
 import subprocess
@@ -13,12 +14,14 @@ from fastmcp import Client
 from fastmcp.client.transports import StdioTransport
 
 from agent_native_research_library import PROTOCOL
-from agent_native_research_library.acquisition import bridge, ledger, policy
+from agent_native_research_library.acquisition import bridge, ledger, policy, transfer
 from agent_native_research_library.config import load_config
+from agent_native_research_library.errors import LibraryError
 from agent_native_research_library.library import Library
+from agent_native_research_library.worker import Worker
 
 
-async def probe(home):
+async def probe(home, body):
     for old in ("novelty_import", "prefill", "foreground", "session_cache"):
         assert find_spec("agent_native_research_library." + old) is None
     os.chdir(home)
@@ -41,7 +44,7 @@ async def probe(home):
     settings["research"] = dict(
         library_id=lid,
         projects=["demo"],
-        providers=["arxiv"],
+        providers=["arxiv", "doi"],
         token_budget=1000,
         workflows={"research-prefill": {"min_papers": 2}},
     )
@@ -71,7 +74,7 @@ async def probe(home):
                 workflow="research-prefill",
                 question="topic",
                 cutoff="2025-01-01",
-                providers=["arxiv"],
+                providers=["arxiv", "doi"],
             ),
         )
         assert b.status()["operational"]
@@ -113,7 +116,46 @@ async def probe(home):
                         )
 
                     assert (await call(op="holdings")).data["scope"] == "metadata_only"
-                    assert (await call(op="read", key="absent")).is_error
+                    doi = "doi:10.1234/wheel"
+                    key = (
+                        await call(
+                            op="screen",
+                            work={"identifier": doi, "title": "Offline example"},
+                            reason="minority",
+                        )
+                    ).data["key"]
+                    item = (await call(op="progress")).data["items"][0]
+                    assert not item["job"] and item["intake"] == "pending"
+                    b.tick()
+                    if label == "Claude":
+                        transfer.deliver(
+                            lib,
+                            b.run,
+                            key,
+                            doi,
+                            body,
+                            hashlib.blake2b(body, digest_size=32).hexdigest(),
+                        )
+                        item = (await call(op="progress")).data["items"][0]
+                        assert item["intake"] == "accepted" and item["job"]
+                        assert Worker(lib).run_once([item["job"]])
+                        b.tick()
+                        assert (await call(op="progress")).data["items"][0]["intake"] == "archived"
+                    else:
+                        assert (await call(op="progress")).data["items"][0]["state"] == "reused"
+                    assert (await call(op="read", key=key)).is_error
+                    grants = [ledger.reserve(lib, b.run, "review", "opus-5.5@claude")]
+                    grants.extend(
+                        ledger.reserve(lib, b.run, "review_scout", "haiku-5.5") for _ in range(2)
+                    )
+                    try:
+                        ledger.reserve(lib, b.run, "review_scout", "haiku-5.5")
+                    except LibraryError as err:
+                        assert err.code == "queue_scout"
+                    else:
+                        raise AssertionError("pool overrun")
+                    for hold in reversed(grants):
+                        ledger.reconcile(lib, hold, confirmed_unlaunched=True)
                     b.usage("main", "main", None)
                     b.usage("later", "main", None, 1001)
                     assert (await call(op="holdings")).is_error
@@ -126,4 +168,4 @@ async def probe(home):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
-        asyncio.run(probe(Path(tmp)))
+        asyncio.run(probe(Path(tmp), Path(sys.argv[1]).read_bytes()))

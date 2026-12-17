@@ -44,6 +44,28 @@ def test_staging(tmp_path):
         stage(base)
 
 
+def test_registration_view():
+    from scripts.retirement import registrations
+
+    body = json.dumps(
+        {
+            "mcpServers": {
+                "research-library": {
+                    "command": "private",
+                    "args": ["--profile", "acquisition"],
+                    "env": {"RESEARCH_LIBRARY_CONFIG": "private"},
+                }
+            }
+        }
+    ).encode()
+    view = registrations(".pi/agent/mcp.json", body)
+    assert view["profiles"]["research-library"] == "check"
+    assert view["profiles"]["research-library-research"] == "absent"
+    assert view["config_overrides"] == view["check_command"] == ["research-library"]
+    assert "private" not in json.dumps(view)
+    assert registrations(".claude.json", b"[]") == {"profiles": "unknown"}
+
+
 def test_shared_trace():
     config = AgentsConfig.model_validate(
         {"scout": {"max_parallel": 2}, "review": {"allow_scout": True}}
