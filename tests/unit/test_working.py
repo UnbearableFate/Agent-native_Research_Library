@@ -50,6 +50,21 @@ def test_upgrade_restore(lib, operator, tmp_path):
         assert not d.installed(c)
 
 
+async def test_untrusted_hints_are_not_defaults(lib, operator):
+    lib.cfg.agents.scout.models = ["custom"]
+    operator.chmod(0o644)
+    async with Client(mcp.create_server(["full"])) as client:
+        result = (
+            await client.call_tool(
+                "get_research_policy", dict(main_model="test", workflow="deep-research")
+            )
+        ).data
+    assert result["acquisition"]["hints"] == "startup_only_not_authorized"
+    assert not result["review"]["allow_scout"]
+    assert result["scout"]["models"] == ["custom"] and not result["scout"]["max_parallel"]
+    assert lib.cfg.agents.review.allow_scout
+
+
 async def test_capabilities(lib, operator):
     d.install(lib, lib.registry.library_id())
     for profiles, mode, available in [

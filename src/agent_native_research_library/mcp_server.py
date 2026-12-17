@@ -117,7 +117,12 @@ def get_research_policy(main_model: str, workflow: research_policy.Workflow) -> 
     except LibraryError as exc:
         settings = exc
     managed = acquisition_policy.capabilities(lib(), settings)
-    agents = AgentsConfig.model_validate(managed.get("agents", {}))
+    if "agents" in managed:
+        agents = AgentsConfig.model_validate(managed["agents"])
+    else:
+        agents = lib().cfg.agents.model_copy(deep=True)
+        agents.review.allow_scout = False
+        managed["hints"] = "startup_only_not_authorized"
     if managed["state"] != "configured":
         agents.scout.max_parallel = 0
     state = autonomy.capabilities(lib(), settings)

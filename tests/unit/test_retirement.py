@@ -109,7 +109,9 @@ def test_session_fence(lib, grant, action):
         ),
     )
     session = b.session()
-    assert session.claim("one", Q, 1000)["state"] == "GRANTED"
+    issued = session.claim("one", Q, 1000)
+    assert issued["state"] == "GRANTED"
+    attempt = issued["attempt"]
     if action == "cancel":
         b.cancel()
     if action == "budget":
@@ -117,10 +119,30 @@ def test_session_fence(lib, grant, action):
     if action == "disconnect":
         principal = bridge.Principal("fixture", "another", PROTOCOL)
     if action == "revoke":
-        del data["research"]
-        grant.write_text(yaml.safe_dump(data))
+        grant.unlink()
     with pytest.raises(LibraryError):
         session.claim("two", Q.model_copy(update={"query": "2"}), 1000)
+    if action == "disconnect":
+        with pytest.raises(LibraryError):
+            session.recover(attempt, exit_and_accounting_verified=True)
+        return
+    if action != "budget":
+        from agent_native_research_library.acquisition.cache import checksum
+
+        with pytest.raises(LibraryError):
+            session.publish("one", attempt, b"", checksum(b""), status="failed")
+        with pytest.raises(LibraryError):
+            session.read("one", attempt)
+    session.recover(attempt)
+    with pytest.raises(LibraryError):
+        session.close()
+    session.recover(attempt, exit_and_accounting_verified=True)
+    session.close()
+    import sqlite3
+    from contextlib import closing
+
+    with closing(sqlite3.connect(session.root / "local.sqlite")) as c:
+        assert not c.execute("SELECT 1 FROM work WHERE s=?", (session.sid,)).fetchone()
 
 
 def test_bridge(lib, grant, tmp_path):
@@ -154,6 +176,11 @@ def test_bridge(lib, grant, tmp_path):
     first = service.holdings(lib, b.run, "topic", limit=50)
     assert len(service.holdings(lib, b.run, "topic", first["next_after"])["results"]) == 15
     doi = "doi:10.1234/example"
+    for when in ("", "spring 2024"):
+        with pytest.raises(ValueError):
+            service.screen(
+                lib, b.run, service.Work(identifier=doi, title="Study", published=when), "bad date"
+            )
     key = service.screen(
         lib, b.run, service.Work(identifier=doi, title="Study" * 160), "minority evidence"
     )

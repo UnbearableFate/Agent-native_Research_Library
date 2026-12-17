@@ -100,7 +100,7 @@ def screen(lib: Library, run: str, work: Work, reason: str) -> str:
         r = access(lib, c, run, "explore")
         require(r["local"] and reason.strip() and work.title.strip(), "local_or_reason_missing")
         require(not work.year or 0 < work.year <= int(r["scope"].cutoff[:4]), "outside_cutoff")
-        if work.published:
+        if work.published is not None:
             day = date.fromisoformat(work.published)
             require(
                 day.isoformat() == work.published

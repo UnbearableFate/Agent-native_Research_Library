@@ -139,10 +139,12 @@ class Coordinator:
             c.execute("BEGIN IMMEDIATE")
             if self.guard:
                 self.guard("explore" if initial else mode)
-            require(
-                authorize(self.lib, self.library, self.project, "cache") == self.policy,
-                "policy_changed",
-            )
+            # Only bookkeeping on a retained, authenticated session can outlive a grant.
+            if not (self.guard and recovery and mode == "reconcile"):
+                require(
+                    authorize(self.lib, self.library, self.project, "cache") == self.policy,
+                    "policy_changed",
+                )
             if not initial:
                 require(
                     c.execute(
@@ -172,7 +174,7 @@ class Coordinator:
                 c.execute(f"DELETE FROM {table} WHERE s=?", (s,))  # noqa: S608
 
     def close(self) -> None:
-        with self.tx() as c:
+        with self.tx(recovery=True, mode="reconcile") as c:
             require(
                 not c.execute(
                     "SELECT 1 FROM work WHERE s=? AND state IN ('GRANTED','UNCERTAIN') UNION ALL SELECT 1 FROM intents WHERE s=? AND status='pending'",
@@ -279,7 +281,7 @@ class Coordinator:
         return r
 
     def recover(self, attempt: str, *, exit_and_accounting_verified: bool = False) -> None:
-        with self.tx(recovery=True) as c:
+        with self.tx(recovery=True, mode="reconcile") as c:
             r = self.current(c, attempt)
             require(r["state"] not in ("READY", "RETRY"), "already_resolved")
             c.execute(
