@@ -1,39 +1,43 @@
 # Configure this agent to use shared ANRL
 
-**Release guide template — not deployed yet.** This checkout describes a planned installer. Do not run the examples against the legacy owner CLI. The operator must publish this guide with a tested matching release as `/opt/anrl/current/SETUP.md` and replace this status with the supported version, host and client matrix. If the trusted release is missing, report that setup is unavailable; do not invent an alternative installation.
+**Template, not deployed.** Publish this guide as `/opt/anrl/current/SETUP.md` only with the tested matching setup script and client instructions. At release replace this status with the supported clients, prerequisites and expected library ID. Until then, report that the installer is unavailable. Do not use the personal `anrl` launcher instead.
 
-## What to ask your agent
+## Ask your agent
 
-On the service host, including a shell reached over SSH:
+On the service host, including an SSH login:
 
 > Read `/opt/anrl/current/SETUP.md` and configure this agent to access ANRL. Verify that it works.
 
 On a workstation:
 
-> Read `/opt/anrl/current/SETUP.md` over SSH using my trusted alias `fern01-anrl`. Configure this local agent to access ANRL through that alias and verify it.
+> Read `/opt/anrl/current/SETUP.md` over SSH using my trusted alias `anrl-host`. Configure this local agent to access ANRL through that alias and verify it.
 
-**Shared environment:** other authorized users can read research submitted to this library, including drafts and proposals. Never submit confidential material. Setup registers tools and installs user-level discovery guidance and compatible skills. It does not authorize a research task or external spending.
+**Shared environment:** all authorized users can read submitted research, including drafts, saved queries and proposals. Do not submit confidential material. Setup configures tools, discovery guidance and compatible skills, not research tasks, billing or administrator rights.
 
-## One-command installation
+## One command
 
-On the service host, use the release command `anrl setup` (absolute path `/usr/local/bin/anrl setup` if another launcher shadows it). This targets detected supported clients. To configure only one client, append `--pi`, `--claude` or `--codex`.
-
-On a workstation with the lightweight ANRL launcher already installed, use `anrl setup --remote fern01-anrl`. With no launcher, use the following bootstrap only if you trust the release publisher, have Python 3 and OpenSSH on a POSIX workstation, and have already verified the host key and noninteractive access for your own account:
+On the service host, run:
 
 ```sh
-( set -eu; d=$(mktemp -d); trap 'rm -f "$d/setup.pyz"; rmdir "$d"' EXIT; scp -q -oBatchMode=yes -oStrictHostKeyChecking=yes -oForwardAgent=no fern01-anrl:/opt/anrl/current/setup.pyz "$d/setup.pyz"; python3 -I "$d/setup.pyz" setup --remote fern01-anrl )
+/usr/local/bin/anrl-shared setup
 ```
 
-`fern01-anrl` is an example SSH alias. Use the same trusted alias throughout. Never disable host-key verification, request someone else's login, or run the workstation installation inside the remote shell.
+On a fresh POSIX workstation with Bash, OpenSSH and noninteractive access to a trusted release host, use this one line. Replace both instances of `anrl-host` with the same verified simple SSH alias. The script runs on the workstation, not inside a remote shell:
+
+```sh
+( set -eu; d=$(mktemp -d); trap 'rm -f "$d/setup.sh"; rmdir "$d"' EXIT; scp -q -oBatchMode=yes -oStrictHostKeyChecking=yes -oForwardAgent=no anrl-host:/opt/anrl/current/setup.sh "$d/setup.sh"; bash "$d/setup.sh" --remote anrl-host )
+```
+
+Only execute a script from a host and publisher you already trust to supply software. Never accept an unknown host key automatically. If a prerequisite is missing, report it; do not edit SSH settings, use another person's account or request sudo.
+
+By default setup targets detected supported clients. Append `--pi`, `--claude` or `--codex` to the setup invocation to select one, `--dry-run` to preview or `--mcp-only` to omit discovery instructions and skills. In the workstation command insert options **before** the closing `)`. No permanent workstation CLI is installed.
 
 ## Instructions for the configuring agent
 
-1. Determine where the **agent client** runs and which client requested setup. Target only that client unless asked otherwise. Use the administrator-published installer, not a checkout, owner launcher or arbitrary download. Do not use sudo or modify server policy, SSH keys, other accounts or project files.
-2. Use the appropriate command above with the client selector and `--dry-run --json`. For a fresh workstation, append these options to the `setup` invocation inside the bootstrap. Explain the shared-data notice and scope of changes. If the plan reports a collision, missing grant, untrusted host, incompatible client or absent release, preserve the existing setup and report the exact blocker.
-3. Apply the same plan without `--dry-run` within the user's request and host permissions. Keep unrelated registrations, instructions, skills and preferences intact. Do not install private owner tools. Never display secrets or paste full user configuration into the conversation.
-4. Run the installed shared client's `anrl doctor --json`. Check the expected service and library identity, MCP initialization, tool list, `shared_capabilities`, sharing mode and available skills. Do not upload documents, start research, run paid providers or invoke administrative tools as a test.
-5. Reload the integration if supported. If the session can see the registration, call `shared_capabilities` through the actual client. Otherwise report **configured, restart required**, not **ready**. Give the specific reload instruction and what to verify in the next session. Report the target, enabled features and any skipped items. Do not claim unsupported workflows work.
+1. Identify the current client and where it actually runs. Use only its selector unless asked otherwise. Preview with `--dry-run`. Explain the shared-data notice and planned user-scope changes. Preserve existing registrations, instructions, skills and preferences. If the plan reports a conflicting client, missing Unix permission, incompatible release or untrusted endpoint, report the blocker rather than overwriting anything.
+2. Apply the same command without `--dry-run` within the user's authorization. The installer probes the service, registers `research-library-shared`, adds the marked discovery block and enables supported workflows. No registration with the legacy owner `research-library`, raw database or owner CLI.
+3. Check the installer result for the configured MCP argv, expected library ID, `sharing_mode: all_research` and available tools. Never use `anrl doctor` as proof: it may inspect a personal library. If supported, reload the integration and call `shared_capabilities` through the actual agent. Compare the ID and sharing mode. Otherwise report **configured, restart required** with the exact reload instruction, not **ready**. Report missing or skipped workflows. Do not launch research, paid providers or admin operations as a test.
 
 ## Maintenance
 
-`anrl setup --dry-run` previews changes. `anrl update` refreshes compatible managed components. `anrl uninstall` removes unchanged managed components only. Personal research preferences live in `~/.config/research-library/user.yaml` on the service host and survive uninstall. Use `--mcp-only` at setup to omit global discovery instructions and skills.
+Rerun setup to repair missing items. To remove or replace stale items use the client's user-scope MCP removal command for `research-library-shared`, remove only the unchanged `anrl-shared:begin/end` policy block and unlink only confirmed ANRL skill links or copies. Preserve edited files and unrelated content. Optional personal preferences live in `~/.config/research-library/user.yaml` on the service host and survive removal. Without preferences, reading works and managed exploration stays off.
