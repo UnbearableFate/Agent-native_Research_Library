@@ -35,6 +35,7 @@ from .schemas import (
     VersionState,
     utcnow,
 )
+from .storage import data_file
 
 log = logging.getLogger(__name__)
 
@@ -114,19 +115,22 @@ def checked_migrations(conn: sqlite3.Connection) -> tuple[set[int], dict[int, Tr
 
 
 class Registry:
-    def __init__(self, path: Path, journal_mode: str = "auto") -> None:
+    def __init__(
+        self, path: Path, journal_mode: str = "auto", *, previous_uid: int | None = None
+    ) -> None:
+        self.actor_uid = os.getuid()
         self.path = path
         path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         if journal_mode == "auto":
             journal_mode = "DELETE" if filesystem_type(path.parent) in NETWORK_FS else "WAL"
         self.journal_mode = journal_mode.upper()
-        self._migrate()
-        if self.path.exists():
-            os.chmod(self.path, 0o600)
+        self._migrate(previous_uid)
 
     # -- connections ---------------------------------------------------------
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.path, timeout=BUSY_TIMEOUT_MS / 1000, isolation_level=None)
+        data_file(self.path, 0o600)
+        conn.create_function("anrl_uid", 0, lambda: self.actor_uid)
         conn.row_factory = sqlite3.Row
         conn.execute(f"PRAGMA busy_timeout={BUSY_TIMEOUT_MS}")
         conn.execute("PRAGMA foreign_keys=ON")
@@ -158,9 +162,12 @@ class Registry:
                 time.sleep(0.05)
 
     @contextmanager
-    def read(self) -> Iterator[sqlite3.Connection]:
+    def read(self, owner_uid: int | None = None) -> Iterator[sqlite3.Connection]:
         conn = self._connect()
         try:
+            if owner_uid is not None:
+                conn.execute("PRAGMA query_only=ON")
+                conn.create_function("anrl_uid", 0, lambda: owner_uid)
             yield conn
         finally:
             conn.close()
@@ -199,9 +206,11 @@ class Registry:
         finally:
             conn.close()
 
-    def _migrate(self) -> None:
+    def _migrate(self, previous_uid: int | None) -> None:
         conn = self._connect()
         try:
+            # Rebuild referenced tables together; validate the final graph before commit.
+            conn.execute("PRAGMA foreign_keys=OFF")
             conn.execute("BEGIN IMMEDIATE")
             conn.execute(
                 "CREATE TABLE IF NOT EXISTS schema_migrations "
@@ -212,6 +221,12 @@ class Registry:
             for version, entry in sorted(migrations.items()):
                 if version in applied:
                     continue
+                if version == 17:
+                    if applied and (previous_uid is None or not 0 <= previous_uid < 2**32 - 1):
+                        raise LibraryError(
+                            "migration_required", "Offline upgrade requires previous_uid"
+                        )
+                    conn.create_function("previous_uid", 0, lambda: previous_uid)
                 for stmt in _split_sql(entry.read_text()):
                     conn.execute(stmt)
                 if version == 4:  # data step the SQL cannot do: normalise identifiers in Python
@@ -233,6 +248,8 @@ class Registry:
                         "INSERT OR IGNORE INTO library_meta (key,value,updated_at) VALUES (?,?,?)",
                         ("library_id", _initial_library_id(conn), utcnow()),
                     )
+                if version == 17 and conn.execute("PRAGMA foreign_key_check").fetchone():
+                    raise LibraryError("migration_failed", "Broken reference after UID migration")
                 conn.execute("INSERT INTO schema_migrations VALUES (?, ?)", (version, utcnow()))
             conn.execute("COMMIT")
         except BaseException:
@@ -763,7 +780,8 @@ class Registry:
     def find_job_by_key(self, idempotency_key: str) -> dict[str, Any] | None:
         with self.read() as c:
             r = c.execute(
-                "SELECT * FROM jobs WHERE idempotency_key=?", (idempotency_key,)
+                "SELECT * FROM jobs WHERE (owner_uid IS NULL OR owner_uid=anrl_uid()) AND idempotency_key=?",
+                (idempotency_key,),
             ).fetchone()
         return _job_dict(r) if r else None
 
@@ -796,7 +814,8 @@ class Registry:
         now = utcnow()
         with self.write() as c:
             r = c.execute(
-                "SELECT * FROM jobs WHERE idempotency_key=?", (idempotency_key,)
+                "SELECT * FROM jobs WHERE owner_uid IS NULL AND idempotency_key=?",
+                (idempotency_key,),
             ).fetchone()
             if r:
                 return _job_dict(r), False
@@ -937,6 +956,7 @@ class Registry:
         sql = (
             "UPDATE jobs SET state='queued', attempts=0, outages=0, error_code=NULL, error=NULL, "  # noqa: S608
             "next_run=?, updated_at=? WHERE job_id=? AND updated_at<=? "
+            "AND (owner_uid IS NULL OR owner_uid=anrl_uid()) "
             f"AND state IN ({marks})"
         )
         with self.write() as c:
@@ -998,14 +1018,14 @@ class Registry:
             cur = c.execute(
                 "INSERT INTO observations (event_id,paper_id,version_id,identifier,project,"
                 "agent,task_id,source_url,action,read_scope,locator,observed_at,created_at,ident_key) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(event_id) DO NOTHING",
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(owner_uid,event_id) DO NOTHING",
                 (event_id, *facts, observed_at or now, now, key),
             )
             if cur.rowcount:
                 return True
             previous = c.execute(
                 "SELECT paper_id,version_id,identifier,project,agent,task_id,source_url,action,read_scope,locator "
-                "FROM observations WHERE event_id=?",
+                "FROM observations WHERE owner_uid=anrl_uid() AND event_id=?",
                 (event_id,),
             ).fetchone()
             if tuple(previous) != facts:
@@ -1040,12 +1060,13 @@ class Registry:
         """
         with self.write() as c:
             prev = c.execute(
-                "SELECT * FROM annotations WHERE paper_id=? AND version_id IS ?"
+                "SELECT * FROM annotations WHERE owner_uid=anrl_uid() AND paper_id=? AND version_id IS ?"
                 " AND kind=? AND agent IS ? AND model IS ? ORDER BY revision DESC LIMIT 1",
                 (row["paper_id"], row["version_id"], row["kind"], row["agent"], row["model"]),
             ).fetchone()
             dup = c.execute(
-                "SELECT * FROM annotations WHERE idempotency_key=?", (row["idempotency_key"],)
+                "SELECT * FROM annotations WHERE owner_uid=anrl_uid() AND idempotency_key=?",
+                (row["idempotency_key"],),
             ).fetchone()
             if dup is not None:
                 if allow_revert:
@@ -1097,7 +1118,8 @@ class Registry:
     def annotation_by_key(self, idempotency_key: str) -> dict[str, Any] | None:
         with self.read() as c:
             r = c.execute(
-                "SELECT * FROM annotations WHERE idempotency_key=?", (idempotency_key,)
+                "SELECT * FROM annotations WHERE owner_uid=anrl_uid() AND idempotency_key=?",
+                (idempotency_key,),
             ).fetchone()
         return _annotation_dict(r) if r else None
 

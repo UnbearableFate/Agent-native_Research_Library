@@ -190,6 +190,22 @@ def test_everything_moves_with_ids_mapped_and_quotes_checked_again(
     assert [r["annotation_id"] for r in found["hits"]] == [ann["annotation_id"]]
 
 
+def test_transfer_keeps_same_event_from_two_users(source: Library, dest: Library) -> None:
+    with source.registry.write() as c:
+        c.execute(
+            "INSERT INTO observations(owner_uid,event_id,action,observed_at,created_at) "
+            "VALUES (anrl_uid()+1,'read:1','discovered','fixture','fixture')"
+        )
+    run_all(src_conn(source), dest, source)
+    with dest.registry.read() as c:
+        assert (
+            c.execute(
+                "SELECT count(DISTINCT owner_uid) FROM observations WHERE event_id='read:1'"
+            ).fetchone()[0]
+            == 2
+        )
+
+
 def test_a_second_run_copies_nothing(source: Library, dest: Library) -> None:
     src = src_conn(source)
     run_all(src, dest, source)

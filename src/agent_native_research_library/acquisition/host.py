@@ -109,7 +109,10 @@ def terminate(lib: Library, grant: str) -> None:
     import json
 
     with l.transaction(lib) as c:
-        row = c.execute("SELECT process FROM grants WHERE id=? AND ended=0", (grant,)).fetchone()
+        row = c.execute(
+            "SELECT process FROM grants WHERE id=? AND ended=0 AND account IN (SELECT id FROM accounts WHERE owner_uid=anrl_uid())",
+            (grant,),
+        ).fetchone()
         require(row and row[0], "unbound")
         pid, _, _, group, session = json.loads(row[0])
         require(pid == group == session and l.identity(pid) == row[0], "unverified_session")

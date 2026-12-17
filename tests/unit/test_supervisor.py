@@ -30,7 +30,7 @@ def owned(lib, grant):  # noqa: F811 - imported fixture
 
 def test_recovery(lib, owned, monkeypatch):
     assert not su.connected(lib)
-    with provider.lock(lib, "owner-pump-v1"):
+    with provider.lock(lib, f"owner-pump:{lib.actor_uid}"):
         assert su.connected(lib)
     service.local(lib, owned.run, "study")
     add(lib, owned.run)
@@ -115,12 +115,8 @@ def test_explicit_retry(lib, owned, monkeypatch):
         assert c.execute("SELECT count(*) FROM routes").fetchone()[0] == 2
 
 
-def test_schema_guard(lib, owned, monkeypatch):
+def test_schema_guard(lib, owned):
     path = lib.cfg._source
-    monkeypatch.setenv("RESEARCH_LIBRARY_CONFIG", "/elsewhere")
-    with pytest.raises(LibraryError, match="unexpected config"):
-        su.checked_library(path)
-    monkeypatch.delenv("RESEARCH_LIBRARY_CONFIG")
     assert su.checked_library(path).registry.library_id() == lib.registry.library_id()
     with lib.registry.read() as c:
         c.execute("delete from schema_migrations where version=1")
@@ -143,7 +139,7 @@ def test_stale(lib, owned):
 
 
 def test_sibling_and_budget(lib, owned, monkeypatch):
-    cfg = lib.cfg._source
+    cfg = lib.cfg._source.with_name("user.yaml")
     cfg.write_text(cfg.read_text().replace("max_parallel: 1", "max_parallel: 2"))
     service.local(lib, owned.run, "study")
     monkeypatch.setattr(scouts.Child, "start", lambda s: None)

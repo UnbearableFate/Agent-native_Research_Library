@@ -59,7 +59,7 @@ def scoped_event_id(
     scope = (project, agent, task_id)
     with lib.registry.read() as c:
         if c.execute(
-            "SELECT 1 FROM observations WHERE event_id=? AND project IS ? AND agent IS ? AND task_id IS ?",
+            "SELECT 1 FROM observations WHERE owner_uid=anrl_uid() AND event_id=? AND project IS ? AND agent IS ? AND task_id IS ?",
             (base, *scope),
         ).fetchone():
             return base
@@ -184,7 +184,18 @@ def get_paper(lib: Library, id_or_alias: str) -> dict[str, Any]:
     paper["dossiers"] = dossiers.dossiers_citing(lib, paper_id)  # references, never evidence
     obs = lib.registry.observations_for(paper_id)
     paper["observations"] = [
-        {k: o[k] for k in ("action", "read_scope", "project", "agent", "locator", "observed_at")}
+        {
+            k: o[k]
+            for k in (
+                "owner_uid",
+                "action",
+                "read_scope",
+                "project",
+                "agent",
+                "locator",
+                "observed_at",
+            )
+        }
         for o in obs
     ][-20:]
     return paper
@@ -201,6 +212,7 @@ def status(lib: Library, job_or_version_id: str) -> dict[str, Any]:
             key: job[key]
             for key in (
                 "job_id",
+                "owner_uid",
                 "type",
                 "state",
                 "attempts",
@@ -244,6 +256,8 @@ def retry_job(lib: Library, job_id: str, *, force: bool = False) -> dict[str, An
     job = lib.registry.get_job(job_id)
     if job is None:
         raise LibraryError("not_found", f"unknown job {job_id}")
+    if job["owner_uid"] not in (None, lib.actor_uid):
+        raise LibraryError("not_retryable", "Only the submitter can retry this import")
     if job["type"] == "fetch":
         raise LibraryError(
             "not_retryable", "remote fetching has been retired; submit archived material"
@@ -346,7 +360,6 @@ def doctor(lib: Library) -> dict[str, Any]:
     def add(name: str, level: str, detail: str, **extra: Any) -> None:
         checks.append({"check": name, "level": level, "detail": detail, **extra})
 
-    from . import autonomy
     from .acquisition.policy import capabilities
 
     managed = capabilities(lib)
@@ -355,8 +368,6 @@ def doctor(lib: Library) -> dict[str, Any]:
         "ok" if managed["state"] in ("configured", "absent") else "warn",
         json.dumps(managed),
     )
-    state, _ = autonomy.load(lib)
-    add("autonomy", "ok" if state in ("active", "absent") else "warn", state)
     # which library this is (ADR 0011 D9)
     reg = lib.registry
     add(

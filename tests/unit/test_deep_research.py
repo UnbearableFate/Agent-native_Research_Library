@@ -28,12 +28,15 @@ QUERY = {
 }
 
 
-def test_model_at_cli_and_cross_family_priority(tmp_path: Path) -> None:
-    cfg = tmp_path / "config.yaml"
+def test_model_at_cli_and_cross_family_priority(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    cfg = tmp_path / ".config/research-library/user.yaml"
+    cfg.parent.mkdir(parents=True)
     cfg.write_text(
         "agents:\n  scout: {max_parallel: 3, models: [cheap]}\n  review: {models: [gpt-test@claude, opus-5.5@claude, sonnet@pi], allow_scout: false}\n"
     )
-    policy = research_policy(load_config(cfg).agents, "openai/gpt-main", "deep-research")
+    cfg.chmod(0o600)
+    policy = research_policy(load_config().agents, "openai/gpt-main", "deep-research")
     assert policy["scout"]["max_parallel"] == 3
     assert not policy["review"]["allow_scout"]
     choices = policy["review"]["candidates"]

@@ -1,4 +1,4 @@
-# Personal settings for the planned Unix deployment: ~/.config/research-library/user.yaml
+# Personal settings for the executing Unix account: ~/.config/research-library/user.yaml
 # Keep private (0600). Basic search and reading do not require this file.
 research:
   providers: [arxiv]

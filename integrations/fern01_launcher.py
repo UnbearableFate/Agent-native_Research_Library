@@ -11,10 +11,10 @@ import sys
 START = """set -eu
 umask 077
 cd "$HOME"
-export RESEARCH_LIBRARY_CONFIG=$HOME/.config/research-library/config.yaml
-root=$HOME/.local/share/anrl
+export RESEARCH_LIBRARY_CONFIG=/etc/anrl/config.yaml
+root=/opt/anrl
 bin=$(readlink -e "$root/current/venv/bin") || { echo 'anrl: no current release' >&2; exit 1; }
-"$bin/python" -I "$root/ops/fern01.py" worker </dev/null >&2
+"$bin/python" -I "$bin/../../ops/fern01.py" reader </dev/null >&2
 exec "$bin/python" -I "$bin/$0" "$@"
 """
 
@@ -27,11 +27,8 @@ def main() -> None:
         program = "research-library"
     else:
         program = "research-library-mcp"
-    command = "exec " + shlex.join(
+    command = 'exec /usr/bin/env -i HOME="${HOME:?}" ' + shlex.join(
         [
-            "/usr/bin/env",
-            "-i",
-            "HOME=/home/yu",
             "PATH=/usr/local/bin:/usr/bin:/bin",
             "LANG=C.UTF-8",
             "/bin/sh",

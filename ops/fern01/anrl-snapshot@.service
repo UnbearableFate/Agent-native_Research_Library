@@ -12,4 +12,5 @@ TimeoutStartSec=3h
 TimeoutStopSec=15min
 # The next calendar tick retries. Never loop on a slow or unavailable mount.
 Restart=no
-ExecStart=%h/.local/share/anrl/current/venv/bin/python -I %h/.local/share/anrl/ops/fern01.py %i
+EnvironmentFile=/etc/anrl/backups.env
+ExecStart=/opt/anrl/current/venv/bin/python -I /opt/anrl/current/ops/fern01.py %i

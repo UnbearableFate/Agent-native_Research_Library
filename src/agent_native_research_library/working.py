@@ -10,7 +10,7 @@ from pydantic import Field
 from . import audit, native_text, refresh
 from . import dossiers as ds
 from .autonomy import Strict, digest, require
-from .draft_ops import Row, Target, grant, installed, lookup, record
+from .draft_ops import Row, Target, check_target, lookup, record
 from .errors import LibraryError
 from .library import Library
 from .quotes import CHECKPOINT_DEADLINE_S, IndexCache
@@ -124,7 +124,7 @@ def reviews(c: Connection, t: Selection, p: Row) -> Row:
 
 def observation(c: Connection, t: Selection, pid: str, vid: str) -> str | None:
     row = c.execute(
-        "SELECT event_id FROM observations WHERE project=? AND paper_id=? AND version_id=? AND event_id LIKE 'read:%' AND action='read' AND read_scope IN ('sections','full_text') ORDER BY rowid LIMIT 1",
+        "SELECT event_id FROM observations WHERE owner_uid=anrl_uid() AND project=? AND paper_id=? AND version_id=? AND event_id LIKE 'read:%' AND action='read' AND read_scope IN ('sections','full_text') ORDER BY rowid LIMIT 1",
         (t.label, pid, vid),
     ).fetchone()
     return row[0] if row else None
@@ -240,19 +240,20 @@ def history(c: Connection, t: Selection, ids: dict[str, str]) -> list[Row] | Non
     out = []
     for rid, fp in ids.items():
         r = c.execute(
-            "SELECT task_id,top_hits_json,created_at,run_id FROM search_runs WHERE project=? AND receipt_id=? AND mode='host' AND purpose='survey' AND claim_id IS NULL",
+            "SELECT task_id,top_hits_json,created_at,run_id,owner_uid FROM search_runs WHERE owner_uid=anrl_uid() AND project=? AND receipt_id=? AND mode='host' AND purpose='survey' AND claim_id IS NULL",
             (t.project, rid),
         ).fetchone()
-        if not r or digest(list(r)) != fp:
+        if not r or digest(list(r[:4])) != fp:
             return None
-        out.append(dict(json.loads(r[1]), receipt_id=rid, recorded_at=r[2], run_id=r[3]))
+        out.append(
+            dict(json.loads(r[1]), receipt_id=rid, recorded_at=r[2], run_id=r[3], owner_uid=r[4])
+        )
     return out
 
 
 def select(lib: Library, c: Connection, t: Selection) -> Row:
     ds._label(t.label)
     ds._cutoff(t.cutoff_date)
-    require(installed(c), "upgrade_required")
     scope = digest(t.scope.model_dump())
     result: Row = dict(
         library_id=t.library_id,
@@ -277,7 +278,7 @@ def select(lib: Library, c: Connection, t: Selection) -> Row:
             break
     anchor = digest(result["seed"]) if result["seed"] else None
     rows = c.execute(
-        "SELECT payload FROM autonomy_v1 WHERE library=? AND project=? AND kind='validation' AND json_extract(payload,'$.label')=? ORDER BY rowid LIMIT ?",
+        "SELECT payload FROM autonomy_v1 WHERE owner_uid=anrl_uid() AND library=? AND project=? AND kind='validation' AND json_extract(payload,'$.label')=? ORDER BY rowid LIMIT ?",
         (t.library_id, t.project, t.label, t.scan_limit + 1),
     ).fetchall()
     if len(rows) > t.scan_limit:
@@ -376,7 +377,7 @@ def plan(c: Connection, t: Brief, selection: Row) -> Row:
 
 
 def inspect(lib: Library, t: Selection) -> Row:
-    grant(lib, t, "working")
+    check_target(lib, t)
     with lib.registry.read() as c:
         c.execute("BEGIN")
         s = select(lib, c, t)
@@ -413,7 +414,7 @@ def brief(c: Connection, lib: Library, t: Brief) -> tuple[Row, Row | None]:
 
 def freeze(lib: Library, t: Brief) -> Row:
     with lib.registry.write() as c:
-        grant(lib, t, "working")
+        check_target(lib, t)
         value, _ = brief(c, lib, t)
         if not lookup(c, t, "brief", t.run, digest(value)):
             require(not refresh._new_run_receipts(c, t.project, t.run), "run_already_started")
@@ -429,7 +430,7 @@ def coverage(
         return ids
     ok = []
     for r in c.execute(
-        "SELECT task_id,top_hits_json,created_at,run_id,receipt_id FROM search_runs WHERE project=? AND mode='host' AND purpose='survey' AND claim_id IS NULL AND substr(task_id,1,?)=? ORDER BY rowid",
+        "SELECT task_id,top_hits_json,created_at,run_id,receipt_id FROM search_runs WHERE owner_uid=anrl_uid() AND project=? AND mode='host' AND purpose='survey' AND claim_id IS NULL AND substr(task_id,1,?)=? ORDER BY rowid",
         (t.project, len(t.run) + 1, t.run + "/"),
     ):
         a = json.loads(r[1])
@@ -451,7 +452,7 @@ def coverage(
 
 
 def validate(lib: Library, t: Validation) -> Row:
-    policy = grant(lib, t, "working")
+    check_target(lib, t)
     fp = digest(t.model_dump(exclude={"scan_limit"}))
     with lib.registry.read() as c:
         c.execute("BEGIN")
@@ -481,7 +482,7 @@ def validate(lib: Library, t: Validation) -> Row:
     with lib.registry.write() if t.commit else lib.registry.read() as c:
         if not t.commit:
             c.execute("BEGIN")
-        require(policy == grant(lib, t, "working"), "policy_changed")
+        check_target(lib, t)
         old = lookup(c, t, "validation", t.operation_id, fp)
         if old:
             return old

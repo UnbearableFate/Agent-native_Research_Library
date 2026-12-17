@@ -126,7 +126,7 @@ def get_research_policy(main_model: str, workflow: research_policy.Workflow) -> 
         managed["hints"] = "startup_only_not_authorized"
     if managed["state"] != "configured":
         agents.scout.max_parallel = 0
-    state = autonomy.capabilities(lib(), settings)
+    supported = ["audit_dossier", "plan_refresh", "select_working_pair", "plan_working_refresh"]
     ctx = get_context()
     isolated = (
         not ctx._is_modern_protocol()
@@ -134,18 +134,9 @@ def get_research_policy(main_model: str, workflow: research_policy.Workflow) -> 
         and ctx.request_context.request is None
     )
     writes = "dossier-write" in getattr(ctx.fastmcp, "research_profiles", ())
-    with lib().registry.read() as c:
-        ready = draft_ops.installed(c)
-    state.update(
-        extension_installed=ready,
-        staging_available=bool(ready and writes and isolated and state["grants"]["drafts"]),
-    )
-    if ready and state["grants"]["working"]:
-        state["supported"] += ["select_working_pair", "plan_working_refresh"]
-        if writes:
-            state["supported"] += ["freeze_working_brief", "validate_working_pair"]
-    if ready and writes and state["grants"]["drafts"]:
-        state["supported"] += [
+    if writes:
+        supported += ["freeze_working_brief", "validate_working_pair"]
+        supported += [
             name
             for name in _groups["dossier-write"]
             if "working" not in name and (isolated or "receipt" in name)
@@ -154,7 +145,9 @@ def get_research_policy(main_model: str, workflow: research_policy.Workflow) -> 
         **research_policy.research_policy(agents, main_model, workflow),
         "acquisition": managed,
         "actor": lib().actor(),
-        **state,
+        "library_id": lib().registry.library_id(),
+        "supported": supported,
+        "staging_available": writes and isolated,
     }
 
 
@@ -173,14 +166,16 @@ def plan_refresh(
 
 
 @_tool("research")
-def record_search_receipt(project: str, receipt: search_receipts.SearchReceipt) -> dict[str, Any]:
+def record_search_receipt(
+    receipt: search_receipts.SearchReceipt, project: str = "default"
+) -> dict[str, Any]:
     """Record one host-reported public search attempt. Retry the same payload with the same ID.
     Supply claim_id and claim_revision together for novelty, neither for domain research."""
     return search_receipts.record(lib(), project, receipt)
 
 
 @_tool("research")
-def record_search_receipts(project: str, receipts: list[Any]) -> dict[str, Any]:
+def record_search_receipts(receipts: list[Any], project: str = "default") -> dict[str, Any]:
     """Record a batch of host-reported search attempts (at most 100; e.g. all attempts of one
     completed task). Each item is validated and stored on its own and gets its own result (ok, or
     error_code and error), so fix and resend only the failed ones. After a lost acknowledgement
@@ -199,10 +194,11 @@ def record_search_receipts(project: str, receipts: list[Any]) -> dict[str, Any]:
 
 @_tool("intake")
 def get_progress(
-    project: str,
+    project: str = "default",
     submission_ids: list[str] | None = None,
     task_prefix: str | None = None,
     offset: int = 0,
+    owner_uid: int | None = None,
 ) -> dict[str, Any]:
     """A read-only snapshot of one project's intake: per submitted item the import state, the
     bound paper_id/version_id, native-text and index state, and the project's unsettled quote
@@ -210,14 +206,21 @@ def get_progress(
     receipts). Unknown is null, not zero. It runs nothing and waits for nothing: call it on resume
     or after a relevant completion, never as a polling loop. Follow next_offset until null."""
     return progress.get_progress(
-        lib(), project, submission_ids=submission_ids, task_prefix=task_prefix, offset=offset
+        lib(),
+        project,
+        submission_ids=submission_ids,
+        task_prefix=task_prefix,
+        offset=offset,
+        owner_uid=owner_uid,
     )
 
 
 @_tool("research")
-def get_search_receipts(project: str, task_prefix: str, offset: int = 0) -> dict[str, Any]:
+def get_search_receipts(
+    task_prefix: str, project: str = "default", offset: int = 0, owner_uid: int | None = None
+) -> dict[str, Any]:
     """Replay host-reported searches by task prefix; follow next_offset until null."""
-    return search_receipts.history(lib(), project, task_prefix, offset)
+    return search_receipts.history(lib(), project, task_prefix, offset, owner_uid)
 
 
 @_tool("core", "search_local")
@@ -250,7 +253,9 @@ def search_local_tool(
 
 
 @_tool("intake")
-def submit_survey(submission_id: str, project: str, items: list[dict[str, Any]]) -> dict[str, Any]:
+def submit_survey(
+    submission_id: str, items: list[dict[str, Any]], project: str = "default"
+) -> dict[str, Any]:
     """Durably accept survey materials for background ingestion. Use stable submission/item IDs.
 
     Each item has item_id and source_kind (paper, blog, repo_doc, web_doc). For a new source
@@ -274,9 +279,9 @@ def submit_survey(submission_id: str, project: str, items: list[dict[str, Any]])
 
 
 @_tool("intake")
-def get_survey_status(submission_id: str) -> dict[str, Any]:
+def get_survey_status(submission_id: str, owner_uid: int | None = None) -> dict[str, Any]:
     """Look up durable per-item receipts, processing results and errors after a submission."""
-    return survey_intake.get_survey_status(lib(), submission_id)
+    return survey_intake.get_survey_status(lib(), submission_id, owner_uid)
 
 
 @_tool("core")
@@ -328,7 +333,7 @@ def read_paper_tool(
     line_start: int | None = None,
     line_end: int | None = None,
     agent: str | None = None,
-    project: str | None = None,
+    project: str = "default",
     task_id: str | None = None,
     source: str = "auto",
     outline: bool = False,
@@ -385,7 +390,7 @@ def save_annotation(
     basis_detail: str | None = None,
     agent: str | None = None,
     skill: str | None = None,
-    project: str | None = None,
+    project: str = "default",
     task_id: str | None = None,
     idempotency_key: str | None = None,
 ) -> dict[str, Any]:
@@ -429,7 +434,10 @@ def search_annotations(
 
 @_tool("novelty")
 def get_novelty_state(
-    project: str, proposal_id: str | None = None, evidence_mode: str = "available_index"
+    project: str = "default",
+    proposal_id: str | None = None,
+    evidence_mode: str = "available_index",
+    owner_uid: int | None = None,
 ) -> dict[str, Any]:
     """Start or resume a formal novelty check: the claims, evidence (with stale/abstract-only/unverified
     flags), queries already run with their last date, judgements and reviews
@@ -439,13 +447,15 @@ def get_novelty_state(
     evidence_mode = "local_only" checks quotes against the native PDF text and text snapshots
     without contacting RAGFlow (use it while reading and drafting); "available_index" (default)
     also reads the parsed index of indexed versions, within a bounded deadline."""
-    return novelty.get_novelty_state(lib(), project, proposal_id, evidence_mode=evidence_mode)
+    return novelty.get_novelty_state(
+        lib(), project, proposal_id, evidence_mode=evidence_mode, owner_uid=owner_uid
+    )
 
 
 @_tool("novelty")
 def save_claims(
-    project: str,
     claims: list[dict[str, Any]],
+    project: str = "default",
     proposal: str | None = None,
     proposal_id: str | None = None,
     agent: str | None = None,
@@ -471,12 +481,12 @@ def save_claims(
 
 @_tool("novelty")
 def save_evidence(
-    project: str,
     claim_id: str,
     paper_id: str,
     excerpt: str,
     locator: dict[str, Any],
     basis: str,
+    project: str = "default",
     form: str = "verbatim",
     version_id: str | None = None,
     verified_on: str | None = None,
@@ -520,7 +530,7 @@ def save_evidence(
 
 @_tool("novelty")
 def export_review_packet(
-    project: str,
+    project: str = "default",
     claim_ids: list[str] | None = None,
     include_proposal: bool = True,
     proposal_id: str | None = None,
@@ -546,8 +556,8 @@ def export_review_packet(
 
 @_tool("novelty")
 def save_review(
-    project: str,
     status: str,
+    project: str = "default",
     session_family: str | None = None,
     reviewer_family: str | None = None,
     reviewer_model: str | None = None,
@@ -557,6 +567,7 @@ def save_review(
     proposal_id: str | None = None,
     claim_revisions: dict[str, int] | None = None,
     proposal_revision: int | None = None,
+    target_uid: int | None = None,
 ) -> dict[str, Any]:
     """Record the cross-family review of one proposal (proposal_id; default ""). status =
     "completed" needs both families (claude | gpt | gemini | other), the reviewer model and
@@ -575,15 +586,16 @@ def save_review(
         unresolved=unresolved,
         claim_revisions=claim_revisions,
         proposal_revision=proposal_revision,
+        target_uid=target_uid,
         proposal_id=proposal_id,
     )
 
 
 @_tool("novelty")
 def save_assessment(
-    project: str,
     claim_id: str,
     verdict: str,
+    project: str = "default",
     closest_paper_id: str | None = None,
     locator: dict[str, Any] | None = None,
     covered: list[str] | None = None,
@@ -622,7 +634,7 @@ def save_assessment(
 
 @_tool("novelty")
 def export_novelty_report(
-    project: str, proposal_id: str | None = None, evidence_mode: str = "available_index"
+    project: str = "default", proposal_id: str | None = None, evidence_mode: str = "available_index"
 ) -> dict[str, Any]:
     """Draft of the verdict table and the coverage block (cut-off, windows, sources answered and
     failed, review status, warnings) built from the stored records: of every proposal of the
@@ -635,10 +647,10 @@ def export_novelty_report(
 
 @_tool("research")
 def record_research_review(
-    project: str,
     inputs: list[dict[str, Any]],
     status: str,
     session_model: str,
+    project: str = "default",
     reviewer_model: str | None = None,
     reviewer_cli: str | None = None,
     reviewer_effort: str | None = None,
@@ -697,7 +709,7 @@ def record_research_review(
 
 @_tool("research")
 def get_research_reviews(
-    project: str, review_id: str | None = None, offset: int = 0
+    project: str = "default", review_id: str | None = None, offset: int = 0
 ) -> dict[str, Any]:
     """Review records of a project (or one), with the inputs, reviewer evidence, capabilities,
     dispositions, unresolved items and the dossier revisions linked to each."""
@@ -711,7 +723,7 @@ def record_access(
     action: str,
     scope: str = "unknown",
     locator: str | None = None,
-    project: str | None = None,
+    project: str = "default",
     task_id: str | None = None,
     agent: str | None = None,
     source_url: str | None = None,

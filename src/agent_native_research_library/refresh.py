@@ -90,7 +90,7 @@ def _plan(
         )
     rows = {
         kind: c.execute(
-            "SELECT revision, project, task_id FROM dossiers WHERE label=? AND kind=? "
+            "SELECT revision, project, task_id, author_uid FROM dossiers WHERE label=? AND kind=? "
             "AND revision<=? ORDER BY revision",
             (lab, kind, pair[key]["revision"]),
         ).fetchall()
@@ -102,14 +102,20 @@ def _plan(
         raise LibraryError(
             "invalid_argument", "the confirmed survey names no project: pass --project"
         )
-    runs = sorted(
-        {r["task_id"].split("/", 1)[0] for k in rows.values() for r in k if r["task_id"]}
-        | set(extra)
-    )
+    sources = {
+        (r["author_uid"], r["task_id"].split("/", 1)[0])
+        for revisions in rows.values()
+        for r in revisions
+        if r["task_id"]
+    }
+    if extra:
+        caller = c.execute("SELECT anrl_uid()").fetchone()[0]
+        sources.update((caller, prefix) for prefix in extra)
+    runs = sorted({prefix for _, prefix in sources})
     if run in runs:
         raise LibraryError("invalid_argument", f"run {run} already built this pair: pick a new one")
     cited = _cited_versions(c, pair)
-    attempts, ignored, run_ids = _attempts(c, proj, runs, c2)
+    attempts, ignored, run_ids = _attempts(c, proj, sources, c2)
     plan_id = hashlib.blake2b(
         json.dumps(
             [pair, c2, run, proj, runs, sorted(run_ids), cited], sort_keys=True, default=str
@@ -149,19 +155,19 @@ def _plan(
 
 
 def _attempts(
-    c: Any, project: str, runs: list[str], c2: str
+    c: Any, project: str, sources: set[tuple[int, str]], c2: str
 ) -> tuple[list[dict[str, Any]], dict[str, int], list[str]]:
     """Survey receipts of the base runs, read from the host payload (which keeps ``not_run``)."""
     found: list[dict[str, Any]] = []
     ignored = {"later_cutoff": 0}
     ids: list[str] = []
     for r in c.execute(
-        "SELECT run_id, receipt_id, task_id, top_hits_json, created_at FROM search_runs "
+        "SELECT owner_uid, run_id, receipt_id, task_id, top_hits_json, created_at FROM search_runs "
         "WHERE project=? AND mode='host' AND purpose='survey' AND claim_id IS NULL "
         "ORDER BY created_at, rowid",
         (project,),
     ):
-        if (r["task_id"] or "").split("/", 1)[0] not in runs:
+        if (r["owner_uid"], (r["task_id"] or "").split("/", 1)[0]) not in sources:
             continue
         p = json.loads(r["top_hits_json"])
         if p["cutoff_date"] > c2:
@@ -170,6 +176,7 @@ def _attempts(
         ids.append(r["run_id"])
         found.append(
             {
+                "owner_uid": r["owner_uid"],
                 "run_id": r["run_id"],
                 "receipt_id": r["receipt_id"],
                 "task_id": p["task_id"],
@@ -310,6 +317,7 @@ def _origin(a: dict[str, Any]) -> dict[str, Any]:
     return {
         k: a[k]
         for k in (
+            "owner_uid",
             "run_id",
             "receipt_id",
             "task_id",
@@ -329,7 +337,7 @@ def _new_run_receipts(c: Any, project: str, run: str) -> list[dict[str, Any]]:
     n, prefix = len(run) + 1, f"{run}/"
     for r in c.execute(
         "SELECT receipt_id, top_hits_json, created_at FROM search_runs "
-        "WHERE project=? AND mode='host' AND (substr(receipt_id, 1, ?)=? OR substr(task_id, 1, ?)=?) "
+        "WHERE owner_uid=anrl_uid() AND project=? AND mode='host' AND (substr(receipt_id, 1, ?)=? OR substr(task_id, 1, ?)=?) "
         "ORDER BY created_at, rowid",
         (project, n, prefix, n, prefix),
     ):

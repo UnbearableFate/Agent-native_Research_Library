@@ -132,7 +132,7 @@ def inventory(home: Path, roots: list[Path]) -> dict:
         definitions=result,
         roots=counts,
         manual_roots_declared=bool(roots),
-        release=str((Path.home() / ".local/share/anrl/current").resolve()),
+        release=str(Path("/opt/anrl/current").resolve()),
     )
 
 

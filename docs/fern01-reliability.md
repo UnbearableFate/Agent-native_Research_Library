@@ -1,6 +1,6 @@
 # fern01 reliability (P0)
 
-These are host-specific user units, not a generic installer. The primary library is on XFS under `/mnt/sda/yu/research-library`; the second XFS disk and NFS are independent backup destinations. The disks share a host; NFS is not necessarily off-site. Neither target is immutable. The shared home also contains fern02-only units: do not replace or start them on fern01.
+These are host-specific user units, not a generic installer. The primary library is on XFS under the configured `library.home` on `/mnt/sda`; the second XFS disk and NFS are independent backup destinations. The disks share a host; NFS is not necessarily off-site. Neither target is immutable. The shared home also contains fern02-only units: do not replace or start them on fern01.
 
 ## Schedule and recovery points (UTC)
 
@@ -11,17 +11,15 @@ These are host-specific user units, not a generic installer. The primary library
 | nfs-daily | 02:20 | SQLite registry only on NFS | 14 |
 | nfs-weekly | Sunday 03:20 | Registry, metadata, archive including the pending survey inbox on NFS | 8 |
 
-Local root: `/mnt/sdb/shared/yu/research-library`; remote root: `/home/yu/backups/research-library/fern01-auto`. Each tier has its own directory. Full tiers also retain the latest successful point in each of the last 8 represented ISO weeks and 12 represented months, without duplicating overlapping points. Rotation runs only after a successful new publication, using that tier's timestamped verification markers and library ID. Keep milestones outside these directories. The migration backup is never rotated. Budget for complete copies, including a second temporary archive for restore testing; there is no incremental deduplication. Imports are best-effort regular files, not transactional intake. The service does not archive the legacy import directory, cache, logs, secrets, config, or RAGFlow. Keep operational credentials separately.
+Set `ANRL_LOCAL_BACKUP` (absolute path on `/mnt/sdb`) and `ANRL_NFS_BACKUP` (absolute path on `/home`) in `/etc/anrl/backups.env`. Use existing private destinations outside the shared tree. Each tier has its own directory. Full tiers also retain the latest successful point in each of the last 8 represented ISO weeks and 12 represented months, without duplicating overlapping points. Rotation runs only after a successful new publication, using that tier's timestamped verification markers and library ID. Keep milestones outside these directories. The migration backup is never rotated. Budget for complete copies, including a second temporary archive for restore testing; there is no incremental deduplication. Imports are best-effort regular files, not transactional intake. The service does not archive the legacy import directory, cache, logs, secrets, config, or RAGFlow. Keep operational credentials separately.
 
 An hourly point protects registry records only. It may reference files newer than the last full backup. Never blindly overlay it on an older archive. Whole-library recovery depends on a verified full snapshot. No scheduled offline native copy: stopping writers is required for `--include-native`. A full recovery must regenerate native data; previously withdrawn generations need operator review before re-extraction. Keep manual offline milestones where that history matters.
 
 ## Install/update
 
-Run on fern01 with lingering enabled and a tested release selected by `~/.local/share/anrl/current`. Use the regular owner-only (0600) `~/.config/research-library/config.yaml`, not the historical symlink. Keep library data on the primary XFS volume. Save a separate private backup of configuration and acquisition state; snapshot tiers do not include them. Validate the UUIDs, NFS export, host, dataset, ID and paths in `scripts/fern01.py` before deploying. Worker and timers use the same pinned runtime, not the development tree. Upgrade both service files with the script when changing the release. Never run older incompatible code after a schema upgrade.
+Follow the [offline upgrade](unix-upgrade.md). Run on fern01 with lingering enabled. Publish a root-controlled `/opt/anrl/current` release containing `venv/` and `ops/fern01.py` from `scripts/fern01.py`, and a regular root-owned `/etc/anrl/config.yaml` readable by members. The sibling `imports` of `library.home` must exist on the same primary volume. The operator owns the data root. Keep library data on the primary XFS volume. Save a separate private backup of configuration and acquisition state; snapshot tiers do not include them. Validate the UUIDs, NFS export, host, dataset, ID and paths in `scripts/fern01.py` before deploying. Worker and timers use the same pinned runtime, not the development tree. Upgrade both service files with the script when changing the release. Never run older incompatible code after a schema upgrade.
 
 ```bash
-install -d -m 700 ~/.local/share/anrl/ops
-install -m 600 scripts/fern01.py ~/.local/share/anrl/ops/
 install -m 600 ops/fern01/* ~/.config/systemd/user/
 systemctl --user daemon-reload
 systemd-analyze --user verify ops/fern01/*
@@ -45,15 +43,15 @@ Investigate repeated failures, low space, unexpected mount IDs or stale verifica
 
 ## Remote clients
 
-Only for trusted clients of the same owner. The launcher executes the existing stdio server on fern01, directly there and over SSH elsewhere. No new listener, tunnel, shared database, or local worker. A profile controls tool visibility, not authorization. The existing worker and host supervisor stay on fern01; the latter still needs its own service and grants.
+Only for trusted members, each using their own login. The launcher executes the existing stdio server on fern01, directly there and over SSH elsewhere. No new listener, tunnel, remote database mount or workstation worker. A profile controls tool visibility, not authorization. The existing worker and host supervisor stay on fern01; run the optional supervisor under each participating UID with personal research settings.
 
-1. Install the guarded release above on fern01 first. On a remote Linux client with `/usr/bin/python3` (3.8+) and `/usr/bin/ssh`, configure `fern01` for noninteractive SSH as `yu` with a verified host key. Check `ssh -T -oBatchMode=yes -oStrictHostKeyChecking=yes fern01 true` succeeds with empty stdout. Shell startup messages on stdout break MCP.
-2. Run `integrations/install-fern01.sh` once per distinct client HOME (fern01 and fern02 share one). This replaces only the expected MCP release symlink or previous launchers. Keep these files when switching `current`; rerun the installer for launcher updates. Do **not** relink MCP directly to the release. Register `$HOME/.local/bin/research-library-mcp` expanded to an absolute path, preserving all profile arguments. Existing registrations at that path need only a client restart. The general checkout installer is for local deployments.
+1. Install the guarded release above on fern01 first. On a remote Linux client with `/usr/bin/python3` (3.8+) and `/usr/bin/ssh`, configure `fern01` for noninteractive SSH as yourself with a verified host key. Check `ssh -T -oBatchMode=yes -oStrictHostKeyChecking=yes fern01 true` succeeds with empty stdout. Shell startup messages on stdout break MCP.
+2. Run `integrations/install-fern01.sh` once per distinct client HOME (fern01 and fern02 share one). This replaces only previous launcher files. Verify and remove any obsolete release link yourself before installing; the installer refuses symlinks. Keep these files when switching `current`; rerun the installer for launcher updates. Do **not** relink MCP directly to the release. Register `$HOME/.local/bin/research-library-mcp` expanded to an absolute path, preserving all profile arguments. Existing registrations at that path need only a client restart. The general checkout installer is for local deployments.
 3. Check `~/.local/bin/anrl doctor --json` for library ID `c160051cdf0498ceee6b6de2479beb25`, then test `search_local` and a pinned `read_paper`. `anrl` also supports `search`, `get` and `status`; arguments travel in process command lines, not suitable for secrets. Run administrative commands on fern01 only. SSH or preflight failure never selects a local library. After a disconnect, reconnect and recover outstanding submission receipts by ID before retrying.
 
-Paths are on fern01. Use a private per-task subdirectory in the already allowed `/home/yu/.local/share/anrl/imports` for shared staging, or transfer completed files there using SFTP before submission. Only remove staged files after checking each acceptance receipt. Use `read_paper` for remote text; `pdf_path` does not transfer a PDF. Never mount the registry remotely.
+Paths are on fern01. Use a private per-task subdirectory under an operator-approved import root for shared staging, or transfer completed files there using SFTP before submission. Only remove staged files after checking each acceptance receipt. Use `read_paper` for remote text; `pdf_path` does not transfer a PDF. Never mount the registry remotely.
 
-To roll back on the shared HOME, stop clients, remove the installed `anrl` launcher and restore the original MCP link with `ln -sfn "$HOME/.local/share/anrl/current/venv/bin/research-library-mcp" "$HOME/.local/bin/research-library-mcp"` on fern01. Do not use the restored local entry on fern02.
+To disconnect, stop clients and remove only the installed launcher registrations and files. Roll back the library only with its matching offline backup and release.
 
 ## Deployment check — 2026-12-16 UTC
 

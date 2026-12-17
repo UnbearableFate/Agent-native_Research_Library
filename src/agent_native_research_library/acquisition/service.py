@@ -241,6 +241,7 @@ def progress(lib: Library, run: str, cursor: int = 0) -> dict[str, Any]:
             )
         )
     return dict(
+        owner_uid=r["owner_uid"],
         state=r["state"],
         scope=r["scope"].model_dump(),
         epoch=r["epoch"],

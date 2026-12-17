@@ -80,7 +80,7 @@ def record(lib: Library, project: str, receipt: SearchReceipt) -> dict[str, Any]
     }
     with lib.registry.write() as c:
         previous = c.execute(
-            "SELECT run_id, top_hits_json FROM search_runs WHERE project=? AND receipt_id=?",
+            "SELECT run_id, top_hits_json FROM search_runs WHERE owner_uid=anrl_uid() AND project=? AND receipt_id=?",
             (project, r.receipt_id),
         ).fetchone()
         if previous:
@@ -89,7 +89,7 @@ def record(lib: Library, project: str, receipt: SearchReceipt) -> dict[str, Any]
             return {"run_id": previous[0], "duplicate": True}
         if r.claim_id:
             revision = c.execute(
-                "SELECT MAX(revision) FROM novelty_claims WHERE project=? AND claim_id=?",
+                "SELECT MAX(revision) FROM novelty_claims WHERE owner_uid=anrl_uid() AND project=? AND claim_id=?",
                 (project, r.claim_id),
             ).fetchone()[0]
             if revision != r.claim_revision:
@@ -167,17 +167,20 @@ def record_many(lib: Library, project: str, receipts: list[Any]) -> dict[str, An
     }
 
 
-def history(lib: Library, project: str, task_prefix: str, offset: int = 0) -> dict[str, Any]:
+def history(
+    lib: Library, project: str, task_prefix: str, offset: int = 0, owner_uid: int | None = None
+) -> dict[str, Any]:
     prefix = task_label(task_prefix)
     if offset < 0:
         raise LibraryError("invalid_argument", "negative offset")
-    with lib.registry.read() as c:
+    with lib.registry.read(owner_uid) as c:
         rows = c.execute(
-            "SELECT created_at,top_hits_json FROM search_runs WHERE project=? AND mode='host' "
+            "SELECT created_at,top_hits_json FROM search_runs WHERE owner_uid=anrl_uid() AND project=? AND mode='host' "
             "AND substr(task_id,1,?)=? ORDER BY rowid LIMIT 21 OFFSET ?",
             (project_label(project), len(prefix), prefix, offset),
         ).fetchall()
     return {
+        "owner_uid": lib.actor_uid if owner_uid is None else owner_uid,
         "receipts": [{"recorded_at": row[0], "receipt": json.loads(row[1])} for row in rows[:20]],
         "next_offset": offset + 20 if len(rows) > 20 else None,
     }

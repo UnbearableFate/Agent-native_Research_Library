@@ -16,7 +16,7 @@ from agent_native_research_library.config import Config
 from agent_native_research_library.library import Library, LibraryError
 from tests.conftest import FakeRagflow
 from tests.historical_search import record_search_run
-from tests.unit.test_novelty import claim, ev, index_version, make_paper, undo_0008
+from tests.unit.test_novelty import claim, ev, index_version, make_paper
 
 H1, H2 = "R261210-H01", "R261210-H02"
 
@@ -171,14 +171,23 @@ def test_proposal_id_is_a_short_label(lib: Library, bad: str) -> None:
 
 def test_migration_0008_keeps_existing_novelty_records_in_the_default_proposal(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A registry at version 7 with a proposal, claims, a review and searches upgrades in place."""
     from agent_native_research_library.registry import Registry
 
     db = tmp_path / "r.sqlite3"
-    reg = Registry(db)
-    with reg.write() as c:  # back to version 7, then rows as the old code wrote them
-        undo_0008(c)
+    from agent_native_research_library import registry as module
+
+    migrations = tmp_path / "migrations"
+    migrations.mkdir()
+    for sql in Path(module.__file__).with_name("migrations").glob("*.sql"):
+        if int(sql.name[:4]) <= 7:
+            (migrations / sql.name).symlink_to(sql)
+    with monkeypatch.context() as patch:
+        patch.setattr(module.resources, "files", lambda _: tmp_path)
+        reg = Registry(db)
+    with reg.read() as c:  # no library_meta write guard before schema 8
         for rev, text in ((1, "first"), (2, "second")):
             c.execute(
                 "INSERT INTO novelty_proposals VALUES ('demo', ?, ?, 'a', 'm', '2026-12-01T00:00:00Z')",
@@ -198,7 +207,7 @@ def test_migration_0008_keeps_existing_novelty_records_in_the_default_proposal(
             "INSERT INTO search_runs (run_id,query,mode,sources_json,created_at,project,claim_id,"
             "purpose) VALUES ('s1','q','online','[]','2026-12-01T00:00:00Z','demo','C1','window')"
         )
-    again = Registry(db)
+    again = Registry(db, previous_uid=reg.actor_uid)
     lid = again.library_id()
     assert len(lid) == 32 and Registry(db).library_id() == lid  # created once, then kept
     lib = Library(

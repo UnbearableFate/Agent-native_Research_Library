@@ -1,4 +1,4 @@
-# Host settings for the planned Unix deployment: /etc/anrl/config.yaml.
+# Example Unix host settings: /etc/anrl/config.yaml.
 # Set the actual absolute paths before use. Never put secrets in this file.
 # Use the process environment or a private secrets.env (0600) for API keys.
 library:

@@ -24,26 +24,26 @@ def installed(lib, grant, monkeypatch):
 def test_fences(lib, installed):
     with pytest.raises(LibraryError, match="not reachable"):
         binding.request(lib, installed)
-    with pytest.raises(LibraryError, match="project denied"):
-        binding.bind(lib, installed, {"other"})
+    default = binding.Bind(op="bind", workflow="deep-research", topic=installed.topic)
+    assert binding.bind(lib, default)["run"] != binding.bind(lib, installed)["run"]
     with pytest.raises(LibraryError, match="explicit prefill"):
-        binding.bind(lib, installed.model_copy(update={"workflow": "research-prefill"}), {"demo"})
-    one = binding.bind(lib, installed, {"demo"})
+        binding.bind(lib, installed.model_copy(update={"workflow": "research-prefill"}))
+    one = binding.bind(lib, installed)
     assert not one["providers"]
     yesterday = installed.model_copy(update={"cutoff": "2020-01-01", "topic": "other"})
-    old = binding.bind(lib, yesterday, {"demo"})
-    resumed = binding.bind(lib, yesterday.model_copy(update={"cutoff": None}), {"demo"})
+    old = binding.bind(lib, yesterday)
+    resumed = binding.bind(lib, yesterday.model_copy(update={"cutoff": None}))
     assert resumed["run"] == old["run"] and resumed["cutoff"] == "2020-01-01"
     with pytest.raises(LibraryError, match="binding too large"):
         binding.request(lib, installed.model_copy(update={"exclusions": ["a" * 34000]}))
-    other = binding.bind(lib, installed.model_copy(update={"public_arxiv": True}), {"demo"})
+    other = binding.bind(lib, installed.model_copy(update={"public_arxiv": True}))
     assert one["run"] != other["run"] and other["providers"] == ["arxiv"]
     b, _ = supervisor.attach(lib, one["run"])
     b.usage("a", "main", ledger.Usage(inputs=1001, outputs=0))
-    assert binding.bind(lib, installed, {"demo"})["stop"] == "budget_reached"
+    assert binding.bind(lib, installed)["stop"] == "budget_reached"
     b.cancel()
     with pytest.raises(LibraryError, match="cancelled"):
-        binding.bind(lib, installed, {"demo"})
+        binding.bind(lib, installed)
 
 
 @pytest.mark.asyncio
@@ -52,8 +52,6 @@ async def test_bind_across_clients(lib, installed):
     p = await asyncio.create_subprocess_exec(
         binary,
         "serve",
-        "--skill-project",
-        "demo",
         env={k: v for k, v in os.environ.items() if k != "RESEARCH_LIBRARY_CONFIG"},
     )
     try:

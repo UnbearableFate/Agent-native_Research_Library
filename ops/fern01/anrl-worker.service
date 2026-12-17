@@ -6,9 +6,9 @@ StartLimitIntervalSec=0
 [Service]
 Type=exec
 UMask=0077
-Environment=RESEARCH_LIBRARY_CONFIG=%h/.config/research-library/config.yaml
-ExecStartPre=%h/.local/share/anrl/current/venv/bin/python -I %h/.local/share/anrl/ops/fern01.py worker
-ExecStart=%h/.local/bin/research-library worker
+Environment=RESEARCH_LIBRARY_CONFIG=/etc/anrl/config.yaml
+ExecStartPre=/opt/anrl/current/venv/bin/python -I /opt/anrl/current/ops/fern01.py worker
+ExecStart=/opt/anrl/current/venv/bin/research-library worker
 Restart=on-failure
 RestartSec=60s
 TimeoutStopSec=180s

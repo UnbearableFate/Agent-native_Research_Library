@@ -1,6 +1,6 @@
 # Connect an agent to a trusted team's ANRL library
 
-**Planned guide, not a deployment announcement.** The [Unix design](design/doing/unix-user-service.md) is not implemented on `develop`. Do not run these steps against today's single-owner store. Start only after the operator confirms the matching release and grants your Unix account access.
+**Trusted team only; this guide does not announce a deployment.** Never point this release at an unmigrated library. See the [Unix design](design/doing/unix-user-service.md). Start only after the operator confirms the matching release and grants your Unix account access.
 
 > Configure this agent under my own login using the operator's ANRL release and library ID. Preserve my other integrations. Verify a read without submitting material or starting a worker.
 
@@ -14,20 +14,22 @@ No project registration is needed. Choose a `project` label when starting work o
 
 ## Register and verify
 
-Example for Pi running on the library host. Replace the two example paths with the operator's absolute paths. Use an existing registration if identical; stop on a conflicting registration. Run the first command and check `library_id` **before** registering.
+On fern01, use the [guarded launcher](fern01-reliability.md#remote-clients) instead of the direct commands below. Register its absolute path from your own home, locally or on your workstation.
+
+Generic example for Pi running on another library host. Replace the two example paths with the operator's absolute paths. Use an existing registration if identical; stop on a conflicting registration. Run the first command and check `library_id` **before** registering.
 
 ```sh
-RESEARCH_LIBRARY_CONFIG=/etc/anrl/config.yaml /opt/anrl/current/bin/research-library doctor --json
+RESEARCH_LIBRARY_CONFIG=/etc/anrl/config.yaml /opt/anrl/current/venv/bin/research-library doctor --json
 ```
 
 ```sh
-pi mcp add research-library -- /usr/bin/env RESEARCH_LIBRARY_CONFIG=/etc/anrl/config.yaml /opt/anrl/current/bin/research-library-mcp
+pi mcp add research-library -- /usr/bin/env RESEARCH_LIBRARY_CONFIG=/etc/anrl/config.yaml /opt/anrl/current/venv/bin/research-library-mcp
 ```
 
 For Claude or Codex, register the same command and arguments after `--` as a user-scoped stdio integration named `research-library`. For a workstation agent, run the diagnostic on the host and use SSH as the client command instead. Example with a verified SSH alias `anrl-host` configured for your own account:
 
 ```sh
-pi mcp add research-library -- /usr/bin/ssh -T -oBatchMode=yes -oStrictHostKeyChecking=yes -oForwardAgent=no anrl-host /usr/bin/env RESEARCH_LIBRARY_CONFIG=/etc/anrl/config.yaml /opt/anrl/current/bin/research-library-mcp
+pi mcp add research-library -- /usr/bin/ssh -T -oBatchMode=yes -oStrictHostKeyChecking=yes -oForwardAgent=no anrl-host /usr/bin/env RESEARCH_LIBRARY_CONFIG=/etc/anrl/config.yaml /opt/anrl/current/venv/bin/research-library-mcp
 ```
 
 Use the existing discovery policy and four skills from the same release on the machine running the agent. Follow the [client instructions](../README.md#agent-discovery-and-tool-profiles) for policy and skill placement only. Do not replace the registration with a local checkout. Preserve unrelated policy text, skill resources and client settings.

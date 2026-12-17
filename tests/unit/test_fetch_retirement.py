@@ -24,24 +24,24 @@ def test_upgrade_retires_fetch_jobs_and_fences_old_clients(
     with monkeypatch.context() as patch:
         patch.setattr(registry.resources, "files", lambda _: previous.parent)
         old = Registry(path)
-        ids = {}
-        for state in ("queued", "leased", "retry_wait", "succeeded", "permanent_failure"):
-            job, _ = old.enqueue_job("fetch", state, {})
-            ids[state] = job["job_id"]
-            with old.write() as conn:
-                conn.execute("UPDATE jobs SET state=? WHERE job_id=?", (state, job["job_id"]))
-        index, _ = old.enqueue_job("index", "index:existing", {"version_id": "old-pdf"})
+        states = ("queued", "leased", "retry_wait", "succeeded", "permanent_failure")
+        with old.write() as conn:
+            conn.executemany(
+                "INSERT INTO jobs(job_id,idempotency_key,type,payload_json,state,next_run,created_at,updated_at) VALUES(?,?,?,'{}',?,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)",
+                [(state, state, "fetch", state) for state in states]
+                + [("idx", "index:existing", "index", "queued")],
+            )
 
-    upgraded = Registry(path)
+    upgraded = Registry(path, previous_uid=1234)
     for state in ("queued", "leased", "retry_wait"):
-        receipt = upgraded.get_job(ids[state])
+        receipt = upgraded.get_job(state)
         assert receipt is not None
         assert (receipt["state"], receipt["error_code"]) == ("permanent_failure", "fetch_retired")
     for state in ("succeeded", "permanent_failure"):
-        receipt = upgraded.get_job(ids[state])
+        receipt = upgraded.get_job(state)
         assert receipt is not None and receipt["state"] == state and receipt["error_code"] is None
 
-    pending = upgraded.get_job(index["job_id"])
+    pending = upgraded.get_job("idx")
     assert pending is not None and pending["state"] == "queued"
     with pytest.raises(LibraryError) as exc:
         old.enqueue_job("index", "stale-writer", {})
@@ -50,7 +50,7 @@ def test_upgrade_retires_fetch_jobs_and_fences_old_clients(
     with pytest.raises(sqlite3.IntegrityError, match="fetch_retired"):
         upgraded.enqueue_job("fetch", "retry-new-id", {})
     with pytest.raises(sqlite3.IntegrityError, match="fetch_retired"):
-        upgraded.requeue_job(ids["queued"])
+        upgraded.requeue_job("queued")
 
 
 def test_existing_config_rejects_removed_provider_options(tmp_path: Path) -> None:
@@ -59,5 +59,5 @@ def test_existing_config_rejects_removed_provider_options(tmp_path: Path) -> Non
         "library:\n  home: /tmp/old-library\n  approved_hosts: [arxiv.org]\n"
         "search:\n  default_sources: [arxiv]\nagents:\n  max_parallel_search: 2\n"
     )
-    with pytest.raises(ValueError, match="extra_forbidden"):
+    with pytest.raises(ValueError, match="extra_forbidden|Misplaced settings"):
         load_config(cfg_file)

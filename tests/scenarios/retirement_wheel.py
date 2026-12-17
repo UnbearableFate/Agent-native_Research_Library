@@ -35,20 +35,20 @@ async def probe(home, body):
             "home": str(home / "library"),
             "import_dirs": [str(home / "library/acquisition-v2/staging")],
         },
-        "agents": {"scout": {"max_parallel": 2}},
     }
     cfg.write_text(json.dumps(settings))
     cfg.chmod(0o600)
     lib = Library(load_config())
     lid = lib.registry.library_id()
+    cfg = cfg.with_name("user.yaml")
+    settings = {"agents": {"scout": {"max_parallel": 2}}}
     settings["research"] = dict(
-        library_id=lid,
-        projects=["demo"],
         providers=["arxiv", "doi"],
         token_budget=1000,
         workflows={"research-prefill": {"min_papers": 2}},
     )
     cfg.write_text(json.dumps(settings))
+    cfg.chmod(0o600)
     ledger.install(lib, lid)
 
     def cli(*args):

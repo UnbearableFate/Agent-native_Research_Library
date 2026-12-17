@@ -27,6 +27,7 @@ from .novelty import project_label, today
 from .quotes import CHECKPOINT_DEADLINE_S, IndexCache, check_mode
 from .registry import new_id
 from .schemas import utcnow
+from .storage import shared
 
 KINDS = ("problem_inventory", "survey")
 MAX_TEXT = 2_000_000  # characters
@@ -312,6 +313,10 @@ def save_dossier(
             link = _link(c, rid, dup, now) if rid is not None else None
             return {**_meta(dup), "duplicate": True, **({"review_link": link} if link else {})}
         cur = _head(c, lab, knd)
+        if expected_latest is None and shared(lib.cfg.home):
+            raise LibraryError(
+                "invalid_argument", "Team appends require --expected-latest (0: none)"
+            )
         if expected_latest is not None and cur != expected_latest:
             raise _stale_head(knd, lab, cur, expected_latest)
         _fresh(lib, c, result, checkpoint)
@@ -815,6 +820,7 @@ def _replay(
 def _pin_view(survey: dict[str, Any]) -> dict[str, Any]:
     return {
         "dossier_id": survey["dossier_id"],
+        "author_uid": survey["author_uid"],
         "revision": survey["revision"],
         "digest": survey["digest"],
         "cutoff_date": survey["cutoff_date"],
@@ -845,6 +851,7 @@ def pair_state(c: Any, row: dict[str, Any]) -> tuple[str, dict[str, Any] | None]
         != (row["label"], p["revision"], p["digest"], row["cutoff_date"])
     ):
         return "invalid_pin", base  # every stored field must agree with both rows
+    base["author_uid"] = s["author_uid"]
     base["confirmed"] = bool(s["confirmed"])
     if not row["confirmed"]:
         return "inventory_draft", base
@@ -858,6 +865,7 @@ def _meta(row: dict[str, Any]) -> dict[str, Any]:
         k: (bool(row[k]) if k == "confirmed" else row[k])
         for k in (
             "dossier_id",
+            "author_uid",
             "label",
             "kind",
             "revision",
@@ -1068,7 +1076,7 @@ def list_dossiers(lib: Library, prefix: str | None = None) -> dict[str, Any]:
                 for name, rev in (("latest", r["latest"]), ("confirmed", r["confirmed"])):
                     d = (
                         c.execute(
-                            "SELECT revision, cutoff_date, created_at FROM dossiers WHERE label=? "
+                            "SELECT revision, cutoff_date, created_at, author_uid FROM dossiers WHERE label=? "
                             "AND kind=? AND revision=?",
                             (r["label"], r["kind"], rev),
                         ).fetchone()
@@ -1088,7 +1096,7 @@ def list_dossiers(lib: Library, prefix: str | None = None) -> dict[str, Any]:
 
 def _latest_confirmed_pair(c: Any, label: str) -> dict[str, Any] | None:
     rows = c.execute(
-        "SELECT dossier_id, label, revision, digest, cutoff_date, confirmed FROM dossiers "
+        "SELECT dossier_id, label, revision, digest, cutoff_date, confirmed, author_uid FROM dossiers "
         "WHERE label=? AND kind='problem_inventory' AND confirmed=1 ORDER BY revision DESC",
         (label,),
     )
@@ -1099,11 +1107,13 @@ def _latest_confirmed_pair(c: Any, label: str) -> dict[str, Any] | None:
             return {
                 "inventory": {
                     "dossier_id": row["dossier_id"],
+                    "author_uid": row["author_uid"],
                     "revision": row["revision"],
                     "digest": row["digest"],
                 },
                 "survey": {
                     "dossier_id": base["dossier_id"],
+                    "author_uid": base["author_uid"],
                     "revision": base["revision"],
                     "digest": base["digest"],
                 },

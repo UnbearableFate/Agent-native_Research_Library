@@ -37,9 +37,7 @@ def test_migrations_idempotent(tmp_path: Path) -> None:
     Registry(p)
     r = Registry(p)
     with r.read() as c:
-        assert (
-            c.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 15
-        )  # migrations 0001..0012
+        assert c.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 17
 
 
 def test_failed_migration_rolls_back(reg: Registry, tmp_path: Path, monkeypatch) -> None:

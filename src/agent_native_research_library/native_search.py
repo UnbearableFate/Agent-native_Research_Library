@@ -107,7 +107,9 @@ def _writer(lib: Library) -> Iterator[sqlite3.Connection]:
     # Workers must be stopped before an offline snapshot or relocation.
     with lib.registry.read() as registry:
         _refuse_if_moved(registry)
-    path(lib).parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    from .storage import data_dir, data_file
+
+    data_dir(path(lib).parent, lib.cfg.home)
     conn = _connect(lib)
     try:
         want = _journal(lib, path(lib).parent)
@@ -143,8 +145,7 @@ def _writer(lib: Library) -> Iterator[sqlite3.Connection]:
             except BaseException:
                 conn.execute("ROLLBACK")
                 raise
-        with contextlib.suppress(OSError):
-            path(lib).chmod(0o600)
+        data_file(path(lib), 0o600)
         yield conn
     finally:
         conn.close()

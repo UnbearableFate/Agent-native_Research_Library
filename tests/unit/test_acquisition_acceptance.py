@@ -161,7 +161,7 @@ def test_launch_failure(lib, run, monkeypatch, failure):
     def gate(handle):
         grants.append(handle)
         if failure == "authority_changed":
-            path = lib.cfg.config_file
+            path = lib.cfg.config_file.with_name("user.yaml")
             path.write_text(path.read_text().replace("gpt-6-luna", "haiku-5.5"))
         return child.pid
 

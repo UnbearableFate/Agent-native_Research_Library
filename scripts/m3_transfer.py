@@ -70,12 +70,12 @@ AGENT = "m3-transfer"
 # (table, primary key, columns not compared when the row already exists). Order matters: a row
 # is inserted after the rows it refers to.
 TABLES: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = (
-    ("observations", ("event_id",), ()),
+    ("observations", ("owner_uid", "event_id"), ()),
     ("annotations", ("annotation_id",), ()),
     ("search_runs", ("run_id",), ()),
     ("search_run_papers", ("run_id", "paper_id"), ()),
-    ("novelty_proposals", ("project", "proposal_id", "revision"), ()),
-    ("novelty_claims", ("project", "claim_id", "revision"), ()),
+    ("novelty_proposals", ("owner_uid", "project", "proposal_id", "revision"), ()),
+    ("novelty_claims", ("owner_uid", "project", "claim_id", "revision"), ()),
     # the quote state is the destination's own (checked again after the copy)
     (
         "novelty_evidence",
@@ -86,7 +86,6 @@ TABLES: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = (
     ("novelty_reviews", ("review_id",), ()),
     ("dossiers", ("dossier_id",), ()),
     ("dossier_citations", ("dossier_id", "ref"), ()),
-    # migration 0015 (a source on an older schema has none of these: nothing to copy)
     ("dossier_pins", ("dossier_id",), ()),
     ("research_reviews", ("review_id",), ()),
     ("research_review_links", ("review_id", "dossier_id"), ()),
@@ -606,6 +605,8 @@ def pinned_dossiers(src: sqlite3.Connection) -> list[dict[str, Any]]:
 
 
 def copy_rows(src: sqlite3.Connection, dest: Library) -> dict[str, Any]:
+    if "owner_uid" not in _columns(src, "observations"):
+        raise TransferError("Upgrade a copy of the source with explicit Unix attribution first")
     pinned = pinned_dossiers(src)
     if pinned:
         raise TransferError(
@@ -653,8 +654,8 @@ def copy_rows(src: sqlite3.Connection, dest: Library) -> dict[str, Any]:
             if table == "annotations":
                 for row in rows:
                     other = c.execute(
-                        "SELECT annotation_id FROM annotations WHERE idempotency_key=?",
-                        (row["idempotency_key"],),
+                        "SELECT annotation_id FROM annotations WHERE owner_uid=? AND idempotency_key=?",
+                        (row["owner_uid"], row["idempotency_key"]),
                     ).fetchone()
                     if other is not None and other[0] != row["annotation_id"]:
                         raise TransferError(
@@ -664,9 +665,10 @@ def copy_rows(src: sqlite3.Connection, dest: Library) -> dict[str, Any]:
                         continue
                     # a note of the destination in the same revision chain would make two heads
                     chain = c.execute(
-                        "SELECT annotation_id FROM annotations WHERE paper_id=? AND version_id IS ?"
+                        "SELECT annotation_id FROM annotations WHERE owner_uid=? AND paper_id=? AND version_id IS ?"
                         " AND kind=? AND agent IS ? AND model IS ?",
                         (
+                            row["owner_uid"],
                             row["paper_id"],
                             row["version_id"],
                             row["kind"],

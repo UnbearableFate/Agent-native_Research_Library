@@ -25,20 +25,20 @@ def smoke(home):
         library=dict(
             home=str(home / "library"), import_dirs=[str(home / "library/acquisition-v2/staging")]
         ),
-        agents=dict(scout=dict(max_parallel=2)),
     )
     config.write_text(json.dumps(cfg))
     config.chmod(0o600)
     lib = Library(load_config(config))
     lid = lib.registry.library_id()
+    config = config.with_name("user.yaml")
+    cfg = dict(agents=dict(scout=dict(max_parallel=2)))
     cfg["research"] = dict(
-        library_id=lid,
-        projects=["default"],
         providers=["arxiv"],
         token_budget=900000,
         workflows={"research-prefill": dict(min_papers=10)},
     )
     config.write_text(json.dumps(cfg))
+    config.chmod(0o600)
     ledger.install(lib, lid)
     cmd = str(Path(sys.executable).parent / "research-library-host")
     p = subprocess.Popen([cmd, "serve"])

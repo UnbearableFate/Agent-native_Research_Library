@@ -351,6 +351,7 @@ def get_reviews(
                 out.append(
                     {
                         "review_id": r["review_id"],
+                        "author_uid": r["author_uid"],
                         "status": r["status"],
                         "identity": r["identity"],
                         "inputs": json.loads(r["inputs_json"]),

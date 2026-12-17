@@ -27,7 +27,7 @@ from .library import Library
 from .registry import new_id
 from .schemas import Namespace, PaperDate, PaperIdentifier, PaperRecord, ReadScope, utcnow
 from .security import redact
-from .storage import _fsync_path, hash_file
+from .storage import _fsync_path, data_dir, data_file, hash_file
 
 Label = Annotated[
     str, Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:/ -]*$")
@@ -110,7 +110,7 @@ def _inbox(lib: Library) -> Iterator[Path]:
     # These files are owned by the library. The lock coordinates publishing, adoption and
     # collection of staging files a process died with before recording its receipt.
     inbox = lib.cfg.home / "archive" / "survey-inbox"
-    inbox.mkdir(mode=0o700, exist_ok=True)
+    data_dir(inbox, lib.cfg.home)
     _fsync_path(inbox.parent)
     with (inbox / ".publish.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -212,6 +212,7 @@ def _capture(lib: Library, item: SurveyItem) -> Iterator[tuple[Path | None, str 
                 tempfile.NamedTemporaryFile(dir=inbox, prefix=".capture-", delete=False)
             )
             tmp = Path(blank.name)
+            data_file(tmp, 0o600)
             stack.callback(tmp.unlink, missing_ok=True)
             fcntl.flock(blank, fcntl.LOCK_EX)
         digest, size = _copy(lib, item, tmp)
@@ -257,7 +258,7 @@ def _accept(
         with _inbox(lib) as inbox:
             with reg.read() as conn:
                 prev = conn.execute(
-                    "SELECT * FROM survey_items WHERE submission_id=? AND item_id=?",
+                    "SELECT * FROM survey_items WHERE owner_uid=anrl_uid() AND submission_id=? AND item_id=?",
                     (submission, item.item_id),
                 ).fetchone()
                 if prev:
@@ -288,7 +289,7 @@ def _accept(
                 if not staged.exists() and (
                     not archived.is_file() or hash_file(archived) != digest
                 ):
-                    os.chmod(tmp, 0o400)
+                    data_file(tmp, 0o400)
                     os.replace(tmp, staged)
                     _fsync_path(inbox)
             # Only after the library owns durable bytes can the item and its job become visible.
@@ -296,8 +297,8 @@ def _accept(
             now = utcnow()
             with admission or nullcontext(), reg.write(durable=True) as conn:
                 conn.execute(
-                    "INSERT INTO jobs(job_id,idempotency_key,type,payload_json,state,next_run,project,created_at,updated_at)"
-                    " VALUES (?,?,'survey_import',?,'queued',?,?,?,?)",
+                    "INSERT INTO jobs(owner_uid,job_id,idempotency_key,type,payload_json,state,next_run,project,created_at,updated_at)"
+                    " VALUES (anrl_uid(),?,?,'survey_import',?,'queued',?,?,?,?)",
                     (
                         jid,
                         "survey:" + _json([submission, item.item_id]),
@@ -309,7 +310,7 @@ def _accept(
                     ),
                 )
                 conn.execute(
-                    "INSERT INTO survey_items VALUES (?,?,?,?,?,?)",
+                    "INSERT INTO survey_items VALUES (anrl_uid(),?,?,?,?,?,?)",
                     (submission, item.item_id, jid, fingerprint, digest, size),
                 )
             return {
@@ -376,11 +377,13 @@ def submit_survey(
     return {"submission_id": submission_id, "items": receipts}
 
 
-def get_survey_status(lib: Library, submission_id: str) -> dict[str, Any]:
-    with lib.registry.read() as conn:
+def get_survey_status(
+    lib: Library, submission_id: str, owner_uid: int | None = None
+) -> dict[str, Any]:
+    with lib.registry.read(owner_uid) as conn:
         rows = conn.execute(
             "SELECT s.item_id,j.* FROM survey_items s JOIN jobs j USING(job_id) "
-            "WHERE s.submission_id=? ORDER BY s.rowid",
+            "WHERE s.owner_uid=anrl_uid() AND s.submission_id=? ORDER BY s.rowid",
             (submission_id,),
         ).fetchall()
     items = []
@@ -411,7 +414,11 @@ def get_survey_status(lib: Library, submission_id: str) -> dict[str, Any]:
                 **({"native_state": nat["state"], "native_error": nat["error"]} if nat else {}),
             }
         )
-    return {"submission_id": submission_id, "items": items}
+    return {
+        "submission_id": submission_id,
+        "owner_uid": lib.actor_uid if owner_uid is None else owner_uid,
+        "items": items,
+    }
 
 
 def _record(item: dict[str, Any]) -> tuple[PaperRecord, str, str]:
@@ -597,6 +604,11 @@ def _bind_version(lib: Library, item: dict[str, Any], job: dict[str, Any]) -> tu
 
 
 def handle_survey_import(lib: Library, job: dict[str, Any]) -> dict[str, Any]:
+    from copy import copy
+
+    lib = copy(lib)
+    lib.registry = copy(lib.registry)
+    lib.actor_uid = lib.registry.actor_uid = job["owner_uid"]
     item = job["payload"]
     reg = lib.registry
     if item.get("paper_id"):

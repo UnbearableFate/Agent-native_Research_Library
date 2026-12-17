@@ -250,6 +250,7 @@ def public_view(row: dict[str, Any], *, title: str | None = None) -> dict[str, A
         "revision": row["revision"],
         "basis": row["basis"],
         "basis_detail": row["basis_detail"],
+        "owner_uid": row["owner_uid"],
         "model": row["model"],
         "agent": row["agent"],
         "skill": row["skill"],

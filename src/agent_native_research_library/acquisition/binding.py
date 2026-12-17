@@ -59,10 +59,9 @@ def request(lib: Library, spec: Bind) -> dict[str, Any]:
     return dict(result)
 
 
-def bind(lib: Library, spec: Bind, projects: set[str]) -> dict[str, Any]:
+def bind(lib: Library, spec: Bind) -> dict[str, Any]:
     from .supervisor import attach, enroll
 
-    require(spec.project in projects, "project_denied")
     require(
         spec.explicit_prefill == (spec.workflow == "research-prefill"), "explicit_prefill_required"
     )
@@ -80,7 +79,7 @@ def bind(lib: Library, spec: Bind, projects: set[str]) -> dict[str, Any]:
     # never replace a stopped task or mint another budget for the same scope.
     with ledger.transaction(lib) as c:
         row = c.execute(
-            """SELECT id FROM runs WHERE (spec=? OR (? IS NULL AND
+            """SELECT id FROM runs WHERE account IN (SELECT id FROM accounts WHERE owner_uid=anrl_uid()) AND (spec=? OR (? IS NULL AND
                 json_remove(spec,'$.cutoff')=json_remove(?,'$.cutoff')))
                 AND EXISTS (SELECT 1 FROM events WHERE run=runs.id AND kind='owner_enrolled')
                 ORDER BY rowid DESC LIMIT 1""",
@@ -103,7 +102,7 @@ def bind(lib: Library, spec: Bind, projects: set[str]) -> dict[str, Any]:
     )
 
 
-def listen(lib: Library, projects: set[str]) -> None:
+def listen(lib: Library) -> None:
     from .supervisor import error
 
     with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as server:
@@ -117,7 +116,7 @@ def listen(lib: Library, projects: set[str]) -> None:
                     _peer(conn)
                     data = conn.recv(32769)
                     require(len(data) <= 32768, "binding_too_large")
-                    reply = bind(lib, Bind.model_validate_json(data), projects)
+                    reply = bind(lib, Bind.model_validate_json(data))
                 except Exception as exc:
                     reply = {"error": error(exc)}
                 with suppress(OSError):  # An interrupted caller can repeat its exact request.

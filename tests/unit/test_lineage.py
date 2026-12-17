@@ -7,9 +7,6 @@ from agent_native_research_library import (
     search_receipts,
 )
 from agent_native_research_library import (
-    draft_ops as d,
-)
-from agent_native_research_library import (
     working as w,
 )
 from tests.unit.test_native_evidence import v3_bytes as v3_bytes
@@ -23,7 +20,6 @@ DAY = "2026-01-01"
 
 def setup(lib):
     key = lib.registry.library_id()
-    d.install(lib, key)
     common = dict(
         library_id=key,
         project="survey",

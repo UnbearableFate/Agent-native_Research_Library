@@ -19,9 +19,9 @@ from agent_native_research_library.config import Config, load_config
 from agent_native_research_library.library import Library
 from agent_native_research_library.storage import hash_file
 
-BASE = Path("/mnt/sda/yu/research-library")
-LOCAL = Path("/mnt/sdb/shared/yu/research-library")
-REMOTE = Path("/home/yu/backups/research-library/fern01-auto")
+SETTINGS = Path("/etc/anrl/config.yaml")
+LOCAL = "ANRL_LOCAL_BACKUP"
+REMOTE = "ANRL_NFS_BACKUP"
 PRIMARY = "f8c66d1d-6186-4c96-ac5f-d9335e8efc15"
 SECONDARY = "143f0fa5-92bb-45a3-9c0f-5018750b9111"
 NFS = "fish.internal.omni.hpcc.jp:/data/home"
@@ -81,30 +81,30 @@ def check_registry(db: Path, expected: str, *, integrity: bool = True) -> None:
             )
 
 
-def preflight() -> Config:
+def preflight(*, reader: bool = False) -> Config:
     require(socket.gethostname().split(".")[0] == "fern01", "Not fern01")
-    mount(BASE, "/mnt/sda", PRIMARY)
-    for name in (
-        "library",
-        "library/registry.sqlite3",
-        "library/archive",
-        "library/metadata",
-        "imports",
-    ):
-        mount(BASE / name, "/mnt/sda", PRIMARY)
-    settings = Path.home() / ".config/research-library/config.yaml"
+    settings = SETTINGS
     info = settings.lstat()
     require(
         settings.is_file()
         and settings.resolve(strict=True) == settings
-        and info.st_uid == os.getuid()
-        and not info.st_mode & 0o077,
-        "Expected private owner settings",
+        and info.st_uid == 0
+        and not info.st_mode & 0o022,
+        "Expected root-published settings",
     )
     cfg = load_config(settings)
+    for path in (
+        cfg.home,
+        cfg.registry_file,
+        cfg.archive_dir,
+        cfg.metadata_dir,
+        cfg.home.parent / "imports",
+    ):
+        mount(path, "/mnt/sda", PRIMARY)
+    if not reader:
+        require(cfg.home.stat().st_uid == os.getuid(), "Wrong operator")
     require(
-        cfg.home == BASE / "library"
-        and cfg.registry_file == cfg.home / "registry.sqlite3"
+        cfg.registry_file == cfg.home / "registry.sqlite3"
         and cfg.ragflow.primary_dataset == "papers-passages-specter3-v1",
         "Unexpected config",
     )
@@ -262,7 +262,7 @@ def snapshot(lib: Library, tier: str, root: Path) -> Path:
                     "--no-links",
                     "--no-specials",
                     "--no-devices",
-                    str(BASE / "imports") + "/",
+                    str(lib.cfg.home.parent / "imports") + "/",
                     str(snap / "imports") + "/",
                 ],
                 check=True,
@@ -288,20 +288,22 @@ def snapshot(lib: Library, tier: str, root: Path) -> Path:
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("role", choices=["worker", *TIERS])
+    parser.add_argument("role", choices=["reader", "worker", *TIERS])
     role = parser.parse_args().role
     os.umask(0o077)
-    cfg = preflight()
-    if role == "worker":
+    cfg = preflight(reader=role == "reader")
+    if role in ("reader", "worker"):
         return  # systemd ExecStartPre only
-    dest = TIERS[role][0]
-    target, device = ("/mnt/sdb", SECONDARY) if dest == LOCAL else ("/home", NFS)
+    key = TIERS[role][0]
+    dest = Path(os.environ[key])
+    require(dest.is_absolute(), "Expected absolute backup destination")
+    target, device = ("/mnt/sdb", SECONDARY) if key == LOCAL else ("/home", NFS)
     mount(dest.parent, target, device)
     private(dest)
     mount(dest, target, device)
     private(dest / role)
     mount(dest / role, target, device)
-    with (BASE / f".{role}.lock").open("a") as lock:
+    with (dest / f".{role}.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
         def terminate(signum: int, _frame: object) -> None:

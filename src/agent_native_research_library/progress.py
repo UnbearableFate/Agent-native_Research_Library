@@ -29,6 +29,7 @@ def get_progress(
     submission_ids: list[str] | None = None,
     task_prefix: str | None = None,
     offset: int = 0,
+    owner_uid: int | None = None,
 ) -> dict[str, Any]:
     """One snapshot by submission ids or by task prefix (items whose ``task_id`` starts with it,
     plus the host search receipts under it). Follow ``next_offset`` until null."""
@@ -45,14 +46,14 @@ def get_progress(
         subs = [str(s) for s in dict.fromkeys(submission_ids)]
     else:
         prefix = task_label(str(task_prefix))
-    with lib.registry.read() as c:
+    with lib.registry.read(owner_uid) as c:
         c.execute("BEGIN")  # one snapshot of every row below
         try:
             if prefix is None:
                 marks = ",".join("?" * len(subs))
                 rows = c.execute(
                     "SELECT s.submission_id, s.item_id, j.* FROM survey_items s "  # noqa: S608 -- placeholders only
-                    f"JOIN jobs j USING(job_id) WHERE s.submission_id IN ({marks}) AND j.project=? "
+                    f"JOIN jobs j USING(job_id) WHERE s.owner_uid=anrl_uid() AND s.submission_id IN ({marks}) AND j.project=? "
                     "ORDER BY s.rowid LIMIT ? OFFSET ?",
                     (*subs, proj, PAGE + 1, offset),
                 ).fetchall()
@@ -60,7 +61,7 @@ def get_progress(
                     r[0]
                     for r in c.execute(
                         f"SELECT DISTINCT s.submission_id FROM survey_items s JOIN jobs j "  # noqa: S608 -- placeholders only
-                        f"USING(job_id) WHERE s.submission_id IN ({marks}) AND j.project=?",
+                        f"USING(job_id) WHERE s.owner_uid=anrl_uid() AND s.submission_id IN ({marks}) AND j.project=?",
                         (*subs, proj),
                     )
                 }
@@ -68,7 +69,7 @@ def get_progress(
             else:
                 rows = c.execute(
                     "SELECT s.submission_id, s.item_id, j.* FROM survey_items s JOIN jobs j "
-                    "USING(job_id) WHERE j.project=? AND "
+                    "USING(job_id) WHERE s.owner_uid=anrl_uid() AND j.project=? AND "
                     "substr(COALESCE(json_extract(j.payload_json,'$.task_id'),''),1,?)=? "
                     "ORDER BY s.rowid LIMIT ? OFFSET ?",
                     (proj, len(prefix), prefix, PAGE + 1, offset),
@@ -81,6 +82,7 @@ def get_progress(
     _observe_native(lib, items)  # filesystem and search index: after the registry snapshot
     out: dict[str, Any] = {
         "project": proj,
+        "owner_uid": lib.actor_uid if owner_uid is None else owner_uid,
         "items": items,
         "next_offset": offset + PAGE if len(rows) > PAGE else None,
         "totals_in_page": _totals(items),
@@ -195,7 +197,7 @@ def _item(lib: Library, c: Any, project: str, r: Any) -> dict[str, Any]:
     counts: dict[str, int] = {}
     reasons: dict[str, int] = {}
     for e in c.execute(
-        "SELECT quote_state, quote_detail_json FROM novelty_evidence WHERE project=? AND "
+        "SELECT quote_state, quote_detail_json FROM novelty_evidence WHERE owner_uid=anrl_uid() AND project=? AND "
         "version_id=? AND form='verbatim'",
         (project, vid),
     ):
@@ -235,7 +237,7 @@ def _receipts(c: Any, project: str, prefix: str) -> dict[str, Any]:
     counts: dict[str, int] = {}
     tasks: set[str] = set()
     for r in c.execute(
-        "SELECT task_id, json_extract(top_hits_json,'$.status') FROM search_runs WHERE project=? "
+        "SELECT task_id, json_extract(top_hits_json,'$.status') FROM search_runs WHERE owner_uid=anrl_uid() AND project=? "
         "AND mode='host' AND substr(task_id,1,?)=?",
         (project, len(prefix), prefix),
     ):

@@ -135,5 +135,4 @@ def test_recovery(host, operator):
     assert host.claim("b", Q, 100, attempt_scope="independent")["state"] == "GRANTED"
     assert claim(host, 1, Q.model_copy(update={"cursor": "2"}))["state"] == "GRANTED"
     operator.unlink()
-    with pytest.raises(LibraryError):
-        claim(host, 2, Q)
+    assert claim(host, 2, Q)["state"] == "failed"

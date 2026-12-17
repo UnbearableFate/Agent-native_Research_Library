@@ -19,11 +19,9 @@ def root(lib: Library) -> Path:
 
 
 def _check(lib: Library, cfg: Config) -> tuple[Policy, AgentsConfig]:
-    require("research" not in cfg._invalid_domains, "invalid_policy")
     p = cfg.research
     if not p:
-        raise LibraryError("absent", "No research grant")
-    require(p.library_id == lib.registry.library_id(), "wrong_library")
+        raise LibraryError("absent", "No personal research settings")
     require(cfg.agents.scout.max_parallel > 0, "explicit_parallel_required")
     return p, cfg.agents
 
@@ -60,7 +58,7 @@ def capabilities(lib: Library, settings: Config | LibraryError | None = None) ->
             max_pdf_bytes=lib.cfg.library.max_pdf_bytes,
             max_archive_bytes=lib.cfg.library.max_archive_bytes,
         ),
-        policy_source="config.yaml",
+        policy_source="user.yaml",
         token_budget=p.token_budget,
         budget_mode="soft",
         meter="host-reported",

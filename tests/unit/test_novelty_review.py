@@ -4,7 +4,6 @@ from recorded facts, version choice, verification state machine, quote matching,
 from __future__ import annotations
 
 import sqlite3
-import sys
 from pathlib import Path
 from typing import Any
 
@@ -768,25 +767,17 @@ def test_a_registry_built_by_migrations_1_to_5_upgrades_to_the_current_schema(
         "VALUES ('r1','q','online','[]','x')"
     )
     conn.close()
-    reg = R.Registry(db)
+    reg = R.Registry(db, previous_uid=1234)
     with reg.read() as c:
         assert [
             r[0] for r in c.execute("SELECT version FROM schema_migrations ORDER BY 1")
-        ] == list(range(1, 16))
+        ] == list(range(1, 18))
         run = dict(c.execute("SELECT * FROM search_runs").fetchone())
         tables = {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     assert run["project"] is None and run["window_from"] is None and run["claim_id"] is None
     assert run["task_id"] is None
     assert {"novelty_claims", "novelty_evidence", "novelty_assessments", "annotations"} <= tables
     assert reg.get_paper("p1")["title"] == "T"  # data intact
-
-
-@pytest.mark.skipif(sys.platform == "win32", reason="posix paths")
-def test_default_project_label_matches_what_the_skill_tells_the_agent(tmp_path: Path) -> None:
-    odd = tmp_path / "My Repo (v2)!"
-    odd.mkdir()
-    (odd / ".git").mkdir()
-    assert novelty.default_project(odd) == "My-Repo-v2"
 
 
 # -- L4: annotation idempotency corner cases -------------------------------------------------------------------

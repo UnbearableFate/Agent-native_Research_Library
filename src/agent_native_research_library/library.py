@@ -22,7 +22,7 @@ from .errors import LibraryError as LibraryError  # re-exported: callers import 
 from .identifiers import InvalidIdentifier, parse_identifier
 from .ragflow import PINNED_RAGFLOW_VERSION, RagflowClient, RagflowError
 from .registry import Registry
-from .storage import Archive, ensure_dirs
+from .storage import Archive, data_dir, ensure_dirs, shared
 
 
 class FingerprintMismatch(LibraryError):
@@ -191,9 +191,11 @@ class Library:
         re-read inside the lock.
         """
         d = self.cfg.home / "locks"
-        d.mkdir(parents=True, exist_ok=True, mode=0o700)
+        data_dir(d, self.cfg.home)
         key = hashlib.blake2b(name.encode(), digest_size=8).hexdigest()
-        fd = os.open(d / f"dataset-{key}.lock", os.O_CREAT | os.O_RDWR, 0o600)
+        fd = os.open(
+            d / f"dataset-{key}.lock", os.O_CREAT | os.O_RDWR, 0o660 if shared(d) else 0o600
+        )
         try:
             fcntl.flock(fd, fcntl.LOCK_EX)
             yield
@@ -294,5 +296,5 @@ class Library:
     # -- paths ----------------------------------------------------------------------------
     def tmp_dir(self) -> Path:
         d = self.cfg.tmp_dir
-        d.mkdir(parents=True, exist_ok=True, mode=0o700)
+        data_dir(d, self.cfg.home)
         return d

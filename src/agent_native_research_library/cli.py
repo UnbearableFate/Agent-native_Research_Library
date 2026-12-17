@@ -146,15 +146,6 @@ def working_command(action: str, request: Path) -> None:
     _emit(fn(_lib(), cls.model_validate_json(request.read_bytes())), True)
 
 
-@dossier_app.command("upgrade-working")
-@_guard
-def upgrade_working(library_id: str) -> None:
-    """Explicitly install the optional working registry extension after backup."""
-    from .draft_ops import install
-
-    _emit(install(_lib(), library_id), True)
-
-
 @app.command()
 @_guard
 def doctor(json_out: JsonOpt = False) -> None:
@@ -211,7 +202,7 @@ def search(
 @app.command("import")
 @_guard
 def import_cmd(
-    path: str, project: str | None = None, title: str | None = None, json_out: JsonOpt = False
+    path: str, project: str = "default", title: str | None = None, json_out: JsonOpt = False
 ) -> None:
     """Import a local PDF from an approved import directory."""
     _emit(service.import_pdf(_lib(), path, project=project, title=title), json_out)
@@ -256,7 +247,7 @@ def read(
     line_start: int | None = None,
     line_end: int | None = None,
     agent: str | None = None,
-    project: str | None = None,
+    project: str = "default",
     source: Annotated[
         str,
         typer.Option(help="auto | native (pinned PDF, local text only) | index (that version)"),
@@ -326,7 +317,7 @@ def record_access(
     action: str,
     scope: str = "unknown",
     locator: str | None = None,
-    project: str | None = None,
+    project: str = "default",
     task_id: str | None = None,
     agent: str | None = None,
     source_url: str | None = None,
@@ -356,7 +347,7 @@ def reconcile(
     report_file: Annotated[Path, typer.Argument(help="agent report or bibliography (text)")],
     agent: str = "unknown",
     task_id: str | None = None,
-    project: str | None = None,
+    project: str = "default",
     json_out: JsonOpt = False,
 ) -> None:
     """Record 'cited' observations for identifiers found in a task report (scope stays unknown)."""
@@ -488,7 +479,7 @@ def annotation_save(
     basis_detail: str | None = None,
     agent: str | None = None,
     skill: str | None = None,
-    project: str | None = None,
+    project: str = "default",
     task_id: str | None = None,
     json_out: JsonOpt = False,
 ) -> None:
@@ -543,9 +534,8 @@ def annotation_search(
 
 
 def _novelty_project(project: str | None) -> str:
-    from . import novelty
 
-    return project or novelty.default_project()
+    return project or "default"
 
 
 ProposalOpt = Annotated[
@@ -640,7 +630,7 @@ def audit(
 @novelty_app.command("state")
 @_guard
 def novelty_state(
-    project: Annotated[str | None, typer.Option(help="default: repository directory name")] = None,
+    project: Annotated[str | None, typer.Option(help="project label (default: default)")] = None,
     proposal_id: ProposalOpt = None,
     evidence_mode: ModeOpt = "available_index",
     json_out: JsonOpt = False,
@@ -788,7 +778,7 @@ def dossier_save(
     note: Annotated[str | None, typer.Option()] = None,
     agent: Annotated[str | None, typer.Option()] = None,
     model: Annotated[str | None, typer.Option()] = None,
-    project: Annotated[str | None, typer.Option(help="project of the run that wrote it")] = None,
+    project: Annotated[str, typer.Option(help="project of the run that wrote it")] = "default",
     task_id: Annotated[str | None, typer.Option("--task-id")] = None,
     strict: Annotated[
         bool, typer.Option(help="refuse to save when the strict audit fails")
@@ -813,7 +803,7 @@ def dossier_save(
         int | None,
         typer.Option(
             "--expected-latest",
-            help="refuse if the latest revision of this kind is not this one (0: none yet)",
+            help="required for team appends: latest revision of this kind (0: none yet)",
         ),
     ] = None,
     review_id: Annotated[
@@ -883,7 +873,7 @@ def dossier_save_pair(
     note: Annotated[str | None, typer.Option()] = None,
     agent: Annotated[str | None, typer.Option()] = None,
     model: Annotated[str | None, typer.Option()] = None,
-    project: Annotated[str | None, typer.Option(help="project of the run that wrote it")] = None,
+    project: Annotated[str, typer.Option(help="project of the run that wrote it")] = "default",
     task_id: Annotated[str | None, typer.Option("--task-id")] = None,
     strict: Annotated[bool, typer.Option(help="refuse to save when a strict audit fails")] = False,
     evidence_mode: ModeOpt = "available_index",

@@ -2,13 +2,9 @@
 
 Direct answers, local reads and confirmed-only refresh require no dispatch grants. See [acquisition](acquisition.md) for the separate supervisor contract. A capability is not authorization.
 
-Before a registry change quiesce clients and workers and back up the registry with SQLite backup plus archive and configuration. Verify a restored copy separately. Run `research-library dossier upgrade-working LIBRARY_ID` only for the intended library. This installs an additive extension; ordinary registry opening does not install it. Do not transfer validation clearance or operational state. Revalidate locally after transfer.
+Before a registry change quiesce clients and workers and back up the registry with SQLite backup plus archive and configuration. Verify a restored copy separately. Migration 0016 creates the working receipt table on registry open and preserves any receipts already present. There is no separate installation step. Upgrade the supervisor and other writers together. Do not transfer validation clearance or operational state. Revalidate locally after transfer.
 
-Optional independent section of the trusted `config.yaml`:
-
-```yaml
-grants: {library_id: REPLACE, projects: [example], drafts: false, working: false, cache: false}
-```
+Drafts, personal working sets and the managed public query cache need no YAML permission switches. A draft is not a confirmation. Working receipts are scoped to the submitting UID, not the project name alone.
 
 `research` provides audit and planning. Only explicitly register `--profile dossier-write` on a trusted client; it is excluded even from `full`. Give the host a private stateful stdio session. Stage the survey first; use the returned digest for the inventory. Check both heads, retain the operation ID, request the receipt before restaging after reconnect, and compare exact pins. Handles expire after 15 minutes. Never send local paths or private drafts to a remote service. No MCP command confirms a pair.
 

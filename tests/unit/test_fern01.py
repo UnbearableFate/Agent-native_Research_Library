@@ -15,7 +15,6 @@ from tests.conftest import submit_pdf
 def test_verified_snapshot(
     lib: Library, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tier: str
 ) -> None:
-    monkeypatch.setattr(ops, "BASE", tmp_path)
     (tmp_path / "imports").mkdir()
     (tmp_path / "imports/paper").write_text("staging")
     submit_pdf(lib, wait=True, timeout=30)

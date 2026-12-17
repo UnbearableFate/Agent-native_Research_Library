@@ -10,7 +10,7 @@ from typing import Any, Literal
 from pydantic import Field
 
 from . import dossiers
-from .autonomy import Strict, authorize, digest, require
+from .autonomy import Strict, digest, require
 from .library import Library
 
 Row = dict[str, Any]
@@ -18,7 +18,7 @@ Row = dict[str, Any]
 
 class Target(Strict):
     library_id: str
-    project: str = Field(min_length=1, max_length=200)
+    project: str = Field(default="default", min_length=1, max_length=200)
 
 
 class Part(Strict):
@@ -40,30 +40,11 @@ class Save(Target):
     strict: bool = False
 
 
-def install(lib: Library, expected: str) -> Row:
-    """Opt-in registry extension. Never applied by Registry startup or legacy clients."""
-    require(expected == lib.registry.library_id(), "wrong_library")
-    with lib.registry.write() as c:
-        c.execute(
-            "CREATE TABLE IF NOT EXISTS autonomy_v1 (library TEXT, project TEXT, kind TEXT, op TEXT, fingerprint TEXT, payload TEXT, PRIMARY KEY(library,project,kind,op))"
-        )
-    return dict(library_id=expected, extension=1)
-
-
-def installed(c: Connection) -> bool:
-    return bool(
-        c.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='autonomy_v1'"
-        ).fetchone()
-    )
-
-
 def lookup(
     c: Connection, t: Target, kind: str, op: str, fingerprint: str | None = None
 ) -> Row | None:
-    require(installed(c), "upgrade_required")
     row = c.execute(
-        "SELECT fingerprint,payload FROM autonomy_v1 WHERE library=? AND project=? AND kind=? AND op=?",
+        "SELECT fingerprint,payload FROM autonomy_v1 WHERE owner_uid=anrl_uid() AND library=? AND project=? AND kind=? AND op=?",
         (t.library_id, t.project, kind, op),
     ).fetchone()
     if row:
@@ -75,13 +56,13 @@ def lookup(
 
 def record(c: Connection, t: Target, kind: str, op: str, fingerprint: str, data: Row) -> None:
     c.execute(
-        "INSERT INTO autonomy_v1 VALUES (?,?,?,?,?,?)",
+        "INSERT INTO autonomy_v1 VALUES (anrl_uid(),?,?,?,?,?,?)",
         (t.library_id, t.project, kind, op, fingerprint, json.dumps(data)),
     )
 
 
-def grant(lib: Library, t: Target, action: str = "drafts") -> str:
-    return authorize(lib, t.library_id, t.project, action)
+def check_target(lib: Library, t: Target) -> None:
+    require(t.library_id == lib.registry.library_id(), "wrong_library")
 
 
 _lock = threading.Lock()
@@ -89,7 +70,7 @@ _stages: dict[str, tuple[float, int, tuple[str, ...], str]] = {}
 
 
 def stage(lib: Library, t: Target, session: str, role: str, text: str) -> Row:
-    policy = grant(lib, t)
+    check_target(lib, t)
     require(
         session
         and role in ("survey", "inventory")
@@ -108,20 +89,25 @@ def stage(lib: Library, t: Target, session: str, role: str, text: str) -> Row:
             "stage_full",
         )
         handle = secrets.token_urlsafe(32)
-        _stages[handle] = (now + 900, size, (t.library_id, t.project, policy, session, role), text)
+        _stages[handle] = (
+            now + 900,
+            size,
+            (t.library_id, t.project, str(lib.actor_uid), session, role),
+            text,
+        )
     return dict(
         handle=handle, digest=dossiers._digest(text), library_id=t.library_id, expires_in=900
     )
 
 
 def receipt(lib: Library, t: Target, operation_id: str) -> Row:
-    grant(lib, t)
+    check_target(lib, t)
     with lib.registry.read() as c:
         return {"receipt": lookup(c, t, "save", operation_id), "library_id": t.library_id}
 
 
 def save(lib: Library, t: Save, session: str) -> Row:
-    policy = grant(lib, t)
+    check_target(lib, t)
     args = t.model_dump(exclude={"operation_id", "library_id", "inventory", "survey"})
     fp = digest([args, t.survey.digest, t.inventory.digest])
     with lib.registry.read() as c:
@@ -138,7 +124,7 @@ def save(lib: Library, t: Save, session: str) -> Row:
                 require(
                     v
                     and v[0] > time.monotonic()
-                    and v[2] == (t.library_id, t.project, policy, session, role)
+                    and v[2] == (t.library_id, t.project, str(lib.actor_uid), session, role)
                     and dossiers._digest(v[3]) == part.digest,
                     "invalid_stage",
                 )
@@ -147,7 +133,7 @@ def save(lib: Library, t: Save, session: str) -> Row:
         return values
 
     def commit(c: Connection, out: Row) -> Row:
-        require(policy == grant(lib, t), "policy_changed")
+        check_target(lib, t)
         texts()
         require(
             all(out[k]["project"] == t.project for k in ("survey", "inventory")), "project_conflict"

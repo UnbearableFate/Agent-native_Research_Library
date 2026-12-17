@@ -1,6 +1,6 @@
 # Minimum table set and Unix ownership
 
-Recommendation for `develop` at `cf40f9d`, not a migration. Preserve all current workflows and stored research. Count ordinary registry tables separately from indexes, optional extensions and auxiliary databases. A fresh registry after migration 15 has **27 ordinary tables**, plus two full-text virtual tables and ten SQLite-managed shadow tables (`PRAGMA table_list`). Keep all 27 today. The target is **26** only after retiring one historical association without losing evidence. This is a minimum-change design, not a theoretical minimum after rewriting the application.
+Schema 17 adds one mandatory receipts table to the `develop` baseline at `cf40f9d`: **28 ordinary tables**, including `autonomy_v1`. Preserve all current workflows and stored research. Count ordinary registry tables separately from indexes, optional extensions and auxiliary databases. A fresh registry after migration 15 has **27 ordinary tables**, plus two full-text virtual tables and ten SQLite-managed shadow tables (`PRAGMA table_list`). Keep all 27 baseline tables. Retiring the historical association would leave 27 including receipts; that requires a separate data audit. This is a minimum-change design, not a theoretical minimum after rewriting the application.
 
 ## 10 registry tables with `owner_uid`
 
@@ -41,8 +41,8 @@ All members can contribute to the same history. Never filter these tables by the
 
 ## Outside the 27-table count
 
-- If installed, add `owner_uid` to `autonomy_v1` and its operation key. This scopes retries and working sets, not ownership of published dossier revisions.
+- Migration 16 makes `autonomy_v1` mandatory and migration 17 adds `owner_uid` to its operation key. This scopes retries and working sets, not ownership of published dossier revisions.
 - In the acquisition ledger, add `owner_uid` to `accounts` and include UID in new account identity alongside issuer, actual library ID and task. Preserve previous account IDs and resolve existing tasks during migration. Runs, usage, stops and scheduling records inherit through `account` or `run`; check ownership on control and resume. Keep all 13 ledger tables. The scheduling table `grants` is unrelated to the removed YAML permission switches.
 - Keep native search and query-cache tables. Native indexes are shared. Scope session-cache keys by UID when sharing cache storage; do not add UID to every cached object.
 
-Before rollout, map historical authors explicitly, reject ambiguous mappings, and test two users reusing the same local keys. Verify retries after a worker restart, a single shared archive copy, independent personal records, shared dossier revisions and refusal of cross-user edits to personal records. This recommendation does not change the database.
+Before rollout, map historical authors explicitly, reject ambiguous mappings, and test two users reusing the same local keys. Verify retries after a worker restart, a single shared archive copy, independent personal records, shared dossier revisions and refusal of cross-user edits to personal records. See the [offline migration](../../unix-upgrade.md) before opening an older store.

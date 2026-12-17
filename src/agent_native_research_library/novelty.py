@@ -14,7 +14,6 @@ import json
 import logging
 import re
 from datetime import UTC, date, datetime
-from pathlib import Path
 from typing import Any
 
 from . import retrieval
@@ -146,15 +145,6 @@ def _label(name: str, value: str | None) -> str | None:
     return v
 
 
-def default_project(start: Path | str | None = None) -> str:
-    """The project label for a working directory: the repository directory name (nearest ``.git``
-    ancestor), else the directory's own name, with characters a label cannot hold replaced."""
-    here = Path(start or Path.cwd()).resolve()
-    root = next((p for p in (here, *here.parents) if (p / ".git").exists()), here)
-    name = re.sub(r"[^A-Za-z0-9._\-]+", "-", root.name).strip("-._") or "project"
-    return project_label(name[:64])
-
-
 # -- claims & proposal ---------------------------------------------------------------------------
 def save_claims(
     lib: Library,
@@ -216,7 +206,7 @@ def save_claims(
         for p in parsed:
             row = c.execute(
                 "SELECT revision, kind, hypothesis, text, conditions_json, proposal_id "
-                "FROM novelty_claims WHERE project=? AND claim_id=? ORDER BY revision DESC LIMIT 1",
+                "FROM novelty_claims WHERE owner_uid=anrl_uid() AND project=? AND claim_id=? ORDER BY revision DESC LIMIT 1",
                 (proj, p["claim_id"]),
             ).fetchone()
             if row is not None and row["proposal_id"] != pid:
@@ -266,7 +256,7 @@ def save_claims(
         proposal_rev: int | None = None
         if prop is not None:
             last = c.execute(
-                "SELECT revision, text FROM novelty_proposals WHERE project=? AND proposal_id=? "
+                "SELECT revision, text FROM novelty_proposals WHERE owner_uid=anrl_uid() AND project=? AND proposal_id=? "
                 "ORDER BY revision DESC LIMIT 1",
                 (proj, pid),
             ).fetchone()
@@ -292,8 +282,8 @@ def _latest_claims(
 ) -> dict[str, dict[str, Any]]:
     """The latest revision of each claim of the project, or of one proposal."""
     sql = (
-        "SELECT * FROM novelty_claims WHERE project=? AND revision="
-        "(SELECT MAX(revision) FROM novelty_claims x WHERE x.project=novelty_claims.project "
+        "SELECT * FROM novelty_claims WHERE owner_uid=anrl_uid() AND project=? AND revision="
+        "(SELECT MAX(revision) FROM novelty_claims x WHERE x.owner_uid=novelty_claims.owner_uid AND x.project=novelty_claims.project "
         "AND x.claim_id=novelty_claims.claim_id)"
     )
     args: list[Any] = [project]
@@ -431,7 +421,7 @@ def save_evidence(
     state = "not_applicable" if form == "paraphrase" else "pending"
     with reg.write() as c:  # find-or-insert in one transaction: a retry never duplicates the row
         dup = c.execute(
-            "SELECT evidence_id FROM novelty_evidence WHERE project=? AND claim_id=? AND "
+            "SELECT evidence_id FROM novelty_evidence WHERE owner_uid=anrl_uid() AND project=? AND claim_id=? AND "
             "claim_revision=? AND paper_id=? AND version_id IS ? AND basis=? AND form=? AND "
             "excerpt=? AND locator_json=? AND legacy_key IS NULL",
             (proj, cid, claim["revision"], pid, vid, basis, form, text, _dumps(loc)),
@@ -659,7 +649,7 @@ def verify_pending(
     )
     args: list[Any] = list(wanted)
     if project:
-        sql += " AND project=?"
+        sql += " AND owner_uid=anrl_uid() AND project=?"
         args.append(project_label(project))
     if version_id:
         sql += " AND version_id=?"
@@ -780,7 +770,7 @@ def _assessment_warnings(
     with reg.read() as c:
         ev = c.execute(
             "SELECT basis, form, quote_state, quote_detail_json, paper_id, claim_revision, "
-            "legacy_key FROM novelty_evidence WHERE project=? AND claim_id=?",
+            "legacy_key FROM novelty_evidence WHERE owner_uid=anrl_uid() AND project=? AND claim_id=?",
             (proj, cid),
         ).fetchall()
         runs = (
@@ -936,7 +926,7 @@ def save_assessment(
         rev = (
             (
                 c.execute(
-                    "SELECT COALESCE(MAX(revision),0) FROM novelty_assessments WHERE project=? AND claim_id=?",
+                    "SELECT COALESCE(MAX(revision),0) FROM novelty_assessments WHERE owner_uid=anrl_uid() AND project=? AND claim_id=?",
                     (proj, cid),
                 ).fetchone()[0]
             )
@@ -987,15 +977,15 @@ def _family(name: str | None, field: str) -> str | None:
     return f
 
 
-def _review_scope(c: Any, project: str, pid: str) -> dict[str, Any]:
+def _review_scope(c: Any, project: str, pid: str, target_uid: int | None = None) -> dict[str, Any]:
     rev = c.execute(
-        "SELECT MAX(revision) FROM novelty_proposals WHERE project=? AND proposal_id=?",
-        (project, pid),
+        "SELECT MAX(revision) FROM novelty_proposals WHERE owner_uid=coalesce(?,anrl_uid()) AND project=? AND proposal_id=?",
+        (target_uid, project, pid),
     ).fetchone()[0]
     claims = c.execute(
-        "SELECT claim_id, MAX(revision) FROM novelty_claims WHERE project=? AND proposal_id=? "
+        "SELECT claim_id, MAX(revision) FROM novelty_claims WHERE owner_uid=coalesce(?,anrl_uid()) AND project=? AND proposal_id=? "
         "GROUP BY claim_id ORDER BY claim_id",
-        (project, pid),
+        (target_uid, project, pid),
     )
     return {"proposal_revision": rev or 0, "claim_revisions": dict(claims)}
 
@@ -1027,17 +1017,18 @@ def save_review(
     proposal_id: str | None = None,
     claim_revisions: dict[str, int] | None = None,
     proposal_revision: int | None = None,
+    target_uid: int | None = None,
 ) -> dict[str, Any]:
     """Record the cross-family review of one proposal (default ``""``). A review by the session's
     own family cannot be ``completed`` (same-family reviewers share blind spots); say
     ``not_completed`` and why."""
     proj = project_label(project)
     pid = proposal_label(proposal_id)
-    if pid:
-        with lib.registry.read() as c:
+    if pid or target_uid is not None:
+        with lib.registry.read(target_uid) as c:
             known = c.execute(
-                "SELECT 1 FROM novelty_claims WHERE project=? AND proposal_id=? UNION ALL "
-                "SELECT 1 FROM novelty_proposals WHERE project=? AND proposal_id=? LIMIT 1",
+                "SELECT 1 FROM novelty_claims WHERE owner_uid=anrl_uid() AND project=? AND proposal_id=? UNION ALL "
+                "SELECT 1 FROM novelty_proposals WHERE owner_uid=anrl_uid() AND project=? AND proposal_id=? LIMIT 1",
                 (proj, pid, proj, pid),
             ).fetchone()
         if known is None:
@@ -1066,7 +1057,7 @@ def save_review(
     items = _strings("unresolved", unresolved, max_items=20, max_len=1000)
     rid = new_id()
     with lib.registry.write() as c:
-        scope = _review_scope(c, proj, pid)
+        scope = _review_scope(c, proj, pid, target_uid)
         if status == "completed" and (not claim_revisions or proposal_revision is None):
             raise LibraryError(
                 "invalid_argument",
@@ -1080,10 +1071,11 @@ def save_review(
                 )
             scope = saved
         c.execute(
-            "INSERT INTO novelty_reviews (review_id,project,proposal_id,session_family,"
+            "INSERT INTO novelty_reviews (target_uid,review_id,project,proposal_id,session_family,"
             "reviewer_family,reviewer_model,reviewer_effort,status,reason,unresolved_json,"
-            "created_at,scope_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            "created_at,scope_json) VALUES (coalesce(?,anrl_uid()),?,?,?,?,?,?,?,?,?,?,?,?)",
             (
+                target_uid,
                 rid,
                 proj,
                 pid,
@@ -1108,9 +1100,9 @@ def _proposal_index(c: Any, project: str) -> list[dict[str, Any]]:
     ids = {
         r[0]
         for r in c.execute(
-            "SELECT proposal_id FROM novelty_claims WHERE project=? UNION "
-            "SELECT proposal_id FROM novelty_proposals WHERE project=? UNION "
-            "SELECT proposal_id FROM novelty_reviews WHERE project=?",
+            "SELECT proposal_id FROM novelty_claims WHERE owner_uid=anrl_uid() AND project=? UNION "
+            "SELECT proposal_id FROM novelty_proposals WHERE owner_uid=anrl_uid() AND project=? UNION "
+            "SELECT proposal_id FROM novelty_reviews WHERE target_uid=anrl_uid() AND project=?",
             (project, project, project),
         )
     }
@@ -1122,16 +1114,16 @@ def _proposal_index(c: Any, project: str) -> list[dict[str, Any]]:
         verdicts = {
             r["claim_id"]: r["verdict"]
             for r in c.execute(
-                "SELECT a.claim_id, a.verdict, a.claim_revision FROM novelty_assessments a WHERE a.project=? AND "
-                "a.claim_id IN (SELECT claim_id FROM novelty_claims WHERE project=? AND "
+                "SELECT a.claim_id, a.verdict, a.claim_revision FROM novelty_assessments a WHERE a.owner_uid=anrl_uid() AND a.project=? AND "
+                "a.claim_id IN (SELECT claim_id FROM novelty_claims WHERE owner_uid=anrl_uid() AND project=? AND "
                 "proposal_id=?) AND a.revision=(SELECT MAX(revision) FROM novelty_assessments x "
-                "WHERE x.project=a.project AND x.claim_id=a.claim_id)",
+                "WHERE x.owner_uid=a.owner_uid AND x.project=a.project AND x.claim_id=a.claim_id)",
                 (project, project, pid),
             )
             if r["claim_revision"] == scope["claim_revisions"].get(r["claim_id"])
         }
         review = c.execute(
-            "SELECT status,scope_json FROM novelty_reviews WHERE project=? AND proposal_id=? "
+            "SELECT status,scope_json FROM novelty_reviews WHERE target_uid=anrl_uid() AND project=? AND proposal_id=? "
             "ORDER BY created_at DESC, rowid DESC LIMIT 1",
             (project, pid),
         ).fetchone()
@@ -1155,6 +1147,7 @@ def get_novelty_state(
     proposal_id: str | None = None,
     *,
     evidence_mode: str = "available_index",
+    owner_uid: int | None = None,
 ) -> dict[str, Any]:
     """Everything a new run needs before it starts: claims, evidence with staleness, queries
     already run (with last execution date), judgements and reviews.
@@ -1166,23 +1159,31 @@ def get_novelty_state(
     pid = proposal_label(proposal_id)
     mode = check_mode(evidence_mode)
     reg = lib.registry
-    with reg.read() as c:
-        own_ids = list(_latest_claims(c, proj, pid))
-    _recheck(lib, proj, own_ids, mode)  # evidence that was waiting for text is checked now
-    with reg.read() as c:
+    if owner_uid is None or owner_uid == lib.actor_uid:
+        with reg.read() as c:
+            own_ids = list(_latest_claims(c, proj, pid))
+        _recheck(lib, proj, own_ids, mode)
+    with reg.read(owner_uid) as c:
+        authors = [
+            r[0]
+            for r in c.execute(
+                "SELECT owner_uid FROM novelty_claims WHERE project=? UNION SELECT owner_uid FROM novelty_proposals WHERE project=? UNION SELECT owner_uid FROM novelty_evidence WHERE project=? ORDER BY 1",
+                (proj, proj, proj),
+            )
+        ]
         claims = _latest_claims(c, proj, pid)
         ids = sorted(claims)
         marks = ",".join("?" * len(ids))
         in_claims = f"claim_id IN ({marks})" if ids else "0"
         prop = c.execute(
-            "SELECT revision, text, created_at FROM novelty_proposals WHERE project=? "
+            "SELECT revision, text, created_at FROM novelty_proposals WHERE owner_uid=anrl_uid() AND project=? "
             "AND proposal_id=? ORDER BY revision DESC LIMIT 1",
             (proj, pid),
         ).fetchone()
         ev_rows = [
             dict(r)
             for r in c.execute(
-                f"SELECT * FROM novelty_evidence WHERE project=? AND ({in_claims} OR "  # noqa: S608
+                f"SELECT * FROM novelty_evidence WHERE owner_uid=anrl_uid() AND project=? AND ({in_claims} OR "  # noqa: S608
                 "(claim_id IS NULL AND ?='')) ORDER BY created_at, rowid",
                 (proj, *ids, pid),
             )
@@ -1190,8 +1191,8 @@ def get_novelty_state(
         ass = [
             dict(r)
             for r in c.execute(
-                f"SELECT * FROM novelty_assessments WHERE project=? AND {in_claims} AND revision=("  # noqa: S608
-                "SELECT MAX(revision) FROM novelty_assessments x WHERE x.project=novelty_assessments.project "
+                f"SELECT * FROM novelty_assessments WHERE owner_uid=anrl_uid() AND project=? AND {in_claims} AND revision=("  # noqa: S608
+                "SELECT MAX(revision) FROM novelty_assessments x WHERE x.owner_uid=anrl_uid() AND x.project=novelty_assessments.project "
                 "AND x.claim_id=novelty_assessments.claim_id) ORDER BY claim_id",
                 (proj, *ids),
             )
@@ -1199,7 +1200,7 @@ def get_novelty_state(
         reviews = [
             dict(r)
             for r in c.execute(
-                "SELECT * FROM novelty_reviews WHERE project=? AND proposal_id=? "
+                "SELECT * FROM novelty_reviews WHERE target_uid=anrl_uid() AND project=? AND proposal_id=? "
                 "ORDER BY created_at DESC, rowid DESC LIMIT 3",
                 (proj, pid),
             )
@@ -1344,8 +1345,12 @@ def get_novelty_state(
             }
             for a in ass
         ],
+        "owner_uid": lib.actor_uid if owner_uid is None else owner_uid,
+        "authors": authors,
         "reviews": [
             {
+                "owner_uid": r["owner_uid"],
+                "target_uid": r["target_uid"],
                 **saved,
                 "stale": binding == "stale",
                 "partial": binding == "partial",
@@ -1449,14 +1454,14 @@ def export_review_packet(
     with reg.read() as c:
         claims = _latest_claims(c, proj, pid)
         prop = c.execute(
-            "SELECT text, revision FROM novelty_proposals WHERE project=? AND proposal_id=? "
+            "SELECT text, revision FROM novelty_proposals WHERE owner_uid=anrl_uid() AND project=? AND proposal_id=? "
             "ORDER BY revision DESC LIMIT 1",
             (proj, pid),
         ).fetchone()
         ev = [
             dict(r)
             for r in c.execute(
-                "SELECT * FROM novelty_evidence WHERE project=? ORDER BY claim_id, created_at",
+                "SELECT * FROM novelty_evidence WHERE owner_uid=anrl_uid() AND project=? ORDER BY claim_id, created_at",
                 (proj,),
             )
         ]
@@ -1581,9 +1586,9 @@ def _report_part(lib: Library, proj: str, pid: str, mode: str) -> dict[str, Any]
         ass = {
             a["claim_id"]: dict(a)
             for a in c.execute(
-                f"SELECT * FROM novelty_assessments WHERE project=? AND claim_id IN "  # noqa: S608
+                f"SELECT * FROM novelty_assessments WHERE owner_uid=anrl_uid() AND project=? AND claim_id IN "  # noqa: S608
                 f"({','.join('?' * len(ids))}) AND revision=(SELECT MAX(revision) "
-                "FROM novelty_assessments x WHERE x.project=novelty_assessments.project AND "
+                "FROM novelty_assessments x WHERE x.owner_uid=anrl_uid() AND x.project=novelty_assessments.project AND "
                 "x.claim_id=novelty_assessments.claim_id)",
                 (proj, *ids),
             )

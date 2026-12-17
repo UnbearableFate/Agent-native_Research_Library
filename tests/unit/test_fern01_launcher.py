@@ -19,12 +19,15 @@ def test_install(tmp_path):
             check=True,
         )
 
-    target = tmp_path / ".local/share/anrl/current/venv/bin/research-library-mcp"
-    target.parent.mkdir(parents=True)
+    target = tmp_path / "release"
     target.write_text("release")
     entry = tmp_path / ".local/bin/research-library-mcp"
-    entry.parent.mkdir()
+    entry.parent.mkdir(parents=True)
     entry.symlink_to(target)
+    with pytest.raises(subprocess.CalledProcessError):
+        install()
+    assert entry.is_symlink()
+    entry.unlink()
     install()
     install()
     assert target.read_text() == "release"
@@ -73,7 +76,7 @@ def test_route(tmp_path, monkeypatch, host, name, args):
         assert cmd[:-1] == ("/bin/sh", "sh", "-c")
 
     # Exercise the actual quoted command against a fake release and a failing guard.
-    current = tmp_path / ".local/share/anrl/current"
+    current = tmp_path / "published/current"
     root = current.with_name("release") / "venv/bin"
     root.mkdir(parents=True)
     current.symlink_to(root.parent.parent)
@@ -87,12 +90,13 @@ cat
 
     def execute(guard):
         (tmp_path / "guard-status").write_text(str(guard))
-        assert "HOME=/home/yu" in cmd[-1]
+        assert 'HOME="${HOME:?}"' in cmd[-1]
         return subprocess.run(
-            ["/bin/sh", "-c", cmd[-1].replace("/home/yu", str(tmp_path))],
+            ["/bin/sh", "-c", cmd[-1].replace("/opt/anrl", str(current.parent))],
             input=b"stdio",
             capture_output=True,
             env={
+                "HOME": str(tmp_path),
                 "RESEARCH_LIBRARY_CONFIG": "bad",
                 "RESEARCH_LIBRARY_SECRETS": "bad",
             },
@@ -107,7 +111,7 @@ cat
         "-I",
         str(root / program),
         *args,
-        str(tmp_path / ".config/research-library/config.yaml"),
+        "/etc/anrl/config.yaml",
         "unset",
         "stdio",
     ]

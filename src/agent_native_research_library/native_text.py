@@ -49,7 +49,7 @@ from .errors import LibraryError
 from .library import Library
 from .native_child import GAP_MIN_CHARS, NORMALIZATION, write_all
 from .schemas import JobState, utcnow
-from .storage import _fsync_path
+from .storage import _fsync_path, data_dir, shared
 
 log = logging.getLogger("research_library.native")
 
@@ -403,7 +403,7 @@ def extract(lib: Library, version: dict[str, Any]) -> dict[str, Any]:
         "memory_mb": lib.cfg.native.memory_mb,
     }
     staging = _root(lib) / ".staging"
-    staging.mkdir(parents=True, exist_ok=True, mode=0o700)
+    data_dir(staging, lib.cfg.home)
     _clean_staging(staging, max(600.0, 2 * lib.cfg.native.timeout_s + 60))
     work = Path(tempfile.mkdtemp(dir=staging, prefix=f"{gen}-{digest[:12]}-"))
     try:
@@ -550,10 +550,12 @@ def _publish(
     finally:
         os.close(fd)
     for entry in work.iterdir():  # published data is immutable: read-only files
-        os.chmod(entry, 0o444)
+        os.chmod(entry, 0o440 if shared(lib.cfg.home) else 0o400)
+    if shared(lib.cfg.home):
+        work.chmod(0o2770)
     _fsync_path(work)
     base = _digest_dir(lib, digest)
-    base.mkdir(parents=True, exist_ok=True, mode=0o700)
+    data_dir(base, lib.cfg.home)
     final = base / gen
     for _ in range(2):
         try:

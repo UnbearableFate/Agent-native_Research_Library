@@ -25,19 +25,9 @@ class Target(Strict):
 
 
 class Research(Strict):
-    library_id: Name
-    projects: list[Name] = Field(min_length=1)
     providers: list[Name]
     token_budget: int = Field(gt=0)
     workflows: dict[Profile, Target] = Field(min_length=1)
-
-
-class Grants(Strict):
-    library_id: Name
-    projects: list[Name] = Field(min_length=1)
-    drafts: bool = False
-    working: bool = False
-    cache: bool = False
 
 
 class Unique(yaml.SafeLoader):

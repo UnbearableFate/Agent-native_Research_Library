@@ -20,7 +20,7 @@ from urllib.parse import urlparse
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
 
-from .settings import Grants, Research, parse
+from .settings import Research, parse
 
 DEFAULT_HOME = Path("~/.local/share/research-library")
 DEFAULT_SECRETS = Path("~/.config/research-library/secrets.env")
@@ -150,7 +150,6 @@ class AgentsConfig(_Model):
 
 class Config(_Model):
     research: Research | None = None
-    grants: Grants | None = None
     agents: AgentsConfig = Field(default_factory=AgentsConfig)
     library: LibraryConfig = Field(default_factory=LibraryConfig)
     ragflow: RagflowConfig = Field(default_factory=RagflowConfig)
@@ -158,21 +157,13 @@ class Config(_Model):
     parser: ParserConfig = Field(default_factory=ParserConfig)
     native: NativeConfig = Field(default_factory=NativeConfig)
     _source: Path | None = PrivateAttr(default=None)
-    _invalid_domains: set[str] = PrivateAttr(default_factory=set)
 
     @classmethod
-    def runtime(cls, data: dict) -> Config:
-        """Do not stop local reads or workers for an ill-formed optional grant."""
-        base = data.copy()
-        sections = {name: base.pop(name, None) for name in ("research", "grants")}
-        cfg = cls.model_validate(base)
-        for name, model in (("research", Research), ("grants", Grants)):
-            if sections[name] is not None:
-                try:
-                    setattr(cfg, name, model.model_validate(sections[name]))
-                except ValueError:
-                    cfg._invalid_domains.add(name)
-        return cfg
+    def runtime(cls, host: dict, personal: dict) -> Config:
+        sections = {"agents", "research"}
+        if host.keys() & sections or personal.keys() - sections:
+            raise ValueError("Misplaced settings: only user.yaml may contain agents and research")
+        return cls.model_validate(host | personal)
 
     @property
     def config_file(self) -> Path | None:
@@ -270,6 +261,12 @@ def load_config(path: Path | None = None) -> Config:
     if path is not None:
         with path.open("rb") as f:
             data = parse(f.read(65537))
-    cfg = Config.runtime(data)
-    cfg._source = path.expanduser().resolve() if path is not None else None
+    personal = Path.home() / ".config/research-library/user.yaml"
+    try:
+        with personal.open("rb") as f:
+            user = parse(f.read(65537))
+    except FileNotFoundError:
+        user = {}
+    cfg = Config.runtime(data, user)
+    cfg._source = path.expanduser().absolute() if path is not None else None
     return cfg

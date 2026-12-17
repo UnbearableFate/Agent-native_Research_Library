@@ -5,7 +5,7 @@ from typing import Annotated
 
 import typer
 
-from agent_native_research_library import cli, novelty
+from agent_native_research_library import cli
 from agent_native_research_library.cli import JsonOpt, _emit, _guard, _novelty_project
 from scripts import novelty_import as legacy
 
@@ -16,7 +16,7 @@ novelty_app = typer.Typer()
 @_guard
 def novelty_import(
     path: Annotated[Path, typer.Argument(help="a legacy .novelty directory")],
-    project: Annotated[str | None, typer.Option(help="default: its repository's name")] = None,
+    project: Annotated[str | None, typer.Option(help="project label (default: default)")] = None,
     apply: Annotated[
         bool, typer.Option(help="write to the registry (default: describe only)")
     ] = False,
@@ -25,7 +25,7 @@ def novelty_import(
     """Import the file records of the old novelty-check skill. Read-only on the source."""
 
     src = path.expanduser().resolve()
-    name = project or novelty.default_project(src.parent)
+    name = project or "default"
     out = legacy.import_legacy(cli._lib(), src, project=name, apply=apply)
     human = (
         f"{'imported' if apply else 'would import'} into project {out['project']}: "

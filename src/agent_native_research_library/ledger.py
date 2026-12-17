@@ -57,7 +57,7 @@ def query_ledger(
     from there."""
     sql = (
         "SELECT query, mode, purpose, claim_id, claim_revision, task_id, window_from, window_to, cutoff_date, "
-        "sources_json, created_at FROM search_runs WHERE project=?"
+        "sources_json, created_at FROM search_runs WHERE owner_uid=anrl_uid() AND project=?"
     )
     args: list[Any] = [project]
     if claim_ids is not None:

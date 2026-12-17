@@ -16,11 +16,12 @@ from pydantic import Field
 from ..autonomy import Strict, digest, require
 from ..errors import LibraryError
 from ..library import Library
+from ..storage import data_dir, data_file, shared
 from . import policy
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS installation(library TEXT PRIMARY KEY, format INTEGER);
-CREATE TABLE IF NOT EXISTS accounts(id TEXT PRIMARY KEY,closed TEXT,spent INTEGER DEFAULT 0,estimated INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS accounts(id TEXT PRIMARY KEY,owner_uid INTEGER NOT NULL,closed TEXT,spent INTEGER DEFAULT 0,estimated INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY,account TEXT,request TEXT,spec TEXT,revision TEXT,
     state TEXT DEFAULT 'running',local INTEGER DEFAULT 0,epoch INTEGER DEFAULT 0,answer TEXT,
     UNIQUE(account,request));
@@ -44,7 +45,7 @@ CREATE TABLE IF NOT EXISTS pacing(provider TEXT PRIMARY KEY,until REAL,delay REA
 
 
 class Scope(Strict):
-    project: policy.Name
+    project: policy.Name = "default"
     workflow: policy.Profile
     question: str = Field(min_length=1, max_length=4000)
     cutoff: str
@@ -55,25 +56,28 @@ class Scope(Strict):
 
 
 def install(lib: Library, expected: str) -> None:
-    require(policy.read(lib)[0].library_id == expected, "wrong_library")
+    require(lib.registry.library_id() == expected, "wrong_library")
+    policy.read(lib)
     root = policy.root(lib)
     for d in (root, root / "staging"):
-        d.mkdir(mode=0o700, exist_ok=True)
-        _private(d)
+        data_dir(d, lib.cfg.home)
+        _check_dir(d, lib.cfg.home)
     with transaction(lib, init=True) as c:
         c.executescript(SCHEMA)
         c.execute("BEGIN IMMEDIATE")
         c.execute(
-            "INSERT INTO installation SELECT ?,2 WHERE NOT EXISTS(SELECT 1 FROM installation)",
+            "INSERT INTO installation SELECT ?,3 WHERE NOT EXISTS(SELECT 1 FROM installation)",
             (expected,),
         )
         _check(c, lib)
 
 
-def _private(path: Path) -> None:
+def _check_dir(path: Path, home: Path) -> None:
     s = path.lstat()
     require(
-        stat.S_ISDIR(s.st_mode) and s.st_uid == os.getuid() and not s.st_mode & 0o077,
+        (shared(path) and s.st_gid == home.stat().st_gid)
+        if shared(home)
+        else (stat.S_ISDIR(s.st_mode) and s.st_uid == os.getuid() and not s.st_mode & 0o077),
         "unsafe_ledger",
     )
 
@@ -81,7 +85,7 @@ def _private(path: Path) -> None:
 def _check(c: sqlite3.Connection, lib: Library) -> None:
     require(
         [tuple(r) for r in c.execute("SELECT * FROM installation")]
-        == [(lib.registry.library_id(), 2)],
+        == [(lib.registry.library_id(), 3)],
         "wrong_installation",
     )
 
@@ -90,11 +94,13 @@ def _check(c: sqlite3.Connection, lib: Library) -> None:
 def transaction(lib: Library, *, init: bool = False) -> Iterator[sqlite3.Connection]:
     root = policy.root(lib)
     require(root.is_dir(), "not_installed")
-    _private(root)
-    _private(root / "staging")
+    _check_dir(root, lib.cfg.home)
+    _check_dir(root / "staging", lib.cfg.home)
     path = root / "ledger.sqlite"
     require(not path.is_symlink() and (init or path.is_file()), "not_installed")
     c = sqlite3.connect(path, timeout=30)
+    data_file(path, 0o600)
+    c.create_function("anrl_uid", 0, lambda: lib.actor_uid)
     c.row_factory = sqlite3.Row
     try:
         c.execute("PRAGMA synchronous=FULL")
@@ -113,6 +119,14 @@ def transaction(lib: Library, *, init: bool = False) -> Iterator[sqlite3.Connect
 
 def log(c: sqlite3.Connection, run: str, kind: str, **facts: Any) -> None:
     c.execute("INSERT INTO events(run,kind,payload) VALUES(?,?,?)", (run, kind, json.dumps(facts)))
+
+
+def account_id(lib: Library, c: sqlite3.Connection, issuer: str, task: str) -> str:
+    key = [issuer, lib.registry.library_id(), task]
+    old = digest(key)
+    if c.execute("SELECT 1 FROM accounts WHERE id=? AND owner_uid=anrl_uid()", (old,)).fetchone():
+        return old
+    return digest([lib.actor_uid, *key])
 
 
 def open_run(
@@ -134,9 +148,7 @@ def open_run(
         "invalid_scope",
     )
     require(
-        spec.project in p.projects
-        and spec.workflow in p.workflows
-        and set(spec.providers) <= set(p.providers),
+        spec.workflow in p.workflows and set(spec.providers) <= set(p.providers),
         "not_authorized",
     )
     from ..novelty import project_label
@@ -146,8 +158,8 @@ def open_run(
         date.fromisoformat(spec.cutoff).isoformat() == spec.cutoff and spec.question.strip(),
         "invalid_scope",
     )
-    account = digest([issuer, p.library_id, task])
     with transaction(lib) as c:
+        account = account_id(lib, c, issuer, task)
         row = c.execute(
             "SELECT * FROM runs WHERE account=? AND request=?", (account, request)
         ).fetchone()
@@ -162,7 +174,7 @@ def open_run(
                 and prior["answer"],
                 "invalid_parent",
             )
-        c.execute("INSERT OR IGNORE INTO accounts(id) VALUES(?)", (account,))
+        c.execute("INSERT OR IGNORE INTO accounts(id,owner_uid) VALUES(?,anrl_uid())", (account,))
         require(
             not c.execute("SELECT closed FROM accounts WHERE id=?", (account,)).fetchone()[0],
             "account_closed",
@@ -190,7 +202,7 @@ def open_run(
 
 def access(lib: Library, c: sqlite3.Connection, run: str, mode: str = "observe") -> dict[str, Any]:
     row = c.execute(
-        "SELECT r.*,a.closed,a.spent,a.estimated FROM runs r JOIN accounts a ON a.id=r.account WHERE r.id=?",
+        "SELECT r.*,a.owner_uid,a.closed,a.spent,a.estimated FROM runs r JOIN accounts a ON a.id=r.account WHERE a.owner_uid=anrl_uid() AND r.id=?",
         (run,),
     ).fetchone()
     require(row, "unknown_run")
@@ -199,9 +211,7 @@ def access(lib: Library, c: sqlite3.Connection, run: str, mode: str = "observe")
         return dict(row) | dict(scope=s)
     p, a = policy.read(lib)
     require(
-        s.project in p.projects
-        and s.workflow in p.workflows
-        and set(s.providers) <= set(p.providers),
+        s.workflow in p.workflows and set(s.providers) <= set(p.providers),
         "revoked",
     )
     state = row["state"]
@@ -218,7 +228,10 @@ def access(lib: Library, c: sqlite3.Connection, run: str, mode: str = "observe")
 
 def control(lib: Library, run: str, action: Literal["pause", "resume", "cancel"]) -> None:
     with transaction(lib) as c:
-        row = c.execute("SELECT account,state FROM runs WHERE id=?", (run,)).fetchone()
+        row = c.execute(
+            "SELECT account,state FROM runs WHERE id=? AND account IN (SELECT id FROM accounts WHERE owner_uid=anrl_uid())",
+            (run,),
+        ).fetchone()
         require(row, "unknown_run")
         if action == "cancel":
             c.execute("UPDATE accounts SET closed='cancelled' WHERE id=?", (row[0],))
@@ -279,7 +292,10 @@ def observe(
     )
     total = sum(actual.model_dump().values()) if actual else None
     with transaction(lib) as c:
-        r = c.execute("SELECT account FROM runs WHERE id=?", (run,)).fetchone()
+        r = c.execute(
+            "SELECT account FROM runs WHERE id=? AND account IN (SELECT id FROM accounts WHERE owner_uid=anrl_uid())",
+            (run,),
+        ).fetchone()
         require(r, "unknown_run")
         account = r[0]
         old = c.execute(
@@ -445,7 +461,7 @@ def bind(lib: Library, grant: str, pid: int) -> None:
     with transaction(lib) as c:
         require(
             c.execute(
-                "UPDATE grants SET process=? WHERE id=? AND process IS NULL AND ended=0",
+                "UPDATE grants SET process=? WHERE id=? AND process IS NULL AND ended=0 AND account IN (SELECT id FROM accounts WHERE owner_uid=anrl_uid())",
                 (identity(pid), grant),
             ).rowcount,
             "invalid_grant",
@@ -455,7 +471,8 @@ def bind(lib: Library, grant: str, pid: int) -> None:
 def reconcile(lib: Library, grant: str, *, confirmed_unlaunched: bool = False) -> None:
     with transaction(lib) as c:
         row = c.execute(
-            "SELECT process,run FROM grants WHERE id=? AND ended=0", (grant,)
+            "SELECT process,run FROM grants WHERE id=? AND ended=0 AND account IN (SELECT id FROM accounts WHERE owner_uid=anrl_uid())",
+            (grant,),
         ).fetchone()
         require(row, "invalid_grant")
         if row[0]:

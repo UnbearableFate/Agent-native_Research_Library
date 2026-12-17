@@ -9,7 +9,6 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import date
-from importlib import resources
 from pathlib import Path
 from typing import Any
 
@@ -19,28 +18,24 @@ from ..config import load_config
 from ..errors import LibraryError
 from ..identifiers import parse_identifier
 from ..library import Library
+from ..registry import checked_migrations
 from . import host, ledger, policy, provider, scouts, service
 from .bridge import Bridge, Principal
 
 
 def checked_library(config: Path) -> Library:
-    override = os.getenv("RESEARCH_LIBRARY_CONFIG")
-    require(not override or Path(override).expanduser() == config, "unexpected_config")
     cfg = load_config(config)
-    files = resources.files("agent_native_research_library").joinpath("migrations")
-    expected = {int(f.name.split("_", 1)[0]) for f in files.iterdir() if f.name.endswith(".sql")}
     with closing(sqlite3.connect(cfg.registry_file.as_uri() + "?mode=ro", uri=True)) as c:
+        applied, migrations = checked_migrations(c)
+        require(applied == migrations.keys(), "schema_mismatch")
         require(
-            {v for (v,) in c.execute("SELECT version FROM schema_migrations")} == expected,
-            "schema_mismatch",
-        )
-        require(
-            cfg.research
-            and c.execute("SELECT value FROM library_meta WHERE key='library_id'").fetchone()
-            == (cfg.research.library_id,),
+            c.execute("SELECT value FROM library_meta WHERE key='library_id'").fetchone(),
             "wrong_library",
         )
-    return Library(cfg)
+    lib = Library(cfg)
+    with ledger.transaction(lib):
+        pass
+    return lib
 
 
 def principal(task: str) -> Principal:
@@ -70,7 +65,7 @@ def attach(lib: Library, run: str) -> tuple[Bridge, list[str]]:
         owner = principal(data["task"])
         require(
             data["protocol"] == PROTOCOL
-            and row["account"] == digest([owner.issuer, lib.registry.library_id(), owner.task]),
+            and row["account"] == ledger.account_id(lib, c, owner.issuer, owner.task),
             "wrong_host",
         )
     b = Bridge(lib, lambda: principal(owner.task), "owner-v1", row["scope"])
@@ -85,7 +80,7 @@ def pending(lib: Library) -> list[str]:
             r[0]
             for r in c.execute(
                 """SELECT DISTINCT r.id FROM runs r JOIN works w ON w.run=r.id
-            WHERE r.state IN ('running','finished') AND EXISTS
+            WHERE r.account IN (SELECT id FROM accounts WHERE owner_uid=anrl_uid()) AND r.state IN ('running','finished') AND EXISTS
               (SELECT 1 FROM events WHERE run=r.id AND kind='owner_enrolled')
             AND (w.intake='accepted' OR NOT EXISTS (SELECT 1 FROM decisions d
                 WHERE d.run=w.run AND d.id=w.id AND d.withdrawn=1))
@@ -117,7 +112,7 @@ def error(exc: Exception) -> str:
 
 def connected(lib: Library) -> bool:
     try:
-        with provider.lock(lib, "owner-pump-v1"):
+        with provider.lock(lib, f"owner-pump:{lib.actor_uid}"):
             return False
     except LibraryError as exc:
         if exc.code != "busy":
@@ -125,23 +120,22 @@ def connected(lib: Library) -> bool:
         return True
 
 
-def daemon(lib: Library, projects: set[str]) -> None:
+def daemon(lib: Library) -> None:
     from threading import Thread
 
     from .binding import listen
 
-    with provider.lock(lib, "owner-pump-v1"):
+    with provider.lock(lib, f"owner-pump:{lib.actor_uid}"):
 
         def serve_bindings() -> None:
             while True:
                 try:
-                    listen(lib, projects)
+                    listen(lib)
                 except Exception as exc:
                     print(json.dumps({"listener_offline": error(exc)}), flush=True)
                     time.sleep(15)
 
-        if projects:
-            Thread(target=serve_bindings, daemon=True).start()
+        Thread(target=serve_bindings, daemon=True).start()
         while True:
             cycle(lib)
             time.sleep(4)
@@ -287,12 +281,7 @@ def main() -> None:
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
     subs = parser.add_subparsers(dest="action", required=True)
-    subs.add_parser("serve").add_argument(
-        "--skill-project",
-        action="append",
-        default=[],
-        help="Allow same-owner local skill binding for this configured project, including public arXiv transfer intents",
-    )
+    subs.add_parser("serve")
     for name in ("health", "list"):
         subs.add_parser(name)
     create = subs.add_parser("start")
@@ -317,11 +306,13 @@ def main() -> None:
         if getattr(args, "run", None) == "-":
             args.run = input().strip()
         principal("startup")
-        config = Path.home() / ".config/research-library/config.yaml"
+        config = Path(
+            os.environ.get("RESEARCH_LIBRARY_CONFIG", "~/.config/research-library/config.yaml")
+        ).expanduser()
         require(config.is_file() and not config.is_symlink(), "missing_private_config")
         lib = checked_library(config)
         if args.action == "serve":
-            daemon(lib, set(args.skill_project))
+            daemon(lib)
             return
         if args.action == "health":
             print(
@@ -343,7 +334,7 @@ def main() -> None:
                         [
                             dict(x)
                             for x in c.execute(
-                                "SELECT r.id,r.state FROM runs r JOIN events e ON e.run=r.id WHERE e.kind='owner_enrolled'"
+                                "SELECT r.id,r.state FROM runs r JOIN events e ON e.run=r.id WHERE e.kind='owner_enrolled' AND r.account IN (SELECT id FROM accounts WHERE owner_uid=anrl_uid())"
                             )
                         ]
                     )

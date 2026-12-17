@@ -19,14 +19,13 @@ def grant(lib, tmp_path, monkeypatch):
     lib.cfg.agents.scout.max_parallel = 1
     lib.cfg.library.import_dirs = [p.root(lib) / "staging"]
     path.parent.mkdir(parents=True)
+    path.write_text(yaml.safe_dump(lib.cfg.model_dump(mode="json", exclude={"agents", "research"})))
+    path = path.with_name("user.yaml")
     path.write_text(
         yaml.safe_dump(
             dict(
-                library=lib.cfg.library.model_dump(mode="json"),
                 agents=lib.cfg.agents.model_dump(),
                 research=dict(
-                    library_id=lib.registry.library_id(),
-                    projects=["demo"],
                     providers=["arxiv"],
                     token_budget=1000,
                     workflows={"deep-research": dict(min_papers=2)},
@@ -84,8 +83,8 @@ def test_grants(lib, grant, run):
     grant.chmod(0o666)
     assert p.capabilities(lib)["state"] == "unsafe_policy"
     grant.chmod(0o600)
-    grant.write_text(grant.read_text().replace(lib.registry.library_id(), "wrong"))
-    assert p.capabilities(lib)["state"] == "wrong_library"
+    with pytest.raises(LibraryError, match="wrong library"):
+        l.install(lib, "wrong")
     grant.unlink()
     assert p.capabilities(lib)["state"] == "absent"
     l.control(lib, run, "cancel")

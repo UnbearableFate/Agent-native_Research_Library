@@ -16,7 +16,7 @@ from uuid import uuid4
 
 from pydantic import Field
 
-from ..autonomy import Strict, authorize, digest, require
+from ..autonomy import Strict, digest, require
 from ..errors import LibraryError
 from ..identifiers import parse_identifier
 from ..library import Library
@@ -92,21 +92,24 @@ class Coordinator:
             "cache_disabled",
         )
         self.guard = guard
-        self.lib, self.project = lib, project
-        self.library = lib.registry.library_id()
-        self.policy = authorize(lib, self.library, project, "cache")
-        self.sid = digest([self.library, project, run, access])
+        self.lib = lib
+        self.sid = digest([lib.registry.library_id(), lib.actor_uid, project, run, access])
         self.root = lib.cfg.home / "session-cache"
-        self.root.mkdir(mode=0o700, exist_ok=True)
+        from ..storage import data_dir, shared
+
+        data_dir(self.root, lib.cfg.home)
         info = self.root.lstat()
         require(
-            not self.root.is_symlink() and info.st_uid == os.getuid() and not info.st_mode & 0o077,
+            shared(lib.cfg.home)
+            or (
+                not self.root.is_symlink()
+                and info.st_uid == os.getuid()
+                and not info.st_mode & 0o077
+            ),
             "unsafe_cache",
         )
         with self.tx(initial=True) as c:
-            c.execute(
-                "CREATE TABLE IF NOT EXISTS sessions(s PRIMARY KEY,expires,closed,policy,retention)"
-            )
+            c.execute("CREATE TABLE IF NOT EXISTS sessions(s PRIMARY KEY,expires,closed,retention)")
             c.execute(
                 "CREATE TABLE IF NOT EXISTS work(s,k,kind,request,owner,g INTEGER,state,attempt UNIQUE,at REAL,reserved INTEGER,h,detail,PRIMARY KEY(s,k,g))"
             )
@@ -117,13 +120,13 @@ class Coordinator:
             )
             self.clean(c)
             c.execute(
-                "INSERT OR IGNORE INTO sessions VALUES(?,?,0,?,?)",
-                (self.sid, time.time() + retention, self.policy, retention),
+                "INSERT OR IGNORE INTO sessions(s,expires,closed,retention) VALUES(?,?,0,?)",
+                (self.sid, time.time() + retention, retention),
             )
             require(
                 c.execute(
-                    "SELECT 1 FROM sessions WHERE s=? AND policy=? AND retention=?",
-                    (self.sid, self.policy, retention),
+                    "SELECT 1 FROM sessions WHERE s=? AND retention=?",
+                    (self.sid, retention),
                 ).fetchone(),
                 "session_policy_changed",
             )
@@ -132,24 +135,19 @@ class Coordinator:
     def tx(
         self, initial: bool = False, recovery: bool = False, mode: str = "transfer"
     ) -> Iterator[sqlite3.Connection]:
+        from ..storage import data_file
+
         c = sqlite3.connect(self.root / "local.sqlite", timeout=15)
+        data_file(self.root / "local.sqlite", 0o600)
         c.row_factory = sqlite3.Row
         try:
             c.execute("PRAGMA secure_delete=ON")
             c.execute("BEGIN IMMEDIATE")
             if self.guard:
                 self.guard("explore" if initial else mode)
-            # Only bookkeeping on a retained, authenticated session can outlive a grant.
-            if not (self.guard and recovery and mode == "reconcile"):
-                require(
-                    authorize(self.lib, self.library, self.project, "cache") == self.policy,
-                    "policy_changed",
-                )
             if not initial:
                 require(
-                    c.execute(
-                        "SELECT 1 FROM sessions WHERE s=? AND policy=?", (self.sid, self.policy)
-                    ).fetchone(),
+                    c.execute("SELECT 1 FROM sessions WHERE s=?", (self.sid,)).fetchone(),
                     "session_closed",
                 )
             if not initial and not recovery:

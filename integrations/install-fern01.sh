@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Replace only the previous release link or our own launchers, never the release.
+# Only replace regular files installed by this launcher.
 set -euo pipefail
 src="$(dirname "$0")/fern01_launcher.py"
 bin="$HOME/.local/bin"
@@ -7,9 +7,7 @@ mkdir -p "$bin"
 names=(research-library-mcp anrl)
 for name in "${names[@]}"; do
     dst="$bin/$name"
-    if [[ -L $dst ]]; then
-        [[ $name == research-library-mcp && $(readlink "$dst") == "$HOME/.local/share/anrl/current/venv/bin/$name" ]] && continue
-    elif [[ ! -e $dst ]] || { [[ -f $dst ]] && grep -q '^"""ANRL fern01 launcher\.' "$dst"; }; then
+    if [[ ! -L $dst ]] && { [[ ! -e $dst ]] || { [[ -f $dst ]] && grep -q '^"""ANRL fern01 launcher\.' "$dst"; }; }; then
         continue
     fi
     echo "Refusing to replace $dst" >&2

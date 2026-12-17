@@ -1,13 +1,12 @@
 import json
-import sqlite3
 
 import pytest
 from fastmcp import Client
 from fastmcp.exceptions import ToolError
 
-from agent_native_research_library import autonomy
 from agent_native_research_library import draft_ops as d
 from agent_native_research_library import mcp_server as mcp
+from agent_native_research_library.registry import Registry
 from tests.unit.test_save_pair import LABEL, SURVEY, inventory_of
 
 
@@ -22,13 +21,6 @@ def operator(lib, tmp_path, monkeypatch):
         json.dumps(
             dict(
                 library=lib.cfg.library.model_dump(mode="json"),
-                grants=dict(
-                    library_id=lib.registry.library_id(),
-                    projects=["survey"],
-                    drafts=True,
-                    working=True,
-                    cache=True,
-                ),
             )
         )
     )
@@ -36,18 +28,39 @@ def operator(lib, tmp_path, monkeypatch):
     return path
 
 
-def test_upgrade_restore(lib, operator, tmp_path):
-    path = tmp_path / "backup.db"
-    with lib.registry.read() as c, sqlite3.connect(path) as backup:
-        c.backup(backup)
-        assert not d.installed(backup)
-    for _ in range(2):
-        d.install(lib, lib.registry.library_id())
-    with sqlite3.connect(path) as backup, sqlite3.connect(lib.cfg.registry_file) as restored:
-        backup.backup(restored)
-        assert restored.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
-    with lib.registry.read() as c:
-        assert not d.installed(c)
+@pytest.mark.parametrize("existing", [False, True])
+def test_upgrade_working_receipts(tmp_path, existing, monkeypatch):
+    from pathlib import Path
+
+    from agent_native_research_library import registry as module
+
+    previous = tmp_path / "previous/migrations"
+    previous.mkdir(parents=True)
+    for sql in Path(module.__file__).with_name("migrations").glob("*.sql"):
+        if int(sql.name[:4]) < 16:
+            (previous / sql.name).symlink_to(sql)
+    path = tmp_path / "registry.sqlite3"
+    with monkeypatch.context() as patch:
+        patch.setattr(module.resources, "files", lambda _: previous.parent)
+        old = Registry(path)
+    target = d.Target(library_id=old.library_id())
+    with old.write() as c:
+        if existing:
+            c.execute(
+                "CREATE TABLE autonomy_v1(library, project, kind, op, fingerprint, payload, PRIMARY KEY(library,project,kind,op))"
+            )
+            c.execute(
+                "INSERT INTO autonomy_v1 VALUES(?,?,?,?,?,?)",
+                (target.library_id, target.project, "draft", "one", "digest", '{"revision":4}'),
+            )
+    with pytest.raises(module.LibraryError, match="previous_uid"):
+        Registry(path)
+    registry = Registry(path, previous_uid=old.actor_uid)
+    with registry.read() as c:
+        assert d.lookup(c, target, "draft", "one", "digest") == (
+            {"revision": 4} if existing else None
+        )
+        assert c.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
 
 
 async def test_untrusted_hints_are_not_defaults(lib, operator):
@@ -66,7 +79,6 @@ async def test_untrusted_hints_are_not_defaults(lib, operator):
 
 
 async def test_capabilities(lib, operator):
-    d.install(lib, lib.registry.library_id())
     for profiles, mode, available in [
         (["full"], "legacy", False),
         (["full", "dossier-write"], "legacy", True),
@@ -82,11 +94,8 @@ async def test_capabilities(lib, operator):
             assert ("stage_dossier" in result["supported"]) == available
 
 
-async def test_live_grant(lib, operator):
+async def test_without_grants(lib, operator):
     target = dict(library_id=lib.registry.library_id(), project="survey")
-    with lib.registry.read() as c:
-        assert not d.installed(c)
-    d.install(lib, target["library_id"])
     server = mcp.create_server(["full", "dossier-write"])
     async with Client(server, mode="legacy") as a, Client(server, mode="legacy") as b:
         assert "stage_dossier" not in mcp._groups["research"]
@@ -122,7 +131,5 @@ async def test_live_grant(lib, operator):
             "receipt"
         ] == result
         assert (await a.call_tool("save_draft_pair", dict(request=request))).data == result
-        operator.write_text("{")
-        assert autonomy.load(lib)[0] == "invalid"
-        with pytest.raises(ToolError, match="not_authorized"):
-            await a.call_tool("save_draft_pair", dict(request=request))
+        with pytest.raises(ToolError, match="wrong_library"):
+            await a.call_tool("save_draft_pair", dict(request=request | {"library_id": "wrong"}))

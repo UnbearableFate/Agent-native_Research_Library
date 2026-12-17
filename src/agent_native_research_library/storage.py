@@ -17,6 +17,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -45,6 +46,33 @@ def _fsync_path(path: Path) -> None:
         pass
     finally:
         os.close(fd)
+
+
+def shared(path: Path) -> bool:
+    # Only a deliberately provisioned setgid team directory changes creation modes.
+    mode = path.lstat().st_mode
+    return stat.S_ISDIR(mode) and stat.S_IMODE(mode) == 0o2770
+
+
+def data_dir(path: Path, home: Path) -> None:
+    team = shared(home)
+    path.mkdir(parents=True, exist_ok=True, mode=0o770 if team else 0o700)
+    if team and (not shared(path) or path.stat().st_gid != home.stat().st_gid):
+        raise PermissionError(f"Check group inheritance and default ACL: {path}")
+
+
+def data_file(path: Path, mode: int) -> None:
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode):
+        raise PermissionError(path)
+    if shared(path.parent):
+        mode |= mode >> 3
+        if info.st_gid != path.parent.stat().st_gid:
+            raise PermissionError(path)
+    if stat.S_IMODE(info.st_mode) != mode:
+        if info.st_uid != os.getuid():
+            raise PermissionError(path)
+        path.chmod(mode)
 
 
 class Archive:
@@ -89,9 +117,9 @@ class Archive:
                 tmp_file.unlink(missing_ok=True)
                 return dest, False
             self._quarantine(dest, digest)
-        dest.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        data_dir(dest.parent, self.root)
         _fsync_path(tmp_file)  # bytes durable before the name appears
-        os.chmod(tmp_file, 0o400)
+        data_file(tmp_file, 0o400)
         try:
             os.link(tmp_file, dest)  # atomic and fails if dest exists: never overwrites
         except FileExistsError:
@@ -107,14 +135,14 @@ class Archive:
 
     def _quarantine(self, path: Path, digest: str) -> Path:
         qdir = self.root / "archive" / "quarantine"
-        qdir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        data_dir(qdir, self.root)
         target = qdir / f"{digest}.{os.urandom(4).hex()}.corrupt"
         os.replace(path, target)
         return target
 
     def write_metadata(self, paper_id: str, version_id: str, doc: dict[str, Any]) -> Path:
         d = self.root / "metadata" / paper_id
-        d.mkdir(parents=True, exist_ok=True, mode=0o700)
+        data_dir(d, self.root)
         dest = d / f"{version_id}.json"
         fd, tmp = tempfile.mkstemp(dir=d, prefix=".meta-", suffix=".tmp")
         try:
@@ -122,7 +150,7 @@ class Archive:
                 json.dump(doc, f, indent=1, sort_keys=True, default=str)
                 f.flush()
                 os.fsync(f.fileno())
-            os.chmod(tmp, 0o600)
+            data_file(Path(tmp), 0o600)
             os.replace(tmp, dest)
         except BaseException:
             Path(tmp).unlink(missing_ok=True)
@@ -131,6 +159,13 @@ class Archive:
 
 
 def ensure_dirs(home: Path) -> None:
-    for sub in ("archive", "metadata", "exports", "logs", "tmp", "backups"):
-        (home / sub).mkdir(parents=True, exist_ok=True, mode=0o700)
-    os.chmod(home, 0o700)
+    home.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if shared(home):
+        try:
+            os.getxattr(home, "system.posix_acl_default")
+        except OSError as exc:
+            raise PermissionError(f"Missing team default ACL: {home}") from exc
+    else:
+        home.chmod(0o700)
+    for sub in ("archive", "metadata", "exports", "logs", "tmp"):
+        data_dir(home / sub, home)

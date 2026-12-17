@@ -266,17 +266,6 @@ def test_adopt_attaches_rows_by_exact_label_and_keeps_the_label(lib: Library, le
     assert sum(u["rows"] for u in st["imported_unattached"]) == 3
 
 
-# -- default project label ------------------------------------------------------------------------------------
-def test_default_project_is_the_repository_directory_name(legacy: Path, tmp_path: Path) -> None:
-    sub = legacy.parent / "src" / "pkg"
-    sub.mkdir(parents=True)
-    assert novelty.default_project(sub) == "my-research-repo"
-    assert novelty.default_project(legacy.parent) == "my-research-repo"
-    odd = tmp_path / "My Repo (v2)!"
-    odd.mkdir()
-    assert novelty.default_project(odd) == "My-Repo-v2"
-
-
 # -- CLI ---------------------------------------------------------------------------------------------------------------
 def test_cli_import_is_a_dry_run_unless_applied(
     lib: Library, legacy: Path, monkeypatch: pytest.MonkeyPatch
@@ -288,8 +277,8 @@ def test_cli_import_is_a_dry_run_unless_applied(
     dry = runner.invoke(novelty_app, ["import", str(legacy), "--json"])
     assert dry.exit_code == 0, dry.output
     d = json.loads(dry.output)
-    assert d["applied"] is False and d["project"] == "my-research-repo"  # the repository's name
-    assert novelty.get_novelty_state(lib, "my-research-repo")["imported_unattached"] == []
+    assert d["applied"] is False and d["project"] == "default"
+    assert novelty.get_novelty_state(lib, "default")["imported_unattached"] == []
     done = runner.invoke(
         novelty_app, ["import", str(legacy), "--apply", "--project", "demo", "--json"]
     )

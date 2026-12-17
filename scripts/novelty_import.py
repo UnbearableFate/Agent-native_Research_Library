@@ -424,7 +424,7 @@ def import_legacy(lib: Library, root: Path, *, project: str, apply: bool = False
                         "claim_label,paper_id,version_id,basis,form,excerpt,locator_json,quote_state,"
                         "verified_on,legacy_key,legacy_title,agent,model,created_at) "
                         "VALUES (?,?,NULL,NULL,?,?,NULL,?,'paraphrase',?,?,'not_applicable',?,?,?,"
-                        "'novelty-import',NULL,?) ON CONFLICT(legacy_key) DO NOTHING",
+                        "'novelty-import',NULL,?) ON CONFLICT(owner_uid,legacy_key) DO NOTHING",
                         (
                             new_id(),
                             proj,
@@ -459,7 +459,7 @@ def import_legacy(lib: Library, root: Path, *, project: str, apply: bool = False
                 sort_keys=True,
             )
             if c.execute(
-                "SELECT 1 FROM search_runs WHERE project=? AND mode='imported' AND query=? "
+                "SELECT 1 FROM search_runs WHERE owner_uid=anrl_uid() AND project=? AND mode='imported' AND query=? "
                 "AND created_at=? AND sources_json=?",
                 (proj, q["query"], created, sources),
             ).fetchone():
@@ -507,7 +507,7 @@ def adopt_imported_evidence(
         if claim is None:
             raise LibraryError("not_found", f"project {proj} has no claim {cid}")
         cur = c.execute(
-            "UPDATE novelty_evidence SET claim_id=?, claim_revision=? WHERE project=? AND "
+            "UPDATE novelty_evidence SET claim_id=?, claim_revision=? WHERE owner_uid=anrl_uid() AND project=? AND "
             "claim_label=? AND claim_id IS NULL AND legacy_key IS NOT NULL",
             (cid, claim["revision"], proj, claim_label[:200]),
         )
