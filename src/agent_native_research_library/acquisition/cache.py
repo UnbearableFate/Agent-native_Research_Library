@@ -9,7 +9,7 @@ import json
 import os
 import sqlite3
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Any, Literal
 from uuid import uuid4
@@ -84,12 +84,14 @@ class Coordinator:
         access: str,
         *,
         public_reuse_allowed: bool,
+        guard: Callable[[str], object] | None = None,
         retention: int = 86400,
     ) -> None:
         require(
             public_reuse_allowed and project and run and access and 0 < retention <= 7 * 86400,
             "cache_disabled",
         )
+        self.guard = guard
         self.lib, self.project = lib, project
         self.library = lib.registry.library_id()
         self.policy = authorize(lib, self.library, project, "cache")
@@ -127,12 +129,16 @@ class Coordinator:
             )
 
     @contextmanager
-    def tx(self, initial: bool = False, recovery: bool = False) -> Iterator[sqlite3.Connection]:
+    def tx(
+        self, initial: bool = False, recovery: bool = False, mode: str = "transfer"
+    ) -> Iterator[sqlite3.Connection]:
         c = sqlite3.connect(self.root / "local.sqlite", timeout=15)
         c.row_factory = sqlite3.Row
         try:
             c.execute("PRAGMA secure_delete=ON")
             c.execute("BEGIN IMMEDIATE")
+            if self.guard:
+                self.guard("explore" if initial else mode)
             require(
                 authorize(self.lib, self.library, self.project, "cache") == self.policy,
                 "policy_changed",
@@ -203,7 +209,7 @@ class Coordinator:
         )
         kind = type(request).__name__
         data = request.model_dump(mode="json")
-        with self.tx() as c:
+        with self.tx(mode="explore") as c:
             now = time.time()
             if isinstance(request, Document):
                 name, vid = edition(self.lib, request)
@@ -326,7 +332,7 @@ class Coordinator:
 
     def read(self, actor: str, attempt: str, offset: int = 0, limit: int = 20) -> bytes | Row:
         require(offset >= 0 and 0 < limit <= 100, "invalid_page")
-        with self.tx() as c:
+        with self.tx(mode="read") as c:
             r = self.current(c, attempt)
             require(
                 r["state"] == "READY"

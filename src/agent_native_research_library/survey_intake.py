@@ -58,7 +58,7 @@ class SurveyItem(BaseModel):
     media_type: Media | None = None
     paper_id: str | None = None
     version_id: str | None = None
-    title: Short | None = None
+    title: str | None = Field(default=None, min_length=1, max_length=1000)
     authors: list[Short] = Field(default_factory=list, max_length=300)
     abstract: str | None = Field(default=None, max_length=32000)
     published_at: str | None = None

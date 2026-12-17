@@ -550,6 +550,8 @@ def pump(lib: Library, run: str, transport: httpx.BaseTransport | None = None) -
                     "quota_exceeded",
                 )
             handoff(lib, run, key)
+        except ValueError:
+            update(lib, run, key, state="conflict", error="invalid_metadata")
         except (LibraryError, OSError) as e:
             errors[key] = e.code if isinstance(e, LibraryError) else "storage"
             if errors[key] not in ("busy", "storage", "receipt_conflict"):

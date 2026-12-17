@@ -19,6 +19,7 @@ def root(lib: Library) -> Path:
 
 
 def _check(lib: Library, cfg: Config) -> tuple[Policy, AgentsConfig]:
+    require("research" not in cfg._invalid_domains, "invalid_policy")
     p = cfg.research
     if not p:
         raise LibraryError("absent", "No research grant")

@@ -62,6 +62,67 @@ def test_no_aliases(lib, grant, tmp_path):
     assert CliRunner().invoke(cli.app, ["search", "x", "--local"]).exit_code == 2
 
 
+def test_domains(lib, grant):
+    from agent_native_research_library import autonomy
+
+    data = yaml.safe_load(grant.read_text())
+    data["grants"] = dict(library_id=lib.registry.library_id(), projects=["demo"], working=True)
+    data["research"]["token_budget"] = 0
+    grant.write_text(yaml.safe_dump(data))
+    assert load_config(grant)._invalid_domains == {"research"}
+    assert policy.capabilities(lib)["state"] == "invalid_policy"
+    assert autonomy.load(lib)[0] == "active"
+    data["research"]["token_budget"] = 1234
+    data["grants"] = "oops"
+    grant.write_text(yaml.safe_dump(data))
+    assert load_config(grant)._invalid_domains == {"grants"}
+    assert autonomy.load(lib)[0] == "invalid"
+    assert policy.read(lib)[0].token_budget == 1234
+    del data["agents"]["scout"]["max_parallel"]
+    data["agents"]["scout"]["models"] = ["custom-scout"]
+    grant.write_text(yaml.safe_dump(data))
+    status = policy.capabilities(lib)
+    assert status["state"] == "explicit_parallel_required" and status["agents"]["scout"][
+        "models"
+    ] == ["custom-scout"]
+
+
+@pytest.mark.parametrize("action", ["cancel", "budget", "disconnect", "revoke"])
+def test_session_fence(lib, grant, action):
+    from tests.unit.test_session_cache import Q
+
+    data = yaml.safe_load(grant.read_text())
+    data["grants"] = dict(library_id=lib.registry.library_id(), projects=["demo"], cache=True)
+    grant.write_text(yaml.safe_dump(data))
+    ledger.install(lib, lib.registry.library_id())
+    principal = bridge.Principal("fixture", "task", PROTOCOL)
+    b = bridge.Bridge(
+        lib,
+        lambda: principal,
+        "x",
+        ledger.Scope(
+            project="demo",
+            workflow="deep-research",
+            question="topic",
+            cutoff="2025-01-01",
+            providers=["arxiv"],
+        ),
+    )
+    session = b.session()
+    assert session.claim("one", Q, 1000)["state"] == "GRANTED"
+    if action == "cancel":
+        b.cancel()
+    if action == "budget":
+        b.usage("x", "main", None, 1001)
+    if action == "disconnect":
+        principal = bridge.Principal("fixture", "another", PROTOCOL)
+    if action == "revoke":
+        del data["research"]
+        grant.write_text(yaml.safe_dump(data))
+    with pytest.raises(LibraryError):
+        session.claim("two", Q.model_copy(update={"query": "2"}), 1000)
+
+
 def test_bridge(lib, grant, tmp_path):
     data = yaml.safe_load(grant.read_text())
     data["research"]["providers"] = ["doi"]
@@ -94,7 +155,7 @@ def test_bridge(lib, grant, tmp_path):
     assert len(service.holdings(lib, b.run, "topic", first["next_after"])["results"]) == 15
     doi = "doi:10.1234/example"
     key = service.screen(
-        lib, b.run, service.Work(identifier=doi, title="Study"), "minority evidence"
+        lib, b.run, service.Work(identifier=doi, title="Study" * 160), "minority evidence"
     )
     b.tick()
     job = transfer.metadata(lib, b.run, key)["job_id"]

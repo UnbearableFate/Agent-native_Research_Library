@@ -50,7 +50,12 @@ class Bridge:
     def session(self) -> cache.Coordinator:
         scope = self._scope("explore")
         return cache.Coordinator(
-            self.lib, scope.project, self.run, scope.cohort, public_reuse_allowed=True
+            self.lib,
+            scope.project,
+            self.run,
+            scope.cohort,
+            public_reuse_allowed=True,
+            guard=self._scope,
         )
 
     def usage(
@@ -95,7 +100,12 @@ class Bridge:
                 "arxiv",
             }:
                 self._scope("transfer")
-                transfer.metadata(self.lib, self.run, key)
+                try:
+                    transfer.metadata(self.lib, self.run, key)
+                except ValueError:
+                    transfer.update(
+                        self.lib, self.run, key, state="conflict", error="invalid_metadata"
+                    )
         return result
 
     def cancel(self) -> list[str]:

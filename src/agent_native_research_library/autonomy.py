@@ -29,7 +29,10 @@ def load(lib: Library, settings: Config | LibraryError | None = None) -> tuple[s
     try:
         if isinstance(settings, LibraryError):
             raise settings
-        p = (settings or snapshot(lib.cfg)).grants
+        cfg = settings or snapshot(lib.cfg)
+        if "grants" in cfg._invalid_domains:
+            return "invalid", None
+        p = cfg.grants
         if p is None:
             return "absent", None
         if p.library_id != lib.registry.library_id():

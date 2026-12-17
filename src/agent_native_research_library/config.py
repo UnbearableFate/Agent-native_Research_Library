@@ -158,6 +158,21 @@ class Config(_Model):
     parser: ParserConfig = Field(default_factory=ParserConfig)
     native: NativeConfig = Field(default_factory=NativeConfig)
     _source: Path | None = PrivateAttr(default=None)
+    _invalid_domains: set[str] = PrivateAttr(default_factory=set)
+
+    @classmethod
+    def runtime(cls, data: dict) -> Config:
+        """Do not stop local reads or workers for an ill-formed optional grant."""
+        base = data.copy()
+        sections = {name: base.pop(name, None) for name in ("research", "grants")}
+        cfg = cls.model_validate(base)
+        for name, model in (("research", Research), ("grants", Grants)):
+            if sections[name] is not None:
+                try:
+                    setattr(cfg, name, model.model_validate(sections[name]))
+                except ValueError:
+                    cfg._invalid_domains.add(name)
+        return cfg
 
     @property
     def config_file(self) -> Path | None:
@@ -255,6 +270,6 @@ def load_config(path: Path | None = None) -> Config:
     if path is not None:
         with path.open("rb") as f:
             data = parse(f.read(65537))
-    cfg = Config.model_validate(data)
+    cfg = Config.runtime(data)
     cfg._source = path.expanduser().resolve() if path is not None else None
     return cfg

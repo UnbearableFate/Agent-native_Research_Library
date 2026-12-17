@@ -32,7 +32,7 @@ def snapshot(cfg: Config) -> Config:
                 or not os.path.samestat(s, fixed.stat())
             ):
                 raise LibraryError("unsafe_policy", "Unsafe settings")
-            fresh = Config.model_validate(parse(f.read(65537)))
+            fresh = Config.runtime(parse(f.read(65537)))
         if fresh.library != cfg.library:
             raise LibraryError("restart_required", "Library settings changed")
         return fresh
