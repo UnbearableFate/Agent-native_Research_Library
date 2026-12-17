@@ -62,9 +62,12 @@ def pending(lib: Library) -> list[str]:
                 """SELECT DISTINCT r.id FROM runs r JOIN works w ON w.run=r.id
             WHERE r.state IN ('running','finished') AND EXISTS
               (SELECT 1 FROM events WHERE run=r.id AND kind='owner_enrolled')
+            AND (w.intake='accepted' OR NOT EXISTS (SELECT 1 FROM decisions d
+                WHERE d.run=w.run AND d.id=w.id AND d.withdrawn=1))
             AND (w.state IN ('active','pending','retry_wait') OR
                  (w.state='verified' AND w.intake IN ('pending','accepted')) OR
-                 (w.state='unavailable' AND NOT EXISTS
+                 (w.state='unavailable' AND EXISTS (SELECT 1 FROM json_each(r.spec,'$.providers')
+                    WHERE value IN ('arxiv','doi') AND lower(json_extract(w.metadata,'$.identifier')) LIKE value||':%') AND NOT EXISTS
                    (SELECT 1 FROM events WHERE run=r.id AND kind='metadata_accepted'
                     AND json_extract(payload,'$.key')=w.id)))
             AND w.retry<=? ORDER BY r.rowid""",
@@ -154,7 +157,7 @@ def classify(b: Bridge, key: str, items: list[dict[str, Any]]) -> None:
                     )
 
 
-def discover(b: Bridge, queries: list[str]) -> None:
+def discover(b: Bridge, queries: list[str], *, retry_failed: bool = False) -> None:
     with provider.lock(b.lib, "discovery:" + b.run):
         scope = b._scope("explore")
         service.local(b.lib, b.run, scope.question)
@@ -165,6 +168,17 @@ def discover(b: Bridge, queries: list[str]) -> None:
         while routes:
             route = routes.pop(0)
             key = provider.enqueue(b.lib, b.run, route)
+            # Only an explicit continuation retries an observed transient failure. Never
+            # retry ambiguous dispatches or loop on failures from this invocation.
+            while retry_failed:
+                with ledger.transaction(b.lib) as c:
+                    receipt = c.execute(
+                        "SELECT receipt FROM routes WHERE id=? AND state='projected'", (key,)
+                    ).fetchone()
+                if not receipt or json.loads(receipt[0]).get("detail") != "provider_outage":
+                    break
+                route = route.model_copy(update={"retry_of": key})
+                key = provider.enqueue(b.lib, b.run, route)
             while True:
                 try:
                     page = provider.execute(b.lib, b.run, key)
@@ -182,7 +196,9 @@ def discover(b: Bridge, queries: list[str]) -> None:
                 "incomplete_page",
             )
             if page["next_cursor"] is not None:
-                routes.append(route.model_copy(update={"cursor": page["next_cursor"]}))
+                routes.append(
+                    route.model_copy(update={"cursor": page["next_cursor"], "retry_of": None})
+                )
         with ledger.transaction(b.lib) as c:
             ledger.log(c, b.run, "discovery_pass", routes=len(queries))
 
@@ -211,11 +227,14 @@ def main() -> None:
             cmd.add_argument("event")
             cmd.add_argument("tokens", type=int)
     try:
+        args = parser.parse_args()
+        if getattr(args, "run", None) == "-":
+            args.run = input().strip()
         principal("startup")
         config = Path.home() / ".config/research-library/config.yaml"
         require(config.is_file() and not config.is_symlink(), "missing_private_config")
         lib = Library(load_config(config))
-        if (args := parser.parse_args()).action == "serve":
+        if args.action == "serve":
             daemon(lib)
             return
         if args.action == "health":
@@ -257,14 +276,14 @@ def main() -> None:
                 workflow=args.workflow,
                 question=args.topic,
                 cutoff=date.today().isoformat(),
-                providers=["arxiv"],
+                providers=["arxiv"] if queries else [],
             )
             b = enroll(lib, spec, queries)
             print(json.dumps(dict(run=b.run)), flush=True)
         else:
             b, queries = attach(lib, args.run)
         if args.action in ("start", "continue"):
-            discover(b, queries)
+            discover(b, queries, retry_failed=args.action == "continue")
         if args.action == "usage":
             b.usage(
                 "operator:" + args.event, args.role, ledger.Usage(inputs=args.tokens, outputs=0)

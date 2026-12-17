@@ -102,6 +102,7 @@ class Child:
         self.released = False
 
     def start(self) -> None:
+        require(self.proc is None and not self.grant, "child_already_started")
         b = self.bridge
         b._scope("explore")
         from .policy import read
@@ -145,6 +146,9 @@ class Child:
             b.launch(ticket, "scout", name, gated, release)
             b.usage(self.grant, "scout", None)
         except BaseException:
+            if not self.grant:
+                with ledger.transaction(b.lib) as c:
+                    c.execute("DELETE FROM queue WHERE id=? AND grant_id IS NULL", (ticket,))
             self.close()
             raise
 
