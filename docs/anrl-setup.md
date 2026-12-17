@@ -22,7 +22,7 @@ On the service host, run:
 /usr/local/bin/anrl-shared setup
 ```
 
-On a fresh POSIX workstation with Bash, OpenSSH and noninteractive access to a trusted release host, use this one line. Replace both instances of `anrl-host` with the same verified simple SSH alias. The script runs on the workstation, not inside a remote shell:
+On a fresh Linux workstation with Bash, GNU coreutils, OpenSSH and noninteractive access to a trusted release host, use this one line. Replace both instances of `anrl-host` with the same verified simple SSH alias. The script runs on the workstation, not inside a remote shell:
 
 ```sh
 ( set -eu; d=$(mktemp -d); trap 'rm -f "$d/setup.sh"; rmdir "$d"' EXIT; scp -q -oBatchMode=yes -oStrictHostKeyChecking=yes -oForwardAgent=no anrl-host:/opt/anrl/current/setup.sh "$d/setup.sh"; bash "$d/setup.sh" --remote anrl-host )
@@ -37,6 +37,10 @@ By default setup targets detected supported clients. Append `--pi`, `--claude` o
 1. Identify the current client and where it actually runs. Use only its selector unless asked otherwise. Preview with `--dry-run`. Explain the shared-data notice and planned user-scope changes. Preserve existing registrations, instructions, skills and preferences. If the plan reports a conflicting client, missing Unix permission, incompatible release or untrusted endpoint, report the blocker rather than overwriting anything.
 2. Apply the same command without `--dry-run` within the user's authorization. The installer probes the service, registers `research-library-shared`, adds the marked discovery block and enables supported workflows. No registration with the legacy owner `research-library`, raw database or owner CLI.
 3. Check the installer result for the configured MCP argv, expected library ID, `sharing_mode: all_research` and available tools. Never use `anrl doctor` as proof: it may inspect a personal library. If supported, reload the integration and call `shared_capabilities` through the actual agent. Compare the ID and sharing mode. Otherwise report **configured, restart required** with the exact reload instruction, not **ready**. Report missing or skipped workflows. Do not launch research, paid providers or admin operations as a test.
+
+## Staging submissions
+
+Once intake is enabled, stage only files intended for sharing in your private `~/.local/share/anrl/uploads/` directory on the service host (mode `0700`). From a workstation use SFTP through the same verified alias. Do not use symlinks or stage unrelated personal files. Keep originals until you have durable acceptance receipts.
 
 ## Maintenance
 
