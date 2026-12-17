@@ -17,7 +17,7 @@ An hourly point protects registry records only. It may reference files newer tha
 
 ## Install/update
 
-Run on fern01 with lingering enabled and the tested release `453263d` retained. Validate the UUIDs, NFS export, host, dataset, ID and paths in `scripts/fern01.py` before deploying. Worker and timers use the same pinned runtime, not the development tree. Upgrade both service files with the script when changing the release. Never run older incompatible code after a schema upgrade.
+Run on fern01 with lingering enabled and a tested release selected by `~/.local/share/anrl/current`. Use the regular owner-only (0600) `~/.config/research-library/config.yaml`, not the historical symlink. Keep library data on the primary XFS volume. Save a separate private backup of configuration and acquisition state; snapshot tiers do not include them. Validate the UUIDs, NFS export, host, dataset, ID and paths in `scripts/fern01.py` before deploying. Worker and timers use the same pinned runtime, not the development tree. Upgrade both service files with the script when changing the release. Never run older incompatible code after a schema upgrade.
 
 ```bash
 install -d -m 700 ~/.local/share/anrl/ops

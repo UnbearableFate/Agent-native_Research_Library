@@ -85,7 +85,6 @@ def preflight() -> Config:
     require(socket.gethostname().split(".")[0] == "fern01", "Not fern01")
     mount(BASE, "/mnt/sda", PRIMARY)
     for name in (
-        "fern01.yaml",
         "library",
         "library/registry.sqlite3",
         "library/archive",
@@ -93,7 +92,16 @@ def preflight() -> Config:
         "imports",
     ):
         mount(BASE / name, "/mnt/sda", PRIMARY)
-    cfg = load_config(BASE / "fern01.yaml")
+    settings = Path.home() / ".config/research-library/config.yaml"
+    info = settings.lstat()
+    require(
+        settings.is_file()
+        and settings.resolve(strict=True) == settings
+        and info.st_uid == os.getuid()
+        and not info.st_mode & 0o077,
+        "Expected private owner settings",
+    )
+    cfg = load_config(settings)
     require(
         cfg.home == BASE / "library"
         and cfg.registry_file == cfg.home / "registry.sqlite3"
