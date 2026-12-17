@@ -1,26 +1,25 @@
-# Copy this section into the library config.yaml. Skills use get_research_policy.
-# Shared by all research skills. The host selects the first available,
-# authorized model in list order, preferring cross-family review. Targets are model@CLI.
-# The current main agent owns synthesis and final decisions.
+# Personal settings for the planned Unix deployment: ~/.config/research-library/user.yaml
+# Keep private (0600). Basic search and reading do not require this file.
+research:
+  providers: [arxiv]
+  token_budget: 900000  # Soft budget per task.
+  # Breadth targets, not stopping rules.
+  workflows:
+    ordinary-research-survey: {min_papers: 10}
+    deep-research: {min_papers: 40}
+    novelty-check.standard: {min_papers: 20}
+    novelty-check.rigorous: {min_papers: 40}
+    research-prefill: {min_papers: 100}
+
 agents:
-  # Search, skim PDFs, and extract grounded summaries. Scouts cannot delegate.
   scout:
-    # One shared task ceiling, including reviewer Scouts. Disabled unless configured.
+    # One task-wide pool shared by the main agent and reviewer. Zero disables Scouts.
     max_parallel: 0
-    models:
-      - gpt-6-luna
-      - haiku-5.5
+    models: [gpt-6-luna, haiku-5.5]
     effort: xhigh
-
-  # One independent reviewer from a different model family than the main agent.
   review:
-    mode: non-interactive # an isolated, non-interactive review.
-    allow_scout: true  # The reviewer has its own independent scout quota.
-    models:
-      - opus-5.5@claude
-      - gpt-6.3-astra@pi
+    mode: non-interactive
+    allow_scout: true  # No separate reviewer quota.
+    # Ordered model@CLI candidates. Prefer a different family from the main agent.
+    models: [opus-5.5@claude, gpt-6.3-astra@pi]
     effort: high
-
-# If no scout qualifies, the requesting agent may perform the search directly.
-# If no independent reviewer qualifies, record not_completed and the reason.
-# Record the actual model ID used, not the first candidate or its alias.

@@ -1,47 +1,37 @@
-# Configure this agent to use shared ANRL
+# Connect an agent to a trusted team's ANRL library
 
-**Template, not deployed.** Publish this guide as `/opt/anrl/current/SETUP.md` only with the tested matching setup script and client instructions. At release replace this status with the supported clients, prerequisites and expected library ID. Until then, report that the installer is unavailable. Do not use the personal `anrl` launcher instead.
+**Planned guide, not a deployment announcement.** The [Unix design](design/doing/unix-user-service.md) is not implemented on `develop`. Do not run these steps against today's single-owner store. Start only after the operator confirms the matching release and grants your Unix account access.
 
-## Ask your agent
+> Configure this agent under my own login using the operator's ANRL release and library ID. Preserve my other integrations. Verify a read without submitting material or starting a worker.
 
-On the service host, including an SSH login:
+## Before registration
 
-> Read `/opt/anrl/current/SETUP.md` and configure this agent to access ANRL. Verify that it works.
+1. Log in to the library host as yourself, locally or by SSH. Run `id` and verify the expected account and group. Never use another person's login. Members can read all research and directly modify shared data. Do not submit confidential work. Even normal reads can record activity.
+2. Obtain the absolute release commands, host configuration path, expected library ID and approved import roots from the operator. Use the published commands, not a checkout in another user's home. Do not initialize, migrate, start a worker, change group permissions or copy another user's credentials.
+3. Use the host's existing credential provision for your account. If you need personal research settings, create `~/.config/research-library/user.yaml` on the host with mode `0600` in a private directory. Use `research` for workflows, providers, targets and budget, and `agents` for model, effort and concurrency choices. Do not copy a library ID, project list, authorization settings or secrets into this file. Skip it for basic reading.
 
-On a workstation:
+No project registration is needed. Choose a `project` label when starting work or omit it for `default`. Your agent can append shared dossier drafts, use your working sets and use the acquisition query cache without separate approval. All members can extend the same dossier history, contribute reviews and link them to exact revisions. Saving a draft does not confirm it.
 
-> Read `/opt/anrl/current/SETUP.md` over SSH using my trusted alias `anrl-host`. Configure this local agent to access ANRL through that alias and verify it.
+## Register and verify
 
-**Shared environment:** all authorized users can read submitted research, including drafts, saved queries and proposals. Do not submit confidential material. Setup configures tools, discovery guidance and compatible skills, not research tasks, billing or administrator rights.
-
-## One command
-
-On the service host, run:
+Example for Pi running on the library host. Replace the two example paths with the operator's absolute paths. Use an existing registration if identical; stop on a conflicting registration. Run the first command and check `library_id` **before** registering.
 
 ```sh
-/usr/local/bin/anrl-shared setup
+RESEARCH_LIBRARY_CONFIG=/etc/anrl/config.yaml /opt/anrl/current/bin/research-library doctor --json
 ```
-
-On a fresh Linux workstation with Bash, GNU coreutils, OpenSSH and noninteractive access to a trusted release host, use this one line. Replace both instances of `anrl-host` with the same verified simple SSH alias. The script runs on the workstation, not inside a remote shell:
 
 ```sh
-( set -eu; d=$(mktemp -d); trap 'rm -f "$d/setup.sh"; rmdir "$d"' EXIT; scp -q -oBatchMode=yes -oStrictHostKeyChecking=yes -oForwardAgent=no anrl-host:/opt/anrl/current/setup.sh "$d/setup.sh"; bash "$d/setup.sh" --remote anrl-host )
+pi mcp add research-library -- /usr/bin/env RESEARCH_LIBRARY_CONFIG=/etc/anrl/config.yaml /opt/anrl/current/bin/research-library-mcp
 ```
 
-Only execute a script from a host and publisher you already trust to supply software. Never accept an unknown host key automatically. If a prerequisite is missing, report it; do not edit SSH settings, use another person's account or request sudo.
+For Claude or Codex, register the same command and arguments after `--` as a user-scoped stdio integration named `research-library`. For a workstation agent, run the diagnostic on the host and use SSH as the client command instead. Example with a verified SSH alias `anrl-host` configured for your own account:
 
-By default setup targets detected supported clients. Append `--pi`, `--claude` or `--codex` to the setup invocation to select one, `--dry-run` to preview or `--mcp-only` to omit discovery instructions and skills. In the workstation command insert options **before** the closing `)`. No permanent workstation CLI is installed.
+```sh
+pi mcp add research-library -- /usr/bin/ssh -T -oBatchMode=yes -oStrictHostKeyChecking=yes -oForwardAgent=no anrl-host /usr/bin/env RESEARCH_LIBRARY_CONFIG=/etc/anrl/config.yaml /opt/anrl/current/bin/research-library-mcp
+```
 
-## Instructions for the configuring agent
+Use the existing discovery policy and four skills from the same release on the machine running the agent. Follow the [client instructions](../README.md#agent-discovery-and-tool-profiles) for policy and skill placement only. Do not replace the registration with a local checkout. Preserve unrelated policy text, skill resources and client settings.
 
-1. Identify the current client and where it actually runs. Use only its selector unless asked otherwise. Preview with `--dry-run`. Explain the shared-data notice and planned user-scope changes. Preserve existing registrations, instructions, skills and preferences. If the plan reports a conflicting client, missing Unix permission, incompatible release or untrusted endpoint, report the blocker rather than overwriting anything.
-2. Apply the same command without `--dry-run` within the user's authorization. The installer probes the service, registers `research-library-shared`, adds the marked discovery block and enables supported workflows. No registration with the legacy owner `research-library`, raw database or owner CLI.
-3. Check the installer result for the configured MCP argv, expected library ID, `sharing_mode: all_research` and available tools. Never use `anrl doctor` as proof: it may inspect a personal library. If supported, reload the integration and call `shared_capabilities` through the actual agent. Compare the ID and sharing mode. Otherwise report **configured, restart required** with the exact reload instruction, not **ready**. Report missing or skipped workflows. Do not launch research, paid providers or admin operations as a test.
+Restart the client. Verify the tool list, use `search_local` for a known shared paper and `read_paper` with its exact version. Check the recorded read belongs to your numeric UID, not the worker or another login. If only the CLI works, report setup as incomplete. Stop on a wrong library, identity or permissions; never fall back to a personal store.
 
-## Staging submissions
-
-Once intake is enabled, stage only files intended for sharing in your private `~/.local/share/anrl/uploads/` directory on the service host (mode `0700`). From a workstation use SFTP through the same verified alias. Do not use symlinks or stage unrelated personal files. Keep originals until you have durable acceptance receipts.
-
-## Maintenance
-
-Rerun setup to repair missing items. To remove or replace stale items use the client's user-scope MCP removal command for `research-library-shared`, remove only the unchanged `anrl-shared:begin/end` policy block and unlink only confirmed ANRL skill links or copies. Preserve edited files and unrelated content. Optional personal preferences live in `~/.config/research-library/user.yaml` on the service host and survive removal. Without preferences, reading works and managed exploration stays off.
+All paths, including `pdf_path`, refer to the library host. Use ordinary host files and approved import roots. Keep sources until intake confirms acceptance. SSH does not copy files. To disconnect, remove only this registration and any unchanged links or policy text you installed. Removing a client does not revoke Unix access; the operator manages group membership.
