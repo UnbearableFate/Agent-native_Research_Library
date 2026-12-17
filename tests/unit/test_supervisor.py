@@ -90,6 +90,106 @@ def test_paged_discovery(lib, owned, monkeypatch):
         su.attach(lib, owned.run)
 
 
+def test_explicit_retry(lib, owned, monkeypatch):
+    responses = iter(
+        [
+            httpx.Response(503),
+            httpx.Response(
+                200, text="<feed><totalResults>0</totalResults><startIndex>0</startIndex></feed>"
+            ),
+        ]
+    )
+    real = provider.execute
+
+    def execute(lib, run, key):
+        with ledger.transaction(lib) as c:
+            c.execute("delete from pacing")
+        return real(lib, run, key, httpx.MockTransport(lambda req: next(responses)))
+
+    monkeypatch.setattr(provider, "execute", execute)
+    with pytest.raises(LibraryError, match="search failed"):
+        su.discover(*su.attach(lib, owned.run))
+    for _ in range(2):
+        su.discover(*su.attach(lib, owned.run), retry_failed=True)
+    with ledger.transaction(lib) as c:
+        assert c.execute("SELECT count(*) FROM routes").fetchone()[0] == 2
+
+
+def test_schema_guard(lib, owned, monkeypatch):
+    path = lib.cfg._source
+    monkeypatch.setenv("RESEARCH_LIBRARY_CONFIG", "/elsewhere")
+    with pytest.raises(LibraryError, match="unexpected config"):
+        su.checked_library(path)
+    monkeypatch.delenv("RESEARCH_LIBRARY_CONFIG")
+    assert su.checked_library(path).registry.library_id() == lib.registry.library_id()
+    with lib.registry.read() as c:
+        c.execute("delete from schema_migrations where version=1")
+        c.commit()
+    with pytest.raises(LibraryError, match="schema mismatch"):
+        su.checked_library(path)
+
+
+def test_stale(lib, owned):
+    import subprocess
+
+    name = su.policy.read(lib)[1].scout.models[0]
+    token = ledger.reserve(lib, owned.run, "scout", name)
+    with pytest.raises(LibraryError, match="queue scout"):
+        su.capacity(owned)
+    with subprocess.Popen(["sleep", "10"], start_new_session=True) as p:
+        ledger.bind(lib, token, p.pid)
+        p.terminate()
+    assert su.capacity(owned) == 1
+
+
+def test_sibling_and_budget(lib, owned, monkeypatch):
+    cfg = lib.cfg._source
+    cfg.write_text(cfg.read_text().replace("max_parallel: 1", "max_parallel: 2"))
+    service.local(lib, owned.run, "study")
+    monkeypatch.setattr(scouts.Child, "start", lambda s: None)
+
+    def score(child, n):
+        if n == 8:
+            raise ValueError("bad sibling")
+        owned.usage("a", "scout", ledger.Usage(inputs=1200, outputs=0))
+        return [True]
+
+    monkeypatch.setattr(scouts.Child, "result", score)
+    hits = [
+        dict(
+            identifier="arxiv:2101.12345v2",
+            title="Study",
+            author="A",
+            published="2021-01-01",
+            abstract="study",
+        )
+    ] * 9
+    with pytest.raises(ValueError, match="bad sibling"):
+        su.classify(owned, "key", hits)
+    cfg.write_text(cfg.read_text().replace("token_budget: 1000", "token_budget: 2000"))
+    ledger.extend(lib, owned.run)
+    monkeypatch.setattr(scouts.Child, "result", lambda child, n: [False] * n)
+    su.classify(owned, "key", hits)
+    assert len(owned.status()["progress"]["items"]) == 1
+
+
+def test_other_route(lib, owned, monkeypatch):
+    visited = []
+
+    def execute(lib, run, key):
+        visited.append(key)
+        if len(visited) == 1:
+            return dict(receipt=dict(status="failed", detail="outcome_unknown"))
+        return dict(
+            receipt=dict(status="ok"), hits=[], truncated=len(visited) == 2, next_cursor=None
+        )
+
+    monkeypatch.setattr(provider, "execute", execute)
+    with pytest.raises(LibraryError, match="search failed"):
+        su.discover(owned, ["all:a", "all:b", "all:c"])
+    assert len(set(visited)) == 3
+
+
 def test_host_identity(lib, owned, monkeypatch):
     with ledger.transaction(lib) as c:
         c.execute(

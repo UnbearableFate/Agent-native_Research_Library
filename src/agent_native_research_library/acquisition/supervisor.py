@@ -4,9 +4,12 @@ import argparse
 import json
 import os
 import secrets
+import sqlite3
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from datetime import date
+from importlib import resources
 from pathlib import Path
 from typing import Any
 
@@ -14,9 +17,30 @@ from .. import PROTOCOL
 from ..autonomy import digest, require
 from ..config import load_config
 from ..errors import LibraryError
+from ..identifiers import parse_identifier
 from ..library import Library
 from . import host, ledger, policy, provider, scouts, service
 from .bridge import Bridge, Principal
+
+
+def checked_library(config: Path) -> Library:
+    override = os.getenv("RESEARCH_LIBRARY_CONFIG")
+    require(not override or Path(override).expanduser() == config, "unexpected_config")
+    cfg = load_config(config)
+    files = resources.files("agent_native_research_library").joinpath("migrations")
+    expected = {int(f.name.split("_", 1)[0]) for f in files.iterdir() if f.name.endswith(".sql")}
+    with closing(sqlite3.connect(cfg.registry_file.as_uri() + "?mode=ro", uri=True)) as c:
+        require(
+            {v for (v,) in c.execute("SELECT version FROM schema_migrations")} == expected,
+            "schema_mismatch",
+        )
+        require(
+            cfg.research
+            and c.execute("SELECT value FROM library_meta WHERE key='library_id'").fetchone()
+            == (cfg.research.library_id,),
+            "wrong_library",
+        )
+    return Library(cfg)
 
 
 def principal(task: str) -> Principal:
@@ -56,6 +80,7 @@ def attach(lib: Library, run: str) -> tuple[Bridge, list[str]]:
 
 def pending(lib: Library) -> list[str]:
     with ledger.transaction(lib) as c:
+        c.create_function("namespace", 1, lambda ident: parse_identifier(ident).namespace)
         return [
             r[0]
             for r in c.execute(
@@ -67,7 +92,7 @@ def pending(lib: Library) -> list[str]:
             AND (w.state IN ('active','pending','retry_wait') OR
                  (w.state='verified' AND w.intake IN ('pending','accepted')) OR
                  (w.state='unavailable' AND EXISTS (SELECT 1 FROM json_each(r.spec,'$.providers')
-                    WHERE value IN ('arxiv','doi') AND lower(json_extract(w.metadata,'$.identifier')) LIKE value||':%') AND NOT EXISTS
+                    WHERE value IN ('arxiv','doi') AND namespace(json_extract(w.metadata,'$.identifier'))=value) AND NOT EXISTS
                    (SELECT 1 FROM events WHERE run=r.id AND kind='metadata_accepted'
                     AND json_extract(payload,'$.key')=w.id)))
             AND w.retry<=? ORDER BY r.rowid""",
@@ -107,6 +132,25 @@ def daemon(lib: Library) -> None:
             time.sleep(4)
 
 
+def capacity(b: Bridge) -> int:
+    # Called under exclusive discovery ownership. An unbound grant is not proof of exit.
+    with ledger.transaction(b.lib) as c:
+        c.execute("DELETE FROM queue WHERE run=? AND role='scout' AND grant_id IS NULL", (b.run,))
+        outstanding = list(
+            c.execute("SELECT id FROM grants WHERE run=? AND role!='review' AND ended=0", (b.run,))
+        )
+    remaining = policy.read(b.lib)[1].scout.max_parallel
+    for (grant,) in outstanding:
+        try:
+            ledger.reconcile(b.lib, grant)
+        except LibraryError as exc:
+            if exc.code not in ("unknown_exit", "still_running", "live_descendant"):
+                raise
+            remaining -= 1
+    require(remaining > 0, "queue_scout")
+    return remaining
+
+
 def classify(b: Bridge, key: str, items: list[dict[str, Any]]) -> None:
     scope = b._scope("explore")
     with ledger.transaction(b.lib) as c:
@@ -116,11 +160,46 @@ def classify(b: Bridge, key: str, items: list[dict[str, Any]]) -> None:
                 "SELECT payload FROM events WHERE run=? AND kind='screened_batch'", (b.run,)
             )
         }
-    todo = [
-        (i, items[i : i + 8]) for i in range(0, len(items), 8) if digest([key, i]) not in completed
-    ]
+        saved = {
+            p["batch"]: p["flags"]
+            for (raw,) in c.execute(
+                "SELECT payload FROM events WHERE run=? AND kind='scout_result'", (b.run,)
+            )
+            if (p := json.loads(raw))["route"] == key
+        }
+
+    def finish(i: int, hits: list[dict[str, Any]], child: scouts.Child | None) -> None:
+        batch_id = digest([key, i])
+        if child is not None:
+            flags = child.result(len(hits))
+            with ledger.transaction(b.lib) as c:
+                ledger.log(c, b.run, "scout_result", batch=batch_id, route=key, flags=flags)
+        else:
+            flags = saved[batch_id]
+        for keep, h in zip(flags, hits, strict=True):
+            if keep:
+                work = service.Work(
+                    identifier=h["identifier"],
+                    title=h["title"],
+                    author=h["author"] or "",
+                    published=h["published"][:10],
+                    year=int(h["published"][:4]),
+                )
+                service.screen(b.lib, b.run, work, "Public abstract relevance screen")
+        with ledger.transaction(b.lib) as c:
+            ledger.log(c, b.run, "screened_batch", batch=batch_id, route=key, offset=i, flags=flags)
+
+    todo = []
+    for i in range(0, len(items), 8):
+        if digest([key, i]) in completed:
+            continue
+        hits = items[i : i + 8]
+        if digest([key, i]) in saved:
+            finish(i, hits, None)
+        else:
+            todo.append((i, hits))
     while todo:
-        limit = policy.read(b.lib)[1].scout.max_parallel
+        limit = capacity(b)
         batch, todo = todo[:limit], todo[limit:]
         with ThreadPoolExecutor(max_workers=len(batch)) as pool:
             futures = []
@@ -128,33 +207,13 @@ def classify(b: Bridge, key: str, items: list[dict[str, Any]]) -> None:
                 child = scouts.Child(b, scouts.prompt(scope.question, hits))
                 child.start()
                 try:
-                    future = pool.submit(child.result, len(hits))
+                    future = pool.submit(finish, i, hits, child)
                 except BaseException:
                     child.close()
                     raise
-                futures.append((i, hits, future))
-            for i, hits, future in futures:
-                flags = future.result()
-                for keep, h in zip(flags, hits, strict=True):
-                    if keep:
-                        work = service.Work(
-                            identifier=h["identifier"],
-                            title=h["title"],
-                            author=h["author"] or "",
-                            published=h["published"][:10],
-                            year=int(h["published"][:4]),
-                        )
-                        service.screen(b.lib, b.run, work, "Public abstract relevance screen")
-                with ledger.transaction(b.lib) as c:
-                    ledger.log(
-                        c,
-                        b.run,
-                        "screened_batch",
-                        batch=digest([key, i]),
-                        route=key,
-                        offset=i,
-                        flags=flags,
-                    )
+                futures.append(future)
+            for future in futures:
+                future.result()
 
 
 def discover(b: Bridge, queries: list[str], *, retry_failed: bool = False) -> None:
@@ -165,6 +224,7 @@ def discover(b: Bridge, queries: list[str], *, retry_failed: bool = False) -> No
             provider.Route(task_id="owner-" + digest([b.owner.task, i]), query=q)
             for i, q in enumerate(queries)
         ]
+        gaps = []
         while routes:
             route = routes.pop(0)
             key = provider.enqueue(b.lib, b.run, route)
@@ -187,20 +247,25 @@ def discover(b: Bridge, queries: list[str], *, retry_failed: bool = False) -> No
                     if exc.code not in ("busy", "cooldown"):
                         raise
                     time.sleep(1)
-            require(page["receipt"]["status"] == "ok", "search_failed")
+            if page["receipt"]["status"] != "ok":
+                gaps.append("search_failed")
+                with ledger.transaction(b.lib) as c:
+                    ledger.log(c, b.run, "route_gap", route=key, reason=page["receipt"]["detail"])
+                continue
             hits = [h for h in page["hits"] if h["cutoff_status"] == "eligible"]
             classify(b, key, hits)
-            require(
-                not page["truncated"]
-                and not any(h["cutoff_status"] == "unknown" for h in page["hits"]),
-                "incomplete_page",
-            )
+            if page["truncated"] or any(h["cutoff_status"] == "unknown" for h in page["hits"]):
+                gaps.append("incomplete_page")
+                with ledger.transaction(b.lib) as c:
+                    ledger.log(c, b.run, "route_gap", route=key, reason="incomplete_page")
             if page["next_cursor"] is not None:
                 routes.append(
                     route.model_copy(update={"cursor": page["next_cursor"], "retry_of": None})
                 )
         with ledger.transaction(b.lib) as c:
-            ledger.log(c, b.run, "discovery_pass", routes=len(queries))
+            ledger.log(c, b.run, "discovery_pass", routes=len(queries), gaps=gaps)
+        if gaps:
+            raise LibraryError(gaps[0], gaps[0].replace("_", " "))
 
 
 def main() -> None:
@@ -233,7 +298,7 @@ def main() -> None:
         principal("startup")
         config = Path.home() / ".config/research-library/config.yaml"
         require(config.is_file() and not config.is_symlink(), "missing_private_config")
-        lib = Library(load_config(config))
+        lib = checked_library(config)
         if args.action == "serve":
             daemon(lib)
             return
