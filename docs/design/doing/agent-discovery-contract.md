@@ -1,0 +1,85 @@
+# Agent discovery and managed acquisition: protocol 4
+
+Status: proposed design, not deployed. Applies to research skills across Pi, Codex and Claude Code, both in automatically bound tasks and in operator-started tasks handed to an agent.
+
+## Decision
+
+The main agent discovers literature. Research Library registers the task, reports readiness and handles authorized original acquisition. The operator may separately request provider searches through the host; these add to the agent's discovery in operator-started tasks and never replace it. No operator query is required for agent-native discovery. **Research Library never restricts public discovery; only the runtime determines which native tools are available.** An explicit no-sharing instruction from the user still means no external queries.
+
+Keep operator discovery and the internal enrollment ledger. Replace raw management events in agent responses with a task contract at binding and a readiness summary in progress. Do not generate queries from the task topic, grant delivery or Scout permissions beyond the owner's settings, or turn binding into a search operation.
+
+## Failure and current call chain
+
+An explicit MoE pretraining Prefill screened 6,100 local records. It counted 103 distinct relevant works against a target of 100, but attempted no external discovery. The agent mistook an empty operator query list for a runtime denial. Neither a denied search nor a missing runtime tool had been established. Meeting the target did not resolve the coverage gap.
+
+1. `mcp_server.acquisition(run="auto", command=Bind(...))` calls `binding.request()`. The local Unix socket listener authenticates the peer and calls `binding.bind()`.
+2. Binding resumes a matching scope via `attach()` or calls `supervisor.enroll(lib, scope, [])`. `ledger.open_run()` records `owner_enrolled` with the internal task identity, protocol and operator queries. `attach()` uses that record to recover the owner and validate the account. Binding returns a private run handle, **not** the query list. It invokes neither `discover()` nor Scout dispatch.
+3. A separate `acquisition(op="progress")` call goes through `acquisition.api.apply()` to `service.progress()`. Protocol 3 returns raw event rows, including a JSON-encoded enrollment payload. This is where `queries: []` became visible. It means no preconfigured operator queries, not that the agent cannot search.
+4. Operator-driven `supervisor.discover()` is a separate path. Host approval applies to its provider queries and cursors. An agent can retrieve an authorized result with `page`; that operation does not issue a query.
+
+## Agent-facing contract
+
+New and resumed binding return the same task contract: state, scope and delivery sources. Derive it from the authenticated stored scope, not the event list or caller-supplied fields. The following is a binding example, not a grant:
+
+```json
+{
+  "protocol": 4,
+  "run": "<private>",
+  "resumed": false,
+  "state": "running",
+  "stop": null,
+  "scope": {
+    "project": "default",
+    "workflow": "research-prefill",
+    "topic": "Mixture-of-Experts model pretraining",
+    "cutoff": "2026-12-17",
+    "exclusions": []
+  },
+  "delivery": ["arxiv"],
+  "local_checked": false
+}
+```
+
+- `scope.topic` represents the stored public question. Use one wire representation: `scope.cutoff`, `scope.topic` and `delivery`. Remove the ambiguous `providers` fields and the top-level `cutoff` from agent responses. Keep the private handle out of public queries and reports. Who discovers and who downloads is a fixed rule stated in the skills and tool descriptions, not a response field.
+- Public discovery is always allowed. Delivery settings, operator queries and Scout settings never restrict it. Only the runtime decides which native tools exist, and an explicit no-sharing instruction from the user still means no external queries. Queries must not carry confidential proposal text, private claims or secrets. Do not return `agent_search_allowed` or assert that a client has web tools.
+- Binding takes no delivery flag. A new task stores the delivery sources configured in the owner's settings (`research.providers` in `user.yaml`), and bound and operator-started tasks alike download eligible editions from them. A task under a no-sharing instruction must not bind, because a bound task downloads from the configured sources. `delivery` lists the stored sources; it is not a search allowlist. With none configured it is `[]` and nothing is downloaded. Match resumable scopes without the stored sources, as already done for an omitted cutoff, so a settings change never splits a task or mints a fresh budget. Retain source, edition, access and licensing checks.
+- Scout dispatch is outside this contract. A connected host, available Scout capacity or configured delivery sources do not authorize it. Stops, cancellation, revocation, budget rules and a no-sharing instruction take precedence over all hints.
+
+## Progress and details
+
+Keep the full audit log private to the host; agents receive no event stream. Do not change `enroll()` to fill in queries or remove the enrollment data used by `attach()`. Build agent responses at the shared command boundary for MCP and delegated CLI consumers; keep the owner-only administrative view separately.
+
+- `progress` only says whether the originals are ready and how many are. It returns `state`, `stop`, `ready` (true when no screened edition still waits for its original) and counts of originals that are ready (verified or reused), waiting and unavailable. Compute the counts on the host from one snapshot and exclude withdrawn items. The response does not grow with the number of items: no item list, events, scope, breadth or usage. It takes no cursor, and the unused `assess` alias is removed.
+- A separate `details` request pages through items in screening order with `after` and `next_after`. Use it only when item-level facts are needed: keys, exact edition identifiers, errors, job receipts, archive and index states, or operator result pages for `page`. It also returns the task contract (`state`, `scope` and `delivery`, as at binding), so an agent handed an operator-started task sees the same contract. Its other fields are `epoch` (which `publish` needs), distinct relevant works against the target with the shortfall (counted separately from editions), usage and metering gaps, concurrency limits and live Scouts. Allowlist its fields: omit `owner_enrolled`, internal identities, credentials, raw run IDs and operator query lists.
+- Both requests are read-only. They never start discovery, retries or intake. A pause, cancellation or budget stop shows in `state` and `stop`.
+- Retain full recovery data internally. Do not redact or rewrite stored bibliographic metadata, actual search queries or audit records. Preserve authorized search provenance and receipts through their dedicated interfaces.
+
+## Skill behavior
+
+Update the shared acquisition and search-strategy guides, workflow entry points, MCP tool descriptions and MCP server instructions together. The server instructions currently say "Use host tools for discovery and downloads"; under the rule below that would read as acquisition-host discovery. Remove `public_arxiv` and `explicit_prefill` from every example and instruction, and replace unqualified statements about host approval with this rule:
+
+> Only the host may approve and dispatch queries through Research Library's managed provider API. The main agent is responsible for discovery in every task, including operator-started ones. Check local holdings first. When public discovery is warranted, use permitted runtime tools directly. An empty delivery list, an empty operator query list, an absent provider page, zero dispatches or disabled Scouts do not restrict native search. Never bypass a runtime denial, a stop or the user's no-sharing instruction.
+
+`docs/acquisition-host.md` now limits the agent to reading, depth, synthesis and review in operator-started tasks; update it with the skills.
+
+After local lookup, use the user request and coverage gaps to decide whether external discovery is warranted. Do not stop at `min_papers` or search merely to pad counts. Check runtime capabilities and make a permitted attempt when required. Distinguish a no-sharing instruction, a runtime denial, unavailable tools, failed attempts, successful zero hits and searches not attempted. Do not claim an authorization failure without evidence. Preserve actual queries, channels and outcomes without inventing host receipts.
+
+Screen every relevant edition through `screen`; it is the only submission step. The host then reuses intact local originals and acquires eligible missing editions in the background. Check `progress` for readiness and request `details` only when item-level facts are needed. Without a job receipt report pending, not queued. Prefill remains explicit and metadata/abstract-only; parsing is not reading. No change to evidence requirements for other workflows.
+
+## Rollout and acceptance
+
+Coordinate the protocol 4 update across host, socket client, MCP, delegated CLI, response consumers, installed skills, per-user policy blocks, documentation, deployment checks and tests. The policy block (`integrations/research-library.md`) is copied into each client's instructions and names protocol 3, and `install-policy.sh` refuses to update an existing block, so each installation needs a manual merge. Separate the public contract version from the persisted enrollment format. Remove `public_arxiv` and `explicit_prefill` from binding. `workflow="research-prefill"` already names Prefill, and the skills keep the rule that Prefill starts only on an explicit user request. Rename the operator's `--public-arxiv` to `--arxiv-query`: it only lists preset queries, and operator-started tasks take delivery sources from the owner's settings like bound ones. During migration, set the stored delivery sources of every run that is not cancelled to the owner's settings. Preserve existing task identity, scope matching, receipts, provider cursors, budget and stopped states, and every other grant. Validate migration on a copy of an existing acquisition ledger and its registry before deployment. The socket client reads a single 4096-byte packet. A reply that echoes a long topic or exclusions is truncated on the sequenced-packet socket and fails as `binding_unavailable` after the host has already enrolled or resumed the run. Size the client buffer to the largest valid reply and treat truncation as an error. Never reopen a stopped run or mint a fresh budget to resolve a version mismatch. Keep the protocol in the socket name, so a host and client on different versions never bind, and make the mismatch diagnosable: `research-library-host health` must try the socket of its own protocol instead of reporting only the version-free pump lock. Do not keep a parallel raw-event API for agents.
+
+| Regression case | Required result |
+| --- | --- |
+| New Prefill for an owner with no delivery source configured and no operator queries, runtime search available, local target already met but requested discovery incomplete | Binding makes zero searches. An agent integration scenario records local lookup followed by a native search attempt and screening of a relevant edition. No external download and no full-text read. |
+| Runtime unavailable, denied, failed or successful with zero hits | Report the actual distinct outcome. No operator fallback or invented receipt. |
+| No-sharing instruction | No binding, external query or download. |
+| Cancellation or budget stop | No new external exploration. Respect the applicable delivery restrictions. |
+| Owner changes delivery settings between two binds of one scope | The second bind resumes the same run and budget. |
+| Operator has preconfigured queries | Owner discovery and pagination still work. The agent also runs its own native discovery and receives only authorized result references, never the enrollment payload. |
+| Historical run, resume and reconnect | Same run, contract and budget. Stored delivery sources match the owner's settings, and background delivery of pending items continues. No new dispatch, duplicate intake or raw event exposure. |
+| Hundreds of items; items change state between detail pages | The `progress` response does not grow with the item count. Detail paging neither skips nor repeats an item. No internal fields leak through either interface. |
+| Missing edition, accepted job, archived and indexed original | `progress` counts agree with item details and receipts. No implication of a body read. |
+
+Cover the response schemas, readiness counts, detail paging and field filtering with deterministic tests in the normal suite. Check agent behavior with one opt-in live scenario per model family, using a controlled runtime search tool, and record the model and result. A backend-only assertion that `queries` disappeared cannot establish that discovery occurred.
