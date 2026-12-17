@@ -196,10 +196,11 @@ def _caption(lines: list[str], i: int, width: int | None = None) -> dict[str, An
     kind = _KIND[m.group("kind").lower()]  # ASCII by the pattern
     sep = m.group("sep").strip() or ("eol" if m.end() == len(line) else "name")
     pieces = [line]
-    for nxt in lines[i + 1 : i + 4] if width else ():
+    for nxt in lines[i + 1 : i + 4]:
         nxt = nxt.strip()
         if (
-            len(pieces[-1]) < 0.8 * width
+            not width
+            or len(pieces[-1]) < 0.8 * width
             or not nxt
             or _CAPTION.match(nxt)
             or _heading(nxt)

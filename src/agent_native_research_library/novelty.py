@@ -1562,7 +1562,11 @@ def _check_label(e: dict[str, Any]) -> str:
     detail = json.loads(e["quote_detail_json"] or "null") or {}
     state = e["quote_state"]
     if state == "verified":
-        where = _SOURCE_LABEL.get(detail.get("source"), detail.get("against") or "the stored text")
+        where = (
+            _SOURCE_LABEL.get(detail.get("source") or "")
+            or detail.get("against")
+            or "the stored text"
+        )
         out = "verified"
         if detail.get("elided_parts"):
             out += " (elided: separate parts of the quote were found close together)"

@@ -321,7 +321,6 @@ def save_dossier(
             raise _stale_head(knd, lab, cur, expected_latest)
         _fresh(lib, c, result, checkpoint)
         survey = _pinned_survey(c, lab, cut, pin, confirmed) if pin is not None else None
-        review = research_reviews.review_inputs(c, rid) if rid is not None else None
         row = _insert(
             c,
             lab,
@@ -342,7 +341,7 @@ def save_dossier(
             survey,
             now,
         )
-        if review is not None:
+        if rid is not None:
             _link(c, rid, row, now)
     out = {**_meta(row), "duplicate": False, "audit": result["summary"]}
     out["problems"] = result["problems"]
@@ -464,7 +463,6 @@ def save_pair(
         # both audits, also when the survey row is reused: a new inventory is pinned to it
         _fresh(lib, c, rs, checkpoint)
         _fresh(lib, c, ri, checkpoint)
-        review = research_reviews.review_inputs(c, rid) if rid is not None else None
         last = _row(c, lab, "survey", "latest")
         reused = last is not None and _reusable(last, sd, cut, want)
         survey = last if reused else None
@@ -510,7 +508,7 @@ def save_pair(
             pinned,
             now,
         )
-        links = [_link(c, rid, r, now) for r in (survey, inventory)] if review is not None else None
+        links = [_link(c, rid, r, now) for r in (survey, inventory)] if rid is not None else None
         state = pair_state(c, inventory)[0]
         out = _pair_out(survey, inventory, state, False, reused, rs, ri, links)
         return _commit(c, out) if _commit else out

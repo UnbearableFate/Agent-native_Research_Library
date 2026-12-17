@@ -142,9 +142,9 @@ def record_many(lib: Library, project: str, receipts: list[Any]) -> dict[str, An
             )
             out = record(lib, proj, receipt)
         except ValidationError as e:
-            first = e.errors()[0] if e.errors() else {}
-            where = ".".join(str(x) for x in first.get("loc", ()))
-            msg = str(first.get("msg", "invalid receipt"))
+            errors = e.errors()
+            where = ".".join(map(str, errors[0]["loc"])) if errors else ""
+            msg = errors[0]["msg"] if errors else "invalid receipt"
             results.append(
                 {
                     **base,

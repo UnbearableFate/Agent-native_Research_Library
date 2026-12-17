@@ -80,6 +80,8 @@ plugins = ["pydantic.mypy"]
 warn_return_any = false  # JSON-shaped dicts are Any by nature
 disallow_any_generics = false
 
+mypy_path = "$MYPY_CONFIG_FILE_DIR/typings"
+
 [[tool.mypy.overrides]]
 module = ["agent_native_research_library.cli", "agent_native_research_library.mcp_server"]
 disallow_untyped_decorators = false  # typer / fastmcp decorators are untyped

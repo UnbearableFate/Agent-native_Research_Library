@@ -543,7 +543,9 @@ def audit_text(
     spans = [m.span(3) for m, _ in quote_matches]
     ref_lines = {n for it in items for n in range(it["line"], it["end_line"] + 1)}
     mentions = [(ident, a, _line_of(text, a)) for ident, a, _ in all_ids]
-    seen = [(ident, line, [], "mention") for ident, _, line in mentions]
+    seen: list[tuple[PaperIdentifier, int, list[str], str]] = [
+        (ident, line, [], "mention") for ident, _, line in mentions
+    ]
     ref_ids: list[tuple[dict[str, Any], list[tuple[PaperIdentifier, int, int]]]] = [
         (it, _ids_in(it["text"])) for it in items
     ]

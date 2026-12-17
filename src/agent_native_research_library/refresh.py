@@ -470,8 +470,8 @@ def _cited_versions(c: Any, pair: dict[str, Any]) -> list[dict[str, Any]]:
         if not ids and not arxiv and not any(x.lower().startswith("arxiv:") for x in refs):
             continue
         by_label: dict[str, set[str]] = {}
-        for v in arxiv:
-            by_label.setdefault(v["version_label"], set()).add(v["digest"])
+        for version in arxiv:
+            by_label.setdefault(version["version_label"], set()).add(version["digest"])
         numbered = sorted((n, lbl) for lbl in by_label if (n := _arxiv_number(lbl)) is not None)
         pins = []
         written: list[int] = []
