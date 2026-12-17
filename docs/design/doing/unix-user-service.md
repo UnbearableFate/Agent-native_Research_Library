@@ -100,6 +100,67 @@ admin:
 
 **Trust boundary:** root, host administrators, the trusted publisher and anyone with equivalent control (notably unrestricted rootful Docker) are trusted operators, not isolated tenants. Verify effective Docker, storage, backup, loopback RAGFlow/admin/embedding and container network access separately before the pilot. Loopback is not per-user isolation. If other accounts can bypass policy to read private material or invoke privileged backends, remediate first or use a separate host/VM. Do not assert confidentiality against a compromised host.
 
+### 3.4 Two configuration files, two owners
+
+For shared mode, split today's combined `config.example.yaml` by responsibility. The administrator configures **where and under what rules the service runs**. Each Unix user configures **how their agent conducts research**. Neither file inherits the other. Do not deep-merge arbitrary YAML into `Config`.
+
+**Server — `/etc/anrl-reader/config.yaml` (proposed, administrator-managed).** The access example in §3.3 is part of this same file. The following paths are illustrative server paths, not a change to production or a grant to the reader process.
+
+```yaml
+admin:
+  unix_access:
+    allow_groups: [Tsukuba]
+    allow_users: []
+library:
+  home: /mnt/sda/yu/research-library/library
+  import_dirs:
+    - /home/yu/.local/share/anrl/imports
+  lease_seconds: 120
+  max_attempts: 5
+  journal_mode: auto
+ragflow:
+  base_url: http://127.0.0.1:19380
+  primary_dataset: papers-passages-specter3-v1
+embedding:
+  base_url: http://127.0.0.1:8610
+```
+
+All `library.*` settings, storage limits, parser/native settings, endpoints, datasets, service identity, publication controls and operator grants belong on the server. Derive `library_id` from the verified registry, never from a user preference. Server-authorized project scope is distinct from a user-selected project label. Only trusted backend components use `home` and `import_dirs`; they are not user staging directories. Give each component only the settings it needs. The reader enforces `admin.unix_access` but never opens the owner library or runs the full owner config loader. Keep secret values outside both YAML files. The owner-only deployment retains its existing trusted config and guard until explicitly migrated; never point two independently configured writers at the same home.
+
+**User — `~/.config/research-library/user.yaml` (proposed, owned by the invoking Unix user, mode `0600`).** No storage paths, library ID, admin settings or API keys are needed. Keep the familiar `agents` and `research` nesting:
+
+```yaml
+agents:
+  scout:
+    max_parallel: 4
+    models: [gpt-6-luna, haiku-5.5]
+    effort: xhigh
+  review:
+    mode: non-interactive
+    allow_scout: true
+    models: [opus-5.5@claude, gpt-6.3-astra@pi]
+    effort: high
+research:
+  providers: [arxiv, doi]
+  token_budget: 900000
+  workflows:
+    ordinary-research-survey: {min_papers: 10}
+    deep-research: {min_papers: 40}
+    novelty-check.standard: {min_papers: 20}
+    novelty-check.rigorous: {min_papers: 40}
+    research-prefill: {min_papers: 100}
+```
+
+**Resolution and enforcement**
+
+1. The stdio adapter reads `user.yaml` under its own UID, not the daemon's. With the SSH command in §3.1 this is the user's home **on fern01**, not the workstation. The same Unix account sees the same preferences locally and over SSH. The daemon never accepts a config path, arbitrary environment, raw YAML or executable command from a client.
+2. Define strict, disjoint `ServerConfig` and `UserPreferences` schemas. Reuse `settings.parse`, `AgentsConfig` and the workflow `Profile`/`Target` validators. Do not use `settings.Research` as the user schema: it requires a library ID and projects and currently represents operator authority. Reject unknown keys, duplicate keys, cross-file settings and invalid values. No `RESEARCH_LIBRARY_CONFIG` override of shared server settings. Missing user config permits ordinary reading with no managed exploration; invalid preferences surface a diagnostic and disable dependent operations, not other users' reads.
+3. For managed tasks, transmit only validated preference fields at task creation. The service revalidates them as untrusted data. Effective providers and workflows are requested **and** supported **and** permitted by the operator and task. Report unavailable choices explicitly. `doi` names a trusted integration, not an automatic network route. Ordered model choices and effort are preferences, never executable paths or permission to spend. An empty model list disables that role. No explicit provider permission means no public request; listing Prefill never starts it.
+4. Apply `token_budget` as a soft per-task exploration budget; report missing metering and any operator-imposed reduction. `min_papers` is a breadth target, not a cap. Enforce `max_parallel` as a hard ceiling shared by the main agent and reviewer, bounded by any lower host ceiling. Zero or an unverified pool starts no Scouts. No new task-level download or runtime limits. Return effective settings and reasons for restrictions without revealing administrator secrets or other users' settings.
+5. Load preferences afresh for each new task. Pin effective choices to `(uid, task_id)` so reconnects, retries and edits cannot reset usage or grant more authority. Recheck current server access and grants before privileged operations; revocation wins over a saved task. Changes to one user's YAML cannot alter another user's defaults, the worker, publication state or accepted jobs.
+
+**Delivery:** introduce the split schemas and separate server/user example files in P0. P2 consumes server access settings; P3 documents user config placement and validates preferences without adding managed actions to the four reader tools. P7 wires them into a UID-aware task policy. The current owner `authority.snapshot` and `acquisition.policy._check` remain owner-only; do not weaken their checks or treat user preferences as an operator grant. Until shared mode ships, the existing combined config and `config.example.yaml` remain the runtime contract.
+
 ## 4. Publishing a searchable collection
 
 ### 4.1 Approval and storage
@@ -148,10 +209,10 @@ All names here are proposed. Each slice should ship tests and documentation toge
 
 | Slice | Deliverables | Required evidence before advancing |
 |---|---|---|
-| **P0 — boundary and fixtures** | `shared/contracts.py`, `shared/policy.py`, strict `admin.unix_access` config, Unix UID lookup, grant and response models. Define public ID stability, policy lifecycle, error codes and wire fixtures. Build a synthetic owner library with one visible edition, a hidden sibling, a withdrawn publication, metadata-only paper, private observations/notes and sentinel strings. | Denial matrix covers direct RPC and tool calls. Host administrator confirms account lifecycle, existing NSS group resolution, filesystem/backend isolation, lawful pilot set and retention. No deployment from a checkout in a user home. |
+| **P0 — boundary and fixtures** | `shared/contracts.py`, `shared/policy.py`, split server/user schemas and examples (§3.4), Unix UID lookup, grant and response models. Define public ID stability, policy lifecycle, error codes and wire fixtures. Build a synthetic owner library with one visible edition, a hidden sibling, a withdrawn publication, metadata-only paper, private observations/notes and sentinel strings. | Parse both examples. Reject user overrides of `admin`, `library`, `grants` and backend URLs; reject user preferences in the server file. Denial matrix covers direct RPC and tool calls. Host administrator confirms account lifecycle, existing NSS group resolution, filesystem/backend isolation, lawful pilot set and retention. No deployment from a checkout in a user home. |
 | **P1 — publication and offline reader** | `shared/export.py`, `shared/catalog.py`, owner CLI `share plan/export`, isolated builder and operator verifier. Factor out only proven-pure helpers from `native_search.py`, `retrieval.py`, `text_index.py` and `outline.py`. Use a separate format/version for the export. | Repeated builds preserve IDs and coordinates. A private-only change cannot affect visible hits, counts or ranking. Changed grants, corrupt pages, stale publications, alias conflicts, partial exports, full disk, wrong mount, expired leases and interrupted switches fail safely. Verify no private canary in any artifact or response. |
 | **P2 — Unix access checks** | `shared/transport.py`, `shared/server.py`, `shared/events.py`, `pyproject.toml` daemon entry, `ops/shared/` service, administrator config examples, verifier, activation/disable operations and metrics. | Test real peer credentials with separate Linux UIDs in an isolated VM, not just mocks. Exercise forged fields, direct socket calls, stale groups, UID reuse, fake server, in-flight revocation, malformed/slow frames, busy clients, crashes, restart and log redaction. Confirm the service cannot read owner data or reach external providers. |
-| **P3 — agent integration** | `shared/mcp.py`, `anrl-user-mcp` entry, local and SSH configuration examples, reader-only discovery policy, troubleshooting and compatibility matrix. No extra full-profile registration. | Pi, Claude Code and Codex list exactly the four tools. Test local, already-SSH'd and off-host stdio against a test SSH host. Same account gets the same published evidence across paths; different users get separate events. Wrong host key, login banner, SSH failure, mismatched service ID, unsupported protocol and lost connection fail visibly without fallback. |
+| **P3 — agent integration** | `shared/mcp.py`, `anrl-user-mcp` entry, local and SSH configuration examples, reader-only discovery policy, troubleshooting and compatibility matrix. No extra full-profile registration. | Pi, Claude Code and Codex list exactly the four tools. Test local, already-SSH'd and off-host stdio against a test SSH host. Same account gets the same published evidence and preferences across paths; two UIDs with different user files get separate settings and events. Missing or malformed preferences cannot break reading. Wrong host key, login banner, SSH failure, mismatched service ID, unsupported protocol and lost connection fail visibly without fallback. |
 | **P4 — pilot and operational handoff** | Signed-off host checklist, reproducible release install, publisher schedule, monitoring, allowlist changes, retention, rollback and restore drill. Begin with synthetic data, then explicitly approved editions and two volunteer non-owner accounts, not a group-wide rollout. | Run the acceptance exercise below. Record actual release, policy revision, generation, corpus coverage, measured capacity, incidents and remaining limits. Enable more accounts only after a successful withdrawal and recovery rehearsal. |
 
 Use `uv run pytest` for contract, export and regression suites, plus project lint/type checks. Add a separate, opt-in multi-UID/SSH VM suite with ephemeral host keys and no production credentials; CI without that environment must report **not exercised**, not pass the host gate. Run existing owner launcher, retrieval, native withdrawal, survey, acquisition peer/authority and fern01 guard tests unchanged. Record results and update this plan as implementation replaces assumptions.
@@ -175,6 +236,6 @@ The end state is a common literature collection with Unix user-owned work and ex
 |---|---|---|
 | **P5 — personal workspace** | Create a separate service-owned store. Key activities, annotations, citations, search receipts, tasks, reviews, novelty and drafts by Unix UID and workspace ID; include it in foreign keys, uniqueness, caches, exports and recovery. `project` is a label inside that namespace. Route every lookup and mutation through a scoped repository. Publish curated dossier pairs by explicit review and audience grant, never via implicit joins from `get_paper`. | Two users can reuse all local names and IDs without reading, overwriting, counting or guessing one another's work. Private evidence cannot appear in shared reports. Enforce export/deletion and restore policy. |
 | **P6 — contributions and asynchronous intake** | Use the same Unix access check for a byte-stream upload endpoint with private quarantine. The user's own client reads a chosen local file; for off-host agents provide an explicit workstation upload helper over SSH stdin. An opaque, expiring, UID-bound upload ID replaces arbitrary host paths. Validate size, type, integrity and rights; isolate parsers. Atomically persist durable receipt + job under `(uid,submission_id,item_id)` with a request fingerprint; map to unique internal IDs. Use a dedicated ingestion identity/store, not the personal owner queue. | Identical retries recover receipts after disconnect; changed content conflicts; no cross-user deduplication oracle, path reads or guessed job access. Provide the submitter immediate traceable access to verified originals independently of background processing. Distinguish queued, accepted, archived, indexed and read. Accepted work survives logout under policy; disabling access does not silently lose or publish it. Publication still requires approval. |
-| **P7 — optional hybrid search and managed workflows** | Index only published material into a distinct, access-controlled dataset with a matching generation and service identity; never post-filter owner hits. Honor `local_only` and fail back only to authorized lexical data with declared gaps. Separately design a Unix UID-aware acquisition broker with per-user grants, account/run ownership, cancellation, provider permissions, paid credentials and audited consumption. Keep the owner binding unchanged. | Demonstrate no cross-UID scope reuse, progress leaks, billing or privilege escalation. No provider calls without grants; no Scouts without a verified shared pool. Preserve soft task token budgets, hard concurrent Scout limits, configurable models/effort, adaptive backpressure, explicit stops and independent durable intake. Do not enable workflows until their complete evidence and permissions contracts pass. |
+| **P7 — optional hybrid search and managed workflows** | Index only published material into a distinct, access-controlled dataset with a matching generation and service identity; never post-filter owner hits. Honor `local_only` and fail back only to authorized lexical data with declared gaps. Separately design a Unix UID-aware acquisition broker with per-user grants, account/run ownership, cancellation, provider permissions, paid credentials and audited consumption. Keep the owner binding unchanged. | Test distinct provider, budget, workflow and model preferences for two UIDs, including forged overrides and reconnects after edits. Demonstrate no cross-UID scope reuse, progress leaks, billing or privilege escalation. No provider calls without grants; no Scouts without a verified shared pool. Preserve soft task token budgets, hard concurrent Scout limits, configurable models/effort, adaptive backpressure, explicit stops and independent durable intake. Do not enable workflows until their complete evidence and permissions contracts pass. |
 
 **Decisions required before the pilot, not before coding fixtures:** identify the host administrator and publisher, approve the initial audience and editions, confirm that the service account and local volume can be isolated, and agree on revocation latency, refresh cadence and event retention. Until then the safe default is an empty collection, empty Unix allowlists and no running service.
