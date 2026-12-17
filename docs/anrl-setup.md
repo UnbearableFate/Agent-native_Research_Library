@@ -1,39 +1,25 @@
-# Connect an agent to a trusted team's ANRL library
+# Set up ANRL for the current agent on fern01
 
-**Trusted team only; this guide does not announce a deployment.** Never point this release at an unmigrated library. See the [Unix design](design/doing/unix-user-service.md). Start only after the operator confirms the matching release and grants your Unix account access.
+After logging into fern01 with your own account, give Pi, Claude Code or Codex this prompt:
 
-> Configure this agent under my own login using the operator's ANRL release and library ID. Preserve my other integrations. Verify a read without submitting material or starting a worker.
+> Read /opt/anrl/current/SETUP.md and configure ANRL for this agent only, including MCP, the four skills and the user-level discovery policy. Verify access and report any restart needed.
 
-## Before registration
+## Instructions for the agent
 
-1. Log in to the library host as yourself, locally or by SSH. Run `id` and verify the expected account and group. Never use another person's login. Members can read all research and directly modify shared data. Do not submit confidential work. Even normal reads can record activity.
-2. Obtain the absolute release commands, host configuration path, expected library ID and approved import roots from the operator. Use the published commands, not a checkout in another user's home. Do not initialize, migrate, start a worker, change group permissions or copy another user's credentials.
-3. Use the host's existing credential provision for your account. If you need personal research settings, create `~/.config/research-library/user.yaml` on the host with mode `0600` in a private directory. Use `research` for workflows, providers, targets and budget, and `agents` for model, effort and concurrency choices. Do not copy a library ID, project list, authorization settings or secrets into this file. Skip it for basic reading.
+Only perform the setup requested by the user. Work as the current login, without sudo. Do not edit the project, other clients, the host configuration or group permissions. Do not start a worker, submit files, launch research or configure paid services. The library is shared: Tsukuba members can read and modify research directly. Never submit private material.
 
-No project registration is needed. Choose a `project` label when starting work or omit it for `default`. Your agent can append shared dossier drafts, use your working sets and use the acquisition query cache without separate approval. All members can extend the same dossier history, contribute reviews and link them to exact revisions. Saving a draft does not confirm it.
+1. **Check the host and account.** Require `hostname -s` to be `fern01` and `id -G` to include GID `500` (Tsukuba). Run `/usr/local/bin/anrl doctor --json`. Check the library ID is `c160051cdf0498ceee6b6de2479beb25` and `actor.uid` equals `id -u`. Report backend warnings separately. Stop on an identity, storage or permission failure; never fall back to another library. Do not copy credentials or print private settings.
+2. **Inspect first.** Identify the running client. Check its user and project MCP registrations, skills and instructions. Preserve other settings, including all unrelated MCP servers. Keep matching entries and a working split-profile setup. Never replace an existing registration, link or edited policy on conflict. Report conflicts. No shell startup edits.
+3. **Register only if absent.** Run just the matching command below. These are user-scoped stdio registrations. Do not use the checkout or the unguarded Python executable.
 
-## Register and verify
+| Client | Command | Skill directory | Policy flag |
+|---|---|---|---|
+| Pi | `pi mcp add research-library -- /usr/local/bin/research-library-mcp` | `${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/skills` | `--pi` |
+| Claude Code | `claude mcp add --scope user research-library -- /usr/local/bin/research-library-mcp` | `${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills` | `--claude` |
+| Codex | `codex mcp add research-library -- /usr/local/bin/research-library-mcp` | `$HOME/.agents/skills` | `--codex` |
 
-On fern01, use the [guarded launcher](fern01-reliability.md#remote-clients) instead of the direct commands below. Register its absolute path from your own home, locally or on your workstation.
+4. **Skills.** When requested, create the client's skill directory if missing. For each of `ordinary-research-survey`, `deep-research`, `novelty-check`, `research-prefill`, link the entire directory `/opt/anrl/current/skills/NAME` to the corresponding `NAME` under the skill directory. Check `SKILL.md` is readable. Skip existing equivalent links. Do not force or nest links.
+5. **Discovery policy.** Only if requested, inspect `/opt/anrl/current/integrations/research-library.md`. Preview `/opt/anrl/current/integrations/install-policy.sh FLAG --dry-run`, substituting the single flag above. If safe, repeat without `--dry-run`. Stop if the destination is an unexpected symlink or shared file. Preserve all other instructions.
+6. **Verify.** Check the saved command in the client. If the session sees the new tools, verify 30 standard tools across the profiles, call `get_research_policy` with the actual main model and workflow `ordinary-research-survey`, check `actor.uid` and `library_id` again, and run `search_local(query="transformer", local_only=true, top_k=1)`. Do not log a paper read for this test. If reload is needed, say **configured, restart required** and tell the user to reopen the client and repeat verification. A CLI check alone is not proof of an MCP connection. Report what was installed, skipped or blocked.
 
-Generic example for Pi running on another library host. Replace the two example paths with the operator's absolute paths. Use an existing registration if identical; stop on a conflicting registration. Run the first command and check `library_id` **before** registering.
-
-```sh
-RESEARCH_LIBRARY_CONFIG=/etc/anrl/config.yaml /opt/anrl/current/venv/bin/research-library doctor --json
-```
-
-```sh
-pi mcp add research-library -- /usr/bin/env RESEARCH_LIBRARY_CONFIG=/etc/anrl/config.yaml /opt/anrl/current/venv/bin/research-library-mcp
-```
-
-For Claude or Codex, register the same command and arguments after `--` as a user-scoped stdio integration named `research-library`. For a workstation agent, run the diagnostic on the host and use SSH as the client command instead. Example with a verified SSH alias `anrl-host` configured for your own account:
-
-```sh
-pi mcp add research-library -- /usr/bin/ssh -T -oBatchMode=yes -oStrictHostKeyChecking=yes -oForwardAgent=no anrl-host /usr/bin/env RESEARCH_LIBRARY_CONFIG=/etc/anrl/config.yaml /opt/anrl/current/venv/bin/research-library-mcp
-```
-
-Use the existing discovery policy and four skills from the same release on the machine running the agent. Follow the [client instructions](../README.md#agent-discovery-and-tool-profiles) for policy and skill placement only. Do not replace the registration with a local checkout. Preserve unrelated policy text, skill resources and client settings.
-
-Restart the client. Verify the tool list, use `search_local` for a known shared paper and `read_paper` with its exact version. Check the recorded read belongs to your numeric UID, not the worker or another login. If only the CLI works, report setup as incomplete. Stop on a wrong library, identity or permissions; never fall back to a personal store.
-
-All paths, including `pdf_path`, refer to the library host. Use ordinary host files and approved import roots. Keep sources until intake confirms acceptance. SSH does not copy files. To disconnect, remove only this registration and any unchanged links or policy text you installed. Removing a client does not revoke Unix access; the operator manages group membership.
+Basic local search does not require personal YAML. Managed acquisition needs separate personal settings and a supervisor. Project names are free labels; new work defaults to `default`. Paths are on fern01. Use the approved `team-imports` directory listed in `/etc/anrl/config.yaml` only for material intended for sharing. Keep originals until durable acceptance. To disconnect, remove only this registration and unchanged ANRL links and policy block. Account access is managed separately by the operator.
