@@ -7,6 +7,7 @@ import pytest
 
 from agent_native_research_library import registry
 from agent_native_research_library.config import load_config
+from agent_native_research_library.errors import LibraryError
 from agent_native_research_library.registry import Registry
 
 
@@ -42,10 +43,14 @@ def test_upgrade_retires_fetch_jobs_and_fences_old_clients(
 
     pending = upgraded.get_job(index["job_id"])
     assert pending is not None and pending["state"] == "queued"
+    with pytest.raises(LibraryError) as exc:
+        old.enqueue_job("index", "stale-writer", {})
+    assert exc.value.code == "schema_mismatch"
+    # The database triggers still protect against older binaries without the schema guard.
     with pytest.raises(sqlite3.IntegrityError, match="fetch_retired"):
-        old.enqueue_job("fetch", "retry-new-id", {})
+        upgraded.enqueue_job("fetch", "retry-new-id", {})
     with pytest.raises(sqlite3.IntegrityError, match="fetch_retired"):
-        old.requeue_job(ids["queued"])
+        upgraded.requeue_job(ids["queued"])
 
 
 def test_existing_config_rejects_removed_provider_options(tmp_path: Path) -> None:

@@ -126,11 +126,17 @@ def _open_source(lib: Library, path: str) -> int:
     if ".." in candidate.parts:
         raise LibraryError("path_not_allowed", "parent traversal in submission path")
     dir_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-    for base in dirs:
-        base = base.expanduser().resolve()
-        if candidate.is_absolute() and not candidate.is_relative_to(base):
-            continue
-        parts = (candidate.relative_to(base) if candidate.is_absolute() else candidate).parts
+    for root in dirs:
+        configured = root.expanduser().absolute()
+        base = configured.resolve()
+        relative = candidate
+        if candidate.is_absolute():
+            # Only the configured root may be an alias. Never resolve the submitted suffix.
+            prefix = configured if candidate.is_relative_to(configured) else base
+            if not candidate.is_relative_to(prefix):
+                continue
+            relative = candidate.relative_to(prefix)
+        parts = relative.parts
         if not parts:
             continue
         try:

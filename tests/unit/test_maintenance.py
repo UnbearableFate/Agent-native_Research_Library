@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -57,6 +59,17 @@ def test_restore_and_backup_never_overwrite(indexed: tuple[Library, str], tmp_pa
     assert e.value.code == "not_empty"
     with pytest.raises(LibraryError):
         maintenance.restore(tmp_path, tmp_path / "x")  # not a backup
+
+
+def test_restore_refuses_future_schema_before_copy(lib: Library, tmp_path: Path) -> None:
+    source = Path(maintenance.backup(lib, tmp_path / "bk")["path"])
+    with closing(sqlite3.connect(source / "registry.sqlite3")) as db:
+        db.execute("INSERT INTO schema_migrations VALUES (999, 'future')")
+        db.commit()
+    target = tmp_path / "restored"
+    with pytest.raises(LibraryError) as exc:
+        maintenance.restore(source, target)
+    assert exc.value.code == "schema_mismatch" and not target.exists()
 
 
 def test_reindex_is_noop_when_remote_is_intact(indexed: tuple[Library, str]) -> None:

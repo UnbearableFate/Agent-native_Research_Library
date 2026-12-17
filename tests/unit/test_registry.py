@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import sqlite3
 import threading
 import time
+from importlib import resources
 from pathlib import Path
 
 import pytest
 
+from agent_native_research_library.errors import LibraryError
 from agent_native_research_library.registry import Registry, filesystem_type
 from agent_native_research_library.schemas import (
     JobState,
@@ -37,6 +40,49 @@ def test_migrations_idempotent(tmp_path: Path) -> None:
         assert (
             c.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 15
         )  # migrations 0001..0012
+
+
+def test_failed_migration_rolls_back(reg: Registry, tmp_path: Path, monkeypatch) -> None:
+    migrations = tmp_path / "migrations"
+    migrations.mkdir()
+    for path in resources.files("agent_native_research_library").joinpath("migrations").iterdir():
+        if path.name.endswith(".sql"):
+            (migrations / path.name).write_text(path.read_text())
+    (migrations / "0999_broken.sql").write_text("CREATE TABLE partial(x); INVALID SQL;")
+    monkeypatch.setattr(resources, "files", lambda package: tmp_path)
+    with pytest.raises(sqlite3.OperationalError, match="syntax error"):
+        Registry(reg.path)
+    with reg.read() as c:
+        assert not c.execute("SELECT 1 FROM sqlite_master WHERE name='partial'").fetchone()
+        assert not c.execute("SELECT 1 FROM schema_migrations WHERE version=999").fetchone()
+
+
+def test_unknown_migration_fences_existing_and_new_writers(reg: Registry) -> None:
+    with reg.write() as c:
+        c.execute("INSERT INTO schema_migrations VALUES (999, 'future')")
+    with pytest.raises(LibraryError) as exc:
+        Registry(reg.path)
+    assert exc.value.code == "schema_mismatch"
+    with pytest.raises(LibraryError) as exc:
+        reg.record_observation("late", action="read")
+    assert exc.value.code == "schema_mismatch"
+    with reg.read() as c:
+        assert not c.execute("SELECT 1 FROM observations").fetchone()
+
+
+def test_event_retry_after_paper_resolution(reg: Registry) -> None:
+    key = "arxiv:2402.12345"
+    assert reg.record_observation("e", action="discovered", identifier=key)
+    reg.upsert_paper(rec((Namespace.ARXIV, "2402.12345")), "test")
+    assert not reg.record_observation("e", action="discovered", identifier=key)
+    for change in (
+        {"action": "cited"},
+        {"identifier": "arxiv:2402.12346"},
+        {"read_scope": "sections"},
+    ):
+        with pytest.raises(LibraryError) as exc:
+            reg.record_observation("e", **{"action": "discovered", "identifier": key, **change})
+        assert exc.value.code == "idempotency_conflict"
 
 
 def test_upsert_dedupes_on_strong_id(reg: Registry) -> None:
@@ -174,7 +220,6 @@ def test_backup_is_consistent(reg: Registry, tmp_path: Path) -> None:
 def test_opening_a_new_registry_waits_for_a_concurrent_first_open(tmp_path: Path) -> None:
     """Two agents starting together on a fresh home: the loser used to fail at once with
     'database is locked' while the winner was switching the file to WAL."""
-    import sqlite3
     import threading
     import time
 

@@ -7,6 +7,7 @@ import fcntl
 import hashlib
 import json
 import os
+import pwd
 import re
 from collections.abc import Iterator
 from pathlib import Path
@@ -53,8 +54,16 @@ MOVED_TO_FILE = "MOVED_TO"
 process started later with the old config is turned away instead of creating an empty library."""
 
 
+def unix_uid() -> int:
+    uid = os.getuid()
+    if uid != os.geteuid():
+        raise LibraryError("uid_mismatch", "Real and effective Unix user IDs must match")
+    return uid
+
+
 class Library:
     def __init__(self, cfg: Config, *, ragflow: RagflowClient | None = None) -> None:
+        self.actor_uid = unix_uid()
         self.cfg = cfg
         tomb = cfg.home.expanduser() / MOVED_TO_FILE
         if tomb.is_file() and not cfg.registry_file.exists():
@@ -64,6 +73,13 @@ class Library:
         self.archive = Archive(cfg.home)
         self._ragflow = ragflow
         self._owned: set[str] = set()  # RAGFlow dataset ids whose marker this process checked
+
+    def actor(self) -> dict[str, int | str | None]:
+        try:
+            login = pwd.getpwuid(self.actor_uid).pw_name
+        except (KeyError, OSError):
+            login = None
+        return {"uid": self.actor_uid, "login": login}
 
     # -- clients -----------------------------------------------------------------
     def ragflow(self) -> RagflowClient:

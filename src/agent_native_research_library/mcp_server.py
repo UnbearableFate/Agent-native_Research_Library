@@ -34,7 +34,7 @@ from .acquisition import api as acquisition_api
 from .acquisition import binding as skill_binding
 from .acquisition import policy as acquisition_policy
 from .config import load_config
-from .library import Library, LibraryError
+from .library import Library, LibraryError, unix_uid
 from .ragflow import RagflowError
 from .retrieval import read_paper, search_local
 from .security import redact
@@ -153,6 +153,7 @@ def get_research_policy(main_model: str, workflow: research_policy.Workflow) -> 
     return {
         **research_policy.research_policy(agents, main_model, workflow),
         "acquisition": managed,
+        "actor": lib().actor(),
         **state,
     }
 
@@ -831,7 +832,12 @@ def main() -> None:
         choices=["full", *_groups],
         help="Expose only these tool groups (repeatable; default: full).",
     )
-    create_server(parser.parse_args().profile or ["full"]).run()
+    profiles = parser.parse_args().profile or ["full"]
+    try:
+        unix_uid()
+    except LibraryError as exc:
+        parser.error(f"{exc.code}: {exc.message}")
+    create_server(profiles).run()
 
 
 if __name__ == "__main__":

@@ -20,6 +20,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from importlib import resources
+from importlib.resources.abc import Traversable
 from pathlib import Path
 from typing import Any
 
@@ -100,6 +101,18 @@ class IdempotencyConflict(Exception):
     """An idempotency key was already used for different content."""
 
 
+def checked_migrations(conn: sqlite3.Connection) -> tuple[set[int], dict[int, Traversable]]:
+    applied = {r[0] for r in conn.execute("SELECT version FROM schema_migrations")}
+    migrations = {
+        int(entry.name.split("_", 1)[0]): entry
+        for entry in resources.files(__package__).joinpath("migrations").iterdir()
+        if entry.name.endswith(".sql")
+    }
+    if applied - migrations.keys():
+        raise LibraryError("schema_mismatch", "Registry has migrations unknown to this release")
+    return applied, migrations
+
+
 class Registry:
     def __init__(self, path: Path, journal_mode: str = "auto") -> None:
         self.path = path
@@ -167,6 +180,14 @@ class Registry:
                 conn.execute("PRAGMA synchronous=FULL")
             conn.execute("BEGIN IMMEDIATE")
             try:
+                if (
+                    conn.execute("SELECT MAX(version) FROM schema_migrations").fetchone()[0]
+                    != self._schema_version
+                ):
+                    raise LibraryError(
+                        "schema_mismatch",
+                        "Registry schema changed; restart with a matching release",
+                    )
                 if not allow_moving:
                     _refuse_if_moved(conn)
                 yield conn
@@ -186,12 +207,9 @@ class Registry:
                 "CREATE TABLE IF NOT EXISTS schema_migrations "
                 "(version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)"
             )
-            applied = {r[0] for r in conn.execute("SELECT version FROM schema_migrations")}
-            pkg = resources.files(__package__).joinpath("migrations")
-            for entry in sorted(pkg.iterdir(), key=lambda e: e.name):
-                if not entry.name.endswith(".sql"):
-                    continue
-                version = int(entry.name.split("_", 1)[0])
+            applied, migrations = checked_migrations(conn)
+            self._schema_version = max(migrations)
+            for version, entry in sorted(migrations.items()):
                 if version in applied:
                     continue
                 for stmt in _split_sql(entry.read_text()):
@@ -965,28 +983,36 @@ class Registry:
                     "SELECT paper_id FROM identifiers WHERE namespace=? AND value=?", (ns, value)
                 ).fetchone()
                 paper_id = hit[0] if hit else None
-            cur = c.execute(
-                "INSERT OR IGNORE INTO observations (event_id,paper_id,version_id,identifier,project,"
-                "agent,task_id,source_url,action,read_scope,locator,observed_at,created_at,ident_key) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (
-                    event_id,
-                    paper_id,
-                    version_id,
-                    identifier,
-                    project,
-                    agent,
-                    task_id,
-                    source_url,
-                    action,
-                    read_scope,
-                    locator,
-                    observed_at or now,
-                    now,
-                    key,
-                ),
+            facts = (
+                paper_id,
+                version_id,
+                identifier,
+                project,
+                agent,
+                task_id,
+                source_url,
+                action,
+                read_scope,
+                locator,
             )
-        return cur.rowcount == 1
+            cur = c.execute(
+                "INSERT INTO observations (event_id,paper_id,version_id,identifier,project,"
+                "agent,task_id,source_url,action,read_scope,locator,observed_at,created_at,ident_key) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(event_id) DO NOTHING",
+                (event_id, *facts, observed_at or now, now, key),
+            )
+            if cur.rowcount:
+                return True
+            previous = c.execute(
+                "SELECT paper_id,version_id,identifier,project,agent,task_id,source_url,action,read_scope,locator "
+                "FROM observations WHERE event_id=?",
+                (event_id,),
+            ).fetchone()
+            if tuple(previous) != facts:
+                raise LibraryError(
+                    "idempotency_conflict", "event_id already used for a different observation"
+                )
+            return False
 
     def observations_for(self, paper_id: str) -> list[dict[str, Any]]:
         with self.read() as c:
@@ -997,7 +1023,12 @@ class Registry:
 
     # -- annotations (ADR 0009) ---------------------------------------------------------------
     def insert_annotation(
-        self, row: dict[str, Any], fts_text: str, *, allow_revert: bool = False
+        self,
+        row: dict[str, Any],
+        fts_text: str,
+        *,
+        allow_revert: bool = False,
+        implicit_version: bool = False,
     ) -> tuple[dict[str, Any], bool]:
         """Append a note. Returns ``(row, created)``; an existing idempotency key returns that row.
 
@@ -1017,11 +1048,12 @@ class Registry:
                 "SELECT * FROM annotations WHERE idempotency_key=?", (row["idempotency_key"],)
             ).fetchone()
             if dup is not None:
-                if (
-                    dup["content_json"] != row["content_json"]
-                    or dup["evidence_origins_json"] != row["evidence_origins_json"]
-                    or dup["paper_id"] != row["paper_id"]
-                ):
+                if allow_revert:
+                    fields: tuple[str, ...] = ("paper_id", "content_json", "evidence_origins_json")
+                else:
+                    # An unpinned retry keeps the originally selected artifact, even after a new edition.
+                    fields = tuple(k for k in row if not (implicit_version and k == "version_id"))
+                if any(dup[k] != row[k] for k in fields):
                     raise IdempotencyConflict(row["idempotency_key"])
                 superseded = prev is not None and prev["annotation_id"] != dup["annotation_id"]
                 if not (allow_revert and superseded):

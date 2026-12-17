@@ -96,6 +96,20 @@ def test_durable_mixed_batch_partial_rejection_and_no_parse_for_text(
         )
 
 
+def test_import_root_alias_does_not_allow_nested_links(lib: Library, tmp_path: Path) -> None:
+    doc = item(lib)
+    root = lib.cfg.library.import_dirs[0]
+    alias = tmp_path / "linked"
+    alias.symlink_to(root, target_is_directory=True)
+    (root / "nested").symlink_to(root, target_is_directory=True)
+    lib.cfg.library.import_dirs = [alias]
+    paths = [alias / "README.md", root / "README.md", alias / "nested/README.md", alias / "missing"]
+    batch = [dict(doc, path=str(p), item_id=str(i)) for i, p in enumerate(paths)]
+    receipts = survey_intake.submit_survey(lib, "alias", "test", batch)["items"]
+    assert [r["status"] for r in receipts] == ["accepted", "accepted", "rejected", "rejected"]
+    assert all(r["error_code"] == "path_not_allowed" for r in receipts[2:])
+
+
 def test_racing_duplicate_submissions_and_project_attribution(lib: Library) -> None:
     doc = item(lib)
 

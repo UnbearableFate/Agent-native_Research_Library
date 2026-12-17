@@ -18,7 +18,7 @@ from .acquisition import provider as acquisition_provider
 from .acquisition import transfer as acquisition_transfer
 from .config import Config, load_config
 from .export import cli as export_cli
-from .library import Library, LibraryError
+from .library import Library, LibraryError, unix_uid
 from .ragflow import RagflowError
 from .retrieval import read_paper, search_local
 from .security import redact
@@ -74,6 +74,10 @@ def _main(
     config: Annotated[Path | None, typer.Option("--config", help="config.yaml")] = None,
     verbose: Annotated[bool, typer.Option("--verbose")] = False,
 ) -> None:
+    try:
+        unix_uid()
+    except LibraryError as exc:
+        _fail(exc, False)
     _state["config"] = config
     logging.basicConfig(
         level=logging.DEBUG if verbose else logging.WARNING,

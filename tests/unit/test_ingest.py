@@ -179,6 +179,19 @@ def test_transient_ragflow_errors_retry_then_succeed(lib: Library, fake_rf: Fake
 # -- security at the service boundary ------------------------------------------------------
 
 
+def test_repeat_import_preserves_each_task_once(lib: Library, tmp_path: Path) -> None:
+    path = tmp_path / "inbox" / "a.pdf"
+    path.parent.mkdir()
+    path.write_bytes(make_pdf("a"))
+    result = service.import_pdf(lib, str(path), project="p", task_id="one")
+    with lib.registry.write() as c:
+        c.execute("UPDATE observations SET event_id=?", (f"fetched:import:{result['digest']}:p",))
+    for task in ("one", "two", "two"):
+        result = service.import_pdf(lib, str(path), project="p", task_id=task)
+    rows = lib.registry.observations_for(result["paper_id"])
+    assert sorted(row["task_id"] for row in rows) == ["one", "two"]
+
+
 def test_import_is_confined_to_approved_directories(lib: Library, tmp_path: Path) -> None:
     ok = tmp_path / "inbox"
     ok.mkdir()

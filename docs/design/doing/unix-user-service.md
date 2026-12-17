@@ -1,6 +1,6 @@
 # Trusted Unix collaboration on one ANRL host
 
-**Design only.** Baseline: `develop` at `cf40f9d`. This replaces the service proposal. It does not change the running library, grant access or authorize migration. See the [agent setup guide](../../anrl-setup.md).
+**Implementation started; not ready for shared use.** Baseline: `develop` at `cf40f9d`. This replaces the service proposal. CLI and MCP now check real and effective UIDs. `doctor --json` (library check) and `get_research_policy` expose `actor.uid` and a nullable `actor.login`. Records are not yet UID-scoped. Do not grant access or migrate a running library. See the [agent setup guide](../../anrl-setup.md).
 
 An ordinary Linux account runs the existing CLI or stdio MCP process on the library host. It calls `Library` directly. Everyone uses the same local SQLite registry, archive, queue and existing worker. SSH merely starts the same command as the login user; all paths refer to that host. Do not mount SQLite on clients.
 

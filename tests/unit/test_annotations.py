@@ -130,6 +130,30 @@ def test_explicit_idempotency_key(lib: Library) -> None:
     assert code_of(e) == "idempotency_conflict"
 
 
+@pytest.mark.parametrize(
+    "first,second", [("metadata_only", "fulltext"), ("fulltext", "metadata_only")]
+)
+def test_explicit_key_cannot_change_evidence(lib: Library, first: str, second: str) -> None:
+    pid, _ = make_paper(lib)
+    original = save(lib, pid, idempotency_key="key", basis=first)
+    for change in ({"basis": second}, {"basis": first, "model": "another-model"}):
+        with pytest.raises(LibraryError) as exc:
+            save(lib, pid, idempotency_key="key", **change)
+        assert code_of(exc) == "idempotency_conflict"
+    assert save(lib, pid, idempotency_key="key", basis=first) == {**original, "duplicate": True}
+
+
+def test_unpinned_note_retry_keeps_original_artifact(lib: Library) -> None:
+    pid, first = make_paper(lib)
+    original = save(lib, pid, idempotency_key="key")
+    _, second = make_paper(lib, label="v2", digest="b" * 64)
+    assert first != second and original["version_id"] == first
+    assert save(lib, pid, idempotency_key="key") == {**original, "duplicate": True}
+    with pytest.raises(LibraryError) as exc:
+        save(lib, pid, idempotency_key="key", version_id=second)
+    assert code_of(exc) == "idempotency_conflict"
+
+
 def test_revising_claim_sources_preserves_the_old_attribution(lib: Library) -> None:
     pid, _ = make_paper(lib)
     first = [{"source_url": "https://example.org/a", "locator": "Table 1"}]

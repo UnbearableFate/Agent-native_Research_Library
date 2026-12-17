@@ -174,6 +174,9 @@ def test_record_access_is_idempotent_and_never_upgrades_scope(lib: Library) -> N
     b = service.record_access(lib, event_id="e1", identifier="arxiv:2402.12345", action="cited")
     assert a["recorded"] and not b["recorded"] and b["duplicate"]
     assert a["resolved"] is False  # unknown paper: kept as unresolved observation
+    with pytest.raises(LibraryError) as conflict:
+        service.record_access(lib, event_id="e1", identifier="arxiv:2402.12345", action="fetched")
+    assert conflict.value.code == "idempotency_conflict"
     c = service.record_access(lib, event_id="e2", identifier="arxiv:2402.12345", action="fetched")
     assert c["recorded"]
     with pytest.raises(LibraryError):

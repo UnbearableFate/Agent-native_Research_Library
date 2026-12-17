@@ -219,6 +219,7 @@ def save_annotation(
             },
             fts_text,
             allow_revert=not idempotency_key,
+            implicit_version=version_id is None and basis == "fulltext",
         )
     except IdempotencyConflict as e:
         raise LibraryError(
@@ -228,11 +229,11 @@ def save_annotation(
         ) from e
     return {
         "annotation_id": row["annotation_id"],
-        "paper_id": pid,
+        "paper_id": row["paper_id"],
         "version_id": row["version_id"],
-        "kind": kind,
+        "kind": row["kind"],
         "revision": row["revision"],
-        "basis": basis,
+        "basis": row["basis"],
         "basis_checked": "declared; the library only checks that an archived artifact exists for fulltext",
         "duplicate": not created,
         "generated": True,

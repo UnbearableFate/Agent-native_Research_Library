@@ -8,6 +8,7 @@ from typing import Any
 from . import service
 from .identifiers import TEXT_ID_RE as _TEXT_ID
 from .identifiers import paper_identifier as _as_paper
+from .labels import optional_task_label
 from .library import Library
 from .schemas import PaperIdentifier
 
@@ -25,12 +26,15 @@ def reconcile_report(
         if ident is not None:
             ids.setdefault(f"{ident.namespace.value}:{ident.value}", ident)
     base = hashlib.blake2b(f"{agent}|{task_id}".encode(), digest_size=12).hexdigest()
+    task_id = optional_task_label(task_id)
     new = known = 0
     unresolved: list[str] = []
     for ref in ids:
         r = service.record_access(
             lib,
-            event_id=f"reconcile:{base}:{ref}",
+            event_id=service.scoped_event_id(
+                lib, f"reconcile:{base}:{ref}", project, agent, task_id
+            ),
             identifier=ref,
             action="cited",
             scope="unknown",

@@ -20,7 +20,7 @@ from typing import Any
 from . import text_index
 from .library import MOVED_TO_FILE, Library, LibraryError
 from .ragflow import RagflowError
-from .registry import _relocation
+from .registry import _relocation, checked_migrations
 from .schemas import VersionState, utcnow
 from .service import PARSE_VERDICT_ERRORS, TRANSIENT_INDEX_ERRORS
 from .storage import Archive, hash_file
@@ -227,8 +227,13 @@ def restore(src: Path, home: Path) -> dict[str, Any]:
     manifest = json.loads(mf.read_text())
     if manifest.get("includes_native") and not (src / "native").is_dir():
         raise LibraryError("invalid_backup", "missing native cache declared by manifest")
+    registry = src / "registry.sqlite3"
+    with contextlib.closing(
+        sqlite3.connect(registry.absolute().as_uri() + "?mode=ro", uri=True)
+    ) as db:
+        checked_migrations(db)
     home.mkdir(parents=True, exist_ok=True, mode=0o700)
-    shutil.copy2(src / "registry.sqlite3", home / "registry.sqlite3")
+    shutil.copy2(registry, home / "registry.sqlite3")
     if (src / "metadata").is_dir():
         shutil.copytree(src / "metadata", home / "metadata")
     if (src / "archive").is_dir():

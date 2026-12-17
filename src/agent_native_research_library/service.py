@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import shutil
 import tempfile
@@ -48,6 +50,22 @@ TRANSIENT_INDEX_ERRORS = frozenset(
 # verdicts of the parser about one document. A first one may still be the parser being down, so
 # `reindex` retries it once (index_documents.parse_failures) before sidelining the document.
 PARSE_VERDICT_ERRORS = frozenset({"parse_failed", "empty_parse", "parse_timeout"})
+
+
+def scoped_event_id(
+    lib: Library, base: str, project: str | None, agent: str | None, task_id: str | None
+) -> str:
+    """Preserve published event IDs while distinguishing further tasks on the same source."""
+    scope = (project, agent, task_id)
+    with lib.registry.read() as c:
+        if c.execute(
+            "SELECT 1 FROM observations WHERE event_id=? AND project IS ? AND agent IS ? AND task_id IS ?",
+            (base, *scope),
+        ).fetchone():
+            return base
+    suffix = hashlib.blake2b(json.dumps([base, *scope]).encode(), digest_size=12).hexdigest()
+    # Keep the source prefix, but fit record_access's 300-character limit even for long DOIs.
+    return f"{base[:275]}:{suffix}"
 
 
 def import_pdf(
@@ -109,7 +127,7 @@ def import_pdf(
         license_=None,
     )
     reg.record_observation(
-        f"fetched:import:{digest}:{project or ''}",
+        scoped_event_id(lib, f"fetched:import:{digest}:{project or ''}", project, agent, task_id),
         action=Action.FETCHED.value,
         paper_id=out_id.paper_id,
         version_id=vid,
@@ -328,8 +346,6 @@ def doctor(lib: Library) -> dict[str, Any]:
     def add(name: str, level: str, detail: str, **extra: Any) -> None:
         checks.append({"check": name, "level": level, "detail": detail, **extra})
 
-    import json
-
     from . import autonomy
     from .acquisition.policy import capabilities
 
@@ -347,11 +363,12 @@ def doctor(lib: Library) -> dict[str, Any]:
         "library",
         "ok",
         f"config={cfg.config_file or '(built-in defaults)'} home={cfg.home} "
-        f"dataset={cfg.ragflow.primary_dataset} library_id={reg.library_id()}",
+        f"dataset={cfg.ragflow.primary_dataset} library_id={reg.library_id()} uid={lib.actor_uid}",
         config_file=str(cfg.config_file) if cfg.config_file else None,
         home=str(cfg.home),
         dataset=cfg.ragflow.primary_dataset,
         library_id=reg.library_id(),
+        actor=lib.actor(),
     )
     moved = reg.relocation()
     if moved is not None:
