@@ -1,0 +1,16 @@
+[Unit]
+Description=Research Library authenticated transfer supervisor
+ConditionHost=fern01
+After=anrl-worker.service
+
+[Service]
+Type=simple
+UMask=0077
+NoNewPrivileges=yes
+ExecStartPre=%h/.local/share/anrl/current/venv/bin/python -I %h/.local/share/anrl/ops/fern01.py worker
+ExecStart=%h/.local/share/anrl/current/venv/bin/research-library-host serve
+Restart=on-failure
+RestartSec=15
+
+[Install]
+WantedBy=default.target
