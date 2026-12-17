@@ -115,7 +115,15 @@ def log(c: sqlite3.Connection, run: str, kind: str, **facts: Any) -> None:
     c.execute("INSERT INTO events(run,kind,payload) VALUES(?,?,?)", (run, kind, json.dumps(facts)))
 
 
-def open_run(lib: Library, issuer: str, task: str, request: str, spec: Scope) -> str:
+def open_run(
+    lib: Library,
+    issuer: str,
+    task: str,
+    request: str,
+    spec: Scope,
+    *,
+    enrollment: tuple[int, list[str]] | None = None,
+) -> str:
     """Host-only: issuer/task come from authenticated launcher, never model input."""
     p, a = policy.read(lib)
     require(
@@ -174,6 +182,9 @@ def open_run(lib: Library, issuer: str, task: str, request: str, spec: Scope) ->
             limit=a.scout.max_parallel,
             target=p.workflows[spec.workflow].min_papers,
         )
+        if enrollment is not None:
+            protocol, queries = enrollment
+            log(c, run, "owner_enrolled", task=task, queries=queries, protocol=protocol)
         return run
 
 

@@ -31,6 +31,7 @@ from . import (
     working,
 )
 from .acquisition import api as acquisition_api
+from .acquisition import binding as skill_binding
 from .acquisition import policy as acquisition_policy
 from .config import load_config
 from .library import Library, LibraryError
@@ -779,10 +780,15 @@ def validate_working_pair(request: working.Validation) -> dict[str, Any]:
 
 
 @_tool("research")
-def acquisition(run: str, command: acquisition_api.Command) -> dict[str, Any]:
-    """Use a host-issued private run handle. Local search before screening all relevant works.
-    Progress separates usage, breadth, acquisition and answer. Read verified native text by key;
-    publish only a foreground snapshot. No host grants, launches or remote access here."""
+def acquisition(run: str, command: skill_binding.Bind | acquisition_api.Command) -> dict[str, Any]:
+    """For managed research first use run='auto', command={op:'bind',workflow,topic}.
+    Public topics only; public_arxiv=true allows transfer of screened public editions.
+    Explicit Prefill only. Reuse returned private run for local, screen, progress and reads.
+    No Scout launch or public search here. Binding is not proof of delivery."""
+    if isinstance(command, skill_binding.Bind):
+        if run != "auto":
+            raise ToolError("bind_requires_auto")
+        return skill_binding.request(lib(), command)
     return acquisition_api.apply(lib(), run, command)
 
 

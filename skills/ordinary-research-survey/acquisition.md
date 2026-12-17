@@ -1,5 +1,17 @@
 # Managed literature acquisition
 
+### Automatic binding (Claude Code, Codex, Pi)
+
+For a full survey, Deep, formal Novelty or explicitly requested Prefill, **first obtain the task yourself**. Reuse a matching private handle if supplied. Otherwise connect the research MCP group if split and call `acquisition` directly, e.g.:
+
+```json
+{"run":"auto","command":{"op":"bind","workflow":"ordinary-research-survey","topic":"graph clustering","public_arxiv":true}}
+```
+
+Use the actual workflow: `ordinary-research-survey`, `deep-research`, `novelty-check.standard`, `novelty-check.rigorous` or `research-prefill` (only the last requires `explicit_prefill:true`, and only after a direct user request). No bind for direct lookups, Quick or no-storage tasks. Use a stable public topic, never confidential proposal text, private claims or secrets. Default project is `default`. Preserve exclusions and any explicit ISO `cutoff`; if omitted the newest matching scope resumes even across days (today for a new task). For an explicit refresh use the requested new cutoff. Verify the returned date against the request. Set `public_arxiv:true` only for permitted public discovery and delivery of screened public arXiv editions; omit for local-only. Do not change scope to bypass a refusal or stop. If there is no safe public label, work locally outside managed mode.
+
+Use the returned `run` privately for every subsequent command, not `auto`. Check `progress` before continuing, especially on resume. On reconnect repeat the identical binding including the original cutoff. Do not ask the user for a handle, launch the operator CLI, or infer failure from an unbound policy snapshot. No Scout slots or public queries are issued by binding. Search directly with permitted tools after local lookup, submit every relevant edition via `screen` (pin an actual arXiv version for transfer). Never silently switch to unapproved search or upload. On an unavailable tool or denial use the caller's gap behavior.
+
 Require protocol 3. A missing or stale bridge is a capability gap, not a request for setup parameters. Use `{"op":"holdings","query":""}` for a metadata census. Continue with `after=next_after` until null. Check exact dates separately. Prefill uses metadata only; never call body search, read or synthesis for it.
 
 Use only with the matching trusted host task and private run capability. Do not start another workflow. Only the host may open tasks, approve public queries, operate transfers, account for usage or dispatch children. Never send run handles, private claims, or secrets to providers. No sharing means no transmission, delegation or intake. If a requested managed operation is unavailable, preserve the gap; do not silently switch to unmanaged execution. Existing artifact, independent review and owner gates still apply.

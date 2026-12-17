@@ -53,10 +53,10 @@ def principal(task: str) -> Principal:
 def enroll(lib: Library, scope: ledger.Scope, queries: list[str]) -> Bridge:
     require(policy.capabilities(lib).get("staging_approved"), "staging_not_approved")
     task = secrets.token_hex(24)
-    b = Bridge(lib, lambda: principal(task), "owner-v1", scope)
-    with ledger.transaction(lib) as c:
-        ledger.log(c, b.run, "owner_enrolled", task=task, queries=queries, protocol=PROTOCOL)
-    return b
+    run = ledger.open_run(
+        lib, principal(task).issuer, task, "owner-v1", scope, enrollment=(PROTOCOL, queries)
+    )
+    return attach(lib, run)[0]
 
 
 def attach(lib: Library, run: str) -> tuple[Bridge, list[str]]:
@@ -125,8 +125,23 @@ def connected(lib: Library) -> bool:
         return True
 
 
-def daemon(lib: Library) -> None:
+def daemon(lib: Library, projects: set[str]) -> None:
+    from threading import Thread
+
+    from .binding import listen
+
     with provider.lock(lib, "owner-pump-v1"):
+
+        def serve_bindings() -> None:
+            while True:
+                try:
+                    listen(lib, projects)
+                except Exception as exc:
+                    print(json.dumps({"listener_offline": error(exc)}), flush=True)
+                    time.sleep(15)
+
+        if projects:
+            Thread(target=serve_bindings, daemon=True).start()
         while True:
             cycle(lib)
             time.sleep(4)
@@ -272,7 +287,13 @@ def main() -> None:
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
     subs = parser.add_subparsers(dest="action", required=True)
-    for name in ("serve", "health", "list"):
+    subs.add_parser("serve").add_argument(
+        "--skill-project",
+        action="append",
+        default=[],
+        help="Allow same-owner local skill binding for this configured project, including public arXiv transfer intents",
+    )
+    for name in ("health", "list"):
         subs.add_parser(name)
     create = subs.add_parser("start")
     create.add_argument("--project", default="default")
@@ -300,7 +321,7 @@ def main() -> None:
         require(config.is_file() and not config.is_symlink(), "missing_private_config")
         lib = checked_library(config)
         if args.action == "serve":
-            daemon(lib)
+            daemon(lib, set(args.skill_project))
             return
         if args.action == "health":
             print(
