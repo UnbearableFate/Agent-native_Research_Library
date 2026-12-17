@@ -4,8 +4,8 @@
 # Synthesis stays with the current main agent. Review targets are model@CLI.
 agents:
   scout:
-    # Omit for Ordinary 5, Deep/Novelty/Prefill 16. Explicit value overrides all per caller.
-    # max_parallel: 5
+    # Main and reviewer share one host-task ceiling. Zero disables Scouts.
+    max_parallel: 0
     models: [gpt-6-luna, haiku-5.5]
     effort: xhigh
   review:
@@ -13,6 +13,19 @@ agents:
     allow_scout: true
     models: [opus-5.5@claude, gpt-6.3-astra@pi]
     effort: high
+# Optional settings at the trusted default path only. See docs/acquisition.md.
+# research:
+#   library_id: REPLACE
+#   projects: [example]
+#   providers: [arxiv, doi]
+#   token_budget: 900000
+#   workflows:
+#     ordinary-research-survey: {min_papers: 10}
+#     deep-research: {min_papers: 40}
+#     novelty-check.standard: {min_papers: 20}
+#     novelty-check.rigorous: {min_papers: 40}
+#     research-prefill: {min_papers: 100}
+# grants: {library_id: REPLACE, projects: [example], drafts: false, working: false, cache: false}
 library:
   home: ~/.local/share/research-library   # registry, archive, metadata, logs
   import_dirs: []                          # source directories allowed for survey submissions and local PDF import

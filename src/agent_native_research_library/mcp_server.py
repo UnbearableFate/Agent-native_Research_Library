@@ -105,20 +105,22 @@ def _wrap(fn: Callable[..., Any]) -> Callable[..., Any]:
 
 
 @_tool("research")
-def get_research_policy(
-    main_model: str, workflow: research_policy.Workflow = "ordinary-research-survey"
-) -> dict[str, Any]:
+def get_research_policy(main_model: str, workflow: research_policy.Workflow) -> dict[str, Any]:
     """Host dispatch hints, cross-family first. Verify permissions and actual models before use.
-    Direct v1 is per caller. Managed v2 shares slots per host task. No launch or packet sent."""
-    from .config import AgentsConfig
+    Shared task slots require host admission. No launch or packet sent."""
+    from .authority import snapshot
+    from .config import AgentsConfig, Config
 
-    managed = acquisition_policy.capabilities(lib())
-    agents = (
-        AgentsConfig.model_validate(managed["agents"])
-        if managed.get("agents", {}).get("scout", {}).get("max_parallel")
-        else AgentsConfig()
-    )
-    state = autonomy.capabilities(lib())
+    settings: Config | LibraryError
+    try:
+        settings = snapshot(lib().cfg)
+    except LibraryError as exc:
+        settings = exc
+    managed = acquisition_policy.capabilities(lib(), settings)
+    agents = AgentsConfig.model_validate(managed.get("agents", {}))
+    if managed["state"] != "configured":
+        agents.scout.max_parallel = 0
+    state = autonomy.capabilities(lib(), settings)
     ctx = get_context()
     isolated = (
         not ctx._is_modern_protocol()

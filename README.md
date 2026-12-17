@@ -2,18 +2,18 @@
 
 A shared local research library for agents. Answer concepts and supplied-text questions directly when no outside evidence is needed. Resolve known identifiers directly and check holdings before public discovery. Queue permitted originals incrementally; answer from actual reads without waiting for indexing. Report consequential gaps, including failed intake. A worker handles archival and indexing in the background.
 
-[Opt-in managed acquisition v2](docs/acquisition.md) shares a soft token signal and hard Scout slots per authenticated host task. `min_papers` measures breadth, not reading. Prefer local originals and pursue every relevant lawful edition, including unread ones. No automatic Prefill or unattended activation.
+[Host-managed acquisition](docs/acquisition.md) shares a soft token signal and hard Scout slots per authenticated host task. `min_papers` measures breadth, not reading. Prefer local originals and pursue every relevant lawful edition, including unread ones. No automatic Prefill or unattended activation.
 
 ## Choose the research workflow
 
 - `ordinary-research-survey`: answer a focused question and queue relevant permitted originals.
 - `deep-research`: investigate a domain; for reusable knowledge build, refresh or patch a survey and a version-linked problem inventory. See the [Muon live acceptance scenario](tests/scenarios/deep-research-muon.md).
 - `novelty-check`: screen for nearby work without changing verdicts, compare claims formally or add rigorous independent challenge. A domain search is not a novelty search.
-- `research-prefill`: explicitly start a supervised metadata and abstract screening run. [Commands and example](skills/research-prefill/SKILL.md). No scheduling, full-text review or synthesis.
+- `research-prefill`: explicitly start a supervised metadata and abstract screening run. [Host procedure](skills/research-prefill/SKILL.md). No scheduling, full-text review or synthesis.
 
 Infer the workflow and depth. Ask only if a consequential choice has no safe default. Work directly without a policy lookup when no dispatch is needed. Honor stronger host rules; updating this checkout does not replace installed instructions.
 
-Install all four together with `integrations/install.sh`. Configure `agents` as in `config.example.yaml`. `get_research_policy` returns ordered host dispatch hints, not a process launcher. Review targets use `model@CLI`; prefer a verified different model family. The main agent synthesizes. Only in legacy mode do main and reviewer each have their own Scout limit. Managed v2 uses one shared host-task pool. Pass the exact skill name as `workflow`: Ordinary and legacy calls default to 5, Deep, Novelty and Prefill to 16. An explicit `agents.scout.max_parallel` overrides **all** workflows; remove a copied `5` to adopt these defaults. Host permission, capacity and provider limits can reduce them to zero. See the [shared search guide](skills/ordinary-research-survey/search-strategy.md). `record_search_receipt` and `get_search_receipts` preserve host-reported attempts, not independently verified coverage. Use the CLI against the same library to audit and save dossiers; drafts are not confirmed knowledge.
+Install all four together with `integrations/install.sh`. Configure `agents` as in `config.example.yaml`. `get_research_policy` returns ordered host dispatch hints, not a process launcher. Review targets use `model@CLI`; prefer a verified different model family. The main agent synthesizes. Pass the exact skill name as `workflow`. Main and reviewer share `agents.scout.max_parallel` per authenticated task. No explicit pool or no verified admission means zero Scouts. See the [shared search guide](skills/ordinary-research-survey/search-strategy.md). `record_search_receipt` and `get_search_receipts` preserve host-reported attempts, not independently verified coverage. Use the CLI against the same library to audit and save dossiers; drafts are not confirmed knowledge.
 
 ## Run an ordinary survey
 
@@ -36,7 +36,7 @@ from the checkout if not already configured. For a non-default config, pass
 set to an absolute path, or set `env.RESEARCH_LIBRARY_CONFIG` on every split entry.
 Reload or restart the host after changes.
 
-The default `research-library-mcp` exposes the 25 standard tools. The separate `--profile acquisition` exposes only the managed run tool; it is not enabled by `full`. Prefer a single lazy
+The default `research-library-mcp` exposes 30 standard tools, including `acquisition` but not `dossier-write`. Restart all clients and verify protocol 3 after switching. Prefer a single lazy
 or deferred registration if the host already defers individual schemas (including
 Pi built-in MCP with codemode, which starts all enabled servers). For hosts
 that load every schema on connection, use the [split example](integrations/pi/mcp.split.example.json):
@@ -49,7 +49,7 @@ if the host exposes all four directly, splitting saves no context.
 |---|---:|---|
 | `core` | 7 | Search papers and notes, inspect metadata, read originals, list/get dossiers, record access |
 | `intake` | 4 | Submit materials, inspect submission receipts, progress and ingestion |
-| `research` | 11 | Dispatch policy, search receipts, save notes, research reviews, local audit, selection and plans |
+| `research` | 12 | Managed acquisition, dispatch policy, search receipts, save notes, research reviews, local audit, selection and plans |
 | `dossier-write` | 5 | Explicit opt-in only: stage, save drafts, check receipts, freeze and validate |
 | `novelty` | 7 | Proposal state, claims, evidence, assessment, review and report |
 
@@ -89,7 +89,7 @@ To move a library: stop workers and writers, run `research-library relocate NEW_
 `library.home` at `NEW_HOME` in the config file and restart the worker and the agent sessions. From
 the moment the move starts every process still using the old home can read but not write
 (`library_moved`); the old home is kept until you delete it. See
-[`docs/design/old/operations.md`](docs/design/old/operations.md#choosing-and-moving-a-library).
+[storage migration precautions](docs/fern01-storage-migration.md).
 
 ## Local operations
 

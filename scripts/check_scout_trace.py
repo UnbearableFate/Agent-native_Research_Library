@@ -21,7 +21,7 @@ def audit(
     peak: Counter[str] = Counter()
     live: dict[str, str] = {}
     seen = set()
-    reviewing = False
+    shared_peak = 0
     waits = 0
     previous = None
     for n, event in enumerate(events, 1):
@@ -32,16 +32,12 @@ def audit(
         action, caller, key = event["action"], event["caller"], event["id"]
         if not isinstance(key, str) or not key.strip() or caller not in ("main", "reviewer"):
             raise ValueError(f"{n}: invalid assignment")
-        if caller == "reviewer":
-            if (
-                "main" in live.values()
-                or workflow in ("ordinary-research-survey", "research-prefill")
-                or not policy["review"]["allow_scout"]
-            ):
-                raise ValueError(f"{n}: reviewer pool not permitted")
-            reviewing = True
-        elif reviewing:
-            raise ValueError(f"{n}: main pool reopened during review")
+        if caller == "reviewer" and (
+            workflow in ("ordinary-research-survey", "research-prefill")
+            or not policy["review"]["allow_scout"]
+        ):
+            raise ValueError(f"{n}: reviewer pool not permitted")
+
         if action in ("launch", "wait"):
             if key in seen:
                 raise ValueError(f"{n}: duplicate assignment")
@@ -52,7 +48,8 @@ def audit(
             live[key] = caller
             if len(live) > limit:
                 raise ValueError(f"{n}: exceeds capacity {limit}")
-            peak[caller] = max(peak[caller], len(live))
+            shared_peak = max(shared_peak, len(live))
+            peak[caller] = max(peak[caller], list(live.values()).count(caller))
         elif live.get(key) != caller:
             raise ValueError(f"{n}: unknown owner")
         elif action in ("completed", "cancelled"):
@@ -63,6 +60,7 @@ def audit(
         "workflow": workflow,
         "limit": limit,
         "peak": dict(peak),
+        "shared_peak": shared_peak,
         "waits": waits,
         "launches": len(seen),
         "unresolved": sorted(live),

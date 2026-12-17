@@ -123,7 +123,7 @@ ReviewTarget = Annotated[
 
 
 class ScoutConfig(_Model):
-    max_parallel: int = Field(0, ge=1, strict=True)
+    max_parallel: int = Field(0, ge=0, strict=True)
     models: list[ModelName] = Field(default_factory=lambda: ["gpt-6-luna", "haiku-5.5"])
     effort: Effort = "xhigh"
 

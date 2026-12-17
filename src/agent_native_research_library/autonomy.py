@@ -6,6 +6,7 @@ from typing import Any
 
 from . import audit, dossiers, refresh
 from .authority import snapshot
+from .config import Config
 from .errors import LibraryError
 from .library import Library
 from .settings import Grants as Policy
@@ -24,9 +25,11 @@ def require(ok: object, code: str) -> None:
         raise LibraryError(code, code.replace("_", " "))
 
 
-def load(lib: Library) -> tuple[str, Policy | None]:
+def load(lib: Library, settings: Config | LibraryError | None = None) -> tuple[str, Policy | None]:
     try:
-        p = snapshot(lib.cfg).grants
+        if isinstance(settings, LibraryError):
+            raise settings
+        p = (settings or snapshot(lib.cfg)).grants
         if p is None:
             return "absent", None
         if p.library_id != lib.registry.library_id():
@@ -44,8 +47,8 @@ def authorize(lib: Library, expected: str, project: str, action: str) -> str:
     return digest(p.model_dump(mode="json"))
 
 
-def capabilities(lib: Library) -> dict[str, Any]:
-    state, p = load(lib)
+def capabilities(lib: Library, settings: Config | LibraryError | None = None) -> dict[str, Any]:
+    state, p = load(lib, settings)
     return dict(
         library_id=lib.registry.library_id(),
         policy_state=state,

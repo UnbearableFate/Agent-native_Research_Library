@@ -5,8 +5,8 @@
 agents:
   # Search, skim PDFs, and extract grounded summaries. Scouts cannot delegate.
   scout:
-    # Omit for Ordinary 5, Deep/Novelty/Prefill 16. Explicit value overrides all per caller.
-    # max_parallel: 5
+    # One shared task ceiling, including reviewer Scouts. Disabled unless configured.
+    max_parallel: 0
     models:
       - gpt-6-luna
       - haiku-5.5

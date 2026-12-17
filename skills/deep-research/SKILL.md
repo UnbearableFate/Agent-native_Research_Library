@@ -5,7 +5,7 @@ description: Build, refresh or patch reusable research knowledge for a target do
 
 # Deep research: target domain
 
-For a matching managed `deep-research` task follow [acquisition.md](../ordinary-research-survey/acquisition.md). Reuse local originals, collect all relevant lawful editions, choose reading depth per question. Preserve inventory links and pinned evidence; provisional reads alone do not satisfy saved-artifact checks. At budget stop finish partial findings, no new reviewer launch; already identified transfers remain eligible under host authority.
+Autonomous discovery requires a matching `deep-research` host task; without one use permitted existing evidence and report the gap. For the managed task follow [acquisition.md](../ordinary-research-survey/acquisition.md). Reuse local originals, collect all relevant lawful editions, choose reading depth per question. Preserve inventory links and pinned evidence; provisional reads alone do not satisfy saved-artifact checks. At budget stop finish partial findings, no new reviewer launch; already identified transfers remain eligible under host authority.
 
 Follow [evidence.md](../ordinary-research-survey/evidence.md). Infer the mode and deliverable. For **analysis alone**, check existing knowledge, investigate (§2) and answer with sources, counterexamples and limitations. No dossier, run directory or review required. For **reusable knowledge**, follow the full workflow. Keep private novelty work separate. Do not generate cross-domain ideas here.
 
@@ -25,7 +25,7 @@ For reusable work keep an authorized run directory. Record run ID, label `domain
 
 Use [search-strategy.md](../ordinary-research-survey/search-strategy.md) with `workflow="deep-research"`. Start locally. Choose relevant views per question: mainstream, negative results, adjacent formulations, evaluation or engineering. Establish definitions, lineage and strongest baselines. Follow citations, historical terms and omissions where useful. Seek conditions reversing the apparent result.
 
-For replayable work log `<run>/<RQ>/<view>` tasks under the label. Pin any compatible Prefill snapshot and parents used as leads. Distinguish prior routes, actual attempts and gaps by question, view, dates and exclusions. Never copy attempts; repeat required searches or flag missing coverage. Reconcile receipts before synthesis.
+For replayable work log `<run>/<RQ>/<view>` tasks under the label. Record the provenance, scope and cutoff of any compatible exported leads. Distinguish prior routes, actual attempts and gaps by question, view, dates and exclusions. Never copy attempts; repeat required searches or flag missing coverage. Reconcile receipts before synthesis.
 
 Submit permitted sources incrementally; reuse bound versions. Check decisive originals yourself. Align task, tokens, model size, tuning, time, hardware, metric and uncertainty as applicable. Mark incomparable results. Stop at sufficient support, diminishing returns or budget. Give each question an answer or bounded gap. Central gaps mean draft, not complete coverage.
 

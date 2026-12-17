@@ -33,7 +33,7 @@ def test_model_at_cli_and_cross_family_priority(tmp_path: Path) -> None:
     cfg.write_text(
         "agents:\n  scout: {max_parallel: 3, models: [cheap]}\n  review: {models: [gpt-test@claude, opus-5.5@claude, sonnet@pi], allow_scout: false}\n"
     )
-    policy = research_policy(load_config(cfg).agents, "openai/gpt-main")
+    policy = research_policy(load_config(cfg).agents, "openai/gpt-main", "deep-research")
     assert policy["scout"]["max_parallel"] == 3
     assert not policy["review"]["allow_scout"]
     choices = policy["review"]["candidates"]
@@ -69,7 +69,9 @@ async def test_deep_research_muon_family(
         async def call(name, **args):
             return (await c.call_tool(name, args)).data
 
-        policy = await call("get_research_policy", main_model="claude-opus-5-5")
+        policy = await call(
+            "get_research_policy", main_model="claude-opus-5-5", workflow="deep-research"
+        )
         assert policy["review"]["candidates"][0]["cli"] == "pi"
         assert policy["scout"]["max_parallel"] == 0
         assert not (await call("list_dossiers", prefix=DOMAIN))["dossiers"]

@@ -30,15 +30,16 @@ link_skills() {
     link_skill "$1" "$skill"
   done
 }
+echo 'Existing registrations are not rewritten. Verify executable/config, restart clients and check protocol 3 with get_research_policy(main_model, workflow) before enabling managed work.'
 if [ "$do_claude" = 1 ]; then
-  if claude mcp get research-library >/dev/null 2>&1; then echo "claude: MCP already registered"
+  if claude mcp get research-library >/dev/null 2>&1; then echo "claude: existing registration; compare full profile to $bin"
   elif [ -f "$cfg" ]; then run claude mcp add --scope user --env "RESEARCH_LIBRARY_CONFIG=$cfg" research-library -- "$bin"
   else run claude mcp add --scope user research-library -- "$bin"; fi
   link_skills "$HOME/.claude/skills"
   echo "claude: optional global discovery policy: integrations/install-policy.sh --claude"
 fi
 if [ "$do_codex" = 1 ]; then
-  if codex mcp get research-library >/dev/null 2>&1; then echo "codex: MCP already registered"
+  if codex mcp get research-library >/dev/null 2>&1; then echo "codex: existing registration; compare full profile to $bin"
   elif [ -f "$cfg" ]; then run codex mcp add --env "RESEARCH_LIBRARY_CONFIG=$cfg" research-library -- "$bin"
   else run codex mcp add research-library -- "$bin"; fi
   link_skills "$HOME/.agents/skills"

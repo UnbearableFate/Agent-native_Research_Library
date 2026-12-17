@@ -448,7 +448,7 @@ def test_reviews_through_the_cli_and_mcp(
 def test_the_policy_marks_argv_as_a_hint(tmp_path: Path) -> None:
     cfg = tmp_path / "config.yaml"
     cfg.write_text(f"library:\n  home: {tmp_path / 'home'}\n")
-    policy = research_policy(load_config(cfg).agents, "claude-opus-5-5")
+    policy = research_policy(load_config(cfg).agents, "claude-opus-5-5", "deep-research")
     assert "not a guarantee" in policy["note"] and "allow_scout" in policy["note"]
     for cand in policy["review"]["candidates"]:
         assert set(cand["argv_enables"]) >= {"web_search", "mcp", "delegation"}

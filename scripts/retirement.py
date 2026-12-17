@@ -41,7 +41,46 @@ def inventory(home: Path, roots: list[Path]) -> dict:
             "entries": sum(1 for _ in root.iterdir()),
             "manual_reconciliation_required": True,
         }
+    user = Path.home()
+    hooks = {}
+    for relative in (
+        ".claude/settings.json",
+        ".claude.json",
+        ".codex/config.toml",
+        ".pi/agent/mcp.json",
+        ".pi/agent/APPEND_SYSTEM.md",
+        ".codex/AGENTS.md",
+        ".claude/CLAUDE.md",
+    ):
+        file = user / relative
+        if not file.is_file() or file.stat().st_size > 16_000_000:
+            hooks[relative] = "unknown" if os.path.lexists(file) else "absent"
+            continue
+        body = file.read_bytes()
+        hooks[relative] = dict(
+            references=body.count(b"research-library"),
+            hooks=body.count(b"hooks"),
+            policy_matches=(
+                Path(__file__).resolve().parents[1] / "integrations/research-library.md"
+            )
+            .read_bytes()
+            .strip()
+            in body,
+        )
+    links = {
+        str(p.relative_to(user)): str(p.resolve()) if p.is_symlink() else "unmanaged"
+        for client in (".claude", ".agents", ".pi/agent")
+        for skill in (
+            "deep-research",
+            "novelty-check",
+            "ordinary-research-survey",
+            "research-prefill",
+        )
+        for p in [user / client / "skills" / skill]
+    }
     return dict(
+        review_before_switch=hooks,
+        skills=links,
         definitions=result,
         roots=counts,
         manual_roots_declared=bool(roots),

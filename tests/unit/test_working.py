@@ -58,7 +58,11 @@ async def test_capabilities(lib, operator):
         (["full", "dossier-write"], "2026-07-28", False),
     ]:
         async with Client(mcp.create_server(profiles), mode=mode) as client:
-            result = (await client.call_tool("get_research_policy", dict(main_model="test"))).data
+            result = (
+                await client.call_tool(
+                    "get_research_policy", dict(main_model="test", workflow="deep-research")
+                )
+            ).data
             assert result["staging_available"] == available
             assert ("stage_dossier" in result["supported"]) == available
 

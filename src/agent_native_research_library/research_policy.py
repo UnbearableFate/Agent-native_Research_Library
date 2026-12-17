@@ -19,9 +19,7 @@ def model_family(model: str) -> str:
     return "other"
 
 
-def research_policy(
-    agents: AgentsConfig, main_model: str, workflow: Workflow = "ordinary-research-survey"
-) -> dict[str, Any]:
+def research_policy(agents: AgentsConfig, main_model: str, workflow: Workflow) -> dict[str, Any]:
     if workflow not in get_args(Workflow):
         raise ValueError(f"unknown research workflow: {workflow}")
     explicit = agents.scout.max_parallel > 0

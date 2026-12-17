@@ -31,7 +31,7 @@ def read(lib: Library) -> tuple[Policy, AgentsConfig]:
     return _check(lib, snapshot(lib.cfg))
 
 
-def capabilities(lib: Library) -> dict[str, Any]:
+def capabilities(lib: Library, settings: Config | LibraryError | None = None) -> dict[str, Any]:
     result: dict[str, Any] = dict(
         build=BUILD,
         protocol=PROTOCOL,
@@ -42,7 +42,9 @@ def capabilities(lib: Library) -> dict[str, Any]:
         limit_scope="host_task",
     )
     try:
-        cfg = snapshot(lib.cfg)
+        if isinstance(settings, LibraryError):
+            raise settings
+        cfg = settings or snapshot(lib.cfg)
         result["agents"] = cfg.agents.model_dump()
         p, a = _check(lib, cfg)
     except LibraryError as exc:
@@ -52,6 +54,7 @@ def capabilities(lib: Library) -> dict[str, Any]:
         schema=2,
         providers=p.providers,
         implemented_providers=["arxiv"],
+        trusted_delivery=["doi"],
         installation_limits=dict(
             max_pdf_bytes=lib.cfg.library.max_pdf_bytes,
             max_archive_bytes=lib.cfg.library.max_archive_bytes,
