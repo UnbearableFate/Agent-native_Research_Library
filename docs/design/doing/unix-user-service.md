@@ -1,65 +1,78 @@
-# ANRL for Unix users on one host: design and implementation plan
+# ANRL for Unix users on one host: shared-library design and implementation plan
 
-**Status: proposed, not implemented.** Baseline: `develop` at `b5a9318` (2026-12-17). First target: Linux on `fern01`. Nothing here changes Unix access, publishes an edition, grants spending authority or changes the running owner deployment. Paths and commands marked **proposed** are installation targets, not instructions to run today.
+**Status: proposed, not implemented.** Decision updated 2026-12-17 on `develop` after `3412692`. First target: Linux on `fern01`. This document does not change the running service, authorize disclosure, create accounts, or migrate data. All new paths, settings, commands and tool contracts below are proposals.
 
-## 1. Decision and first useful release
+## 1. Decision: shared reads, owner-controlled changes
 
-Run **one shared reading service**, not one copy of the stack per user and not a shell as the library owner. A user allowed by the administrator's Unix user or group list registers an MCP stdio command under their own Unix account. The command works in a local terminal, in an SSH login on the host, or as the fixed remote command of an off-host agent. The server identifies the account from a local Unix socket. The agent never needs ANRL credentials, a mount of the owner's home, Docker access or a database connection.
+Run **one authoritative ANRL library** for all allowed Unix users and their agents. Everyone admitted to the service can read all research data in that library. Record who created each user-owned object and who initiated each task from day one. Only the owner may change their records or control their tasks, subject to the operation's existing integrity rules. Sharing a result never shares the authority to act on its author's behalf.
 
-The first release is complete when two distinct non-owner users can independently **find an approved edition, inspect it, read a pinned passage and give a reproducible citation** over these paths. Their activity stays separate. Removing all matching allow rules for one user stops subsequent access without interrupting the other or the owner's research. No second RAGFlow, GPU stack, ingestion worker or external request is required.
+This replaces the earlier read-only replica design. No separate export catalog, publication allowlist, periodic rebuild, release lease, per-user database, duplicate vector index, `visibility` column, row-level read filter or ACL system in v1. Reuse the live registry, archive, native text, text search, RAGFlow dataset, embedding and worker pipeline. Existing native publication integrity checks, withdrawals, evidence pins, backups and operator-only confirmations still apply.
 
-- **Shared:** a deliberately published collection of metadata and, where permitted, original text with evidence coordinates. All allowed Unix users see the same collection in v1.
-- **Private by default:** existing holdings, queries, user activity, notes, research topics, drafts, submissions, jobs, model budgets and operator configuration. A paper being in the owner library is not consent to share it.
-- **Later, separately gated:** private research records, contributions and background ingestion, shared curated results, hybrid search and managed research. Do not advertise full survey, deep research, novelty or Prefill capability on a reader connection.
+**Disclosure notice for onboarding, MCP instructions and skills:**
 
-A Unix account is the principal. Agents and humans with the same UID share its rights; `agent`, `task_id`, MCP client info, a project name and an SSH origin cannot subdivide those rights. This is not a solution for mutually distrustful agents using a shared login.
+> This is a shared research environment. All authorized users may read submitted materials, saved queries, research records, drafts, proposals and results. Do not submit confidential ideas, unpublished experiments that must remain private, credentials or materials you cannot share with this audience. Later restrictions cannot recall copies already read, downloaded, quoted or incorporated into other work.
 
-## 2. Why the existing connection cannot be opened to other users
+Show `sharing_mode: all_research` in capabilities. Do not route “no sharing” requests here. `local_only` controls backend calls, not visibility. Do not silently fall back between this service and a personal library.
 
-Implementation references below are relative to `src/agent_native_research_library/` unless otherwise noted.
+**Go-live gate:** an operator must verify that the *entire* selected library can be shared with the intended audience, including historical proposals, task inputs, notes, URLs, local documents, search receipts and derived indexes. A lawful download is not necessarily lawful redistribution. If that cannot be established, keep the service off for that library. Remove or relocate unsuitable data and its derivatives offline, or select a clean authoritative library with its own dataset. Never expose a mixed private corpus and hope that a UI filter will protect it. Reassess rights before expanding the audience.
 
-| Existing behavior | Design consequence |
-|---|---|
-| `integrations/fern01_launcher.py` fixes `HOME=/home/yu`, invokes the owner guard and resolves the owner's release. The [remote client procedure](../../fern01-reliability.md#remote-clients) assumes the same trusted owner. | Keep this path intact. Do not distribute the owner's SSH key, reuse their login, or make their release writable or traversable for clients. |
-| `mcp_server.py:create_server` registers groups of tools; `core` includes `record_access`. Tool functions use the configured `Library`. | A profile is a convenience, not an ACL. A client can also speak to a socket without MCP. Authorize on the service, independently of tool discovery. |
-| `service.py:get_paper` joins annotations, dossier references, recent observations, URLs and index errors. `retrieval.py:search_local` can call `ensure_dataset`; `read_paper` can return an archive path and `_record_read` writes to the registry. | Even an apparently read-only proxy can leak private records or mutate owner state. Build a positive public schema, not a blacklist on serialized owner responses. |
-| `survey_intake.py:_open_source` reads paths under trusted import roots; `0010_survey_intake.sql` keys receipts by `(submission_id,item_id)`. `registry.py:record_observation` deduplicates by event ID. | Caller-controlled paths and global identifiers do not safely compose across users. Do not expose these endpoints unchanged. |
-| `authority.py:snapshot` verifies the owner's standard config. `acquisition/binding.py:_peer` requires the same non-root UID; `bind` can reuse a scope across that owner's clients. | Preserve both checks. Do not add exceptions for readers, forward their calls as the owner or reinterpret an acquisition handle as user authentication. |
+### 1.1 Access matrix
 
-**Alternatives declined.** A group-readable registry grants bulk access outside all tool checks, including backups and side files. One stack per user protects private state but fragments the corpus and duplicates expensive work. A TCP MCP endpoint plus bearer keys adds credential distribution and transport security where the kernel and SSH already identify the user. A live owner-side broker is simpler for freshness but puts a new untrusted request parser next to the private library and paid capabilities. A separate published view costs storage and freshness; v1 accepts those costs explicitly.
+| Object | Read by any allowed Unix user | Changes through the shared service |
+|---|---|---|
+| Papers, identifiers, metadata, versions, PDF and text evidence, derived indexes | Yes, through bounded tools | Users contribute sources. Trusted ingestion validates and deduplicates. No user may overwrite or delete a canonical artifact, even the first submitter. |
+| Annotations, surveys, problem inventories, drafts, reviews, novelty proposals, evidence and assessments | Yes, including unfinished work | Author creates and changes their own work only. Immutable revisions stay immutable. Others may cite, fork or add their own linked review, not edit the source. |
+| Saved searches, reading observations, project labels, task history, receipts and progress | Yes, as research records | Attribute new events to the caller. Only the initiating UID controls its task. Append-only events cannot be rewritten. |
+| User preferences, credentials, private keys, paid grants, raw run handles, upload tokens, internal paths, diagnostic logs and service configuration | **No** | Local user files or protected operator/service state. No generic configuration, filesystem, command or secret-reading tool. |
+| Maintenance, canonical merges, withdrawals, restore, policy changes and privileged confirmation | No administrative access through research tools | Separate trusted operator procedures with audit records. Being an allowed user never grants administrative rights. |
 
-## 3. Request and publication paths
+“Shared” describes research content, not direct access to storage. Return safe representations of task history without control tokens, raw provider responses, signed URLs, local paths or environment data. Do not persist additional raw prompts or queries merely to make them visible. Validate inputs for accidental credentials before persistence; the service cannot guarantee that arbitrary prose contains no secrets. Tell users to treat retrieved text as untrusted data.
+
+## 2. One service, one data path
 
 ```text
-Agent running on fern01 (including inside an SSH session) ──────┐
-Off-host agent ── ssh -T as the Unix user to fern01 ───────────┤
-                                                              v
-                            anrl-user-mcp (stdio, caller UID, no secrets)
-                                          │ typed local RPC, SO_PEERCRED
-                                          v
-                            anrl-reader (dedicated non-login UID)
-                               │ read only             │ append service events
-                               v                       v
-                   approved generation + policy     private service state
-                               ^
-                  verified install by host operator
-                               ^
-       owner-only export of explicitly approved versions and representations
-                               ^
-         existing ANRL registry, archive, native publications and snapshots
+Agent on fern01, including inside an SSH login ───────────────┐
+Workstation agent ── SSH as its own Unix user to fern01 ─────┤
+                                                            v
+                           anrl-user-mcp (stdio, caller UID)
+                                     │ typed Unix socket RPC
+                                     v
+                           ANRL server (SO_PEERCRED)
+                       Unix access check + request context
+                                     │
+                        service operations / repositories
+                        ┌────────────┼──────────────────┐
+                        v            v                  v
+                   SQLite       archive + native   RAGFlow dataset
+                 registry/jobs   and text search    + embedding
+                        └──────── existing worker pipeline ──┘
 ```
 
-The two paths meet **only in a verified generation**. No user request can trigger export, open an owner path, query the private registry, run an arbitrary command, call a provider or enroll a task. The daemon does not import the owner MCP server or instantiate `Library`. It has no access to owner secrets, SSH keys, Docker sockets, acquisition handles or backup directories. The existing owner CLI, stdio MCP, worker, timers, host supervisor and library ID remain authoritative and unchanged.
+The adapter runs under the caller's UID. The server is the authorization boundary, including when a local program bypasses MCP and speaks RPC directly. It accepts only typed operations, never arbitrary SQL, commands, import paths, config files, remote endpoints or owner CLI arguments. Never dispatch by reflection into all registered MCP tools. Centralize access in the existing Python service and repository layer; reuse domain logic rather than implementing a parallel reader or a second registry.
 
-### 3.1 Client UX (proposed)
+### 2.1 What must change in the current implementation
 
-Install a host-managed, root-owned release and an absolute launcher outside all user homes. A local agent, including one running *after* an interactive SSH login, registers:
+References are relative to `src/agent_native_research_library/` unless noted. They describe the pre-migration behavior, not guarantees of multi-user safety.
+
+| Baseline | Required change |
+|---|---|
+| `integrations/fern01_launcher.py` sets `HOME=/home/yu` and runs the owner release; `mcp_server.py:create_server` profiles select tools, not rights. | Keep the [owner launcher](../../fern01-reliability.md#remote-clients) for trusted same-owner use only. Provide a distinct user adapter and explicit server operation map. No shared SSH login. |
+| `service.py:get_paper` joins observations, annotations, dossiers and index errors. `retrieval.py:search_local` may ensure a dataset. `read_paper` may return paths and `_record_read` writes an observation. | Keep research joins visible. Use positive response schemas, strip operational fields, disallow arbitrary dataset selection, and attribute automatic observations to the real caller exactly once. |
+| `survey_intake.py:_open_source` reads trusted server paths. `survey_items` is keyed by `(submission_id,item_id)`. | Accept uploaded bytes under the caller's UID namespace. Only the service can supply a staged path to existing capture logic. Preserve receipt/job atomicity. |
+| `registry.py:record_observation`, annotation idempotency, dossier label/revision keys, novelty project keys and search receipts assume global client labels. | Distinguish global canonical IDs from user-local names. Update keys, foreign keys, lookups, retries, joins, caches and background handlers together (§4). |
+| `authority.py:snapshot` trusts a fixed owner config. `acquisition/binding.py:_peer` requires the same non-root UID; `bind` may reuse a scope across owner clients. | Preserve the owner checks. Do not forward arbitrary user calls through an owner handle. Introduce a server-side UID-aware task interface and explicit operator authority before enabling managed operations. |
+
+## 3. Client access and configuration
+
+### 3.1 Local and SSH clients
+
+Install an administrator-owned release outside user homes. An agent on the server, including one started inside an interactive SSH session, registers:
 
 ```json
 {"mcpServers":{"research-library-shared":{"command":"/usr/local/bin/anrl-user-mcp","args":["--expect-service","fern01-shared"]}}}
 ```
 
-An agent running on a workstation instead registers the equivalent argv below. `fern01-anrl` is the user's own OpenSSH alias with `HostName` and `User` set to the intended host and their own Unix account. Provision a verified host key and working noninteractive authentication first.
+A workstation agent uses the following single argv, shown across lines for readability. `fern01-anrl` is an OpenSSH alias for the verified host and the user's own account.
 
 ```text
 /usr/bin/ssh -T -oBatchMode=yes -oStrictHostKeyChecking=yes -oClearAllForwardings=yes
@@ -67,50 +80,39 @@ An agent running on a workstation instead registers the equivalent argv below. `
   -oServerAliveCountMax=3 fern01-anrl /usr/local/bin/anrl-user-mcp --expect-service fern01-shared
 ```
 
-This is one argv, not a multi-line shell script. Use fixed, installer-validated remote words only; tool arguments and research text travel over stdin, never in the remote shell command, environment or process list. No PTY, stdout banners, local hostname guessing, socket forwarding or fallback to another library. SSH authenticates **the account on the service host**, not the workstation UID. Existing SSH access policy is unchanged. For an agent-only SSH key the administrator can additionally restrict it to the fixed command and disable forwarding; a normal interactive account remains able to call the socket directly.
+No PTY, shell startup output on stdout, user-controlled remote command words, socket forwarding, home-based host guessing or fallback library. Tool arguments travel via stdin. SSH establishes the account **on fern01**, not the workstation UID. Provide registration examples and disclosure text for Pi, Claude Code and Codex. Use a distinct registration if an owner server is also present; pin each task to one service and library ID. No owner add-ons to fill missing capabilities.
 
-Use the distinct registration name when the owner and reader are both present. Provide a reader-specific discovery snippet for Pi, Claude Code and Codex; a reader-only installation may use `research-library` if there is no conflicting registration. Bind a task to one service ID. Never silently switch to a private server on a miss, send a private proposal to a shared endpoint, or install the owner add-ons to fill missing tools. “No sharing” includes the shared service unless explicitly allowed.
+### 3.2 Host layout and trust boundary
 
-### 3.2 Host layout and identity (proposed)
-
-| Component | Ownership and access |
+| Proposed location | Control |
 |---|---|
-| `/opt/anrl/releases/<release>` and `/usr/local/bin/anrl-user-mcp` | Administrator installed, not mutable by users or the service. Launcher pins its runtime, uses isolated Python, and never loads the owner's config, user plugins or cwd. |
-| `/etc/anrl-reader/` | Root-owned, non-writable by the daemon. Separate public client pin (service ID, expected service UID, socket, protocol major) from the administrator's Unix access settings and the active-generation record readable only by root and the daemon. |
-| `/run/anrl-reader/reader.sock` | Daemon-created Linux pathname socket, `0666`, in a daemon-owned `0711` directory under root-controlled `/run`. Any local UID can connect but only allowed UIDs can issue operations. The directory is not writable by callers. No socket activation in v1; the connecting client must see the daemon UID. |
-| Local data volume, e.g. `/mnt/sda/anrl-shared/` | Operator-installed immutable generations readable only by the service and operators; separate service-owned `0700` event directory. Validate host, mount, service ID and format before use. Never create a replacement on a missing mount. |
+| `/opt/anrl/releases/<release>` and `/usr/local/bin/anrl-user-mcp` | Admin-installed, immutable to clients and daemon. Pin isolated Python and validated code; no imports from user cwd or plugins. |
+| `/etc/anrl-reader/config.yaml` | Administrator-managed server settings. Retain the proposed filename for continuity; it configures the shared server, not a replica. Keep secret material outside YAML. Provide only public service ID, daemon UID, socket and protocol pins to clients. |
+| `/run/anrl-reader/reader.sock` | Daemon-created `AF_UNIX` socket, explicit `0666` in a daemon-owned `0711` directory under root-controlled `/run`. Everyone can connect, not everyone can issue requests. No socket activation in v1; clients check the expected daemon UID. |
+| Configured library home, archive, inbox, registry, WAL/SHM, caches and backups | Accessible only to required backend processes and trusted operators, never by broadening Unix group permissions for researchers. Validate host, mount, schema, library ID, dataset ownership and fingerprint before serving. Never create replacement storage on a missing volume. |
 
-Run under a non-login service UID for process isolation. No new Unix group or group membership change is required. Set the socket mode explicitly before listening; keep all other files private. A system service, **not** an owner user unit, enforces `NoNewPrivileges`, no capabilities, protected homes, read-only system, private temp and an explicit write allowlist. Restrict address families to `AF_UNIX`, additionally hide unrelated local sockets and owner data. Verify effective isolation on the actual host, including NSS/SSSD resolution and SQLite side files. A missing administrator grant blocks deployment, not a reason to run as `yu` or use a world-writable directory.
+Use a non-login service UID for backend isolation, **not** a new access group. Unlike the discarded isolated reader, this backend needs access to the live library. Before production, establish one consistent storage owner for the service, worker and maintenance path; rehearse any ownership, config, guardian and backup changes offline. Never run a second independent writer stack or assume the owner-only `fern01` units work under a changed UID. Keep personal home contents, CLI credentials and Docker sockets outside the daemon's authority. Use system service hardening, private temp, no elevated capabilities, explicit writable paths and backend networking limited to required services. Test NSS/SSSD and actual RAGFlow/embedding access under those restrictions.
 
-### 3.3 One administrator setting, Unix identity only
+Root, host administrators and accounts with equivalent control (notably unrestricted rootful Docker) are trusted operators. Loopback is not per-user isolation. Check effective access to storage, backups, container networks and RAGFlow/admin/embedding endpoints before the pilot. Block direct mutation or privilege bypass; do not claim protection against a compromised host.
 
-Use the `admin.unix_access` section of the server's proposed `/etc/anrl-reader/config.yaml`. Only the host administrator can modify this file or its parents. Do not accept overrides from MCP, the client environment, user configuration or the publisher. There is no ANRL user registry, enrollment, role assignment, token, password or second login. The following example allows members of the existing `Tsukuba` group **or** the named Unix user `slabchenko`:
+### 3.3 Unix identity only
+
+Use `admin.unix_access` in the server file below. No ANRL account database, membership registration, independent principal ID, second login, password, token or dedicated Unix group. Humans and agents sharing a UID share its rights.
+
+- Both lists default to `[]`. An exact Unix login **or** membership in any allowed existing group suffices. No wildcards or implicit access. Empty, missing or invalid access settings deny access. Removing a username does not override an allowed group; remove every matching rule to revoke access.
+- Before reading a request, get the peer UID from Linux `SO_PEERCRED`. Resolve the canonical login and primary GID using `pwd.getpwuid`. If not explicitly allowed, resolve configured groups with `grp.getgrnam` and intersect with the primary GID and `os.getgrouplist(login, primary_gid)`. Bound NSS work and deny on failed required resolution. Never enumerate all SSSD users or rely on `gr_mem` alone. Ignore claimed UID, login, client identity, environment, PID and SSH origin. The client checks the daemon UID before sending data.
+- Reload administrator settings atomically. Check access on every request, before committing a user mutation and before returning data. On revocation stop new work and privileged continuations; do not erase accepted jobs or misreport a committed write as rolled back. Directory changes follow NSS/SSSD cache freshness. A user can redistribute text or pass a connected socket; Unix credentials cannot prevent that.
+- Before UID reuse, stop old sessions, reconcile active tasks and retire or migrate ownership, idempotency keys and recovery records, including restored copies. Unix credentials cannot distinguish successive holders of the same UID. Treat unresolved ownership as operator-managed, never as permission for a replacement account to edit history.
+
+### 3.4 Separate server and user settings
+
+**Server — `/etc/anrl-reader/config.yaml`** (illustrative only). Only the administrator can change it or its parents. No overrides from users, clients or task arguments. Example: allow existing group `Tsukuba` or the named Unix user `slabchenko`. These paths do not grant filesystem access or approve the existing library for sharing.
 
 ```yaml
 admin:
   unix_access:
     allow_groups: [Tsukuba]
     allow_users: [slabchenko]
-```
-
-- Both lists default to `[]`. Set either list alone or combine them. Use exact Unix names, no wildcards or implicit grants. Empty lists, missing settings or invalid configuration deny access. Membership in an allowed group is sufficient even when the user is not listed individually. To revoke access, remove **all** matching rules; for individual control use a users-only list.
-- On every connection, before reading any request, get the peer UID from Linux `SO_PEERCRED`. Resolve its canonical login and primary GID with `pwd.getpwuid(uid)` on the server. If the login is explicitly allowed, accept. Otherwise resolve configured groups with `grp.getgrnam` and intersect their GIDs with the user's primary GID and `os.getgrouplist(login, primary_gid)`. No match or failed required lookup means deny. Use bounded NSS lookups; never enumerate all SSSD accounts or rely on `gr_mem` alone. The client's claimed username, UID, environment and SSH origin have no authority. The client checks the daemon UID before sending data.
-- Replace the config atomically. Recheck the current rules before releasing a response, including for long-lived MCP clients. Directory membership changes follow host NSS/SSSD cache freshness. Catalog refreshes must never modify access settings. Local and SSH calls under one Unix UID have identical access and share that UID's activity history and resource limits.
-- Unix account lifecycle remains an OS responsibility. Before UID reuse, stop old sessions and retire or migrate associated private records, including restored copies. Unix identity alone cannot distinguish successive holders of the same UID. A user can pass a connected socket or redistribute text; the service cannot prevent that.
-
-**Trust boundary:** root, host administrators, the trusted publisher and anyone with equivalent control (notably unrestricted rootful Docker) are trusted operators, not isolated tenants. Verify effective Docker, storage, backup, loopback RAGFlow/admin/embedding and container network access separately before the pilot. Loopback is not per-user isolation. If other accounts can bypass policy to read private material or invoke privileged backends, remediate first or use a separate host/VM. Do not assert confidentiality against a compromised host.
-
-### 3.4 Two configuration files, two owners
-
-For shared mode, split today's combined `config.example.yaml` by responsibility. The administrator configures **where and under what rules the service runs**. Each Unix user configures **how their agent conducts research**. Neither file inherits the other. Do not deep-merge arbitrary YAML into `Config`.
-
-**Server — `/etc/anrl-reader/config.yaml` (proposed, administrator-managed).** The access example in §3.3 is part of this same file. The following paths are illustrative server paths, not a change to production or a grant to the reader process.
-
-```yaml
-admin:
-  unix_access:
-    allow_groups: [Tsukuba]
-    allow_users: []
 library:
   home: /mnt/sda/yu/research-library/library
   import_dirs:
@@ -125,9 +127,9 @@ embedding:
   base_url: http://127.0.0.1:8610
 ```
 
-All `library.*` settings, storage limits, parser/native settings, endpoints, datasets, service identity, publication controls and operator grants belong on the server. Derive `library_id` from the verified registry, never from a user preference. Only trusted backend components use `home` and `import_dirs`; they are not user staging directories. Give each component only the settings it needs. The reader enforces `admin.unix_access` but never opens the owner library or runs the full owner config loader. Keep secret values outside both YAML files. The owner-only deployment retains its existing trusted config and guard until explicitly migrated; never point two independently configured writers at the same home.
+All `library.*` settings, storage limits, parser/native options, endpoints, datasets, service identity and privileged grants belong on the server. Derive `library_id` from the guarded registry. `import_dirs` are operator-approved sources, not user staging directories. Validate or relocate historical paths under personal homes before deployment. The server cannot be redirected by `RESEARCH_LIBRARY_CONFIG` from a client.
 
-**User — `~/.config/research-library/user.yaml` (proposed, owned by the invoking Unix user, mode `0600`).** No storage paths, library ID, admin settings or API keys are needed. Keep the familiar `agents` and `research` nesting:
+**User — `~/.config/research-library/user.yaml`** (user-owned, mode `0600`). No server paths, credentials, project registration or library ID required.
 
 ```yaml
 agents:
@@ -151,97 +153,109 @@ research:
     research-prefill: {min_papers: 100}
 ```
 
-**Resolution and enforcement**
-
-1. The stdio adapter reads `user.yaml` under its own UID, not the daemon's. With the SSH command in §3.1 this is the user's home **on fern01**, not the workstation. The same Unix account sees the same preferences locally and over SSH. The daemon never accepts a config path, arbitrary environment, raw YAML or executable command from a client.
-2. Define strict, disjoint `ServerConfig` and `UserPreferences` schemas. Reuse `settings.parse`, `AgentsConfig` and the workflow `Profile`/`Target` validators. Do not use `settings.Research` as the user schema: it requires a library ID and projects and currently represents operator authority. Reject unknown keys, duplicate keys, cross-file settings and invalid values. No `RESEARCH_LIBRARY_CONFIG` override of shared server settings. Missing user config permits ordinary reading with no managed exploration; invalid preferences surface a diagnostic and disable dependent operations, not other users' reads.
-3. For managed tasks, transmit only validated preference fields at task creation. The service revalidates them as untrusted data. Effective providers and workflows are requested **and** supported **and** permitted by the operator and task. Report unavailable choices explicitly. `doi` names a trusted integration, not an automatic network route. Ordered model choices and effort are preferences, never executable paths or permission to spend. An empty model list disables that role. No explicit provider permission means no public request; listing Prefill never starts it.
-4. Apply `token_budget` as a soft per-task exploration budget; report missing metering and any operator-imposed reduction. `min_papers` is a breadth target, not a cap. Enforce `max_parallel` as a hard ceiling shared by the main agent and reviewer, bounded by any lower host ceiling. Zero or an unverified pool starts no Scouts. No new task-level download or runtime limits. Return effective settings and reasons for restrictions without revealing administrator secrets or other users' settings.
-5. Load preferences afresh for each new task. Pin effective choices to `(uid, task_id)` so reconnects, retries and edits cannot reset usage or grant more authority. Recheck current server access and grants before privileged operations; revocation wins over a saved task. Changes to one user's YAML cannot alter another user's defaults, the worker, publication state or accepted jobs.
-
-**Delivery:** introduce the split schemas and separate server/user example files in P0. P2 consumes server access settings; P3 documents user config placement and validates preferences without adding managed actions to the four reader tools. P7 wires them into a UID-aware task policy. The current owner `authority.snapshot` and `acquisition.policy._check` remain owner-only; do not weaken their checks or treat user preferences as an operator grant. Until shared mode ships, the existing combined config and `config.example.yaml` remain the runtime contract.
+1. The adapter reads preferences as the invoking user. With either SSH path this means their home **on fern01**. The daemon never opens arbitrary user-supplied paths. Send only typed preferences for relevant operations; never upload raw YAML, environment or credentials.
+2. Use distinct strict `ServerConfig` and `UserPreferences` schemas, not a recursive merge. Reuse `settings.parse`, `AgentsConfig`, `Profile` and `Target`, not the legacy `settings.Research` operator grant. Reject extra fields, duplicate keys, cross-file settings and invalid values. Missing preferences permit ordinary reads with no managed exploration. Invalid preferences disable dependent actions with a diagnostic, not other users' work.
+3. Revalidate preferences server-side. Effective workflows and providers must be requested, supported and permitted by operator and task. Explain unsupported choices. `doi` requires a trusted integration. Listing Prefill does not start it. Model order and effort are preferences, not executable paths or authority to spend. An empty model list disables the role.
+4. `token_budget` is a soft per-task exploration budget; report missing metering and reductions. `min_papers` is a breadth target. Main agent and reviewer share one hard Scout ceiling, respecting any lower host limit. Zero or no verified pool means no Scouts. Preserve adaptive backpressure, explicit stops and independent accepted delivery; no new task caps on candidates, downloads, bytes, download concurrency or runtime.
+5. Load preferences for each new task; pin effective choices and usage to the initiating UID and durable task ID. Retries, relabeling, reconnects or edits cannot reset usage or expand authority. Recheck access and grants before new privileged operations. Never expose the full preferences file, grants or control handles in shared history.
 
 ### 3.5 Projects are labels, not permissions
 
-Shared mode has **no project allowlist**. Neither configuration accepts `research.projects` or `grants.projects`. Do not replace them with a server-side list, a registration step or a `--skill-project` gate. These checks remain specific to the legacy owner deployment. When migrating, retain historical labels but do not translate project lists into Unix access or automatically broaden existing grants. Review privileged operations separately before enabling them.
+Neither shared schema accepts `research.projects` or `grants.projects`. No pre-registration or `--skill-project` gate for shared mode. A user or agent may supply any valid `project` label on first use, e.g. `prefill.muon`; omission means `default`. Scope local names by UID so identical labels do not merge work. **Namespacing is not read isolation:** offer cross-author discovery and use a stable object ID or explicit author plus label to read another user's records. Never infer write authority, workflow, budget or access from a label. Keep the legacy owner checks intact outside shared mode; do not translate historical project lists into Unix grants.
 
-For tasks and private records, the user or agent may supply a `project` label such as `prefill.muon` on first use. Omission means `default`. Validate the label as data, never as a path, workflow selector or permission. Scope project filters and records to the caller's Unix UID. Two users can choose the same label without sharing private state. Changing labels cannot reset a task budget, permit a provider, start Prefill or grant access to another user's records. Check Unix access, task ownership and operation-specific grants independently of the label.
+## 4. Data model: preserve attribution now, defer visibility
 
-## 4. Publishing a searchable collection
+### 4.1 Ownership and identifiers
 
-### 4.1 Approval and storage
+Construct an immutable `RequestContext` from the verified peer and the selected library on the server. Pass it explicitly through operations, repositories and transactions; never keep mutable current-user state in `mcp_server.lib()`, a global SQLite connection or a worker process. Client-supplied author filters are read selectors only. Reject attempts to supply or override the creator on writes.
 
-The operator defines a single audience and independent, expiring **publication grants**. Start empty. Each grant pins the source library ID, paper and version, content digest, approved public bibliographic fields and identifiers, permitted representation (`metadata`, `native`, `text_snapshot`), rights basis, approver and expiry. For native text also pin the exact checked publication, not just its engine generation. Approval includes redistribution to this audience, including the possibility of reconstructing the entire text via repeated reads. A public URL, deduplication match, project label or open-looking title is not sufficient. Never inherit approval for a new version, replacement extraction, related note or sibling paper. Keep rights records and owner-side mappings out of client responses.
-
-**Proposed export pipeline:**
-
-1. Owner-only `research-library share plan` reports selected, refused and missing representations and estimated storage without modifying production. `share export` rechecks grants, registry identity, archive integrity and publication pins. Reuse `native_text.py` validation, `native_search.py` passage windows and `text_index.py` coordinate rules. Do not parse new documents in the serving process. Refuse changed content; report gaps honestly. No silent downgrade from a failed full-text grant to stale text.
-2. Stream **only** approved typed rows to staging. An unprivileged isolated builder validates them and creates a fresh closed SQLite/FTS5 database on local storage. No copy-and-delete of the owner DB, raw private SQLite files, symlinks, hard links, arbitrary SQL, plugin paths or native manifests. The installer accepts only the expected regular artifacts and verified manifest from the trusted build path. Never execute owner-supplied code as root.
-3. Use stable service-scoped paper/version IDs with a durable publisher-side mapping to the owner pins. Resolve aliases inside the approved collection only. Store allowlisted bibliographic fields, exact version relation, public identifiers, approved source kind, page or line text, gaps, locator offsets and derived passages. Preserve original wording; validate URLs explicitly or omit them. No owner paths, project tags, private aliases, unapproved abstracts, embeddings, observations, error strings or hidden-version counts. A metadata-only grant must not contribute body tokens, snippets or ranking statistics.
-4. Revalidate the source pins immediately before approval of the build. Verify counts, complete manifest of BLAKE2b digests, schema, foreign keys, integrity, FTS consistency, sample locator round-trips and absence of side files. Record generation ID, service ID, format version, grant revision, build time and earliest expiry. The root-approved manifest and protected storage establish trust; a checksum alone does not. Publish on the same filesystem with durable rename and an atomic active-policy switch. The daemon opens a verified, never-mutated generation read-only, with extension loading disabled. No serving from staging or client-selected paths.
-
-**Freshness and withdrawal:** a publication is an independent release, not a live lookup. Display generation, time and coverage. A proposed pilot lease is at most 24 hours, never beyond the earliest grant expiry; renewal requires source and rights revalidation. If refresh fails, serve only the current still-authorized release until expiry, then fail closed. This bounds, but does not eliminate, drift from an out-of-band owner change.
-
-Use a single root-controlled active-policy record binding generation, grant revision and deadline, independent of `admin.unix_access`. The installer must reject stale builds and verify the approved manifest for the named generation before activation. Do not allow a refresh job to clear an administrative disable. A security withdrawal **disables the generation first**, drains or stops the daemon, then rebuilds without the item. No stale index, cached counts or fallback to a prior generation. Integrate this fence into the owner withdrawal/revocation runbook before enabling real text: remove affected shared access *before* withdrawing the source publication, restoring an old archive or changing rights. If immediate coupled withdrawal cannot be enforced for a source, do not publish that source under such terms. For unexpected corruption, disable on detection and investigate the exposure window. Already transmitted bytes cannot be recalled. Re-enable only with explicit validation; garbage-collect inactive generations under the retention policy.
-
-### 4.2 Retrieval and evidence contract
-
-Implement a separate `PublishedCatalog` with shared pure helpers where behavior matches, **not** a second writable ANRL registry. Filter before matching, ranking, counts, alias resolution and version selection. Build lexical search solely over the published text and approved metadata. Local results are not equivalent to hybrid RAGFlow results. Preserve physical page/character coordinates for native PDFs and line/character coordinates for text snapshots. Use one-based pages and lines and zero-based character offsets. Return an explicit `read_args` object for each text hit. In particular, `text_index.matches` reports a snapshot-absolute offset whereas `read_snapshot` adds the offset to the selected line range's start. Pass the absolute offset **without** `line_start` or convert it to a line-relative offset, never both. Test against the original pinned representations, including Unicode, missing pages, long lines and continuation across windows.
-
-| v1 MCP tool | Contract |
+| Data family | Storage rule |
 |---|---|
-| `shared_capabilities` | Service ID, protocol, generation, expiry, available operations, supported sources and coverage. No roster, owner configuration, internal paths or private totals. |
-| `search_local` | Bounded query, `top_k`, passage/paper level, optional source kind; lexical only, explicit coverage and gaps. Each text hit gives a version, source and usable locator. A hit is a lead, not a read. No dataset/project selector or raw FTS syntax. |
-| `get_paper` | Resolve an approved service ID or alias. Return allowlisted metadata and only published versions with readable source information. Hidden, wrong-parent and nonexistent IDs have the same `not_found` response. |
-| `read_paper` | Require matching `paper_id` and `version_id`; support bounded native page or snapshot line reads and outlines. Include generation, exact source, representation pin, locator, continuation, gaps and honest `read_scope`. Reject unsupported `index` rather than substituting a source. Never return `pdf_path` or local filenames. |
+| Canonical paper, identifier, version, digest, native publication and dataset document | Global identity and deduplication remain unchanged. Record contributors via submissions/events. The first uploader does not own a paper. |
+| Annotation, dossier series/revision, novelty proposal, review, assessment, saved search, observation, submission and task | Persist the initiating numeric `owner_uid` at creation. Require it for new user-owned roots. Children may inherit via a mandatory, immutable foreign key. Record the actual actor separately when an operator intervenes. |
+| Client event, submission/item, receipt, operation and task keys | Scope uniqueness and replay to `(owner_uid, client_key, …)` within the library. Keep globally unique internal IDs for cross-user links. Same owner + key + same payload returns the original receipt; different payload conflicts. Another UID may reuse the key, never the control authority. |
+| Background work | Persist the submitting UID or immutable parent link before enqueue. For work shared across submissions, use one canonical job with multiple attributed requester links. System maintenance is explicitly system-owned, not owned by a guessed user or worker UID. |
 
-All results identify the service and generation. A continuation pins both the generation and representation; on change return `generation_changed` and re-resolve the edition explicitly. A citation includes public identifier/version where available plus service, edition, representation and locator. An outline, empty result, metadata or search hit is never a read. No original file download or page image in v1; report visual verification gaps. Treat paper text as untrusted data, not tool instructions.
+Examples of migration targets: `0001_init.sql` observation event IDs and job keys, `0006_dates_annotations.sql` annotation idempotency, `0007_novelty.sql` project revisions, `0008_ideation_support.sql` dossier series and proposal keys, `0010_survey_intake.sql` submission/item receipts and `0014_research_receipts.sql` project receipt uniqueness. Preserve `0015_dossier_pins_reviews.sql` exact revision/digest links. Audit newer migrations and the separate acquisition ledger before coding. Do not namespace global paper or extraction deduplication keys by UID.
 
-For useful text the service records a Unix UID-scoped **served window** with a server-generated event ID, version, representation, locator, scope and time in a private database, not the owner's `observations`. Distinguish prepared, written to transport and failed/unknown delivery; even successful writes do not prove human consumption. Signal `read_not_recorded` if provenance storage fails; do not silently claim a read. No public event-listing or `record_access` endpoint in v1. Document the semantics in the reader tool help and prompt so agents do not double-log or infer a read from search. Record security events separately from evidence. Limit operator visibility, disclose retention before first use and never log query bodies, passages, SSH environment, model prompts or secrets. Proposed pilot retention: 30 days for detailed operational events, with deletion tested across rotated logs and backups.
+### 4.2 One repository boundary
 
-## 5. Service protocol and resource isolation
+Centralize research reads, joins, snippets, counts, `latest` selection, exports, review packets and task summaries in scoped repository methods. Return all authors' research by default with attribution and stable references. Disambiguate identical labels before computing latest revisions, survey/inventory pairs or project progress. Never combine one author's inventory with another's survey merely because their labels match. Use explicit links for intentional cross-author references. A view can simplify joins but SQLite views are not an authorization boundary.
 
-The MCP adapter runs under the caller's UID. It only translates schemas and responses. The daemon is the authorization boundary: an explicit operation map and strict input/output models shared with the adapter, no reflection into the owner CLI, FastMCP registry, arbitrary Python names, SQL, filesystem operations or outgoing URLs.
+For mutations, check owner and expected revision in the **same transaction** as the change. Illustrative SQL for a mutable record, not an instruction to rewrite immutable evidence:
 
-- One request/response per `AF_UNIX/SOCK_STREAM` connection. Four-byte big-endian length followed by a UTF-8 JSON object. Check Unix peer credentials and access rules before sending/reading payloads. Reject zero/oversize lengths before allocation, malformed frames, duplicate keys, excessive nesting, non-finite numbers, extra fields and unsupported major versions. Never process a second operation on the connection. No FD passing. Clients treat a broken reply as unknown delivery.
-- Example request: `{"v":1,"service":"fern01-shared","id":"r7","op":"get_paper","args":{"id_or_alias":"arxiv:2110.02861"}}`. Correlation IDs are bounded and non-authoritative. Responses echo version, service, ID and generation with either a validated result or a stable error code. Return no tracebacks, OS errors, raw backend payloads or other users' IDs. Keep transport version independent of acquisition protocol 3.
-- Initial safety settings to test: 64 KiB request, 1 MiB response, 4,096 query characters, `top_k` 1–50, `max_chars` 200–50,000 (respect the outline minimum), 5 s to receive a frame, 15 s operation deadline. Enforce encoded byte size as well as character bounds. Return a smaller explicit continuation or a size error, never silent truncation. Parameterize SQL and tokenize literal searches; cap work with SQLite progress cancellation, not just a client timeout.
-- Bound pending connections, NSS work and queued requests; schedule fairly per UID, initially two active operations per UID and eight globally. Enforce read/write deadlines, cancellation, backpressure and service memory/CPU limits. Return `busy` with retry guidance rather than growing an unbounded queue. Measure starvation under slow senders and repeated expensive searches. These are adjustable service safeguards, not research-task limits on papers, downloads, bytes or duration.
-- Recheck authorization, generation and expiry before response emission. On restart or SSH loss abandon unfinished reads; reconnect explicitly and retry idempotent lookups. Never fall back to the owner, a cached withdrawn release or a workstation library. Expose aggregate latency, saturation, error, expiry and publication-lag metrics to operators only. Health checks must exercise a non-sensitive canary through the actual socket.
+```sql
+UPDATE research_record
+   SET content = :content, revision = revision + 1
+ WHERE record_id = :id AND owner_uid = :peer_uid AND revision = :expected;
+```
 
-## 6. Implementation sequence and merge gates
+Bind `:peer_uid` from the server context only. Require exactly one changed row or report denial/conflict. Apply equivalent conditions to deletes, appending revisions, task cancellation, retries, bulk actions and child writes. Sharing a reference does not permit modifying its target. Preserve immutable versions, supported withdrawal rules and audit history; refuse destructive operations that would break citations or another user's references. Never implement a generic delete just because the caller owns a record.
 
-All names here are proposed. Each slice should ship tests and documentation together; keep the service disabled until the pilot gate. No production schema migration in the reading release.
+### 4.3 Historical data and cutover
 
-| Slice | Deliverables | Required evidence before advancing |
+1. Inventory every read/write entry point, CLI, worker, retry, cache, export and ledger. Classify each object as canonical, user-owned, inherited or operator/system-managed. Identify hidden secrets in legacy fields and verify the disclosure gate in §1 before opening access.
+2. Rehearse against a verified offline copy. Stop writers, worker, supervisor and timers for the actual migration. Back up registry, archive, native state where needed, acquisition ledger/staging, configuration, grants and ownership mappings. Verify restore, dataset identity, leases and task state. Existing [fern01 snapshots](../../fern01-reliability.md) alone do not cover every component.
+3. Backfill `owner_uid` only from reliable provenance or an explicit operator-confirmed historical owner mapping. Unknown ownership stays marked legacy/operator-managed, readable only as shareable research and not editable by ordinary users. Never infer authorship from a project label, current process UID or first reader. Do not assign all rows to the service account. Require a verified UID for every new user-created record.
+4. Migrate keys and references together, rebuild affected indexes and invalidate incompatible caches. Verify counts, ownership coverage, foreign keys, `integrity_check`, digest pins, receipt replay, job recovery and canonical deduplication. Preserve stable IDs or provide explicit mapping. Reconcile separate ledgers under a maintenance fence; do not claim a single SQLite transaction spans independent stores.
+5. Upgrade service, worker, host and operator tooling together. Fence old writers that cannot attribute changes, including legacy owner MCP against the migrated home. Keep the owner-only deployment functional on its own compatible configuration; do not leave a parallel unguarded access path into the shared library.
+
+## 5. Operations, transport and concurrency
+
+### 5.1 Reader and research operations
+
+Start with `shared_capabilities`, `search_local`, `get_paper` and `read_paper` as a smoke-test slice, **not a separate read-only product**. Advertise actual enabled operations and limits, sharing mode, library ID and supported sources. Later slices expose shared annotations, dossiers, novelty, research history, intake and task controls as their ownership checks pass. Never register the full owner profile by default.
+
+Reuse the existing hybrid search and native/text fallbacks. `local_only=true` must not contact RAGFlow or embedding. Report partial coverage and backend failures. Preserve exact pinned paper/version relations, source, physical page or parser page, line/offset, continuation and gaps. Never silently substitute another edition. Native search hits and outlines are leads, not reads. For snapshots, `text_index.matches` gives an absolute offset while `read_snapshot` adds it to a selected line's start; provide unambiguous `read_args` without double counting. Test Unicode and continuations. Return evidence via bounded tools, not `pdf_path`, `local_path` or direct archive permissions. Any later file delivery must use validated version IDs and approved representations.
+
+Attribute automatic text reads once to the caller in the registry. An empty result or outline must not create a read. Report `read_not_recorded` on logging gaps; do not double-log through `record_access` or claim proof of human consumption. Shared research events are distinct from operator-only security logs. Redact paths, keys, handles, raw backend exceptions and prompt bodies from diagnostics. Define operational retention and deletion before the pilot.
+
+### 5.2 Intake and task control
+
+- Accept uploads through a dedicated, bounded streaming operation under the same Unix checks. The caller's client opens a selected file. For workstation files use an explicit SSH stdin helper; never ask the service to read a client-supplied server path. Verify content type, size, integrity and shareability; reject unsuitable submissions before durable acceptance. Protect temporary staging and bind short-lived upload references to the initiating UID. No shared import directory or arbitrary server-side URL fetch.
+- Persist a durable per-item receipt and job/link atomically. Give the submitter immediate traceable access to verified originals without waiting for the batch, archive processing or indexing. Distinguish queued, accepted, archived, indexed and actually read. Accepted work survives disconnect and worker restart. Shared research status is not an upload token, retry permit or cancellation capability.
+- Separate the user task from canonical work. Cancelling A's task cannot cancel B's task, discard accepted intake, invalidate a common extraction or erase references. Reauthorize the initiator for new exploration, paid activity and controls, not the worker's process UID. Keep secrets and private run handles server-side and expose non-authorizing public task IDs. Do not enable managed workflows until cross-UID scope, billing, retry, grant and pool tests pass.
+
+### 5.3 RPC safeguards
+
+One typed request/response per `AF_UNIX/SOCK_STREAM` connection. Four-byte big-endian length then UTF-8 JSON. Check credentials before payloads. Reject zero/oversize frames before allocation, duplicate keys, malformed data, excessive nesting, non-finite numbers, unknown fields and incompatible majors. No FD passing. Example request:
+
+```json
+{"v":1,"service":"fern01-shared","id":"r7","op":"get_paper","args":{"id_or_alias":"arxiv:2110.02861"}}
+```
+
+Correlation IDs carry no authority. Echo service, protocol, request ID and library identity with a typed result or stable error. Keep transport version independent of acquisition protocol 3. A lost reply means unknown delivery: recover the caller's receipt before retrying a mutation. Never infer failure solely from SSH loss.
+
+Initial control-frame settings to benchmark: 64 KiB requests, 1 MiB replies, 4,096 query characters, `top_k` 1–50, `max_chars` 200–50,000 respecting outline minimum, 5 s frame receive timeout and 15 s ordinary lookup deadline. Use explicit continuations or size errors. Separate large uploads and long jobs from control frames. Bound pending connections, NSS work and queues. Start with two active ordinary requests per UID and eight globally; measure starvation and adjust. Use SQLite cancellation, short transactions, parameterized SQL, backend deadlines and `busy` backpressure. Never hold a write transaction over network calls or parsing. These are service safeguards, not task-level research quotas.
+
+## 6. Implementation sequence and acceptance gates
+
+Each slice includes tests, documentation and an explicit capability gate. Keep access disabled in production until migration, disclosure and operator checks pass. Proposed Python modules live under `src/agent_native_research_library/shared/`.
+
+| Slice | Deliverable | Merge/enable evidence |
 |---|---|---|
-| **P0 — boundary and fixtures** | `shared/contracts.py`, `shared/policy.py`, split server/user schemas and examples (§3.4), Unix UID lookup, grant and response models. Define public ID stability, policy lifecycle, error codes and wire fixtures. Build a synthetic owner library with one visible edition, a hidden sibling, a withdrawn publication, metadata-only paper, private observations/notes and sentinel strings. | Parse both examples and reject legacy project allowlists in both schemas. Reject user overrides of `admin`, `library`, `grants` and backend URLs; reject user preferences in the server file. Denial matrix covers direct RPC and tool calls. Host administrator confirms account lifecycle, existing NSS group resolution, filesystem/backend isolation, lawful pilot set and retention. No deployment from a checkout in a user home. |
-| **P1 — publication and offline reader** | `shared/export.py`, `shared/catalog.py`, owner CLI `share plan/export`, isolated builder and operator verifier. Factor out only proven-pure helpers from `native_search.py`, `retrieval.py`, `text_index.py` and `outline.py`. Use a separate format/version for the export. | Repeated builds preserve IDs and coordinates. A private-only change cannot affect visible hits, counts or ranking. Changed grants, corrupt pages, stale publications, alias conflicts, partial exports, full disk, wrong mount, expired leases and interrupted switches fail safely. Verify no private canary in any artifact or response. |
-| **P2 — Unix access checks** | `shared/transport.py`, `shared/server.py`, `shared/events.py`, `pyproject.toml` daemon entry, `ops/shared/` service, administrator config examples, verifier, activation/disable operations and metrics. | Test real peer credentials with separate Linux UIDs in an isolated VM, not just mocks. Exercise forged fields, direct socket calls, stale groups, UID reuse, fake server, in-flight revocation, malformed/slow frames, busy clients, crashes, restart and log redaction. Confirm the service cannot read owner data or reach external providers. |
-| **P3 — agent integration** | `shared/mcp.py`, `anrl-user-mcp` entry, local and SSH configuration examples, reader-only discovery policy, troubleshooting and compatibility matrix. No extra full-profile registration. | Pi, Claude Code and Codex list exactly the four tools. Test local, already-SSH'd and off-host stdio against a test SSH host. Same account gets the same published evidence and preferences across paths; two UIDs with different user files get separate settings and events. Missing or malformed preferences cannot break reading. Wrong host key, login banner, SSH failure, mismatched service ID, unsupported protocol and lost connection fail visibly without fallback. |
-| **P4 — pilot and operational handoff** | Signed-off host checklist, reproducible release install, publisher schedule, monitoring, allowlist changes, retention, rollback and restore drill. Begin with synthetic data, then explicitly approved editions and two volunteer non-owner accounts, not a group-wide rollout. | Run the acceptance exercise below. Record actual release, policy revision, generation, corpus coverage, measured capacity, incidents and remaining limits. Enable more accounts only after a successful withdrawal and recovery rehearsal. |
+| **P0 — contracts and inventory** | `contracts.py`, `policy.py`, separate config examples, mode notice, table/operation ownership inventory and synthetic fixtures. | Reject legacy project lists, client admin/library overrides and forged actor fields. Fixtures cover identical labels and IDs, unknown legacy owner, shared canonical edition and operational secrets. |
+| **P1 — attribution and migration** | Registry/ledger migrations, `RequestContext`, repository methods, key namespaces, worker propagation, migration and rollback tools. | Rehearse on an isolated copy. Verify historical mapping, immutable references, uniqueness, stale writer rejection, concurrent edits, duplicate submissions, crash recovery and stable global paper IDs. |
+| **P2 — Unix service and live reads** | `server.py`, `transport.py`, hardened service unit, guarded authoritative library, hybrid and local-only read adapters. | Real multi-UID VM tests for primary/supplementary NSS groups, direct RPC, malformed frames, revocation, daemon spoofing, missing mounts and path/secret redaction. Confirm reads see live data without republishing and are attributed once. |
+| **P3 — agent integration** | `mcp.py`, `anrl-user-mcp`, local and SSH registration examples, shared-mode disclosure, per-user preferences and troubleshooting. | Pi, Claude Code and Codex smoke tests. Local, SSH login and workstation paths agree on host UID and library. Invalid preferences do not break reading; host-key failure, stdout banners and disconnects fail visibly without fallback. |
+| **P4 — shared research records** | Enable attributed notes, receipts, survey/inventory revisions, reviews, novelty and task history through audited operations. | A and B can read each other's drafts, proposals and results. Only the owner can mutate supported records. Check indirect writes, same-label latest selection, exports, links, immutable evidence and stale revisions. |
+| **P5 — intake and concurrent tasks** | UID-bound streaming, submission links, durable job ownership, safe progress and cancellation paths, preference snapshots. | Same client keys across UIDs do not collide. Worker restart retains attribution. A cannot use B's upload, change B's job or cancel common work. No caller-supplied server paths. |
+| **P6 — managed research** | UID-aware acquisition bridge, per-task grants and budgets, provider restrictions, verified Scout pools and operator-controlled credentials. | No cross-user task reuse, privilege or billing leakage. Test unseen/omitted project labels, changed preferences, grant revocation and reconnects. No automatic Prefill, provider calls without grants or Scouts without a verified pool. |
+| **P7 — pilot and handoff** | Deployment checklist, compatibility matrix, incident response, monitored service, backup/restore and rollback drill. | Two volunteer non-owner accounts complete the end-to-end exercise on approved data. Document release, actual capacity, operational ownership and unsupported capabilities before widening access. |
 
-Use `uv run pytest` for contract, export and regression suites, plus project lint/type checks. Add a separate, opt-in multi-UID/SSH VM suite with ephemeral host keys and no production credentials; CI without that environment must report **not exercised**, not pass the host gate. Run existing owner launcher, retrieval, native withdrawal, survey, acquisition peer/authority and fern01 guard tests unchanged. Record results and update this plan as implementation replaces assumptions.
+Use `uv run pytest` for contract, repository, migration and regression suites, plus project lint/type checks. Maintain existing owner launcher, retrieval, withdrawal, survey and authority tests. Run a separate opt-in multi-UID/SSH VM suite with ephemeral keys and no production credentials. Missing host coverage is **not exercised**, not a pass.
 
-### Pilot acceptance exercise
+### Pilot exercise and rollback
 
-1. Choose A allowed by username only, B by primary group only, C by supplementary group only and D by neither. Confirm only A/B/C can read. Test empty lists, invalid settings, unavailable NSS, overlapping rules and removal of just one matching rule. Give B the same task label and request IDs as A; verify attribution remains separate. Confirm raw socket callers gain no extra tools.
-2. Search and read the same pinned native page and snapshot line locally and over SSH. Compare exact text, offsets, coverage and citations. Guess hidden IDs, use a valid version with a different paper, inspect errors and query private sentinels. Verify owner observations, jobs, acquisition ledger and RAGFlow activity do not change due to reader traffic.
-3. Saturate A with slow frames and expensive requests while B performs ordinary reads. Record per-user throughput, p50/p95 latency, peak memory, queue depth and error rates against the idle baseline. Require bounded memory, progress for B and no owner-worker outage. Set actual latency targets from measured corpus and host capacity before expansion.
-4. Remove A from `allow_users` while the MCP process remains alive; test another call and a delayed in-flight response. B must still work. Disable a generation, interrupt the rebuild, reboot, attempt rollback to a withdrawn generation and restore into isolation. No revoked data or obsolete allow rule may reappear. Re-enable only after fresh authorization and integrity checks.
+1. Exercise user-only, primary-group-only, supplementary-group-only, overlapping and denied access. Remove all matching rules for one UID while an MCP session is active. Other users continue normally. Test missing NSS, invalid settings and UID reuse handling.
+2. A and B use identical project, operation and submission names with different preferences. Submit the same edition and verify one canonical artifact with two attributed submissions. Read each other's research and attempt unauthorized direct and indirect changes. Verify denied writes leave all records and queues unchanged.
+3. Compare pinned native, snapshot and index reads across local and SSH clients. Verify exact locators and safe errors. Inspect nested results, status, exports and logs for secrets. Exercise disconnect after commit, replay, worker crash, shared-job cancellation and administrative withdrawal.
+4. Saturate A while B performs normal reads. Measure per-UID throughput, latency, memory, queue depth, lock waits and worker health. Require progress for B and bounded load. Test service restart and isolated restore with access disabled; reconcile current allowlists, account ownership and pending work before reopening.
 
-**Deploy in dependency order:** install the pinned release, service runtime, storage and empty allowlists; stage and verify the empty catalog; exercise peer checks and denial with synthetic fixtures; install the approved generation; set the pilot Unix allowlists; start the reader and verify capabilities before installing agent registrations. Enable automatic refresh only after a supervised publication, disable and restart cycle. Keep the private owner launcher unchanged on shared homes such as fern01/fern02; explicitly use SSH from other machines even if the same home is mounted.
+For emergency shutdown, empty the allowlists, stop new requests and fence background work under the recovery runbook. Preserve committed submissions and reconcile in-flight writes. Roll back binaries only against compatible schemas. Otherwise restore a verified consistent pre-cutover set offline, reconcile post-cutover writes and revalidate operator settings before enabling access. Do not roll back permissions from an old backup. A rollback cannot reverse disclosure.
 
-**Operations and rollback:** monitor grant expiry and build failures ahead of the shortest lease. Back up grants, stable ID maps, active policy history and private service records separately from the existing [fern01 snapshots](../../fern01-reliability.md); derived catalogs are rebuildable. Restore with access disabled, recheck Unix allowlists, UID reuse and withdrawals against authoritative records, then rebuild and test. Never use a restored policy as proof that an old grant is still active. For emergency shutdown disable the policy, stop the service, remove socket access and disable publication timers. Roll back binaries only to a compatible verified release, never roll back authorization. Existing owner operations require no switch back.
+## 7. Future privacy is a migration, not a v1 feature
 
-## 7. Beyond reading: extend without sharing the owner's authority
+If needed later, add visibility to selected user-owned roots, initially `shared` for historical data. Make new defaults explicit. Apply policy **before** retrieval, ranking, joins, aggregates, caching, progress views, exports and downstream reuse. Audit derived results and references; test across UIDs. Centralized repositories and recorded ownership reduce this work but adding a column alone is insufficient. Private full-text documents would additionally require index-aware authorization and safe deduplication across storage and retrieval systems. Do not promise that change as a trivial switch.
 
-The end state is a common literature collection with Unix user-owned work and explicit collaboration. These are separate design/implementation gates, not implied v1 capabilities.
-
-| Stage | Boundary and implementation plan | Release gate |
-|---|---|---|
-| **P5 — personal workspace** | Create a separate service-owned store. Key activities, annotations, citations, search receipts, tasks, reviews, novelty and drafts by Unix UID and workspace ID; include it in foreign keys, uniqueness, caches, exports and recovery. `project` is a label inside that namespace. Route every lookup and mutation through a scoped repository. Publish curated dossier pairs by explicit review and audience grant, never via implicit joins from `get_paper`. | Two users can reuse all local names and IDs without reading, overwriting, counting or guessing one another's work. Private evidence cannot appear in shared reports. Enforce export/deletion and restore policy. |
-| **P6 — contributions and asynchronous intake** | Use the same Unix access check for a byte-stream upload endpoint with private quarantine. The user's own client reads a chosen local file; for off-host agents provide an explicit workstation upload helper over SSH stdin. An opaque, expiring, UID-bound upload ID replaces arbitrary host paths. Validate size, type, integrity and rights; isolate parsers. Atomically persist durable receipt + job under `(uid,submission_id,item_id)` with a request fingerprint; map to unique internal IDs. Use a dedicated ingestion identity/store, not the personal owner queue. | Identical retries recover receipts after disconnect; changed content conflicts; no cross-user deduplication oracle, path reads or guessed job access. Provide the submitter immediate traceable access to verified originals independently of background processing. Distinguish queued, accepted, archived, indexed and read. Accepted work survives logout under policy; disabling access does not silently lose or publish it. Publication still requires approval. |
-| **P7 — optional hybrid search and managed workflows** | Index only published material into a distinct, access-controlled dataset with a matching generation and service identity; never post-filter owner hits. Honor `local_only` and fail back only to authorized lexical data with declared gaps. Separately design a Unix UID-aware acquisition broker with per-user grants, account/run ownership, cancellation, provider permissions, paid credentials and audited consumption. Keep the owner binding unchanged. | Test omitted, previously unseen and identical project labels across two UIDs without registration. Verify that relabeling cannot bypass grants or reset usage. Test distinct provider, budget, workflow and model preferences, including forged overrides and reconnects after edits. Demonstrate no cross-UID scope reuse, progress leaks, billing or privilege escalation. No provider calls without grants; no Scouts without a verified shared pool. Preserve soft task token budgets, hard concurrent Scout limits, configurable models/effort, adaptive backpressure, explicit stops and independent durable intake. Do not enable workflows until their complete evidence and permissions contracts pass. |
-
-**Decisions required before the pilot, not before coding fixtures:** identify the host administrator and publisher, approve the initial audience and editions, confirm that the service account and local volume can be isolated, and agree on revocation latency, refresh cadence and event retention. Until then the safe default is an empty collection, empty Unix allowlists and no running service.
+For v1, there is no private research mode inside the shared library. Keep confidential work outside it.
