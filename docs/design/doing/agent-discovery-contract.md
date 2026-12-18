@@ -1,6 +1,6 @@
 # Agent discovery and managed acquisition: protocol 4
 
-Status: implemented on `feature/trusted-unix-collaboration`, not deployed. Applies to research skills across Pi, Codex and Claude Code, both in automatically bound tasks and in operator-started tasks handed to an agent.
+Status: implemented on `feature/trusted-unix-collaboration` (6febec6) and deployed on fern01 on 2026-12-18 UTC: release `/opt/anrl/6febec6`, ledger indexes added by `acquisition install` with data unchanged, host health protocol 4 with a live listener, and the three finished runs widened to the owner's sources `arxiv` and `doi` at the first cycle, as rehearsed on a copy. The registry and ledger backup taken before the switch is in `/mnt/sdb/shared/yu/research-library/p4-6febec6/before/`. Long-lived clients started before the switch keep the protocol 3 MCP until restarted, and each member's own policy block must name protocol 4. Applies to research skills across Pi, Codex and Claude Code, both in automatically bound tasks and in operator-started tasks handed to an agent.
 
 ## Decision
 
