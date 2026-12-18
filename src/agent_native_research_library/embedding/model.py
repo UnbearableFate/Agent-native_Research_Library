@@ -181,6 +181,10 @@ class Specter3Encoder:
             vec = vec.float()
             vec = vec / vec.norm(dim=1, keepdim=True).clamp_min(1e-12)
             arr = vec.cpu().numpy()
+            del vec
+            # Hand cached activation blocks back to the driver: the service is idle most of
+            # the time and shares its GPU. No-op when CUDA was never initialised.
+            torch.cuda.empty_cache()
         return EncodeResult(vectors=arr, token_counts=counts, role=role)
 
     def _require_loaded(self) -> None:
