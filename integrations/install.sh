@@ -30,7 +30,7 @@ link_skills() {
     link_skill "$1" "$skill"
   done
 }
-echo 'Existing registrations are not rewritten. Verify executable/config, restart clients and check protocol 3 with get_research_policy(main_model, workflow) before enabling managed work.'
+echo 'Existing registrations are not rewritten. Verify executable/config, restart clients and check protocol 4 with get_research_policy(main_model, workflow) before enabling managed work.'
 if [ "$do_claude" = 1 ]; then
   if claude mcp get research-library >/dev/null 2>&1; then echo "claude: existing registration; compare full profile to $bin"
   elif [ -f "$cfg" ]; then run claude mcp add --scope user --env "RESEARCH_LIBRARY_CONFIG=$cfg" research-library -- "$bin"

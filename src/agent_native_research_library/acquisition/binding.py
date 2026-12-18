@@ -8,13 +8,13 @@ from contextlib import suppress
 from datetime import date
 from typing import Any, Literal
 
-from pydantic import Field, StrictBool
+from pydantic import Field
 
 from .. import PROTOCOL
 from ..autonomy import Strict, digest, require
 from ..errors import LibraryError
 from ..library import Library
-from . import ledger, policy
+from . import ledger, policy, service
 
 
 class Bind(Strict):
@@ -24,8 +24,10 @@ class Bind(Strict):
     project: policy.Name = "default"
     cutoff: str | None = None
     exclusions: list[str] = Field(default_factory=list, max_length=100)
-    public_arxiv: StrictBool = False
-    explicit_prefill: StrictBool = False
+
+
+# A reply echoes the request (at most 32 KiB, unescaped) plus a few short fields.
+REPLY_LIMIT = 65536
 
 
 def _endpoint(lib: Library) -> str:
@@ -40,6 +42,16 @@ def _peer(s: socket.socket) -> None:
     require(uid == os.getuid() == os.geteuid() != 0, "wrong_owner")
 
 
+def reachable(lib: Library) -> bool:
+    """Whether a host of this protocol listens for this library and user."""
+    with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as probe:
+        try:
+            probe.connect(_endpoint(lib))
+        except OSError:
+            return False
+    return True
+
+
 def request(lib: Library, spec: Bind) -> dict[str, Any]:
     policy.read(lib)
     data = spec.model_dump_json().encode()
@@ -50,8 +62,13 @@ def request(lib: Library, spec: Bind) -> dict[str, Any]:
             client.connect(_endpoint(lib))
             _peer(client)
             client.sendall(data)
-            result = json.loads(client.recv(4096))
-    except (OSError, ValueError) as e:
+            reply, _, flags, _ = client.recvmsg(REPLY_LIMIT)
+    except OSError as e:
+        raise LibraryError("binding_unavailable", "Skill host not reachable") from e
+    require(not flags & socket.MSG_TRUNC, "binding_reply_truncated")
+    try:
+        result = json.loads(reply)
+    except ValueError as e:
         raise LibraryError("binding_unavailable", "Skill host not reachable") from e
     if "error" in result:
         raise LibraryError(result["error"], "Skill host declined binding")
@@ -60,27 +77,27 @@ def request(lib: Library, spec: Bind) -> dict[str, Any]:
 
 
 def bind(lib: Library, spec: Bind) -> dict[str, Any]:
-    from .supervisor import attach, enroll
+    from .supervisor import attach, enroll, sync
 
-    require(
-        spec.explicit_prefill == (spec.workflow == "research-prefill"), "explicit_prefill_required"
-    )
     require(policy.capabilities(lib).get("staging_approved"), "staging_not_approved")
+    sync(lib)
     scope = ledger.Scope(
         project=spec.project,
         workflow=spec.workflow,
         question=spec.topic.strip(),
         cutoff=spec.cutoff if spec.cutoff is not None else date.today().isoformat(),
         exclusions=spec.exclusions,
-        providers=["arxiv"] if spec.public_arxiv else [],
+        providers=policy.read(lib)[0].providers,
         cohort="skills-v1",
     )
     # The single owner listener serializes all binds. A lost response can be retried;
-    # never replace a stopped task or mint another budget for the same scope.
+    # never replace a stopped task or mint another budget for the same scope. Delivery
+    # sources come from the settings, so they never split a scope.
     with ledger.transaction(lib) as c:
         row = c.execute(
-            """SELECT id FROM runs WHERE account IN (SELECT id FROM accounts WHERE owner_uid=anrl_uid()) AND (spec=? OR (? IS NULL AND
-                json_remove(spec,'$.cutoff')=json_remove(?,'$.cutoff')))
+            """SELECT id FROM runs WHERE account IN (SELECT id FROM accounts WHERE owner_uid=anrl_uid())
+                AND (json_remove(spec,'$.providers')=json_remove(?,'$.providers') OR (? IS NULL AND
+                json_remove(spec,'$.cutoff','$.providers')=json_remove(?,'$.cutoff','$.providers')))
                 AND EXISTS (SELECT 1 FROM events WHERE run=runs.id AND kind='owner_enrolled')
                 ORDER BY rowid DESC LIMIT 1""",
             (scope.model_dump_json(), spec.cutoff, scope.model_dump_json()),
@@ -88,18 +105,7 @@ def bind(lib: Library, spec: Bind) -> dict[str, Any]:
     b = attach(lib, row[0])[0] if row else enroll(lib, scope, [])
     with ledger.transaction(lib) as c:
         task = ledger.access(lib, c, b.run, "read")
-    return dict(
-        protocol=PROTOCOL,
-        run=b.run,
-        resumed=bool(row),
-        host_connected=True,
-        cutoff=task["scope"].cutoff,
-        state=task["state"],
-        stop=task["closed"],
-        providers=scope.providers,
-        local_checked=bool(task["local"]),
-        scout_dispatch=False,
-    )
+    return dict(protocol=PROTOCOL, run=b.run, resumed=bool(row)) | service.contract(task)
 
 
 def listen(lib: Library) -> None:
@@ -120,4 +126,4 @@ def listen(lib: Library) -> None:
                 except Exception as exc:
                     reply = {"error": error(exc)}
                 with suppress(OSError):  # An interrupted caller can repeat its exact request.
-                    conn.sendall(json.dumps(reply).encode())
+                    conn.sendall(json.dumps(reply, ensure_ascii=False).encode())

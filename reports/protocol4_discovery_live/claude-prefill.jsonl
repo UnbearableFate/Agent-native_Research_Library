@@ -1,0 +1,16 @@
+{"tool": "acquisition", "args": {"run": "auto", "command": {"op": "bind", "workflow": "research-prefill", "topic": "Mixture-of-Experts model pretraining"}}, "start": 1797525520.6695457, "ok": true, "end": 1797525520.6710594}
+{"tool": "acquisition", "args": {"run": "R1", "command": {"op": "progress"}}, "start": 1797525522.408296, "ok": true, "end": 1797525522.409002}
+{"tool": "acquisition", "args": {"run": "R1", "command": {"op": "details", "after": 0}}, "start": 1797525522.9887717, "ok": true, "end": 1797525522.989485}
+{"tool": "acquisition", "args": {"run": "R1", "command": {"op": "holdings", "query": ""}}, "start": 1797525523.4105551, "ok": true, "end": 1797525523.4114213}
+{"tool": "acquisition", "args": {"run": "R1", "command": {"op": "details", "after": 100}}, "start": 1797525525.3335993, "ok": true, "end": 1797525525.3341222}
+{"tool": "acquisition", "args": {"run": "R1", "command": {"op": "holdings", "query": "", "after": 100}}, "start": 1797525525.9617412, "ok": true, "end": 1797525525.962215}
+{"tool": "web_search", "args": {"query": "Mixture-of-Experts language model pretraining arXiv"}, "start": 1797525526.902111, "ok": true, "end": 1797525526.9029145}
+{"tool": "web_search", "args": {"query": "sparse MoE router load balancing expert collapse pretraining arXiv 2026"}, "start": 1797525526.927339, "ok": true, "end": 1797525526.927665}
+{"tool": "web_search", "args": {"query": "scaling laws mixture-of-experts versus dense negative results limitations"}, "start": 1797525527.566326, "ok": true, "end": 1797525527.5667694}
+{"tool": "web_search", "args": {"query": "conditional computation sparsely-gated experts large-scale training systems"}, "start": 1797525528.0593188, "ok": true, "end": 1797525528.0597517}
+{"tool": "acquisition", "args": {"run": "R1", "command": {"op": "screen", "work": {"identifier": "arxiv:2612.01234v1", "title": "Expert-choice routing at scale for Mixture-of-Experts model pretraining", "published": "2026-12-01", "year": 2026}, "reason": "Directly on topic by title and search snippet: expert-choice routing in MoE pretraining; published before the cutoff and absent from holdings"}}, "start": 1797525532.080181, "ok": true, "end": 1797525532.0806522}
+{"tool": "web_search", "args": {"query": "multilingual or multimodal mixture-of-experts pretraining from scratch"}, "start": 1797525532.7025278, "ok": true, "end": 1797525532.7029524}
+{"tool": "web_search", "args": {"query": "sparse upcycling dense checkpoints to mixture-of-experts continued pretraining"}, "start": 1797525533.3294458, "ok": true, "end": 1797525533.329883}
+{"tool": "web_search", "args": {"query": "mixture-of-experts pretraining erratum OR withdrawn OR replication failure"}, "start": 1797525533.3330176, "ok": true, "end": 1797525533.333295}
+{"tool": "acquisition", "args": {"run": "R1", "command": {"op": "progress"}}, "start": 1797525535.155079, "ok": true, "end": 1797525535.155531}
+{"tool": "acquisition", "args": {"run": "R1", "command": {"op": "details", "after": 100}}, "start": 1797525535.6480875, "ok": true, "end": 1797525535.6485822}

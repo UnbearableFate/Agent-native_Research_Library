@@ -51,8 +51,8 @@ def capabilities(lib: Library, settings: Config | LibraryError | None = None) ->
     return result | dict(
         state="configured",
         schema=2,
-        providers=p.providers,
-        implemented_providers=["arxiv"],
+        delivery=p.providers,
+        implemented_delivery=["arxiv"],
         trusted_delivery=["doi"],
         installation_limits=dict(
             max_pdf_bytes=lib.cfg.library.max_pdf_bytes,

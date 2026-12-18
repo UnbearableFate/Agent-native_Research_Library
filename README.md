@@ -38,7 +38,7 @@ from the checkout if not already configured. For a non-default config, pass
 set to an absolute path, or set `env.RESEARCH_LIBRARY_CONFIG` on every split entry.
 Reload or restart the host after changes.
 
-The default `research-library-mcp` exposes 30 standard tools, including `acquisition` but not `dossier-write`. Restart all clients and verify protocol 3 after switching. Prefer a single lazy
+The default `research-library-mcp` exposes 30 standard tools, including `acquisition` but not `dossier-write`. Restart all clients and verify protocol 4 after switching. Prefer a single lazy
 or deferred registration if the host already defers individual schemas (including
 Pi built-in MCP with codemode, which starts all enabled servers). For hosts
 that load every schema on connection, use the [split example](integrations/pi/mcp.split.example.json):

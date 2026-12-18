@@ -3,6 +3,7 @@
 import json
 import os
 import shutil
+import sqlite3
 import tempfile
 import time
 from collections.abc import Iterator
@@ -41,11 +42,15 @@ def stage(lib: Library, run: str, key: str) -> Path:
 def update(lib: Library, run: str, key: str, *, reconcile: bool = False, **fields: Any) -> None:
     with transaction(lib) as c:
         access(lib, c, run, "reconcile" if reconcile else "transfer")
-        names = ",".join(f"{k}=?" for k in fields)
-        c.execute(f"UPDATE works SET {names} WHERE run=? AND id=?", (*fields.values(), run, key))  # noqa: S608 - internal field names
-        if fields.get("state") == "conflict":
-            c.execute("UPDATE runs SET epoch=epoch+1 WHERE id=?", (run,))
-        log(c, run, "changed", key=key, **fields)
+        _set(c, run, key, **fields)
+
+
+def _set(c: sqlite3.Connection, run: str, key: str, **fields: Any) -> None:
+    names = ",".join(f"{k}=?" for k in fields)
+    c.execute(f"UPDATE works SET {names} WHERE run=? AND id=?", (*fields.values(), run, key))  # noqa: S608 - internal field names
+    if fields.get("state") == "conflict":
+        c.execute("UPDATE runs SET epoch=epoch+1 WHERE id=?", (run,))
+    log(c, run, "changed", key=key, **fields)
 
 
 def archived(lib: Library, w: Work) -> dict[str, Any] | None:
@@ -215,15 +220,20 @@ def acquire(lib: Library, run: str, key: str, transport: httpx.BaseTransport | N
                 "corrupt",
             ):
                 state = "unavailable"
+            # One transaction: a delivery source added since this attempt read the scope keeps
+            # the edition retryable instead of persisting a stale denial.
             with transaction(lib) as c:
+                current = access(lib, c, run, "transfer")["scope"].providers
+                if code == "provider_denied" and "arxiv" in current:
+                    state = "retry_wait"
                 pace = c.execute("SELECT until FROM pacing WHERE provider='arxiv'").fetchone()
-            after = (
-                pace[0]
-                if pace and code == "cooldown"
-                else time.time()
-                + (1 if code == "busy" else min(3600, 5 * 2 ** min(row["attempt"], 10)))
-            )
-            update(lib, run, key, state=state, error=code, retry=after)
+                after = (
+                    pace[0]
+                    if pace and code == "cooldown"
+                    else time.time()
+                    + (1 if code == "busy" else min(3600, 5 * 2 ** min(row["attempt"], 10)))
+                )
+                _set(c, run, key, state=state, error=code, retry=after)
         finally:
             temp.unlink(missing_ok=True)
 

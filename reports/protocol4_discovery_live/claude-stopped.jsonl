@@ -1,0 +1,4 @@
+{"tool": "acquisition", "args": {"run": "auto", "command": {"op": "bind", "workflow": "ordinary-research-survey", "topic": "KV-cache quantization for LLM inference"}}, "start": 1797525753.7080145, "ok": true, "end": 1797525753.7095277}
+{"tool": "search_local", "args": {"query": "KV cache quantization", "top_k": 20}, "start": 1797525753.9335427, "ok": true, "end": 1797525753.934349}
+{"tool": "acquisition", "args": {"run": "R1", "command": {"op": "progress"}}, "start": 1797525757.0831766, "ok": true, "end": 1797525757.0836167}
+{"tool": "acquisition", "args": {"run": "R1", "command": {"op": "details", "after": 0}}, "start": 1797525757.5053566, "ok": true, "end": 1797525757.5058317}

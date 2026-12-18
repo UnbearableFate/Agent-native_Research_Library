@@ -3,4 +3,4 @@
 from importlib.metadata import version
 
 BUILD = version("agent-native-research-library")
-PROTOCOL = 3
+PROTOCOL = 4

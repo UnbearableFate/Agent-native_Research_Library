@@ -182,13 +182,15 @@ def test_bridge(lib, grant, tmp_path):
     )
     b.tick()
     job = transfer.metadata(lib, b.run, key)["job_id"]
+    [item] = service.details(lib, b.run)["items"]
+    assert item["metadata_job"] == job and item["job"] is None and item["state"] == "unavailable"
     assert Worker(lib).run_once([job])
     body = pdf_of("A controlled minority result overturned the previous conclusion.")
     with pytest.raises(LibraryError):
         transfer.deliver(lib, b.run, key, doi, body, "bad")
     transfer.deliver(lib, b.run, key, doi, body, hashlib.blake2b(body, digest_size=32).hexdigest())
     assert "minority" in transfer.read(lib, b.run, key)["text"]
-    item = service.progress(lib, b.run)["items"][0]
+    item = service.owner_view(lib, b.run)["items"][0]
     assert item["intake"] == "accepted" and Worker(lib).run_once([item["job"]])
     b.tick()
     assert transfer.read(lib, b.run, key)["version_id"]
@@ -196,7 +198,7 @@ def test_bridge(lib, grant, tmp_path):
     assert service.local(lib, pf.run, "Study")["scope"] == "metadata_only"
     second = service.screen(lib, pf.run, service.Work(identifier=doi, title="Study"), "local")
     pf.tick()
-    assert service.progress(lib, pf.run)["items"][0]["state"] == "reused"
+    assert service.owner_view(lib, pf.run)["items"][0]["state"] == "reused"
     with pytest.raises(LibraryError):
         transfer.read(lib, pf.run, second)
     b.usage("x", "main", None)

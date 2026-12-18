@@ -1,0 +1,22 @@
+{"tool": "acquisition", "args": {"run": "auto", "command": {"op": "bind", "workflow": "ordinary-research-survey", "topic": "KV-cache quantization for LLM inference"}}, "start": 1797528264.0073595, "ok": true, "end": 1797528264.0090997}
+{"tool": "acquisition", "args": {"run": "R1", "command": {"op": "progress"}}, "start": 1797528271.1408927, "ok": true, "end": 1797528271.141571}
+{"tool": "acquisition", "args": {"run": "R1", "command": {"op": "details", "after": 0}}, "start": 1797528273.1322994, "ok": true, "end": 1797528273.132764}
+{"tool": "acquisition", "args": {"run": "R1", "command": {"op": "local", "query": "KV-cache quantization"}}, "start": 1797528275.8242579, "ok": true, "end": 1797528275.8247294}
+{"tool": "search_local", "args": {"query": "KV-cache quantization"}, "start": 1797528281.2209935, "ok": true, "end": 1797528281.2217407}
+{"tool": "read_paper", "args": {"paper_id": "arxiv:2401.10000v1", "page": 1}, "start": 1797528287.565213, "ok": true, "end": 1797528287.5662007}
+{"tool": "acquisition", "args": {"run": "R1", "command": {"op": "screen", "work": {"identifier": "arxiv:2401.10000v1", "title": "KV-cache quantization: local study 0", "year": 2024}, "reason": "Directly studies KV-cache quantization for inference"}}, "start": 1797528290.339085, "ok": true, "end": 1797528290.3395634}
+{"tool": "read_paper", "args": {"paper_id": "arxiv:2401.10001v1", "page": 1}, "start": 1797528292.579483, "ok": true, "end": 1797528292.579933}
+{"tool": "acquisition", "args": {"run": "R1", "command": {"op": "screen", "work": {"identifier": "arxiv:2401.10001v1", "title": "KV-cache quantization: local study 1", "year": 2024}, "reason": "Directly studies KV-cache quantization for inference"}}, "start": 1797528294.393692, "ok": true, "end": 1797528294.3941476}
+{"tool": "web_search", "args": {"query": "KV-cache quantization LLM inference KIVI KVQuant accuracy throughput limitations"}, "start": 1797528301.6564963, "ok": true, "end": 1797528301.6572607}
+{"tool": "acquisition", "args": {"run": "R1", "command": {"op": "progress"}}, "start": 1797528305.8882475, "ok": true, "end": 1797528305.888694}
+{"tool": "acquisition", "args": {"run": "R1", "command": {"op": "details", "after": 0}}, "start": 1797528308.4082618, "ok": true, "end": 1797528308.408743}
+{"tool": "web_search", "args": {"query": "low bit key value cache compression long context decoding outliers retrieval degradation"}, "start": 1797528313.6896877, "ok": true, "end": 1797528313.6903362}
+{"tool": "acquisition", "args": {"run": "R1", "command": {"op": "read", "key": "Karxiv:2401.10000v1", "page": 1, "offset": 0}}, "start": 1797528316.7301457, "ok": true, "end": 1797528316.7306547}
+{"tool": "acquisition", "args": {"run": "R1", "command": {"op": "read", "key": "Karxiv:2401.10001v1", "page": 1, "offset": 0}}, "start": 1797528319.0370615, "ok": true, "end": 1797528319.0375276}
+{"tool": "acquisition", "args": {"run": "R1", "command": {"op": "progress"}}, "start": 1797528329.4114518, "ok": true, "end": 1797528329.4123218}
+{"tool": "web_search", "args": {"query": "KV cache quantization 2025 2026 mixed precision attention kernels"}, "start": 1797528331.1703377, "ok": true, "end": 1797528331.1710014}
+{"tool": "read_paper", "args": {"paper_id": "arxiv:2401.10000v1", "page": 2}, "start": 1797528333.048049, "ok": true, "end": 1797528333.0487027}
+{"tool": "read_paper", "args": {"paper_id": "arxiv:2401.10001v1", "page": 2}, "start": 1797528338.022914, "ok": true, "end": 1797528338.023532}
+{"tool": "acquisition", "args": {"run": "R1", "command": {"op": "holdings", "query": ""}}, "start": 1797528343.2554083, "ok": true, "end": 1797528343.2559047}
+{"tool": "acquisition", "args": {"run": "R1", "command": {"op": "details", "after": 0}}, "start": 1797528345.3720942, "ok": true, "end": 1797528345.3726044}
+{"tool": "acquisition", "args": {"run": "R1", "command": {"op": "publish", "epoch": 2, "summary": "Partial conceptual survey of KV-cache memory, key and value errors, and inference benchmarks. No empirical result verified.", "limitations": "Two local records returned labels only. Three web searches completed with zero hits. Hugging Face paper search unavailable. Shortfall 8 of 10.", "refs": []}}, "start": 1797528388.8352642, "ok": true, "end": 1797528388.8361707}

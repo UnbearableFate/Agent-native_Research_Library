@@ -2,6 +2,7 @@ import json
 
 import httpx
 import pytest
+import yaml
 
 from agent_native_research_library.acquisition import ledger, provider, scouts, service, transfer
 from agent_native_research_library.acquisition import supervisor as su
@@ -88,6 +89,73 @@ def test_paged_discovery(lib, owned, monkeypatch):
     assert not su.pending(lib)
     with pytest.raises(LibraryError, match="cancelled"):
         su.attach(lib, owned.run)
+
+
+def test_shared_editions(lib, owned, monkeypatch):
+    def response(req):
+        offset = int(req.url.params["start"])
+        return httpx.Response(
+            200,
+            text=f"<feed><totalResults>3</totalResults><startIndex>{offset}</startIndex><entry><id>https://arxiv.org/abs/2101.1234{offset}v1</id><title>Study</title><published>2021-01-01T00:00:00Z</published></entry></feed>",
+        )
+
+    real = provider.execute
+
+    def execute(lib, run, key):
+        with ledger.transaction(lib) as c:
+            c.execute("delete from pacing")
+        return real(lib, run, key, httpx.MockTransport(response))
+
+    monkeypatch.setattr(provider, "execute", execute)
+    monkeypatch.setattr(scouts.Child, "start", lambda self: None)
+    monkeypatch.setattr(scouts.Child, "result", lambda child, n: [True] * n)
+    service.local(lib, owned.run, "study")
+    # The agent screened two of the operator's editions first, one with other facts.
+    agent = [
+        service.Work(identifier="arxiv:2101.12340v1", title="study ", year=2021),
+        service.Work(identifier="arxiv:2101.12341v1", title="Another study", year=2021),
+    ]
+    keys = [service.screen(lib, owned.run, w, "agent") for w in agent]
+    for _ in range(2):
+        su.discover(*su.attach(lib, owned.run))
+    items = service.details(lib, owned.run)["items"]
+    assert [x["key"] for x in items[:2]] == keys and len(items) == 3
+    # The first record stays; the operator's compatible day neither rewrites it nor the epoch.
+    assert items[0]["published"] is None and items[1]["title"] == "Another study"
+    with ledger.transaction(lib) as c:
+        conflicts = c.execute("SELECT count(*) FROM events WHERE kind='metadata_conflict'")
+        assert conflicts.fetchone()[0] == 1
+    with pytest.raises(LibraryError, match="metadata conflict"):
+        service.screen(lib, owned.run, agent[1].model_copy(update={"year": 2020}), "agent")
+    assert service.screen(lib, owned.run, agent[0], "agent again") == keys[0]
+    named = agent[0].model_copy(
+        update={"identifier": "arxiv:2101.99999v1", "author": "Alice Adams"}
+    )
+    key = service.screen(lib, owned.run, named, "agent")
+    for same in ("Adams, A.", "A. Adams", ""):
+        assert service.screen(lib, owned.run, named.model_copy(update={"author": same}), "x") == key
+    with pytest.raises(LibraryError, match="metadata conflict"):
+        service.screen(lib, owned.run, named.model_copy(update={"author": "Bob Brown"}), "x")
+    with pytest.raises(LibraryError, match="metadata conflict"):
+        service.screen(
+            lib, owned.run, named.model_copy(update={"year": None, "published": "2020-05-01"}), "x"
+        )
+
+
+def test_operator_routes_need_arxiv(lib, owned, grant, monkeypatch, capsys):  # noqa: F811
+    settings = yaml.safe_load(grant.read_text())
+    settings["research"]["providers"] = []
+    grant.write_text(yaml.safe_dump(settings))
+    monkeypatch.delenv("RESEARCH_LIBRARY_CONFIG", raising=False)
+    monkeypatch.setattr(su, "checked_library", lambda path: lib)
+    monkeypatch.setattr(su, "connected", lambda lib: True)
+    argv = ["research-library-host", "start", "--workflow", "deep-research", "--topic", "t"]
+    monkeypatch.setattr("sys.argv", [*argv, "--arxiv-query", "all:t"])
+    with pytest.raises(SystemExit):
+        su.main()
+    assert "arxiv_not_configured" in capsys.readouterr().err
+    with ledger.transaction(lib) as c:
+        assert c.execute("SELECT count(*) FROM runs").fetchone()[0] == 1  # no handle minted
 
 
 def test_explicit_retry(lib, owned, monkeypatch):
@@ -184,6 +252,15 @@ def test_other_route(lib, owned, monkeypatch):
     with pytest.raises(LibraryError, match="search failed"):
         su.discover(owned, ["all:a", "all:b", "all:c"])
     assert len(set(visited)) == 3
+
+
+def test_enrollment_outlives_protocol(lib, owned, monkeypatch):
+    from agent_native_research_library.acquisition import bridge
+
+    monkeypatch.setattr(su, "PROTOCOL", 99)
+    monkeypatch.setattr(bridge, "PROTOCOL", 99)
+    b, queries = su.attach(lib, owned.run)
+    assert b.run == owned.run and queries == ["all:study"]
 
 
 def test_host_identity(lib, owned, monkeypatch):

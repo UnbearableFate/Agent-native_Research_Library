@@ -57,7 +57,7 @@ async def probe(home, body):
         )
 
     assert cli("prefill", "schema").returncode == 2
-    assert json.loads(cli("acquisition", "status", "--json").stdout)["protocol"] == PROTOCOL == 3
+    assert json.loads(cli("acquisition", "status", "--json").stdout)["protocol"] == PROTOCOL == 4
     assert policy.capabilities(lib)["installed"]
     full = None
     for label, profiles in [
@@ -108,7 +108,7 @@ async def probe(home, body):
                         "get_research_policy",
                         dict(main_model="fixture", workflow="research-prefill"),
                     )
-                    assert hints.data["acquisition"]["protocol"] == 3
+                    assert hints.data["acquisition"]["protocol"] == 4
 
                     async def call(**command):
                         return await client.call_tool(

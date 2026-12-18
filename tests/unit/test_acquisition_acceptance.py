@@ -38,11 +38,11 @@ def test_rollback(lib, run, request):
     policy_fixture = request.getfixturevalue("grant")
     key = add(lib, run)
     t.pump(lib, run, fake(pdf_of("The archive worker is stopped until after cancellation.")))
-    job = s.progress(lib, run)["items"][0]["job"]
+    job = s.owner_view(lib, run)["items"][0]["job"]
     l.control(lib, run, "cancel")
     policy_fixture.unlink()
     with pytest.raises(LibraryError):
-        s.progress(lib, run)
+        s.owner_view(lib, run)
     assert Worker(lib).run_once([job])
     for _ in range(2):
         assert t.reconcile(lib, run)["items"][0]["intake"] == "archived"
@@ -62,11 +62,11 @@ def test_parser_and_pacing(lib, run, monkeypatch):
     transport = fake(pdf_of("The intake path does not require native extraction."))
     with p.lock(lib, "provider:arxiv"):
         assert t.pump(lib, run, transport)["deferred"]
-    assert sum(x["attempt"] for x in s.progress(lib, run)["items"]) == 0
+    assert sum(x["attempt"] for x in s.owner_view(lib, run)["items"]) == 0
     with l.transaction(lib) as c:
         c.execute("UPDATE works SET retry=0")
     assert t.pump(lib, run, transport)["deferred"]
-    first, second = s.progress(lib, run)["items"]
+    first, second = s.owner_view(lib, run)["items"]
     assert (
         first["intake"] == "accepted" and first["representation_gap"] == "unparsed_stamp_unchecked"
     )
@@ -134,7 +134,7 @@ def test_actual_gate(lib, run, request):
                 lambda _: pytest.fail("released after stop"),
             )
         last = list(processes)[-1]
-        assert s.progress(lib, run)["usage"]["measured"] == 1001
+        assert s.owner_view(lib, run)["usage"]["measured"] == 1001
         with pytest.raises(LibraryError):
             l.reconcile(lib, last)
         host.terminate(lib, last)
@@ -144,7 +144,7 @@ def test_actual_gate(lib, run, request):
             l.extend(lib, run)
         policy_fixture.write_text(policy_fixture.read_text().replace("1000", "2000"))
         l.extend(lib, run)
-        assert not s.progress(lib, run)["stop"]
+        assert not s.owner_view(lib, run)["stop"]
     finally:
         for proc in processes.values():
             proc.kill()
@@ -187,13 +187,13 @@ def test_launch_failure(lib, run, monkeypatch, failure):
                         lambda _: pytest.fail("invalid release"),
                     )
                 assert exc.value.code == failure
-            assert s.progress(lib, run)["live_scouts"] == 1
+            assert s.owner_view(lib, run)["live_scouts"] == 1
             with pytest.raises(LibraryError):
                 l.reconcile(lib, grants[0])
         finally:
             child.kill()
     l.reconcile(lib, grants[0], confirmed_unlaunched=failure == "isolation_required")
-    assert s.progress(lib, run)["live_scouts"] == 0
+    assert s.owner_view(lib, run)["live_scouts"] == 0
 
 
 def test_ambiguous_pid(lib, run, monkeypatch):
@@ -205,7 +205,7 @@ def test_ambiguous_pid(lib, run, monkeypatch):
     l.bind(lib, g, 999999)
     monkeypatch.setattr(l, "identity", lambda pid: json.dumps([pid, boot, "new", 1, 1]))
     l.reconcile(lib, g)
-    assert s.progress(lib, run)["live_scouts"] == 0
+    assert s.owner_view(lib, run)["live_scouts"] == 0
 
 
 def test_aliases_and_corrections(lib, run):
@@ -230,7 +230,7 @@ def test_aliases_and_corrections(lib, run):
         lib, run, s.Work(identifier="doi:10.1000/alias", title="翻訳"), "alternate title"
     )
     s.adjudicate(lib, run, alias, key, False, "verified translation")
-    assert s.progress(lib, run)["breadth"]["shortfall"] == 1
+    assert s.owner_view(lib, run)["breadth"]["shortfall"] == 1
     s.adjudicate(lib, run, alias, None, True, "wrong study")
     with pytest.raises(LibraryError):
         s.screen(
@@ -239,7 +239,7 @@ def test_aliases_and_corrections(lib, run):
             s.Work(identifier="doi:10.1000/late", title="irrelevant", published="2025-02-01"),
             "late",
         )
-    assert s.progress(lib, run)["breadth"]["relevant"] == 1
+    assert s.owner_view(lib, run)["breadth"]["relevant"] == 1
 
 
 def test_claim_attempts(lib, run):

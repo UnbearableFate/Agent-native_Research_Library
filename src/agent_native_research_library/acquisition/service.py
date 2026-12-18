@@ -8,6 +8,7 @@ from typing import Any
 from pydantic import Field
 
 from ..autonomy import Strict, digest, require
+from ..errors import LibraryError
 from ..identifiers import identity_key, parse_identifier
 from ..library import Library
 from ..retrieval import search_local
@@ -110,7 +111,10 @@ def screen(lib: Library, run: str, work: Work, reason: str) -> str:
             )
         old = c.execute("SELECT metadata FROM works WHERE run=? AND id=?", (run, key)).fetchone()
         if old:
-            require(Work.model_validate_json(old[0]) == work, "metadata_conflict")
+            # The agent and operator discovery may both screen one edition. The first record
+            # stays as stored: intake receipts are derived from it.
+            if not compatible(Work.model_validate_json(old[0]), work):
+                raise LibraryError("metadata_conflict", "metadata conflict")
             return key
         c.execute(
             "INSERT INTO works(run,id,metadata,reason,local,paper) VALUES(?,?,?,?,?,?)",
@@ -119,6 +123,31 @@ def screen(lib: Library, run: str, work: Work, reason: str) -> str:
         log(c, run, "included", key=key, reason=reason)
         c.execute("UPDATE runs SET epoch=epoch+1 WHERE id=?", (run,))
     return key
+
+
+def compatible(a: Work, b: Work) -> bool:
+    """Whether two observations of one edition agree where both state a fact.
+
+    Titles compare without case and spacing; first authors agree when their names share a
+    word, which tolerates initials and name order.
+    """
+
+    def norm(text: str) -> str:
+        return " ".join(text.split()).casefold()
+
+    def words(name: str) -> set[str]:
+        return {w for w in re.findall(r"\w+", name.casefold()) if len(w) > 1}
+
+    return (
+        norm(a.title) == norm(b.title)
+        and all(
+            x is None or y is None or x == y
+            for x, y in ((a.year, b.year), (a.published, b.published))
+        )
+        and (not a.author or not b.author or bool(words(a.author) & words(b.author)))
+        and not (a.year and b.published and int(b.published[:4]) != a.year)
+        and not (b.year and a.published and int(a.published[:4]) != b.year)
+    )
 
 
 def adjudicate(
@@ -184,87 +213,194 @@ def breadth(rows: list[dict[str, Any]]) -> dict[str, int]:
     )
 
 
-def progress(lib: Library, run: str, cursor: int = 0) -> dict[str, Any]:
-    require(cursor >= 0, "invalid_cursor")
+def stop(r: dict[str, Any]) -> str | None:
+    return r["closed"] or (
+        "budget_reached" if r["spent"] + r["estimated"] >= r["policy"].token_budget else None
+    )
+
+
+def contract(r: dict[str, Any]) -> dict[str, Any]:
+    """The agent-facing task contract, identical at binding and in details."""
+    s = r["scope"]
+    return dict(
+        state=r["state"],
+        stop=stop(r),
+        scope=dict(
+            project=s.project,
+            workflow=s.workflow,
+            topic=s.question,
+            cutoff=s.cutoff,
+            exclusions=s.exclusions,
+        ),
+        delivery=s.providers,
+        local_checked=bool(r["local"]),
+    )
+
+
+WAITING = ("pending", "active", "retry_wait")
+READY = ("verified", "reused")
+
+
+def progress(lib: Library, run: str) -> dict[str, Any]:
+    """Readiness only; its size does not grow with the task."""
     with transaction(lib) as c:
         r = access(lib, c, run)
-        rows = [
-            dict(x)
-            for x in c.execute(
-                "SELECT w.*,d.group_id,coalesce(d.withdrawn,0) withdrawn,d.reason correction FROM works w LEFT JOIN decisions d USING(run,id) WHERE w.run=? ORDER BY w.rowid",
+        counts = dict(
+            c.execute(
+                "SELECT w.state,count(*) FROM works w LEFT JOIN decisions d USING(run,id) WHERE w.run=? AND coalesce(d.withdrawn,0)=0 GROUP BY w.state",
                 (run,),
-            )
-        ]
-        changes = [
-            dict(x)
-            for x in c.execute(
-                "SELECT rowid AS cursor,* FROM events WHERE run=? AND rowid>? ORDER BY rowid LIMIT 100",
-                (run, cursor),
-            )
-        ]
-        unknown = [
-            dict(x)
-            for x in c.execute(
-                "SELECT role,count(*) AS calls FROM usage WHERE account=? AND actual IS NULL GROUP BY role",
-                (r["account"],),
-            )
-        ]
-        live = c.execute(
-            "SELECT count(*) FROM grants WHERE account=? AND ended=0 AND role!='review'",
+            ).fetchall()
+        )
+    waiting = sum(counts.pop(k, 0) for k in WAITING)
+    ready = sum(counts.pop(k, 0) for k in READY)
+    return dict(
+        state=r["state"],
+        stop=stop(r),
+        ready=not waiting,
+        originals=dict(ready=ready, waiting=waiting, unavailable=sum(counts.values())),
+    )
+
+
+ROWS = "SELECT w.rowid AS seq,w.*,d.group_id,coalesce(d.withdrawn,0) withdrawn,d.reason correction FROM works w LEFT JOIN decisions d USING(run,id) WHERE w.run=? AND w.rowid>? ORDER BY w.rowid"
+
+
+def _snapshot(lib: Library, c: Any, run: str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    r = access(lib, c, run)
+    rows = [dict(x) for x in c.execute(ROWS, (run, 0))]
+    r["unmeasured"] = [
+        dict(x)
+        for x in c.execute(
+            "SELECT role,count(*) AS calls FROM usage WHERE account=? AND actual IS NULL GROUP BY role",
             (r["account"],),
-        ).fetchone()[0]
-        pending = c.execute(
-            "SELECT count(*) FROM routes WHERE run=? AND state!='projected'", (run,)
-        ).fetchone()[0]
+        )
+    ]
+    r["live"] = c.execute(
+        "SELECT count(*) FROM grants WHERE account=? AND ended=0 AND role!='review'",
+        (r["account"],),
+    ).fetchone()[0]
+    return r, rows
+
+
+def _accounting(lib: Library, r: dict[str, Any], rows: list[dict[str, Any]]) -> dict[str, Any]:
     for item in rows:
         item["paper"] = resolve(lib, Work.model_validate_json(item["metadata"])) or item["paper"]
     b = breadth([x for x in rows if not x["withdrawn"]])
-    policy = r["policy"]
-    budget = policy.token_budget
-    target = policy.workflows[r["scope"].workflow].min_papers
-    used = r["spent"] + r["estimated"]
-    items = []
-    for item in rows:
-        w = json.loads(item.pop("metadata"))
-        if item["version"]:
-            version = lib.registry.get_version(item["version"])
-            item["index_state"] = (
-                version["state"] if version and version["digest"] == item["hash"] else "conflict"
-            )
-        items.append(
-            item
-            | w
-            | dict(
-                date_precision="day"
-                if w.get("published")
-                else ("year" if w.get("year") else "unknown")
-            )
-        )
+    budget = r["policy"].token_budget
+    target = r["policy"].workflows[r["scope"].workflow].min_papers
     return dict(
-        owner_uid=r["owner_uid"],
-        state=r["state"],
-        scope=r["scope"].model_dump(),
         epoch=r["epoch"],
-        local_checked=bool(r["local"]),
         breadth=b | dict(target=target, shortfall=max(0, target - b["relevant"])),
         usage=dict(
             measured=r["spent"],
             estimated=r["estimated"],
-            unmeasured=unknown,
+            unmeasured=r["unmeasured"],
             coverage="host-reported only; pre-task and unreported calls unknown",
             budget=budget,
             observed_overrun=max(0, r["spent"] - budget),
-            signal_overrun=max(0, used - budget),
+            signal_overrun=max(0, r["spent"] + r["estimated"] - budget),
         ),
-        stop=r["closed"] or ("budget_reached" if used >= budget else None),
-        live_scouts=live,
-        limit_scope="host_task",
+        live_scouts=r["live"],
         max_parallel=r["agents"].scout.max_parallel,
-        items=items,
-        events=changes,
-        next_cursor=changes[-1]["cursor"] if changes else cursor,
-        unprojected=pending,
         answer=json.loads(r["answer"]) if r["answer"] else None,
+    )
+
+
+def _expand(lib: Library, item: dict[str, Any]) -> dict[str, Any]:
+    w = json.loads(item.pop("metadata"))
+    if item["version"]:
+        version = lib.registry.get_version(item["version"])
+        item["index_state"] = (
+            version["state"] if version and version["digest"] == item["hash"] else "conflict"
+        )
+    precision = "day" if w.get("published") else ("year" if w.get("year") else "unknown")
+    return item | w | dict(date_precision=precision)
+
+
+ITEM_FIELDS = frozenset(
+    ["identifier", "title", "author", "year", "published", "date_precision", "reason", "local"]
+    + ["state", "intake", "error", "paper", "version", "job", "hash", "representation_gap"]
+    + ["index_state", "withdrawn", "correction", "metadata_job"]
+)
+
+
+def details(lib: Library, run: str, after: int = 0, limit: int = 100) -> dict[str, Any]:
+    """Item-level facts on request, paged in screening order; allowlisted fields only.
+
+    Every page carries the task contract; the first also carries task-wide accounting and
+    operator result references, which need every row.
+    """
+    require(0 < limit <= 250 and after >= 0, "invalid_page")
+    with transaction(lib) as c:
+        if after:
+            r, rows = access(lib, c, run), None
+            page = [dict(x) for x in c.execute(ROWS + " LIMIT ?", (run, after, limit + 1))]
+        else:
+            r, rows = _snapshot(lib, c, run)
+            page = rows[: limit + 1]
+            routes = [
+                dict(key=key, state=state) | _receipt(receipt)
+                for key, state, receipt in c.execute(
+                    "SELECT id,state,receipt FROM routes WHERE run=? ORDER BY rowid", (run,)
+                )
+            ]
+        acks = dict(
+            c.execute(
+                "SELECT json_extract(payload,'$.key'),json_extract(payload,'$.job') FROM events WHERE run=? AND kind='metadata_accepted' AND json_extract(payload,'$.key') IN (SELECT value FROM json_each(?))",
+                (run, json.dumps([x["id"] for x in page[:limit]])),
+            ).fetchall()
+        )
+    if rows is None:
+        extra: dict[str, Any] = {}
+        for x in page[:limit]:
+            x["paper"] = resolve(lib, Work.model_validate_json(x["metadata"])) or x["paper"]
+    else:
+        extra = _accounting(lib, r, rows) | dict(results=routes)
+    items = [
+        dict(key=x["id"], group=x["group_id"])
+        | {
+            k: v
+            for k, v in (_expand(lib, x) | dict(metadata_job=acks.get(x["id"]))).items()
+            if k in ITEM_FIELDS
+        }
+        for x in page[:limit]
+    ]
+    next_after = page[limit - 1]["seq"] if len(page) > limit else None
+    return contract(r) | extra | dict(items=items, next_after=next_after)
+
+
+def _receipt(raw: str | None) -> dict[str, Any]:
+    receipt = json.loads(raw) if raw else {}
+    return dict(status=receipt.get("status"), count=receipt.get("count"))
+
+
+def owner_view(lib: Library, run: str) -> dict[str, Any]:
+    """Owner-only administrative view, including raw rows and the first audit events."""
+    with transaction(lib) as c:
+        r, rows = _snapshot(lib, c, run)
+        changes = [
+            dict(x)
+            for x in c.execute(
+                "SELECT rowid AS cursor,* FROM events WHERE run=? ORDER BY rowid LIMIT 100",
+                (run,),
+            )
+        ]
+        pending = c.execute(
+            "SELECT count(*) FROM routes WHERE run=? AND state!='projected'", (run,)
+        ).fetchone()[0]
+    facts = _accounting(lib, r, rows)
+    return (
+        dict(
+            owner_uid=r["owner_uid"],
+            state=r["state"],
+            scope=r["scope"].model_dump(),
+            local_checked=bool(r["local"]),
+            stop=stop(r),
+            limit_scope="host_task",
+            items=[_expand(lib, x) for x in rows],
+            events=changes,
+            unprojected=pending,
+        )
+        | facts
     )
 
 

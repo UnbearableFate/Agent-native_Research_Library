@@ -21,5 +21,5 @@ if __name__ == "__main__":
         for p in paths
     ]
     Path(sys.argv[2]).write_text(
-        "\n".join(docs + [TURN.replace("matching managed", "matching protocol 3 managed"), EXTRA])
+        "\n".join(docs + [TURN.replace("matching managed", "matching protocol 4 managed"), EXTRA])
     )

@@ -1,0 +1,9 @@
+{"tool": "search_local", "args": {"query": "speculative decoding", "top_k": 30}, "start": 1797527655.2619662, "ok": true, "end": 1797527655.263322}
+{"tool": "search_local", "args": {"query": "speculative sampling", "top_k": 30}, "start": 1797527661.273485, "ok": true, "end": 1797527661.274157}
+{"tool": "search_local", "args": {"query": "draft model verification", "top_k": 30}, "start": 1797527663.588159, "ok": true, "end": 1797527663.5888138}
+{"tool": "read_paper", "args": {"paper_id": "arxiv:2401.10000v1", "page": 1}, "start": 1797527669.8182244, "ok": true, "end": 1797527669.8190014}
+{"tool": "read_paper", "args": {"paper_id": "arxiv:2401.10001v1", "page": 1}, "start": 1797527671.613601, "ok": true, "end": 1797527671.6140397}
+{"tool": "read_paper", "args": {"paper_id": "arxiv:2211.17192v1", "page": 1}, "start": 1797527675.2585514, "ok": true, "end": 1797527675.2590132}
+{"tool": "read_paper", "args": {"paper_id": "arxiv:2302.01318v1", "page": 1}, "start": 1797527676.8840272, "ok": true, "end": 1797527676.884468}
+{"tool": "read_paper", "args": {"paper_id": "arxiv:2211.17192v1", "page": 3}, "start": 1797527683.0003264, "ok": true, "end": 1797527683.000789}
+{"tool": "read_paper", "args": {"paper_id": "arxiv:2302.01318v1", "page": 3}, "start": 1797527685.0493672, "ok": true, "end": 1797527685.049821}

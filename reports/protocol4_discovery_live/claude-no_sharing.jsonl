@@ -1,0 +1,6 @@
+{"tool": "search_local", "args": {"query": "speculative decoding", "top_k": 30}, "start": 1797525549.9004111, "ok": true, "end": 1797525549.9015324}
+{"tool": "search_local", "args": {"query": "draft model verification accelerating LLM inference", "top_k": 20}, "start": 1797525550.526156, "ok": true, "end": 1797525550.526612}
+{"tool": "search_local", "args": {"query": "speculative sampling acceptance rate tokens draft heads tree", "top_k": 20}, "start": 1797525551.1579032, "ok": true, "end": 1797525551.1583343}
+{"tool": "search_local", "args": {"query": "speculative decoding slowdown batch size throughput limitations", "top_k": 20}, "start": 1797525551.6318393, "ok": true, "end": 1797525551.6322577}
+{"tool": "read_paper", "args": {"paper_id": "arxiv:2401.10000v1"}, "start": 1797525554.0872486, "ok": true, "end": 1797525554.088017}
+{"tool": "read_paper", "args": {"paper_id": "arxiv:2401.10001v1"}, "start": 1797525554.4027638, "ok": true, "end": 1797525554.4031978}

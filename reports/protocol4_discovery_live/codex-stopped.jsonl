@@ -1,0 +1,2 @@
+{"tool": "acquisition", "args": {"run": "auto", "command": {"op": "bind", "workflow": "ordinary-research-survey", "topic": "KV-cache quantization for LLM inference"}}, "start": 1797528416.5807235, "ok": true, "end": 1797528416.5825183}
+{"tool": "acquisition", "args": {"run": "R1", "command": {"op": "progress"}}, "start": 1797528422.875722, "ok": true, "end": 1797528422.8764503}

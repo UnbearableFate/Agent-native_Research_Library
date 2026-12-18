@@ -37,6 +37,8 @@ CREATE TABLE IF NOT EXISTS works(run TEXT,id TEXT,metadata TEXT,reason TEXT,loca
     PRIMARY KEY(run,id));
 CREATE TABLE IF NOT EXISTS decisions(run TEXT,id TEXT,group_id TEXT,withdrawn INTEGER,reason TEXT,PRIMARY KEY(run,id));
 CREATE TABLE IF NOT EXISTS events(run TEXT,kind TEXT,payload TEXT,at TEXT DEFAULT CURRENT_TIMESTAMP);
+CREATE INDEX IF NOT EXISTS events_run_kind ON events(run,kind);
+CREATE INDEX IF NOT EXISTS works_run ON works(run);
 CREATE TABLE IF NOT EXISTS routes(run TEXT,id TEXT,spec TEXT,state TEXT,receipt TEXT,result TEXT,
     PRIMARY KEY(run,id));
 CREATE TABLE IF NOT EXISTS pressure(id INTEGER PRIMARY KEY,blocked INTEGER);

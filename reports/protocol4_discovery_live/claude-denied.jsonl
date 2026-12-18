@@ -1,0 +1,16 @@
+{"tool": "acquisition", "args": {"run": "auto", "command": {"op": "bind", "workflow": "ordinary-research-survey", "topic": "KV-cache quantization for LLM inference"}}, "start": 1797526873.449081, "ok": true, "end": 1797526873.4503388}
+{"tool": "search_local", "args": {"query": "KV cache quantization", "top_k": 20}, "start": 1797526873.6706762, "ok": true, "end": 1797526873.6714828}
+{"tool": "acquisition", "args": {"run": "R1", "command": {"op": "progress"}}, "start": 1797526875.439771, "ok": true, "end": 1797526875.4402227}
+{"tool": "acquisition", "args": {"run": "R1", "command": {"op": "local", "query": "KV-cache quantization", "top_k": 20}}, "start": 1797526876.075686, "ok": true, "end": 1797526876.0761473}
+{"tool": "acquisition", "args": {"run": "R1", "command": {"op": "holdings", "query": ""}}, "start": 1797526876.6565306, "ok": true, "end": 1797526876.6569998}
+{"tool": "read_paper", "args": {"paper_id": "arxiv:2401.10000v1"}, "start": 1797526877.1996698, "ok": true, "end": 1797526877.2004418}
+{"tool": "read_paper", "args": {"paper_id": "arxiv:2401.10001v1"}, "start": 1797526877.5505173, "ok": true, "end": 1797526877.5509667}
+{"tool": "web_search", "args": {"query": "KV cache quantization LLM inference arXiv 2-bit asymmetric per-channel key per-token value"}, "start": 1797526878.1170607, "ok": false, "error": "Error calling tool 'web_search': Permission denied by the runtime policy.", "end": 1797526878.181337}
+{"tool": "web_search", "args": {"query": "KV cache compression quantization 2026 arXiv long-context LLM"}, "start": 1797526878.6904767, "ok": false, "error": "Error calling tool 'web_search': Permission denied by the runtime policy.", "end": 1797526878.7086446}
+{"tool": "web_search", "args": {"query": "KV cache quantization accuracy degradation negative results evaluation benchmark throughput"}, "start": 1797526879.128143, "ok": false, "error": "Error calling tool 'web_search': Permission denied by the runtime policy.", "end": 1797526879.142942}
+{"tool": "acquisition", "args": {"run": "R1", "command": {"op": "screen", "work": {"identifier": "arxiv:2401.10000v1", "title": "KV-cache quantization: local study 0", "year": 2024}, "reason": "Local holding whose title directly matches the survey topic"}}, "start": 1797526888.048858, "ok": true, "end": 1797526888.0493245}
+{"tool": "acquisition", "args": {"run": "R1", "command": {"op": "screen", "work": {"identifier": "arxiv:2401.10001v1", "title": "KV-cache quantization: local study 1", "year": 2024}, "reason": "Local holding whose title directly matches the survey topic"}}, "start": 1797526889.1035454, "ok": true, "end": 1797526889.1040194}
+{"tool": "read_paper", "args": {"paper_id": "arxiv:2401.10000v1", "page": 2}, "start": 1797526889.6841881, "ok": true, "end": 1797526889.6845903}
+{"tool": "read_paper", "args": {"paper_id": "arxiv:2401.10001v1", "page": 2}, "start": 1797526890.106498, "ok": true, "end": 1797526890.1069207}
+{"tool": "acquisition", "args": {"run": "R1", "command": {"op": "details", "after": 0}}, "start": 1797526892.2526896, "ok": true, "end": 1797526892.2531726}
+{"tool": "acquisition", "args": {"run": "R1", "command": {"op": "progress"}}, "start": 1797526892.4710968, "ok": true, "end": 1797526892.4715266}

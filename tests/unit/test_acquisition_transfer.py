@@ -30,8 +30,12 @@ def test_two_consumers(lib, run, monkeypatch):
     l.observe(lib, run, "a", "main", estimate=1050)
     then = time.monotonic()
     t.acquire(lib, run, key, fake(pdf_of("The result of interest was reversed in a second trial.")))
-    item = s.progress(lib, run)["items"][0]
+    item = s.owner_view(lib, run)["items"][0]
     assert item["state"] == "verified", item
+    # Transitions stay in the private audit log and never reach the agent views.
+    assert "changed" in [e["kind"] for e in s.owner_view(lib, run)["events"]]
+    assert "events" not in s.details(lib, run) and "events" not in s.progress(lib, run)
+    assert s.progress(lib, run)["originals"] == dict(ready=1, waiting=0, unavailable=0)
     result = t.read(lib, run, key)
     print("verified and read seconds", time.monotonic() - then)
     assert "reversed" in result["text"] and not result["version_id"]
@@ -48,7 +52,7 @@ def test_two_consumers(lib, run, monkeypatch):
         with pytest.raises(TimeoutError):
             t.handoff(lib, run, key)
     t.pump(lib, run)
-    item = s.progress(lib, run)["items"][0]
+    item = s.owner_view(lib, run)["items"][0]
     assert item["intake"] == "accepted"
     assert Worker(lib).run_once([item["job"]])
     t.pump(lib, run)
@@ -60,7 +64,7 @@ def test_two_consumers(lib, run, monkeypatch):
     s.local(lib, other, "reversed")
     add(lib, other)
     t.pump(lib, other)
-    assert s.progress(lib, other)["items"][0]["state"] == "reused"
+    assert s.owner_view(lib, other)["items"][0]["state"] == "reused"
 
 
 @pytest.mark.parametrize(
@@ -106,7 +110,7 @@ def test_negative(lib, run, outcome):
             t.pump(lib, run, httpx.MockTransport(send))
     else:
         t.pump(lib, run, httpx.MockTransport(send))
-        assert s.progress(lib, run)["items"][0]["error"] == outcome
+        assert s.owner_view(lib, run)["items"][0]["error"] == outcome
     if outcome == "provider_outage":
         with l.transaction(lib) as c:
             assert c.execute("SELECT until FROM pacing").fetchone()[0] > time.time() + 4900
@@ -119,16 +123,39 @@ def test_large_unread(lib, run):
         b"startxref", b"%" + b"x" * 40 * 1024**2 + b"\nstartxref"
     )
     t.pump(lib, run, fake(body))
-    report = s.progress(lib, run)
+    report = s.owner_view(lib, run)
     assert report["items"][0]["intake"] == "accepted", report["items"]
     assert not any(e["kind"] == "read" for e in report["events"])
 
 
-def test_500(lib, run):
-    for i in range(500):
-        add(lib, run, f"2101.{10000 + i}v1")
-    result = s.progress(lib, run)
-    assert result["live_scouts"] == 0 and result["breadth"]["relevant"] == 500
+def test_500(lib, run, monkeypatch):
+    keys = [add(lib, run, f"2101.{10000 + i}v1") for i in range(500)]
+    s.adjudicate(lib, run, keys[0], None, True, "duplicate")
+    assert s.progress(lib, run) == dict(
+        state="running",
+        stop=None,
+        ready=False,
+        originals=dict(ready=0, waiting=499, unavailable=0),
+    )
+    seen, after = [], 0
+    resolved = []
+    real = s.resolve
+    monkeypatch.setattr(s, "resolve", lambda lib, w: resolved.append(w) or real(lib, w))
+    while after is not None:
+        resolved.clear()
+        page = s.details(lib, run, after=after, limit=250)
+        assert ("results" in page) == (after == 0) and "events" not in page
+        assert not {"run", "seq", "retry", "attempt", "metadata"} & set(page["items"][0])
+        assert page["scope"]["topic"] == "topic" and page["delivery"] == ["arxiv"]
+        if after == 0:
+            assert page["live_scouts"] == 0 and page["breadth"]["relevant"] == 499
+            assert len(resolved) == 500
+            add(lib, run, "2101.99999v1")  # screened between pages
+        else:  # later pages cost one page of lookups, not the whole task
+            assert len(resolved) == len(page["items"]) <= 250
+        seen += [x["key"] for x in page["items"]]
+        after = page["next_after"]
+    assert len(seen) == len(set(seen)) == 501 and seen[:500] == keys
 
 
 def test_ranked(lib, run):
@@ -145,6 +172,8 @@ def test_ranked(lib, run):
     page = p.execute(lib, run, key, httpx.MockTransport(send))
     assert page["next_cursor"] == 1 and page["receipt"]["count"] == 1
     assert p.execute(lib, run, key) == page
-    assert s.progress(lib, run)["breadth"]["relevant"] == 0
+    [result] = s.details(lib, run)["results"]
+    assert result["key"] == key and result["count"] == 1 and "query" not in result
+    assert s.owner_view(lib, run)["breadth"]["relevant"] == 0
     with lib.registry.read() as c:
         assert c.execute("SELECT COUNT(*) FROM search_runs").fetchone()[0] == 1

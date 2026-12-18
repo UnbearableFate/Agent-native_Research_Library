@@ -794,10 +794,12 @@ def validate_working_pair(request: working.Validation) -> dict[str, Any]:
 
 @_tool("research")
 def acquisition(run: str, command: skill_binding.Bind | acquisition_api.Command) -> dict[str, Any]:
-    """For managed research first use run='auto', command={op:'bind',workflow,topic}.
-    Public topics only; public_arxiv=true allows transfer of screened public editions.
-    Explicit Prefill only. Reuse returned private run for local, screen, progress and reads.
-    No Scout launch or public search here. Binding is not proof of delivery."""
+    """Managed research. Under a no-sharing request do not use it. Otherwise use an
+    operator-supplied run handle directly, also after reconnect, else bind with run='auto',
+    command={op:'bind',workflow,topic}. Public topics only; Prefill only on explicit request.
+    Use the private run for local, screen, progress, details and reads. You discover with
+    your own runtime tools; this tool issues no public search or Scout. Binding is not proof
+    of delivery."""
     if isinstance(command, skill_binding.Bind):
         if run != "auto":
             raise ToolError("bind_requires_auto")
@@ -818,7 +820,11 @@ def create_server(profiles: Iterable[str] = ("full",)) -> FastMCP:
             "read_paper logs text reads; use record_access for other actual events, not duplicates. "
         )
     if "intake" in selected:
-        instructions += "Use host tools for discovery and downloads, then submit_survey for intake."
+        instructions += (
+            "Discover with your own runtime tools. In a managed task screen editions with "
+            "acquisition and the host downloads them; otherwise submit originals you download "
+            "with submit_survey."
+        )
     server: FastMCP = FastMCP("research-library", instructions=instructions.strip())
     vars(server)["research_profiles"] = frozenset(selected)
     for group, tools in _groups.items():

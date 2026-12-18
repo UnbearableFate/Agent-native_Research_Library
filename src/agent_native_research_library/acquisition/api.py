@@ -39,8 +39,13 @@ class Decision(Strict):
 
 
 class Progress(Strict):
-    op: Literal["progress", "assess"]
-    cursor: int = 0
+    op: Literal["progress"]
+
+
+class Details(Strict):
+    op: Literal["details"]
+    after: int = 0
+    limit: int = 100
 
 
 class Read(Strict):
@@ -65,7 +70,7 @@ class Page(Strict):
 
 
 Command = Annotated[
-    Local | Holdings | Screen | Decision | Progress | Read | Publish | Page,
+    Local | Holdings | Screen | Decision | Progress | Details | Read | Publish | Page,
     Field(discriminator="op"),
 ]
 commands = TypeAdapter(Command)
@@ -82,7 +87,9 @@ def apply(lib: Library, run: str, command: Command) -> dict[str, Any]:
         service.adjudicate(lib, run, command.key, command.group, command.withdrawn, command.reason)
         return {"key": command.key}
     if isinstance(command, Progress):
-        return service.progress(lib, run, command.cursor)
+        return service.progress(lib, run)
+    if isinstance(command, Details):
+        return service.details(lib, run, command.after, command.limit)
     if isinstance(command, Read):
         return transfer.read(lib, run, command.key, command.page, command.offset, command.limit)
     if isinstance(command, Page):

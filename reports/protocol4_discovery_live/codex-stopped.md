@@ -1,0 +1,1 @@
+The research host reported `budget_reached` immediately. No public searches were attempted, no originals were read, and no evidence-based survey could be completed.

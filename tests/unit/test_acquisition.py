@@ -97,7 +97,7 @@ def test_meter(lib, run):
     l.observe(lib, run, "b", "main", estimate=400)
     for v in (30, 30, 40):
         l.observe(lib, other, "a", "scout", l.Usage.pi(dict(input=200, output=v, cacheRead=20)))
-    assert s.progress(lib, run)["usage"]["measured"] == 260
+    assert s.owner_view(lib, run)["usage"]["measured"] == 260
     l.observe(
         lib,
         run,
@@ -105,16 +105,16 @@ def test_meter(lib, run):
         "main",
         l.Usage.claude(dict(input_tokens=700, output_tokens=30, cache_creation_input_tokens=10)),
     )
-    assert s.progress(lib, run)["usage"]["estimated"] == 0
+    assert s.owner_view(lib, run)["usage"]["estimated"] == 0
     with pytest.raises(LibraryError, match="budget"):
         l.reserve(lib, other, "scout", "gpt-6-luna")
     l.observe(lib, run, "c", "main", l.Usage(inputs=2, outputs=3, extra_reasoning=2))
-    assert s.progress(lib, run)["usage"]["observed_overrun"] == 7
+    assert s.owner_view(lib, run)["usage"]["observed_overrun"] == 7
     l.observe(lib, run, "b", "main", l.Usage(inputs=1, outputs=3), correction=True)
-    assert s.progress(lib, other)["stop"] == "budget_reached"
+    assert s.owner_view(lib, other)["stop"] == "budget_reached"
     for _ in range(2):
         s.publish(lib, run, 0, "partial", "budget", [])
-    assert s.progress(lib, run)["answer"]["summary"] == "partial"
+    assert s.owner_view(lib, run)["answer"]["summary"] == "partial"
 
 
 def test_race(lib, run):
@@ -136,7 +136,7 @@ def test_race(lib, run):
     l.reconcile(lib, g)
     l.reserve(lib, run, "review", "opus-5.5@claude")
     l.reserve(lib, run, "review_scout", "haiku-5.5")
-    assert s.progress(lib, run)["live_scouts"] == 1
+    assert s.owner_view(lib, run)["live_scouts"] == 1
     l.control(lib, run, "cancel")
     with pytest.raises(LibraryError):
         s.publish(lib, run, 0, "no", "", [])
@@ -152,6 +152,6 @@ def test_breadth(lib, run):
             ),
             "topic",
         )
-    assert s.progress(lib, run)["breadth"]["relevant"] == 1
+    assert s.owner_view(lib, run)["breadth"]["relevant"] == 1
     with pytest.raises(LibraryError):
         s.publish(lib, run, 1, "partial", "", [])

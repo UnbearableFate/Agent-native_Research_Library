@@ -44,7 +44,7 @@ class Bridge:
             authorized=True,
             host_connected=True,
             operational=result["staging_approved"],
-            progress=service.progress(self.lib, self.run),
+            progress=service.owner_view(self.lib, self.run),
         )
 
     def session(self) -> cache.Coordinator:

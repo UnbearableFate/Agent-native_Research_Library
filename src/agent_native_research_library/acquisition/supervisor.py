@@ -22,6 +22,10 @@ from ..registry import checked_migrations
 from . import host, ledger, policy, provider, scouts, service
 from .bridge import Bridge, Principal
 
+# Persisted `owner_enrolled` format. Independent of PROTOCOL, so a contract change never
+# orphans existing runs.
+ENROLLMENT = 3
+
 
 def checked_library(config: Path) -> Library:
     cfg = load_config(config)
@@ -49,28 +53,69 @@ def enroll(lib: Library, scope: ledger.Scope, queries: list[str]) -> Bridge:
     require(policy.capabilities(lib).get("staging_approved"), "staging_not_approved")
     task = secrets.token_hex(24)
     run = ledger.open_run(
-        lib, principal(task).issuer, task, "owner-v1", scope, enrollment=(PROTOCOL, queries)
+        lib, principal(task).issuer, task, "owner-v1", scope, enrollment=(ENROLLMENT, queries)
     )
     return attach(lib, run)[0]
+
+
+def _hosted(lib: Library, c: sqlite3.Connection, run: str, account: str) -> dict[str, Any]:
+    """The enrollment of a run this host owns."""
+    record = c.execute(
+        "SELECT payload FROM events WHERE run=? AND kind='owner_enrolled'", (run,)
+    ).fetchone()
+    require(record, "not_hosted")
+    data: dict[str, Any] = json.loads(record[0])
+    owner = principal(data["task"])
+    require(
+        data["protocol"] == ENROLLMENT
+        and account == ledger.account_id(lib, c, owner.issuer, owner.task),
+        "wrong_host",
+    )
+    return data
 
 
 def attach(lib: Library, run: str) -> tuple[Bridge, list[str]]:
     with ledger.transaction(lib) as c:
         row = ledger.access(lib, c, run, "read")
-        record = c.execute(
-            "SELECT payload FROM events WHERE run=? AND kind='owner_enrolled'", (run,)
-        ).fetchone()
-        require(record, "not_hosted")
-        data = json.loads(record[0])
-        owner = principal(data["task"])
-        require(
-            data["protocol"] == PROTOCOL
-            and row["account"] == ledger.account_id(lib, c, owner.issuer, owner.task),
-            "wrong_host",
-        )
-    b = Bridge(lib, lambda: principal(owner.task), "owner-v1", row["scope"])
+        data = _hosted(lib, c, run, row["account"])
+    b = Bridge(lib, lambda: principal(data["task"]), "owner-v1", row["scope"])
     require(b.run == run, "wrong_host")
     return b, data["queries"]
+
+
+def sync(lib: Library) -> None:
+    """Make every hosted run of this user download from the owner's current delivery sources.
+
+    Embedded runs keep their grants. Editions refused only for a source that is now configured
+    are retried. Until this runs, `access` revokes a run whose sources were removed.
+    """
+    with ledger.transaction(lib) as c:
+        # Read under the writer lock, so two syncs cannot apply settings in reverse order.
+        sources = policy.read(lib)[0].providers
+        c.create_function("namespace", 1, lambda ident: parse_identifier(ident).namespace)
+        runs = c.execute(
+            """SELECT r.id,r.account,r.spec FROM runs r JOIN accounts a ON a.id=r.account
+            WHERE a.owner_uid=anrl_uid() AND r.state!='cancelled' AND a.closed IS NOT 'cancelled'
+            AND EXISTS (SELECT 1 FROM events WHERE run=r.id AND kind='owner_enrolled')"""
+        ).fetchall()
+        for run, account, spec in runs:
+            try:
+                _hosted(lib, c, run, account)
+            except LibraryError:
+                continue
+            scope = ledger.Scope.model_validate_json(spec)
+            if set(scope.providers) != set(sources):
+                scope = scope.model_copy(update={"providers": sources})
+                c.execute("UPDATE runs SET spec=? WHERE id=?", (scope.model_dump_json(), run))
+                ledger.log(c, run, "delivery", sources=sources)
+            retried = c.execute(
+                """UPDATE works SET state='pending',error=NULL,retry=0 WHERE run=?
+                AND state='unavailable' AND error='provider_denied'
+                AND namespace(json_extract(metadata,'$.identifier')) IN (SELECT value FROM json_each(?))""",
+                (run, json.dumps(sources)),
+            ).rowcount
+            if retried:
+                ledger.log(c, run, "delivery_retry", retried=retried)
 
 
 def pending(lib: Library) -> list[str]:
@@ -97,6 +142,10 @@ def pending(lib: Library) -> list[str]:
 
 
 def cycle(lib: Library) -> None:
+    try:
+        sync(lib)
+    except Exception as exc:
+        print(json.dumps({"delivery_error": error(exc)}), flush=True)
     for run in pending(lib):
         try:
             b, _ = attach(lib, run)
@@ -194,7 +243,14 @@ def classify(b: Bridge, key: str, items: list[dict[str, Any]]) -> None:
                     published=h["published"][:10],
                     year=int(h["published"][:4]),
                 )
-                service.screen(b.lib, b.run, work, "Public abstract relevance screen")
+                try:
+                    service.screen(b.lib, b.run, work, "Public abstract relevance screen")
+                except LibraryError as exc:
+                    if exc.code != "metadata_conflict":
+                        raise
+                    # Another writer described this edition differently; leave it to the owner.
+                    with ledger.transaction(b.lib) as c:
+                        ledger.log(c, b.run, "metadata_conflict", key=work.key(), route=key)
         with ledger.transaction(b.lib) as c:
             ledger.log(c, b.run, "screened_batch", batch=batch_id, route=key, offset=i, flags=flags)
 
@@ -289,10 +345,10 @@ def main() -> None:
     create.add_argument("--workflow", required=True)
     create.add_argument("--topic", required=True)
     create.add_argument(
-        "--public-arxiv",
+        "--arxiv-query",
         action="append",
         default=[],
-        help="Exact public arXiv query; authorizes sending the topic and public metadata to Claude",
+        help="Exact public arXiv query for host discovery; sends the topic and public metadata to Claude Scouts",
     )
     for name in ("continue", "status", "cancel", "usage"):
         cmd = subs.add_parser(name)
@@ -315,11 +371,14 @@ def main() -> None:
             daemon(lib)
             return
         if args.action == "health":
+            from .binding import reachable
+
             print(
                 json.dumps(
                     dict(
                         protocol=PROTOCOL,
                         pump_running=connected(lib),
+                        listener=reachable(lib),
                         pending=len(pending(lib)),
                         policy=policy.capabilities(lib)["state"],
                         scout_credential_present=bool(os.getenv("CLAUDE_CODE_OAUTH_TOKEN")),
@@ -344,20 +403,24 @@ def main() -> None:
             print(json.dumps(dict(reconcile=host.cancel(lib, args.run))))
             return
         if args.action == "start":
-            queries = list(dict.fromkeys(args.public_arxiv))
+            queries = list(dict.fromkeys(args.arxiv_query))
             for q in queries:
                 provider.Route(task_id="check", query=q)
+            sources = policy.read(lib)[0].providers
+            require(not queries or "arxiv" in sources, "arxiv_not_configured")
             require(connected(lib), "pump_offline")
             spec = ledger.Scope(
                 project=args.project,
                 workflow=args.workflow,
                 question=args.topic,
                 cutoff=date.today().isoformat(),
-                providers=["arxiv"] if queries else [],
+                providers=sources,
             )
             b = enroll(lib, spec, queries)
             print(json.dumps(dict(run=b.run)), flush=True)
         else:
+            if args.action == "continue":
+                sync(lib)
             b, queries = attach(lib, args.run)
         if args.action in ("start", "continue"):
             discover(b, queries, retry_failed=args.action == "continue")

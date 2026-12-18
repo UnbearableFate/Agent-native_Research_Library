@@ -4,6 +4,8 @@ Write authored material in English. Preserve actual queries, source text and met
 
 For a managed task follow [acquisition.md](acquisition.md). Use the task-wide host pool only. Dispatch hints are not grants. No managed run is needed for direct work.
 
+In every workflow record each public discovery attempt as exactly one of: not attempted under a no-sharing instruction, not attempted for another stated reason, tool unavailable, denied by the runtime, failed, completed with zero hits, or completed with hits. Never report one as another, never substitute operator discovery for a denied or unavailable tool, and never invent a receipt.
+
 ## Capacity
 
 Direct research needs no dispatch policy lookup. Before authorized delegation to **either Scouts or a reviewer**, including reviewer-only work after direct search, obtain policy for the calling workflow. Reuse a current matching response or call `get_research_policy(main_model=<actual host ID>, workflow=<exact calling skill name>)`. Require a matching protocol and workflow; do not retry with weaker arguments. Missing or invalid policy: no delegation; search directly when permitted and disclose gaps. If independent review was required, record `not_completed` with the reason where possible. Choose the first available configured Scout model supporting the requested effort. Without permission or capacity, use zero Scouts. Do not edit host profiles. Scouts cannot delegate.
