@@ -30,6 +30,8 @@ QUERY = {
 
 def test_model_at_cli_and_cross_family_priority(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / "library.yaml").write_text("{}\n")
+    monkeypatch.setenv("RESEARCH_LIBRARY_CONFIG", str(tmp_path / "library.yaml"))
     cfg = tmp_path / ".config/research-library/user.yaml"
     cfg.parent.mkdir(parents=True)
     cfg.write_text(

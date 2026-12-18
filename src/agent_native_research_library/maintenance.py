@@ -447,8 +447,8 @@ def _finish_relocation(
             (
                 f"edit {cfg_file}: "
                 if cfg_file
-                else "create ~/.config/research-library/config.yaml (this library runs on the "
-                "built-in defaults; no config file was read) with: "
+                else "edit /etc/anrl/config.yaml (or the config you select with --config or "
+                "RESEARCH_LIBRARY_CONFIG everywhere): "
             )
             + "; ".join(change),
             "restart the worker and every agent session (their MCP servers) with that config; "

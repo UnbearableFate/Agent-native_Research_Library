@@ -14,7 +14,7 @@ from typing import Any
 
 from .. import PROTOCOL
 from ..autonomy import digest, require
-from ..config import load_config
+from ..config import find_config_file, load_config
 from ..errors import LibraryError
 from ..identifiers import parse_identifier
 from ..library import Library
@@ -362,10 +362,8 @@ def main() -> None:
         if getattr(args, "run", None) == "-":
             args.run = input().strip()
         principal("startup")
-        config = Path(
-            os.environ.get("RESEARCH_LIBRARY_CONFIG", "~/.config/research-library/config.yaml")
-        ).expanduser()
-        require(config.is_file() and not config.is_symlink(), "missing_private_config")
+        config = find_config_file()
+        require(not config.is_symlink(), "missing_private_config")
         lib = checked_library(config)
         if args.action == "serve":
             daemon(lib)

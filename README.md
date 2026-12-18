@@ -17,7 +17,7 @@ Install all four together with `integrations/install.sh`. Put optional private [
 
 ## Run an ordinary survey
 
-1. Run `uv sync`. Create `~/.config/research-library/config.yaml` from [config.example.yaml](config.example.yaml) with mode 0600 and trusted parents. Replace the example host's `library.home` with your own library path (default `~/.local/share/research-library`) before running any command. See [cutover requirements](docs/acquisition.md) before upgrading. Set `library.import_dirs` to existing directories shared by the MCP server and your agent. The default list is empty. Set `RESEARCH_LIBRARY_CONFIG` to select another library configuration. Service credentials belong in `~/.config/research-library/secrets.env` (mode 0600).
+1. Run `uv sync`. The library config is `/etc/anrl/config.yaml`; a release installs it from [config.example.yaml](config.example.yaml) when absent (see [fern01 install](docs/fern01-reliability.md#installupdate)). Keep it a regular file without group or other write access under trusted parents. To use another library, pass `--config` or set `RESEARCH_LIBRARY_CONFIG` to its absolute path for every command, worker and MCP registration; no per-user `config.yaml` is read. Replace the example host's `library.home` with your own library path (default `~/.local/share/research-library`) before running any command. See [cutover requirements](docs/acquisition.md) before upgrading. Set `library.import_dirs` to existing directories shared by the MCP server and your agent. The default list is empty. Service credentials belong in `~/.config/research-library/secrets.env` (mode 0600).
 2. Start `uv run research-library worker` with that same config. Start the PDF stack below for PDF indexing and semantic retrieval. Text ingestion, local text search and line reads work with the parser offline.
 3. Register the stdio MCP server and link the skill with `integrations/install.sh --codex` or `--claude`. Use `--dry-run` to preview. When upgrading a registration pointing at another checkout, update the host's MCP command to this checkout's absolute `.venv/bin/research-library-mcp` and restart the session. Remove previously installed capture hooks and old agent templates from your host configuration.
 4. Ask for a topical survey, for example “Which optimizer states does 8-bit Adam compress, and what remains in full precision?” The [ordinary-research-survey skill](skills/ordinary-research-survey/SKILL.md) links to guidance on deduplication, version-pinned citations and intake.
@@ -33,7 +33,7 @@ Quick lookups do not require a skill. After registering `research-library`, prev
 replace existing policies or install skills. For legacy or edited policies, merge the
 linked text manually. To update, replace only the marked block; delete it to uninstall.
 For Pi, register a single server with `pi mcp add research-library -- "$PWD/.venv/bin/research-library-mcp"`
-from the checkout if not already configured. For a non-default config, pass
+from the checkout if not already configured. For a config other than `/etc/anrl/config.yaml`, pass
 `--env "RESEARCH_LIBRARY_CONFIG=$RESEARCH_LIBRARY_CONFIG"` before `--` with the variable
 set to an absolute path, or set `env.RESEARCH_LIBRARY_CONFIG` on every split entry.
 Reload or restart the host after changes.

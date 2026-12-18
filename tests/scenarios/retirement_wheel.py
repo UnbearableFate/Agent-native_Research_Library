@@ -28,8 +28,8 @@ async def probe(home, body):
     os.environ.clear()
     os.environ.update(HOME=str(home), PATH="/usr/bin:/bin", LANG="C.UTF-8")
     bin = Path(sys.executable).parent
-    cfg = home / ".config/research-library/config.yaml"
-    cfg.parent.mkdir(parents=True)
+    cfg = home / "library.yaml"
+    os.environ["RESEARCH_LIBRARY_CONFIG"] = str(cfg)
     settings = {
         "library": {
             "home": str(home / "library"),
@@ -40,7 +40,8 @@ async def probe(home, body):
     cfg.chmod(0o600)
     lib = Library(load_config())
     lid = lib.registry.library_id()
-    cfg = cfg.with_name("user.yaml")
+    cfg = home / ".config/research-library/user.yaml"
+    cfg.parent.mkdir(parents=True)
     settings = {"agents": {"scout": {"max_parallel": 2}}}
     settings["research"] = dict(
         providers=["arxiv", "doi"],

@@ -19,8 +19,8 @@ def smoke(home):
     binary = home / ".local/bin/claude"
     binary.parent.mkdir(parents=True)
     binary.symlink_to(claude)
-    config = home / ".config/research-library/config.yaml"
-    config.parent.mkdir(parents=True)
+    config = home / "library.yaml"
+    os.environ["RESEARCH_LIBRARY_CONFIG"] = str(config)
     cfg = dict(
         library=dict(
             home=str(home / "library"), import_dirs=[str(home / "library/acquisition-v2/staging")]
@@ -30,7 +30,8 @@ def smoke(home):
     config.chmod(0o600)
     lib = Library(load_config(config))
     lid = lib.registry.library_id()
-    config = config.with_name("user.yaml")
+    config = home / ".config/research-library/user.yaml"
+    config.parent.mkdir(parents=True)
     cfg = dict(agents=dict(scout=dict(max_parallel=2)))
     cfg["research"] = dict(
         providers=["arxiv"],

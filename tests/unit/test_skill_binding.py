@@ -1,6 +1,5 @@
 import asyncio
 import json
-import os
 import sys
 from datetime import date
 from pathlib import Path
@@ -135,11 +134,7 @@ def test_denial_after_source_added(lib, installed, grant, monkeypatch):
 async def test_bind_across_clients(lib, installed, monkeypatch):
     assert not binding.reachable(lib)
     binary = Path(sys.executable).parent / "research-library-host"
-    p = await asyncio.create_subprocess_exec(
-        binary,
-        "serve",
-        env={k: v for k, v in os.environ.items() if k != "RESEARCH_LIBRARY_CONFIG"},
-    )
+    p = await asyncio.create_subprocess_exec(binary, "serve")
     try:
         for _ in range(100):
             if supervisor.connected(lib):

@@ -14,13 +14,14 @@ from agent_native_research_library.errors import LibraryError
 @pytest.fixture
 def grant(lib, tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
-    path = tmp_path / ".config/research-library/config.yaml"
+    path = tmp_path / "library.yaml"
+    monkeypatch.setenv("RESEARCH_LIBRARY_CONFIG", str(path))
     lib.cfg._source = path
     lib.cfg.agents.scout.max_parallel = 1
     lib.cfg.library.import_dirs = [p.root(lib) / "staging"]
-    path.parent.mkdir(parents=True)
     path.write_text(yaml.safe_dump(lib.cfg.model_dump(mode="json", exclude={"agents", "research"})))
-    path = path.with_name("user.yaml")
+    path = tmp_path / ".config/research-library/user.yaml"
+    path.parent.mkdir(parents=True)
     path.write_text(
         yaml.safe_dump(
             dict(

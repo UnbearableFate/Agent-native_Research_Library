@@ -11,7 +11,7 @@ import httpx
 import pytest
 import respx
 
-from agent_native_research_library import ingest, service
+from agent_native_research_library import config, ingest, service
 from agent_native_research_library.config import Config, load_config
 from agent_native_research_library.identifiers import parse_identifier
 from agent_native_research_library.library import Library, LibraryError
@@ -91,7 +91,32 @@ def test_working_directory_config_is_never_loaded(
     monkeypatch.delenv("RESEARCH_LIBRARY_CONFIG", raising=False)
     monkeypatch.setenv("HOME", str(tmp_path / "nohome"))
     monkeypatch.setenv("RESEARCH_LIBRARY_SECRETS", str(tmp_path / "none.env"))
-    assert load_config().ragflow.base_url == "http://127.0.0.1:19380"
+    with pytest.raises(LibraryError, match="does not exist"):
+        load_config()
+
+
+def test_only_the_service_config_is_the_default(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A leftover per-user copy must never become a second config.
+    stale = tmp_path / ".config/research-library/config.yaml"
+    stale.parent.mkdir(parents=True)
+    stale.write_text("ragflow:\n  base_url: http://127.0.0.1:1\n")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("RESEARCH_LIBRARY_SECRETS", str(tmp_path / "none.env"))
+    monkeypatch.delenv("RESEARCH_LIBRARY_CONFIG")
+    with pytest.raises(LibraryError, match="does not exist"):
+        load_config()
+    service_file = tmp_path / "etc/config.yaml"
+    service_file.parent.mkdir()
+    service_file.write_text("{}\n")
+    monkeypatch.setattr(config, "DEFAULT_CONFIG", service_file)
+    cfg = load_config()
+    assert cfg.config_file == service_file and cfg.ragflow.base_url == "http://127.0.0.1:19380"
+    other = tmp_path / "other.yaml"
+    other.write_text("ragflow:\n  base_url: http://127.0.0.1:2\n")
+    monkeypatch.setenv("RESEARCH_LIBRARY_CONFIG", str(other))
+    assert load_config().config_file == other
 
 
 def test_remote_service_urls_are_refused_unless_explicitly_allowed() -> None:

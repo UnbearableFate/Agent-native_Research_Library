@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 
 import httpx
 import pytest
@@ -146,7 +147,6 @@ def test_operator_routes_need_arxiv(lib, owned, grant, monkeypatch, capsys):  # 
     settings = yaml.safe_load(grant.read_text())
     settings["research"]["providers"] = []
     grant.write_text(yaml.safe_dump(settings))
-    monkeypatch.delenv("RESEARCH_LIBRARY_CONFIG", raising=False)
     monkeypatch.setattr(su, "checked_library", lambda path: lib)
     monkeypatch.setattr(su, "connected", lambda lib: True)
     argv = ["research-library-host", "start", "--workflow", "deep-research", "--topic", "t"]
@@ -207,7 +207,7 @@ def test_stale(lib, owned):
 
 
 def test_sibling_and_budget(lib, owned, monkeypatch):
-    cfg = lib.cfg._source.with_name("user.yaml")
+    cfg = Path.home() / ".config/research-library/user.yaml"
     cfg.write_text(cfg.read_text().replace("max_parallel: 1", "max_parallel: 2"))
     service.local(lib, owned.run, "study")
     monkeypatch.setattr(scouts.Child, "start", lambda s: None)

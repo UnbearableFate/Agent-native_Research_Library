@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from agent_native_research_library import survey_intake
+from agent_native_research_library import config, survey_intake
 from agent_native_research_library.config import Config
 from agent_native_research_library.identifiers import parse_identifier
 from agent_native_research_library.library import Library
@@ -214,6 +214,17 @@ def lib(tmp_path: Path, fake_rf: FakeRagflow, monkeypatch: pytest.MonkeyPatch) -
         lambda self, **kw: {"status": "ok", "fingerprint": dict(PINNED)},
     )
     return library
+
+
+@pytest.fixture(autouse=True)
+def _no_service_config(
+    tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Tests select their own config and never read the host's /etc/anrl/config.yaml, not even in
+    a subprocess: the variable points at a missing file unless a test selects one."""
+    missing = tmp_path_factory.getbasetemp() / "no-service.yaml"
+    monkeypatch.setenv("RESEARCH_LIBRARY_CONFIG", str(missing))
+    monkeypatch.setattr(config, "DEFAULT_CONFIG", missing)
 
 
 @pytest.fixture(autouse=True)

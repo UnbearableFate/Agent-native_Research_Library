@@ -23,8 +23,8 @@ def rehearse(home: Path, baseline: Path, candidate: Path) -> None:
     os.chdir(home)
     os.environ.clear()
     os.environ.update(HOME=str(home), PATH="/usr/bin:/bin", LANG="C.UTF-8")
-    config = home / ".config/research-library/config.yaml"
-    config.parent.mkdir(parents=True)
+    config = home / "library.yaml"
+    os.environ["RESEARCH_LIBRARY_CONFIG"] = str(config)
     current = home / "current"
     config.symlink_to(current / "config.yaml")
     for directory, rev, bin_dir in [("before", "9cc5949", baseline), ("after", "HEAD", candidate)]:

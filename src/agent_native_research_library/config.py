@@ -1,7 +1,8 @@
 """Configuration: YAML file + environment, secrets only from the environment.
 
-Search order for the config file: ``--config``, ``$RESEARCH_LIBRARY_CONFIG``,
-``~/.config/research-library/config.yaml`` (never the current directory). A library *is* its config
+The config file is ``--config``, else ``$RESEARCH_LIBRARY_CONFIG``, else the service file
+``/etc/anrl/config.yaml`` that the release installs (no per-user copy, never the current
+directory). A library *is* its config
 file: ``library.home`` (registry, archive, metadata, logs) and ``ragflow.primary_dataset`` (its
 index) are chosen together there, and nothing else moves the home (ADR 0011 D9). Secrets (API keys)
 are never read from YAML:
@@ -20,10 +21,12 @@ from urllib.parse import urlparse
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
 
+from .errors import LibraryError
 from .settings import Research, parse
 
 DEFAULT_HOME = Path("~/.local/share/research-library")
 DEFAULT_SECRETS = Path("~/.config/research-library/secrets.env")
+DEFAULT_CONFIG = Path("/etc/anrl/config.yaml")
 
 
 class _Model(BaseModel):
@@ -167,7 +170,7 @@ class Config(_Model):
 
     @property
     def config_file(self) -> Path | None:
-        """The file this configuration was read from (None: built-in defaults only)."""
+        """The file this configuration was read from (None: built in code, not loaded)."""
         return self._source
 
     @model_validator(mode="after")
@@ -239,28 +242,30 @@ def load_env_file(path: Path) -> None:
             os.environ[key] = value
 
 
-def find_config_file() -> Path | None:
-    """``$RESEARCH_LIBRARY_CONFIG`` or ``~/.config/research-library/config.yaml`` (no cwd lookup)."""
+def find_config_file() -> Path:
+    """``$RESEARCH_LIBRARY_CONFIG`` or the service file :data:`DEFAULT_CONFIG`. A missing file
+    fails instead of opening some other library; there is no per-user copy and no cwd lookup
+    (stdio MCP servers and hooks run in whatever project directory the agent is in)."""
     explicit = os.environ.get("RESEARCH_LIBRARY_CONFIG")
     if explicit:
         p = Path(explicit).expanduser()
         if not p.is_file():
             raise FileNotFoundError(f"RESEARCH_LIBRARY_CONFIG={explicit} does not exist")
         return p
-    # Deliberately NOT ``./config.yaml``: stdio MCP servers and hooks run in whatever project
-    # directory the agent is in, and an unrelated (or hostile) config.yaml there must never be
-    # able to redirect credentials/queries or break every tool.
-    candidate = Path("~/.config/research-library/config.yaml").expanduser()
-    return candidate if candidate.is_file() else None
+    if not DEFAULT_CONFIG.is_file():
+        raise LibraryError(
+            "config_missing",
+            f"{DEFAULT_CONFIG} does not exist: install a release (scripts/release_fern01.sh) "
+            "or select a config with --config or RESEARCH_LIBRARY_CONFIG",
+        )
+    return DEFAULT_CONFIG
 
 
 def load_config(path: Path | None = None) -> Config:
     load_env_file(Path(os.environ.get("RESEARCH_LIBRARY_SECRETS", DEFAULT_SECRETS)))
     path = path or find_config_file()
-    data: dict = {}
-    if path is not None:
-        with path.open("rb") as f:
-            data = parse(f.read(65537))
+    with path.open("rb") as f:
+        data = parse(f.read(65537))
     personal = Path.home() / ".config/research-library/user.yaml"
     try:
         with personal.open("rb") as f:
@@ -268,5 +273,5 @@ def load_config(path: Path | None = None) -> Config:
     except FileNotFoundError:
         user = {}
     cfg = Config.runtime(data, user)
-    cfg._source = path.expanduser().absolute() if path is not None else None
+    cfg._source = path.expanduser().absolute()
     return cfg

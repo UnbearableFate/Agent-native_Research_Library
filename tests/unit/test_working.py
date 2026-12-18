@@ -14,9 +14,9 @@ from tests.unit.test_save_pair import LABEL, SURVEY, inventory_of
 def operator(lib, tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setattr(mcp, "_lib", lib)
-    path = tmp_path / ".config/research-library/config.yaml"
+    path = tmp_path / "library.yaml"
+    monkeypatch.setenv("RESEARCH_LIBRARY_CONFIG", str(path))
     lib.cfg._source = path
-    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
         json.dumps(
             dict(
