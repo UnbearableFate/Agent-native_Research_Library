@@ -22,7 +22,7 @@ from .library import MOVED_TO_FILE, Library, LibraryError
 from .ragflow import RagflowError
 from .registry import _relocation, checked_migrations
 from .schemas import VersionState, utcnow
-from .service import known_failure
+from .service import known_failure, retry_job
 from .storage import Archive, hash_file
 from .survey_intake import _inbox
 
@@ -590,8 +590,21 @@ def reindex(
         if state in ("queued", "retry_wait"):
             in_flight += 1  # already on its way: nothing to do, and no state to rewrite
             continue
-        # a document that failed to parse is retried from "uploaded" (parse restarts), exactly
-        # like `retry`. Reset the row BEFORE the job can be leased again.
+        if state == "permanent_failure":
+            # the guarded transition of `retry`: the job as it is now decides, in one transaction
+            try:
+                retry_job(lib, existing["job_id"], known_failures=retry_failed)  # type: ignore[index]
+                requeued += 1
+            except LibraryError as e:
+                if e.code == "known_failure":
+                    known_failures += 1  # it failed again after the window was drawn
+                elif e.code == "not_retryable":
+                    in_flight += 1  # another caller or a worker has it by now
+                else:
+                    raise
+            continue
+        # no job, or one that succeeded before its index was lost. A document that failed to
+        # parse restarts from "uploaded": reset the row BEFORE a job can be leased for it.
         reset = False
         for d in reg.index_documents_for_version(vid):
             if d["dataset_name"] == dataset and d["state"] == "parse_failed":
@@ -604,16 +617,18 @@ def reindex(
                 )
                 reset = True
         if existing is None:
-            _, created = reg.enqueue_job(
+            _, done = reg.enqueue_job(
                 "index",
                 f"index:{vid}:{dataset}",
                 {"version_id": vid, "dataset": dataset},
                 project=project,
             )
-            queued += int(created)
-        elif reg.requeue_job(existing["job_id"], states=("succeeded", "permanent_failure")):
-            requeued += 1
-        reg.set_version_state(vid, VersionState.UPLOADED if reset else VersionState.ARCHIVED)
+            queued += int(done)
+        else:
+            done = reg.requeue_job(existing["job_id"], states=("succeeded",))
+            requeued += int(done)
+        if done:  # otherwise the job is someone else's by now, and so is the version's state
+            reg.set_version_state(vid, VersionState.UPLOADED if reset else VersionState.ARCHIVED)
     report.update(
         candidates=candidates,
         window=len(window),

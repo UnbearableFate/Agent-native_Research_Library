@@ -311,12 +311,18 @@ def progress(lib: Library, run: str) -> dict[str, Any]:
         todo.append(
             f"{index['not_queued']} have no index job: `research-library reindex` (an operator step)"
         )
+    intake = Counter(x["intake"] for x in rows if x["state"] in READY)
+    if intake["failed"]:
+        todo.append(
+            f"{intake['failed']} failed intake for good: report each `error` from "
+            '{"op":"details"}; a retry does not recover an import'
+        )
     return dict(
         state=r["state"],
         stop=stop(r),
         ready=not originals["waiting"],
         originals={k: originals[k] for k in ("ready", "waiting", "unavailable")},
-        intake=dict(Counter(x["intake"] for x in rows if x["state"] in READY)),
+        intake={k: v for k, v in intake.items() if v},
         index={k: v for k, v in index.items() if v},
         errors={k: dict(v) for k, v in errors.items() if v},
         retryable=retryable,
@@ -331,23 +337,27 @@ def retry(lib: Library, run: str, known_failures: bool = False) -> dict[str, Any
     """Requeue the failed index jobs of the task's archived originals. Counts only: ``progress``
     shows the stages afterwards.
 
-    Not after cancellation or revocation. The ledger lock is held across the registry writes of
-    a chunk (the lock order of ``transfer.admission``), so a cancellation waits for the chunk
-    and stops the next one, and each chunk commits its own audit record."""
+    Not after cancellation or revocation. The failed jobs are those of the task's items when the
+    call starts, and the request is on record (``index_retry``) before any job changes: the two
+    databases do not commit together, so an outcome (``index_retried``) can be lost with the
+    process, the request cannot. The ledger lock is held across the registry writes of a chunk
+    (the lock order of ``transfer.admission``), so a cancellation waits for the chunk and stops
+    the next one."""
     with transaction(lib) as c:
         access(lib, c, run, "read")
         rows = c.execute(
             "SELECT w.version,w.hash " + LIVE + " AND w.version IS NOT NULL",  # noqa: S608 - constant
             (run,),
         ).fetchall()
-    jobs = list(_failed(index_facts(lib, [x["version"] for x in rows]), rows))
+        jobs = list(_failed(index_facts(lib, [x["version"] for x in rows]), rows))
+        log(c, run, "index_retry", known_failures=known_failures, jobs=len(jobs))
     requeued, skipped = 0, Counter[str]()
     for i in range(0, len(jobs), RETRY_CHUNK):
         with transaction(lib) as c:
             access(lib, c, run, "read")
             out = retry_index(lib, jobs[i : i + RETRY_CHUNK], known_failures=known_failures)
             del out["items"]
-            log(c, run, "index_retried", known_failures=known_failures, **out)
+            log(c, run, "index_retried", **out)
         requeued += out["requeued"]
         skipped.update(out["skipped"])
     return dict(requeued=requeued, skipped=dict(skipped))
@@ -398,8 +408,8 @@ def _accounting(lib: Library, r: dict[str, Any], rows: list[dict[str, Any]]) -> 
 
 
 def _expand(items: list[dict[str, Any]], lib: Library) -> list[dict[str, Any]]:
-    """Add the stored metadata and, for archived items, the index state and the error code of a
-    failed index job (one registry read for all of them)."""
+    """Add the stored metadata and, for archived items, ``index_state`` (the stage ``progress``
+    counts the item under) and the error code of a failed index job, in one registry read."""
     facts = index_facts(lib, [x["version"] for x in items if x["version"]])
     return [_expanded(x, facts) for x in items]
 
@@ -408,7 +418,7 @@ def _expanded(item: dict[str, Any], facts: dict[str, dict[str, Any]]) -> dict[st
     w = json.loads(item.pop("metadata"))
     if item["version"]:
         f = _archived_as(facts, item)
-        item["index_state"] = f["state"] if f else "conflict"
+        item["index_state"] = f["stage"] if f else "conflict"
         item["index_error"] = f["error_code"] if f and f["stage"] == "failed" else None
     precision = "day" if w.get("published") else ("year" if w.get("year") else "unknown")
     return item | w | dict(date_precision=precision)

@@ -11,8 +11,7 @@ import contextlib
 import json as _json
 import time
 from dataclasses import dataclass
-from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 import httpx
 
@@ -328,14 +327,13 @@ class RagflowClient:
             raise
         return list((body.get("data") or {}).get("docs") or [])
 
-    def upload_document(self, dataset_id: str, file_path: Path, remote_name: str) -> RemoteDoc:
-        with file_path.open("rb") as f:
-            body = self._call(
-                "POST",
-                f"/datasets/{dataset_id}/documents",
-                files={"file": (remote_name, f, "application/pdf")},
-                timeout=300,
-            )
+    def upload_document(self, dataset_id: str, file: BinaryIO, remote_name: str) -> RemoteDoc:
+        body = self._call(
+            "POST",
+            f"/datasets/{dataset_id}/documents",
+            files={"file": (remote_name, file, "application/pdf")},
+            timeout=300,
+        )
         items = body.get("data") or []
         if len(items) != 1 or items[0].get("name") != remote_name:
             # RAGFlow auto-renames duplicate names ("x(1).pdf"): that means a double upload.

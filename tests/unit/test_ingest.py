@@ -194,6 +194,56 @@ def test_a_lost_index_is_not_reported_as_indexed(lib: Library, fake_rf: FakeRagf
     assert service.retry_index(lib, [vid])["skipped"] == {"not_queued": 1}
 
 
+def test_a_lost_index_does_not_turn_two_failures_into_a_first(
+    lib: Library, fake_rf: FakeRagflow
+) -> None:
+    from agent_native_research_library import maintenance
+
+    fake_rf.parse_outcome = "FAILED"
+    r = submit_pdf(lib, "arxiv:2402.12345", wait=True, timeout=30)
+    vid = r["version_id"]
+    service.retry_index(lib, [vid])
+    drain(lib)
+    assert service.status(lib, vid)["index_job"]["strikes"] == 2
+    fake_rf.datasets.clear()
+    fake_rf.docs.clear()
+    out = maintenance.reindex(lib, limit=0)  # the strikes went with the lost documents
+    assert out["dataset_lost"] and out["skipped_known_failures"] == 1
+    shown = service.status(lib, vid)["index_job"]
+    assert (shown["stage"], shown["strikes"]) == ("failed", 0) and "known_failures" in shown[
+        "next_action"
+    ]
+    assert service.retry_index(lib, [vid])["skipped"] == {"known_failure": 1}
+    assert maintenance.reindex(lib)["requeued"] == 0
+    assert service.retry_index(lib, [vid], known_failures=True)["requeued"] == 1
+
+
+def test_a_retry_never_uploads_other_bytes_under_the_version(
+    lib: Library, fake_rf: FakeRagflow
+) -> None:
+    fake_rf.parse_outcome = "FAILED"
+    r = submit_pdf(lib, "arxiv:2402.12345", wait=True, timeout=30)
+    vid = r["version_id"]
+    row = lib.registry.index_documents_for_version(vid)[0]
+    lib.registry.update_index_document(row["id"], ragflow_doc_id=None)
+    fake_rf.docs.clear()  # RAGFlow lost the document: the retry has to upload again
+    version = lib.registry.get_version(vid)
+    assert version is not None and fake_rf.upload_calls == 1
+    f = lib.archive.pdf_path(version["digest"])
+    f.chmod(0o644)
+    f.write_bytes(make_pdf("Another paper altogether."))
+    assert service.retry_index(lib, [vid])["requeued"] == 1
+    drain(lib)
+    shown = service.status(lib, vid)["index_job"]
+    assert (shown["stage"], shown["error_code"]) == ("failed", "artifact_corrupt")
+    assert fake_rf.upload_calls == 1 and "known_failures" in shown["next_action"]
+    f.unlink()
+    service.retry_index(lib, [vid], known_failures=True)
+    drain(lib)
+    assert service.status(lib, vid)["index_job"]["error_code"] == "artifact_missing"
+    assert fake_rf.upload_calls == 1
+
+
 def test_empty_parse_is_a_failure_not_an_index(lib: Library, fake_rf: FakeRagflow) -> None:
     fake_rf.parse_outcome = "EMPTY"
     r = submit_pdf(lib, "arxiv:2402.12345", wait=True, timeout=30)

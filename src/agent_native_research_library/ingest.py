@@ -10,7 +10,7 @@ from __future__ import annotations
 import logging
 import time
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, BinaryIO
 
 from . import novelty
 from .errors import DatasetNotOurs, LibraryMoved
@@ -21,6 +21,7 @@ from .schemas import (
     VersionState,
     utcnow,
 )
+from .storage import hash_stream
 
 log = logging.getLogger("research_library.ingest")
 
@@ -90,6 +91,20 @@ def _upd(reg: Any, row_id: int, **fields: Any) -> None:
         raise Retry("index_row_missing", str(e), 5.0) from e
 
 
+def _archived_pdf(lib: Library, version: dict[str, Any]) -> BinaryIO:
+    """The archived PDF, open at its start and checked against the version's digest: the bytes
+    hashed are the bytes uploaded, so a retry never indexes other bytes under a pinned version."""
+    try:
+        f = lib.archive.pdf_path(version["digest"]).open("rb")
+    except OSError as e:
+        raise Permanent("artifact_missing", "the archived PDF is missing") from e
+    if hash_stream(f) != version["digest"]:
+        f.close()
+        raise Permanent("artifact_corrupt", "the archived PDF no longer matches its digest")
+    f.seek(0)
+    return f
+
+
 def handle_index(lib: Library, job: dict[str, Any]) -> dict[str, Any]:
     p = job["payload"]
     reg = lib.registry
@@ -146,9 +161,8 @@ def handle_index(lib: Library, job: dict[str, Any]) -> dict[str, Any]:
             _check_lease(job)
             remote = rf.find_document_by_name(ds["ragflow_id"], row["doc_filename"])
             if remote is None:
-                remote = rf.upload_document(
-                    ds["ragflow_id"], lib.archive.pdf_path(version["digest"]), row["doc_filename"]
-                )
+                with _archived_pdf(lib, version) as f:
+                    remote = rf.upload_document(ds["ragflow_id"], f, row["doc_filename"])
             _upd(reg, row["id"], ragflow_doc_id=remote.id, state="uploaded")
             vstate(VersionState.UPLOADED)
             row = {**row, "ragflow_doc_id": remote.id, "state": "uploaded"}

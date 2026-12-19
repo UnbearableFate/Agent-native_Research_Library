@@ -167,23 +167,56 @@ def test_reindex_requeues_a_queue_verdict_failure_at_once(
     assert row_of(lib, job)["state"] == "uploaded"
 
 
-def test_reindex_resets_the_row_before_it_requeues_the_job(
+def _meanwhile(monkeypatch: pytest.MonkeyPatch, act: Any) -> None:
+    """Run ``act`` right after ``reindex`` has judged the failed job, before it writes."""
+    real = maintenance._known_failure
+
+    def judged(*a: Any) -> bool:
+        seen = real(*a)
+        monkeypatch.setattr(maintenance, "_known_failure", real)
+        act()
+        return seen
+
+    monkeypatch.setattr(maintenance, "_known_failure", judged)
+
+
+def test_reindex_does_not_start_a_third_parse_on_a_stale_judgement(
     lib: Library, fake_rf: FakeRagflow, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Requeueing first would let a worker lease the job and see the old ``parse_failed`` row."""
     r = _import_with_parse_outcome(lib, fake_rf, "FAILED")
-    vid = lib.registry.get_job(r["index_job_id"])["payload"]["version_id"]  # type: ignore[index]
-    fake_rf.parse_outcome = "COMPLETED"
-    seen: list[list[str]] = []
-    orig = lib.registry.requeue_job
+    job = r["index_job_id"]
 
-    def spy(job_id: str, **kw: Any) -> bool:
-        seen.append([d["state"] for d in lib.registry.index_documents_for_version(vid)])
-        return orig(job_id, **kw)
+    def second_failure() -> None:  # an agent retries it and the parser fails it again
+        service.retry_index(lib, [r["version_id"]])
+        Worker(lib).run_until([job], 60, poll_s=0.01)
 
-    monkeypatch.setattr(lib.registry, "requeue_job", spy)
-    assert maintenance.reindex(lib)["requeued"] == 1
-    assert seen == [["uploaded"]]
+    _meanwhile(monkeypatch, second_failure)
+    out = maintenance.reindex(lib)
+    assert out["requeued"] == 0 and out["skipped_known_failures"] == 1
+    assert lib.registry.get_job(job)["state"] == "permanent_failure"  # type: ignore[index]
+    row = lib.registry.index_documents_for_version(r["version_id"])[0]
+    assert (row["state"], row["parse_failures"]) == ("parse_failed", 2)
+
+
+def test_reindex_leaves_a_parse_a_worker_started_meanwhile(
+    lib: Library, fake_rf: FakeRagflow, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    r = _import_with_parse_outcome(lib, fake_rf, "FAILED")
+    job = r["index_job_id"]
+
+    def a_worker_parses_it() -> None:
+        service.retry_index(lib, [r["version_id"]])
+        fake_rf.polls_until_done = 99
+        Worker(lib).run_once()  # starts the parse
+        with lib.registry.write() as c:
+            c.execute("UPDATE jobs SET state='leased' WHERE job_id=?", (job,))
+
+    _meanwhile(monkeypatch, a_worker_parses_it)
+    out = maintenance.reindex(lib)
+    assert out["requeued"] == 0 and out["already_in_flight"] == 1
+    row = lib.registry.index_documents_for_version(r["version_id"])[0]
+    assert row["state"] == "parsing" and row["parse_started_at"]  # the worker's clock is intact
+    assert lib.registry.get_version(r["version_id"])["state"] == "parsing"  # type: ignore[index]
 
 
 def test_reindex_leaves_the_version_state_of_in_flight_work_alone(

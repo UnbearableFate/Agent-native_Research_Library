@@ -59,12 +59,14 @@ def known_failure(code: str | None, strikes: int) -> bool:
 
     Not for a transient cause (dependency outage, a parser queue verdict). A parse verdict
     (``parse_failed``, ``empty_parse``, ``parse_timeout``) counts only once it has happened twice:
-    the first may have been the parser being down, and one retry is cheap. Anything else that is
-    permanent stays out until known failures are retried on purpose."""
+    the first may have been the parser being down, and one retry is cheap. Every verdict leaves a
+    strike on its document, so a verdict with none lost its document, and the count with it, to a
+    lost index: it is not taken for a first failure. Anything else that is permanent stays out
+    until known failures are retried on purpose."""
     if code in TRANSIENT_INDEX_ERRORS:
         return False
     if code in PARSE_VERDICT_ERRORS:
-        return strikes >= 2
+        return strikes != 1
     return True
 
 
@@ -316,7 +318,8 @@ def _version_status(lib: Library, v: dict[str, Any]) -> dict[str, Any]:
     }
     f = index_facts(lib, [vid])[vid]
     if f["stage"] != "not_applicable":
-        job = {k: f[k] for k in ("job_id", "job_state", "error_code", "error", "strikes")}
+        keys = ("stage", "job_id", "job_state", "error_code", "error", "strikes")
+        job = {k: f[k] for k in keys}
         if f["retryable"]:
             job["next_action"] = f'retry_index(["{vid}"]) requeues it'
         elif f["stage"] == "failed":

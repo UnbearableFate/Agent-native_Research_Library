@@ -5,7 +5,7 @@ import itertools
 import time
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from typing import Any
+from typing import Any, BinaryIO
 
 import pytest
 
@@ -93,7 +93,7 @@ class FakeRagflow:
                 return self._remote(did)
         return None
 
-    def upload_document(self, dataset_id: str, path: Path, remote_name: str) -> RemoteDoc:
+    def upload_document(self, dataset_id: str, file: BinaryIO, remote_name: str) -> RemoteDoc:
         self._maybe_fail()
         self.upload_calls += 1
         did = f"doc{next(self._ids)}"

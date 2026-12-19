@@ -20,18 +20,22 @@ import re
 import stat
 import tempfile
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 HASH_NAME = "blake2b"
 DIGEST_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
-def hash_file(path: Path, chunk: int = 1024 * 1024) -> str:
+def hash_stream(f: BinaryIO, chunk: int = 1024 * 1024) -> str:
     h = hashlib.blake2b(digest_size=32)
-    with path.open("rb") as f:
-        while block := f.read(chunk):
-            h.update(block)
+    while block := f.read(chunk):
+        h.update(block)
     return h.hexdigest()
+
+
+def hash_file(path: Path, chunk: int = 1024 * 1024) -> str:
+    with path.open("rb") as f:
+        return hash_stream(f, chunk)
 
 
 def _fsync_path(path: Path) -> None:

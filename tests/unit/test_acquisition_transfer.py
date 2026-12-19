@@ -1,3 +1,4 @@
+import json
 import time
 
 import httpx
@@ -147,7 +148,7 @@ def test_stages_and_retry(lib, run, fake_rf):
     assert report["errors"] == dict(originals={"unavailable": 1}, index={"parse_failed": 1})
     assert report["retryable"] == 1 and '{"op":"retry"} requeues 1' in report["next_action"]
     shown = s.details(lib, run)["items"]
-    assert (shown[1]["index_state"], shown[1]["index_error"]) == ("parse_failed", "parse_failed")
+    assert (shown[1]["index_state"], shown[1]["index_error"]) == ("failed", "parse_failed")
     assert "index_state" not in shown[0] and "index_error" not in shown[0]
 
     retry = api.commands.validate_python(dict(op="retry"))
@@ -187,21 +188,59 @@ def failed_original(lib, run, fake_rf):
 
 def test_a_cancellation_before_the_retry_writes_stops_it(lib, run, fake_rf, monkeypatch):
     _, index = failed_original(lib, run, fake_rf)
-    real = s.index_facts
+    real, opened = s.transaction, []
 
-    def cancelled_meanwhile(*a):  # after the task's versions were selected, before any write
-        l.control(lib, run, "cancel")
-        return real(*a)
+    def cancelled_meanwhile(lib_):  # after the request was recorded, before any job changes
+        opened.append(1)
+        if len(opened) == 2:
+            l.control(lib, run, "cancel")
+        return real(lib_)
 
-    monkeypatch.setattr(s, "index_facts", cancelled_meanwhile)
+    monkeypatch.setattr(s, "transaction", cancelled_meanwhile)
     with pytest.raises(LibraryError, match="cancelled"):
         s.retry(lib, run)
-    monkeypatch.setattr(s, "index_facts", real)
+    monkeypatch.setattr(s, "transaction", real)
     assert lib.registry.get_job(index)["state"] == "permanent_failure"  # nothing was queued
-    assert "index_retried" not in [e["kind"] for e in s.owner_view(lib, run)["events"]]
+    assert [e["kind"] for e in s.owner_view(lib, run)["events"]][-2:] == ["index_retry", "cancel"]
     report = s.progress(lib, run)  # the failure stays visible, but no retry is offered
     assert report["index"] == {"failed": 1} and report["retryable"] == 0
     assert report["next_action"] is None
+
+
+def test_a_retry_is_on_record_before_any_job_changes(lib, run, fake_rf, monkeypatch):
+    _, index = failed_original(lib, run, fake_rf)
+    real = s.log
+
+    def dies(c, run_, kind, **facts):  # the registry has committed; the ledger never does
+        if kind == "index_retried":
+            raise RuntimeError("the process died here")
+        real(c, run_, kind, **facts)
+
+    monkeypatch.setattr(s, "log", dies)
+    with pytest.raises(RuntimeError):
+        s.retry(lib, run, known_failures=True)
+    assert lib.registry.get_job(index)["state"] == "queued"
+    last = s.owner_view(lib, run)["events"][-1]
+    assert last["kind"] == "index_retry"
+    assert json.loads(last["payload"]) == dict(known_failures=True, jobs=1)
+
+
+def test_a_failed_import_is_named_as_beyond_a_retry(lib, run):
+    add(lib, run)
+    t.pump(lib, run, fake(pdf_of("An original whose import fails for good.")))
+    job = s.owner_view(lib, run)["items"][0]["job"]
+    with lib.registry.write() as c:
+        c.execute(
+            "UPDATE jobs SET state='permanent_failure', error_code='artifact_missing' "
+            "WHERE job_id=?",
+            (job,),
+        )
+    t.pump(lib, run)
+    report = s.progress(lib, run)
+    assert report["ready"] and report["intake"] == {"failed": 1} and report["retryable"] == 0
+    assert report["errors"] == dict(intake={"artifact_missing": 1})
+    assert "1 failed intake for good" in report["next_action"]
+    assert s.retry(lib, run) == dict(requeued=0, skipped={})
 
 
 def test_editions_sharing_one_archived_version_count_one_retry(lib, run, fake_rf):

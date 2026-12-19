@@ -93,8 +93,8 @@ def test_upload_detects_server_side_rename_as_duplicate(rf: RagflowClient, tmp_p
             },
         )
     )
-    with pytest.raises(RagflowError, match="unexpected upload result"):
-        rf.upload_document("d", f, "v-1.pdf")
+    with pytest.raises(RagflowError, match="unexpected upload result"), f.open("rb") as pdf:
+        rf.upload_document("d", pdf, "v-1.pdf")
 
 
 @respx.mock

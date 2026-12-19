@@ -378,8 +378,9 @@ def read_paper_tool(
 def get_ingestion_status(job_or_version_id: str) -> dict[str, Any]:
     """State, retry info and errors for an ingestion/index job or a paper version. A job also
     carries version: its version as it is now (result is only the job's receipt as it finished).
-    index_job is the job of the version's index, with error_code, strikes (failed parses) and
-    next_action when something can be done, e.g. retry_index."""
+    index_job is the job of the version's index, with stage (indexed, in_progress, failed or
+    not_queued: the version's own state outlives a lost index), error_code, strikes (failed
+    parses) and next_action when something can be done, e.g. retry_index."""
     return service.status(lib(), job_or_version_id)
 
 
@@ -390,8 +391,8 @@ def retry_index(version_ids: list[str], known_failures: StrictBool = False) -> d
     requeued, skipped by reason, and one outcome per version: requeued, or why not: indexed,
     in_progress (already on its way), known_failure, not_queued (no index job: an operator
     reindex), not_applicable (no archived PDF), unknown_version or not_retryable (the job changed
-    state in between). A document that failed twice, or for a cause a retry does not fix, is a
-    known_failure: pass known_failures=true only when the user or operator says the cause is
+    state in between). A document that failed twice, lost its failure count with a lost index, or
+    failed for a cause a retry does not fix (e.g. artifact_corrupt), is a known_failure: pass known_failures=true only when the user or operator says the cause is
     fixed. Retry once, then report; never loop on failures. In a managed task use acquisition
     {"op":"retry"} instead: it takes every failed index job of the task."""
     return service.retry_index(lib(), version_ids, known_failures=known_failures)
