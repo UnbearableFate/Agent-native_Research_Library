@@ -42,6 +42,11 @@ class Progress(Strict):
     op: Literal["progress"]
 
 
+class Retry(Strict):
+    op: Literal["retry"]
+    known_failures: bool = False
+
+
 class Details(Strict):
     op: Literal["details"]
     after: int = 0
@@ -70,7 +75,7 @@ class Page(Strict):
 
 
 Command = Annotated[
-    Local | Holdings | Screen | Decision | Progress | Details | Read | Publish | Page,
+    Local | Holdings | Screen | Decision | Progress | Retry | Details | Read | Publish | Page,
     Field(discriminator="op"),
 ]
 commands = TypeAdapter(Command)
@@ -88,6 +93,8 @@ def apply(lib: Library, run: str, command: Command) -> dict[str, Any]:
         return {"key": command.key}
     if isinstance(command, Progress):
         return service.progress(lib, run)
+    if isinstance(command, Retry):
+        return service.retry(lib, run, command.known_failures)
     if isinstance(command, Details):
         return service.details(lib, run, command.after, command.limit)
     if isinstance(command, Read):

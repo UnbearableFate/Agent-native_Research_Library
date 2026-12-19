@@ -22,7 +22,7 @@ from .library import MOVED_TO_FILE, Library, LibraryError
 from .ragflow import RagflowError
 from .registry import _relocation, checked_migrations
 from .schemas import VersionState, utcnow
-from .service import PARSE_VERDICT_ERRORS, TRANSIENT_INDEX_ERRORS
+from .service import known_failure
 from .storage import Archive, hash_file
 from .survey_intake import _inbox
 
@@ -463,28 +463,19 @@ def _finish_relocation(
 
 
 def _known_failure(reg: Any, job: dict[str, Any] | None, version_id: str, dataset: str) -> bool:
-    """Is this version's index job a failure that retrying will not fix?
-
-    Not for a transient cause (dependency outage, a parser queue verdict). A parse verdict
-    (``parse_failed``, ``empty_parse``, ``parse_timeout``) counts only once it has happened twice:
-    the first may have been the parser being down, and one retry is cheap. Anything else that is
-    permanent stays out until ``--retry-failed``."""
+    """Is this version's index job a failure that retrying will not fix (``known_failure``)?
+    Such a version stays out until ``--retry-failed``."""
     if job is None or job["state"] != "permanent_failure":
         return False
-    code = job.get("error_code")
-    if code in TRANSIENT_INDEX_ERRORS:
-        return False
-    if code in PARSE_VERDICT_ERRORS:
-        strikes = max(
-            (
-                d.get("parse_failures") or 0
-                for d in reg.index_documents_for_version(version_id)
-                if d["dataset_name"] == dataset
-            ),
-            default=0,
-        )
-        return bool(strikes >= 2)
-    return True
+    strikes = max(
+        (
+            d.get("parse_failures") or 0
+            for d in reg.index_documents_for_version(version_id)
+            if d["dataset_name"] == dataset
+        ),
+        default=0,
+    )
+    return known_failure(job.get("error_code"), strikes)
 
 
 def reindex(

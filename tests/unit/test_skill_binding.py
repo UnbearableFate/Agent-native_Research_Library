@@ -160,7 +160,13 @@ async def test_bind_across_clients(lib, installed, monkeypatch):
                         "acquisition", dict(run=run, command=dict(op="progress"))
                     )
                 ).data
-                assert set(ready) == {"state", "stop", "ready", "originals"}
+                assert set(ready) == {"state", "stop", "ready", "originals"} | {
+                    "intake",
+                    "index",
+                    "errors",
+                    "retryable",
+                    "next_action",
+                }
                 status = (
                     await client.call_tool("acquisition", dict(run=run, command=dict(op="details")))
                 ).data

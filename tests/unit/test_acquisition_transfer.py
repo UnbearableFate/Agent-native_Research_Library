@@ -4,6 +4,7 @@ import httpx
 import pytest
 
 from agent_native_research_library import survey_intake
+from agent_native_research_library.acquisition import api
 from agent_native_research_library.acquisition import ledger as l
 from agent_native_research_library.acquisition import provider as p
 from agent_native_research_library.acquisition import service as s
@@ -128,6 +129,51 @@ def test_large_unread(lib, run):
     assert not any(e["kind"] == "read" for e in report["events"])
 
 
+def test_stages_and_retry(lib, run, fake_rf):
+    fake_rf.parse_outcome = "FAILED"
+    add(lib, run, "2101.54321v1")
+    t.pump(lib, run, httpx.MockTransport(lambda req: httpx.Response(404)))
+    with l.transaction(lib) as c:
+        c.execute("DELETE FROM pacing")
+    add(lib, run)
+    t.pump(lib, run, fake(pdf_of("An original whose first parse fails.")))
+    item = s.owner_view(lib, run)["items"][1]
+    assert s.progress(lib, run)["intake"] == {"accepted": 1}
+    Worker(lib).run_until([item["job"]], 60, poll_s=0.01)  # import, native text, failed index
+    t.pump(lib, run)
+    report = s.progress(lib, run)
+    assert report["ready"] and report["originals"] == dict(ready=1, waiting=0, unavailable=1)
+    assert report["intake"] == {"archived": 1} and report["index"] == {"failed": 1}
+    assert report["errors"] == dict(originals={"unavailable": 1}, index={"parse_failed": 1})
+    assert report["retryable"] == 1 and '{"op":"retry"} requeues 1' in report["next_action"]
+    shown = s.details(lib, run)["items"]
+    assert (shown[1]["index_state"], shown[1]["index_error"]) == ("parse_failed", "parse_failed")
+    assert "index_state" not in shown[0] and "index_error" not in shown[0]
+
+    retry = api.commands.validate_python(dict(op="retry"))
+    assert api.apply(lib, run, retry) == dict(requeued=1, skipped={})
+    report = s.progress(lib, run)
+    assert report["index"] == {"in_progress": 1} and report["next_action"] is None
+    assert "errors" in report and "index" not in report["errors"]
+    assert api.apply(lib, run, retry) == dict(requeued=0, skipped={"in_progress": 1})
+    assert "index_retried" in [e["kind"] for e in s.owner_view(lib, run)["events"]]
+
+    index = lib.registry.get_job(item["job"])["result"]["index_job_id"]
+    Worker(lib).run_until([index], 60, poll_s=0.01)  # the second failure makes it a known one
+    report = s.progress(lib, run)
+    assert report["retryable"] == 0 and "known_failures" in report["next_action"]
+    assert api.apply(lib, run, retry) == dict(requeued=0, skipped={"known_failure": 1})
+    fake_rf.parse_outcome = "COMPLETED"
+    again = api.commands.validate_python(dict(op="retry", known_failures=True))
+    assert api.apply(lib, run, again) == dict(requeued=1, skipped={})
+    Worker(lib).run_until([index], 60, poll_s=0.01)
+    assert s.progress(lib, run)["index"] == {"indexed": 1}
+    assert s.details(lib, run)["items"][1]["index_error"] is None
+    l.control(lib, run, "cancel")
+    with pytest.raises(LibraryError, match="cancelled"):
+        api.apply(lib, run, retry)
+
+
 def test_500(lib, run, monkeypatch):
     keys = [add(lib, run, f"2101.{10000 + i}v1") for i in range(500)]
     s.adjudicate(lib, run, keys[0], None, True, "duplicate")
@@ -136,6 +182,11 @@ def test_500(lib, run, monkeypatch):
         stop=None,
         ready=False,
         originals=dict(ready=0, waiting=499, unavailable=0),
+        intake={},
+        index={},
+        errors={},
+        retryable=0,
+        next_action=None,
     )
     seen, after = [], 0
     resolved = []

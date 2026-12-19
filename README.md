@@ -38,7 +38,7 @@ from the checkout if not already configured. For a config other than `/etc/anrl/
 set to an absolute path, or set `env.RESEARCH_LIBRARY_CONFIG` on every split entry.
 Reload or restart the host after changes.
 
-The default `research-library-mcp` exposes 30 standard tools, including `acquisition` but not `dossier-write`. Restart all clients and verify protocol 4 after switching. Prefer a single lazy
+The default `research-library-mcp` exposes 31 standard tools, including `acquisition` but not `dossier-write`. Restart all clients and verify protocol 4 after switching. Prefer a single lazy
 or deferred registration if the host already defers individual schemas (including
 Pi built-in MCP with codemode, which starts all enabled servers). For hosts
 that load every schema on connection, use the [split example](integrations/pi/mcp.split.example.json):
@@ -50,7 +50,7 @@ if the host exposes all four directly, splitting saves no context.
 | `--profile` | Tools | Purpose |
 |---|---:|---|
 | `core` | 7 | Search papers and notes, inspect metadata, read originals, list/get dossiers, record access |
-| `intake` | 4 | Submit materials, inspect submission receipts, progress and ingestion |
+| `intake` | 5 | Submit materials, inspect submission receipts, progress and ingestion, requeue failed index jobs |
 | `research` | 12 | Managed acquisition, dispatch policy, search receipts, save notes, research reviews, local audit, selection and plans |
 | `dossier-write` | 5 | Explicit opt-in only: stage, save drafts, check receipts, freeze and validate |
 | `novelty` | 7 | Proposal state, claims, evidence, assessment, review and report |
@@ -58,7 +58,7 @@ if the host exposes all four directly, splitting saves no context.
 Groups are disjoint, not standalone workflows. Repeat `--profile` to combine groups
 in one process, e.g. `--profile core --profile intake --profile research` for surveys.
 `full` excludes `dossier-write`. See [autonomy controls](docs/autonomy.md) for draft handling, recovery and host-only APIs. Profiles limit tool registration, not data permissions;
-`core` is not read-only. Keep audit, publication and maintenance on the CLI.
+`core` is not read-only. Keep audit, publication and maintenance on the CLI; the one exception is `retry_index`, which only requeues failed index jobs.
 
 ## MCP workflow
 
@@ -67,7 +67,8 @@ in one process, e.g. `--profile core --profile intake --profile research` for su
 | `search_local`, `search_annotations` | Find PDF passages, searchable UTF-8 snapshots and prior model-written notes. Filter original material by project or source category. |
 | `get_paper`, `read_paper` | Resolve an identifier and inspect archived versions. Read the relevant PDF passage or text line range. |
 | `submit_survey(submission_id, project, items)` | Accept individual files, metadata or new notes on an existing version. Each accepted item has a durable job ID. Check all items for rejection before discarding your drafts. |
-| `get_survey_status`, `get_ingestion_status` | Recover a receipt or inspect import and indexing outcomes later. A worker can resume a queued import after restart. |
+| `get_survey_status`, `get_ingestion_status` | Recover a receipt or inspect import and indexing outcomes later. A worker can resume a queued import after restart. A job's status carries its version as it is now; `index_job` names the failed index job, its error code and the `next_action`. |
+| `retry_index(version_ids)` | Requeue the failed index job of each version: at once after a dependency outage or a first parse failure, and with `known_failures=true` once the cause of a repeated failure is fixed. It never forces a waiting job. In a managed task `acquisition` `{"op":"retry"}` takes every failed index job of the task. |
 | `record_access`, `save_annotation` | Record a citation or read observation and store an attributed note with its evidence basis. Dossier and novelty records remain accessible. |
 
 Classify sources as `paper`, `blog`, `repo_doc` or `web_doc`. Archive a PDF as `application/pdf` or readable text as `text/markdown` or `text/plain`. PDF jobs use RAGFlow, MinerU and SPECTER3. Text snapshots retain the archived wording and use a local searchable index. A full-text note identifies the exact archived version. Distinguish material read directly from results it quotes. See the [shared evidence protocol](skills/ordinary-research-survey/evidence.md).

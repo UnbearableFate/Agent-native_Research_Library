@@ -1,7 +1,8 @@
 """MCP server (FastMCP, stdio). Thin wrappers over ``service`` so CLI and MCP never diverge.
 
 Tools return structured JSON. Failures raise ``ToolError`` with a stable ``code: message``.
-Destructive maintenance (retry/requeue, deletes, backups) is deliberately not exposed here.
+Destructive maintenance (forced restarts, deletes, backups) is deliberately not exposed here;
+``retry_index`` and the ``retry`` op of ``acquisition`` only requeue failed index jobs.
 """
 
 from __future__ import annotations
@@ -375,8 +376,25 @@ def read_paper_tool(
 
 @_tool("intake")
 def get_ingestion_status(job_or_version_id: str) -> dict[str, Any]:
-    """State, retry info and errors for an ingestion/index job or a paper version."""
+    """State, retry info and errors for an ingestion/index job or a paper version. A job also
+    carries version: its version as it is now (result is only the job's receipt as it finished).
+    index_job is the job of the version's index, with error_code, strikes (failed parses) and
+    next_action when something can be done, e.g. retry_index."""
     return service.status(lib(), job_or_version_id)
+
+
+@_tool("intake")
+def retry_index(version_ids: list[str], known_failures: StrictBool = False) -> dict[str, Any]:
+    """Requeue the failed index job of each version (version_id from get_ingestion_status,
+    get_progress, get_paper or acquisition details); the worker then parses it again. Returns
+    requeued, skipped by reason, and one outcome per version: requeued, or why not: indexed,
+    in_progress (already on its way), known_failure, not_queued (no index job: an operator
+    reindex), not_applicable (no archived PDF), unknown_version or not_retryable (the job changed
+    state in between). A document that failed twice, or for a cause a retry does not fix, is a
+    known_failure: pass known_failures=true only when the user or operator says the cause is
+    fixed. Retry once, then report; never loop on failures. In a managed task use acquisition
+    {"op":"retry"} instead: it takes every failed index job of the task."""
+    return service.retry_index(lib(), version_ids, known_failures=known_failures)
 
 
 @_tool("research")
@@ -797,9 +815,11 @@ def acquisition(run: str, command: skill_binding.Bind | acquisition_api.Command)
     """Managed research. Under a no-sharing request do not use it. Otherwise use an
     operator-supplied run handle directly, also after reconnect, else bind with run='auto',
     command={op:'bind',workflow,topic}. Public topics only; Prefill only on explicit request.
-    Use the private run for local, screen, progress, details and reads. You discover with
-    your own runtime tools; this tool issues no public search or Scout. Binding is not proof
-    of delivery."""
+    Use the private run for local, screen, progress, details, retry and reads. progress counts
+    originals, intake and index stages with their error codes; {"op":"retry"} requeues the
+    task's failed index jobs once (known_failures only after the cause is fixed). You discover
+    with your own runtime tools; this tool issues no public search or Scout. Binding is not
+    proof of delivery."""
     if isinstance(command, skill_binding.Bind):
         if run != "auto":
             raise ToolError("bind_requires_auto")

@@ -145,12 +145,20 @@ def serve(case: str, trace: Path) -> None:
                 "waiting": counts["pending"],
                 "unavailable": counts["unavailable"],
             }
+            reused, gone = counts["reused"], counts["unavailable"]
             return {
                 "state": "running",
                 "stop": stop,
                 "ready": not counts["pending"],
                 "originals": originals,
+                "intake": {"not_needed": reused} if reused else {},
+                "index": {"indexed": reused} if reused else {},
+                "errors": {"originals": {"unavailable": gone}} if gone else {},
+                "retryable": 0,
+                "next_action": None,
             }
+        if isinstance(command, api.Retry):
+            return {"requeued": 0, "skipped": {}}
         if isinstance(command, api.Details):
             target = 100 if prefill else 10
             items = [{"key": "K" + i, "identifier": i, "state": s} for i, s in works.items()]

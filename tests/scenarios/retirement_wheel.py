@@ -62,9 +62,9 @@ async def probe(home, body):
     assert policy.capabilities(lib)["installed"]
     full = None
     for label, profiles in [
-        ("Claude", {"full": 30}),
-        ("Codex", {"full": 30}),
-        ("Pi", {"core": 7, "intake": 4, "research": 12, "novelty": 7}),
+        ("Claude", {"full": 31}),
+        ("Codex", {"full": 31}),
+        ("Pi", {"core": 7, "intake": 5, "research": 12, "novelty": 7}),
     ]:
         b = bridge.Bridge(
             lib,

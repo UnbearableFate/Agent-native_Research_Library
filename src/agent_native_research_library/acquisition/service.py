@@ -2,6 +2,7 @@
 
 import json
 import re
+from collections import Counter
 from datetime import date
 from typing import Any
 
@@ -12,6 +13,7 @@ from ..errors import LibraryError
 from ..identifiers import identity_key, parse_identifier
 from ..library import Library
 from ..retrieval import search_local
+from ..service import index_facts, retry_index
 from .ledger import access, log, transaction
 
 
@@ -241,24 +243,89 @@ WAITING = ("pending", "active", "retry_wait")
 READY = ("verified", "reused")
 
 
+def _archived_as(facts: dict[str, dict[str, Any]], item: Any) -> dict[str, Any] | None:
+    """The index facts of an archived item; None when the archive holds other bytes for it."""
+    f = facts.get(item["version"])
+    return f if f and f["digest"] == item["hash"] else None
+
+
+LIVE = (
+    "FROM works w LEFT JOIN decisions d USING(run,id) WHERE w.run=? AND coalesce(d.withdrawn,0)=0"
+)
+
+
 def progress(lib: Library, run: str) -> dict[str, Any]:
-    """Readiness only; its size does not grow with the task."""
+    """Readiness and counts per stage; its size does not grow with the task.
+
+    ``ready`` and ``originals`` are about the originals alone. ``intake`` counts the ready
+    originals by intake state and ``index`` the archived ones by index stage (``conflict``: the
+    archived bytes are not the verified ones). ``errors`` gives the error codes behind each stage,
+    ``retryable`` the index failures ``retry`` takes now, and ``next_action`` what can be done."""
     with transaction(lib) as c:
         r = access(lib, c, run)
-        counts = dict(
-            c.execute(
-                "SELECT w.state,count(*) FROM works w LEFT JOIN decisions d USING(run,id) WHERE w.run=? AND coalesce(d.withdrawn,0)=0 GROUP BY w.state",
-                (run,),
-            ).fetchall()
+        rows = c.execute(
+            "SELECT w.state,w.intake,w.error,w.version,w.hash " + LIVE,  # noqa: S608 - constant
+            (run,),
+        ).fetchall()
+    facts = index_facts(lib, [x["version"] for x in rows if x["version"]])
+    originals = Counter(
+        "ready" if x["state"] in READY else "waiting" if x["state"] in WAITING else "unavailable"
+        for x in rows
+    )
+    errors = dict(
+        originals=Counter(x["error"] for x in rows if x["state"] not in READY and x["error"]),
+        intake=Counter(x["error"] for x in rows if x["state"] in READY and x["error"]),
+        index=Counter[str](),
+    )
+    index = Counter[str]()
+    retryable = 0
+    for x in rows:
+        if x["version"]:
+            f = _archived_as(facts, x)
+            index[f["stage"] if f else "conflict"] += 1
+            if f and f["stage"] == "failed":
+                errors["index"][f["error_code"] or "unknown"] += 1
+                retryable += f["retryable"]
+    todo = []
+    if retryable:
+        todo.append(f'{{"op":"retry"}} requeues {retryable} failed index jobs')
+    if known := index["failed"] - retryable:
+        todo.append(
+            f"{known} failed twice or for a cause a retry does not fix: "
+            '{"op":"retry","known_failures":true} only after the cause is fixed'
         )
-    waiting = sum(counts.pop(k, 0) for k in WAITING)
-    ready = sum(counts.pop(k, 0) for k in READY)
+    if index["not_queued"]:
+        todo.append(
+            f"{index['not_queued']} have no index job: `research-library reindex` (an operator step)"
+        )
     return dict(
         state=r["state"],
         stop=stop(r),
-        ready=not waiting,
-        originals=dict(ready=ready, waiting=waiting, unavailable=sum(counts.values())),
+        ready=not originals["waiting"],
+        originals={k: originals[k] for k in ("ready", "waiting", "unavailable")},
+        intake=dict(Counter(x["intake"] for x in rows if x["state"] in READY)),
+        index={k: v for k, v in index.items() if v},
+        errors={k: dict(v) for k, v in errors.items() if v},
+        retryable=retryable,
+        next_action="; ".join(todo) or None,
     )
+
+
+def retry(lib: Library, run: str, known_failures: bool = False) -> dict[str, Any]:
+    """Requeue the failed index jobs of the task's archived originals. Counts only: ``progress``
+    shows the stages afterwards. Not after cancellation or revocation."""
+    with transaction(lib) as c:
+        access(lib, c, run, "read")
+        versions = [
+            x[0]
+            for x in c.execute("SELECT w.version " + LIVE + " AND w.version IS NOT NULL", (run,))  # noqa: S608 - constant
+        ]
+    out = retry_index(lib, versions, known_failures=known_failures)
+    del out["items"]
+    with transaction(lib) as c:
+        access(lib, c, run, "read")
+        log(c, run, "index_retried", known_failures=known_failures, **out)
+    return out
 
 
 ROWS = "SELECT w.rowid AS seq,w.*,d.group_id,coalesce(d.withdrawn,0) withdrawn,d.reason correction FROM works w LEFT JOIN decisions d USING(run,id) WHERE w.run=? AND w.rowid>? ORDER BY w.rowid"
@@ -305,13 +372,19 @@ def _accounting(lib: Library, r: dict[str, Any], rows: list[dict[str, Any]]) -> 
     )
 
 
-def _expand(lib: Library, item: dict[str, Any]) -> dict[str, Any]:
+def _expand(items: list[dict[str, Any]], lib: Library) -> list[dict[str, Any]]:
+    """Add the stored metadata and, for archived items, the index state and the error code of a
+    failed index job (one registry read for all of them)."""
+    facts = index_facts(lib, [x["version"] for x in items if x["version"]])
+    return [_expanded(x, facts) for x in items]
+
+
+def _expanded(item: dict[str, Any], facts: dict[str, dict[str, Any]]) -> dict[str, Any]:
     w = json.loads(item.pop("metadata"))
     if item["version"]:
-        version = lib.registry.get_version(item["version"])
-        item["index_state"] = (
-            version["state"] if version and version["digest"] == item["hash"] else "conflict"
-        )
+        f = _archived_as(facts, item)
+        item["index_state"] = f["state"] if f else "conflict"
+        item["index_error"] = f["error_code"] if f and f["stage"] == "failed" else None
     precision = "day" if w.get("published") else ("year" if w.get("year") else "unknown")
     return item | w | dict(date_precision=precision)
 
@@ -319,7 +392,7 @@ def _expand(lib: Library, item: dict[str, Any]) -> dict[str, Any]:
 ITEM_FIELDS = frozenset(
     ["identifier", "title", "author", "year", "published", "date_precision", "reason", "local"]
     + ["state", "intake", "error", "paper", "version", "job", "hash", "representation_gap"]
-    + ["index_state", "withdrawn", "correction", "metadata_job"]
+    + ["index_state", "index_error", "withdrawn", "correction", "metadata_job"]
 )
 
 
@@ -357,12 +430,8 @@ def details(lib: Library, run: str, after: int = 0, limit: int = 100) -> dict[st
         extra = _accounting(lib, r, rows) | dict(results=routes)
     items = [
         dict(key=x["id"], group=x["group_id"])
-        | {
-            k: v
-            for k, v in (_expand(lib, x) | dict(metadata_job=acks.get(x["id"]))).items()
-            if k in ITEM_FIELDS
-        }
-        for x in page[:limit]
+        | {k: v for k, v in (x | dict(metadata_job=acks.get(x["id"]))).items() if k in ITEM_FIELDS}
+        for x in _expand(page[:limit], lib)
     ]
     next_after = page[limit - 1]["seq"] if len(page) > limit else None
     return contract(r) | extra | dict(items=items, next_after=next_after)
@@ -396,7 +465,7 @@ def owner_view(lib: Library, run: str) -> dict[str, Any]:
             local_checked=bool(r["local"]),
             stop=stop(r),
             limit_scope="host_task",
-            items=[_expand(lib, x) for x in rows],
+            items=_expand(rows, lib),
             events=changes,
             unprojected=pending,
         )

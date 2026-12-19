@@ -51,6 +51,7 @@ async def test_combined_profiles_enforce_call_surface(lib, monkeypatch) -> None:
             "get_progress",
             "get_survey_status",
             "get_ingestion_status",
+            "retry_index",
         }
         result = await client.call_tool("search_local", {"query": "example", "local_only": True})
         assert result.data["results"] == []

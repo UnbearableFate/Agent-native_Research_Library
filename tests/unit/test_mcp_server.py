@@ -26,6 +26,7 @@ EXPECTED = {
     "read_paper",
     "get_paper",
     "get_ingestion_status",
+    "retry_index",
     "record_access",
     "save_annotation",
     "search_annotations",
@@ -49,10 +50,18 @@ def server(lib: Library, monkeypatch: pytest.MonkeyPatch):
 
 async def test_tool_discovery_matches_contract(server) -> None:
     async with Client(server) as c:
-        names = {t.name for t in await c.list_tools()}
-    assert names == EXPECTED
-    # destructive / maintenance operations are deliberately not exposed to agents
-    assert not {n for n in names if "retry" in n or "delete" in n or "backup" in n}
+        tools = {t.name: t for t in await c.list_tools()}
+        skipped = await c.call_tool("retry_index", {"version_ids": ["no-such-version"]})
+    assert set(tools) == EXPECTED
+    # destructive / maintenance operations are deliberately not exposed to agents: the one retry
+    # requeues failed index jobs and cannot force a job that is waiting or held
+    assert not {n for n in tools if "delete" in n or "backup" in n}
+    assert set(tools["retry_index"].input_schema["properties"]) == {"version_ids", "known_failures"}
+    assert skipped.data == {
+        "requeued": 0,
+        "skipped": {"unknown_version": 1},
+        "items": [{"version_id": "no-such-version", "job_id": None, "outcome": "unknown_version"}],
+    }
 
 
 async def test_record_access_roundtrip_and_errors_are_structured(server) -> None:

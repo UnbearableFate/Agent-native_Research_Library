@@ -7,6 +7,8 @@ import json
 import os
 import shutil
 import tempfile
+from collections import Counter
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
@@ -50,6 +52,59 @@ TRANSIENT_INDEX_ERRORS = frozenset(
 # verdicts of the parser about one document. A first one may still be the parser being down, so
 # `reindex` retries it once (index_documents.parse_failures) before sidelining the document.
 PARSE_VERDICT_ERRORS = frozenset({"parse_failed", "empty_parse", "parse_timeout"})
+
+
+def known_failure(code: str | None, strikes: int) -> bool:
+    """Is a permanently failed index job one that retrying will not fix?
+
+    Not for a transient cause (dependency outage, a parser queue verdict). A parse verdict
+    (``parse_failed``, ``empty_parse``, ``parse_timeout``) counts only once it has happened twice:
+    the first may have been the parser being down, and one retry is cheap. Anything else that is
+    permanent stays out until known failures are retried on purpose."""
+    if code in TRANSIENT_INDEX_ERRORS:
+        return False
+    if code in PARSE_VERDICT_ERRORS:
+        return strikes >= 2
+    return True
+
+
+def index_facts(lib: Library, version_ids: Iterable[str]) -> dict[str, dict[str, Any]]:
+    """Per known version, in one read: its ``state`` and ``digest``, the job of its primary index
+    (``job_id``, ``job_state``, ``error_code``, ``error``) and its parse ``strikes``.
+
+    ``stage`` says where the index stands: ``indexed``, ``failed`` (the job failed for good),
+    ``in_progress`` (a job is on its way), ``not_queued`` (no job will index it: an operator
+    ``reindex``) or ``not_applicable`` (no archived PDF). ``retryable`` marks a failure that
+    ``retry_index`` takes without ``known_failures``."""
+    dataset = lib.cfg.ragflow.primary_dataset
+    with lib.registry.read() as c:
+        rows = c.execute(
+            "SELECT v.version_id, v.state, v.digest, v.media_type, j.job_id, "
+            "j.state AS job_state, j.error_code, j.error, COALESCE((SELECT MAX(d.parse_failures) FROM index_documents d "
+            "WHERE d.version_id=v.version_id AND d.dataset_name=?),0) AS strikes FROM versions v "
+            # shared jobs only, through the job_retry index
+            "LEFT JOIN jobs j ON ifnull(j.owner_uid,-1)=-1 AND j.idempotency_key="
+            "'index:'||v.version_id||':'||? WHERE v.version_id IN (SELECT value FROM json_each(?))",
+            (dataset, dataset, json.dumps(list(version_ids))),
+        ).fetchall()
+    out: dict[str, dict[str, Any]] = {}
+    for r in rows:
+        f = dict(r)
+        f["stage"] = (
+            "indexed"
+            if f["state"] == VersionState.INDEXED.value
+            else "failed"
+            if f["job_state"] == JobState.PERMANENT_FAILURE.value
+            else "in_progress"
+            if f["job_state"]
+            in (JobState.QUEUED.value, JobState.LEASED.value, JobState.RETRY_WAIT.value)
+            else "not_queued"
+            if f["digest"] and f["media_type"] == "application/pdf"
+            else "not_applicable"
+        )
+        f["retryable"] = f["stage"] == "failed" and not known_failure(f["error_code"], f["strikes"])
+        out[f["version_id"]] = f
+    return out
 
 
 def scoped_event_id(
@@ -207,27 +262,40 @@ def _resolve_paper_id(lib: Library, id_or_alias: str) -> str:
 
 def status(lib: Library, job_or_version_id: str) -> dict[str, Any]:
     job = lib.registry.get_job(job_or_version_id)
-    if job is not None:
-        return {
-            key: job[key]
-            for key in (
-                "job_id",
-                "owner_uid",
-                "type",
-                "state",
-                "attempts",
-                "outages",
-                "next_run",
-                "error_code",
-                "error",
-                "result",
-            )
-        }
-    v = lib.registry.get_version(job_or_version_id)
-    if v is None:
-        raise LibraryError("not_found", f"unknown job or version {job_or_version_id}")
-    return {
-        "version_id": v["version_id"],
+    if job is None:
+        v = lib.registry.get_version(job_or_version_id)
+        if v is None:
+            raise LibraryError("not_found", f"unknown job or version {job_or_version_id}")
+        return _version_status(lib, v)
+    out = {
+        key: job[key]
+        for key in (
+            "job_id",
+            "owner_uid",
+            "type",
+            "state",
+            "attempts",
+            "outages",
+            "next_run",
+            "error_code",
+            "error",
+            "result",
+        )
+    }
+    if job["state"] not in (JobState.QUEUED.value, JobState.RETRY_WAIT.value):
+        out["next_run"] = None  # only a waiting job runs again by itself
+    vid = (job["result"] or {}).get("version_id") or job["payload"].get("version_id")
+    v = lib.registry.get_version(vid) if vid else None
+    if v is not None:
+        # ``result`` is this job's receipt as it finished; this is its version as it is now
+        out["version"] = _version_status(lib, v)
+    return out
+
+
+def _version_status(lib: Library, v: dict[str, Any]) -> dict[str, Any]:
+    vid = v["version_id"]
+    out = {
+        "version_id": vid,
         "state": v["state"],
         "access_state": v["access_state"],
         "integrity": v["integrity"],
@@ -240,9 +308,23 @@ def status(lib: Library, job_or_version_id: str) -> dict[str, Any]:
                 "chunk_count": d["chunk_count"],
                 "ragflow_doc_id": d["ragflow_doc_id"],
             }
-            for d in lib.registry.index_documents_for_version(v["version_id"])
+            for d in lib.registry.index_documents_for_version(vid)
         ],
     }
+    f = index_facts(lib, [vid])[vid]
+    if f["stage"] != "not_applicable":
+        job = {k: f[k] for k in ("job_id", "job_state", "error_code", "error", "strikes")}
+        if f["retryable"]:
+            job["next_action"] = f'retry_index(["{vid}"]) requeues it'
+        elif f["stage"] == "failed":
+            job["next_action"] = (
+                "it failed twice, or for a cause a retry does not fix: "
+                f'retry_index(["{vid}"], known_failures=true) only after the cause is fixed'
+            )
+        elif f["stage"] == "not_queued":
+            job["next_action"] = "`research-library reindex` (an operator step)"
+        out["index_job"] = job
+    return out
 
 
 def retry_job(lib: Library, job_id: str, *, force: bool = False) -> dict[str, Any]:
@@ -289,6 +371,40 @@ def retry_job(lib: Library, job_id: str, *, force: bool = False) -> dict[str, An
     if not lib.registry.requeue_job(job_id, states=states):
         raise LibraryError("not_retryable", "the job changed state while retrying; look again")
     return {"job_id": job_id, "state": JobState.QUEUED.value}
+
+
+def retry_index(
+    lib: Library, version_ids: Iterable[str], *, known_failures: bool = False
+) -> dict[str, Any]:
+    """Requeue the failed index job of each version, as ``retry`` does for one job.
+
+    One outcome per version, never an error for one of them: ``requeued``, or why it was left
+    alone: ``known_failure`` (it failed twice, or for a cause a retry does not fix: taken only
+    with ``known_failures``, after the cause is fixed), its stage when the job did not fail
+    (``indexed``, ``in_progress``, ``not_queued``, ``not_applicable``: see ``index_facts``),
+    ``unknown_version``, or ``not_retryable`` (the job changed state in between)."""
+    ids = list(dict.fromkeys(version_ids))
+    facts = index_facts(lib, ids)
+    items = []
+    for vid in ids:
+        f = facts.get(vid)
+        if f is None:
+            outcome = "unknown_version"
+        elif f["stage"] != "failed":
+            outcome = f["stage"]
+        elif not (known_failures or f["retryable"]):
+            outcome = "known_failure"
+        else:
+            try:
+                retry_job(lib, f["job_id"])
+                outcome = "requeued"
+            except LibraryError as e:
+                if e.code != "not_retryable":
+                    raise
+                outcome = e.code
+        items.append({"version_id": vid, "job_id": f["job_id"] if f else None, "outcome": outcome})
+    counts = Counter(i["outcome"] for i in items)
+    return {"requeued": counts.pop("requeued", 0), "skipped": dict(counts), "items": items}
 
 
 def record_access(
@@ -518,7 +634,10 @@ __all__ = [
     "doctor",
     "get_paper",
     "import_pdf",
+    "index_facts",
+    "known_failure",
     "record_access",
+    "retry_index",
     "retry_job",
     "status",
 ]

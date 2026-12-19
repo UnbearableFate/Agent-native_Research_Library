@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from agent_native_research_library import service
+from agent_native_research_library import service, survey_intake
 from agent_native_research_library.library import FingerprintMismatch, Library
 from agent_native_research_library.ragflow import RagflowError
 from agent_native_research_library.worker import Worker
@@ -90,6 +90,49 @@ def test_parse_failure_preserves_pdf_and_retry_converges(
     p = service.get_paper(lib, "arxiv:2402.12345")
     assert p["versions"][0]["state"] == "indexed"
     assert fake_rf.upload_calls == 1  # the remote document was reused, not re-uploaded
+
+
+def test_status_names_the_failed_index_and_retry_index_requeues_it(
+    lib: Library, fake_rf: FakeRagflow
+) -> None:
+    fake_rf.parse_outcome = "FAILED"
+    r = submit_pdf(lib, "arxiv:2402.12345", wait=True, timeout=30)
+    vid, job = r["version_id"], r["index_job_id"]
+    # the import job's receipt still says "queued": its version as it is now says what happened
+    shown = service.status(lib, r["job_id"])
+    assert shown["result"]["index_state"] == "queued" and shown["next_run"] is None
+    failed = shown["version"]["index_job"]
+    assert (failed["job_id"], failed["job_state"]) == (job, "permanent_failure")
+    assert (failed["error_code"], failed["strikes"]) == ("parse_failed", 1)
+    assert failed["next_action"] == f'retry_index(["{vid}"]) requeues it'
+    assert service.status(lib, job)["version"]["index_job"] == failed
+
+    out = service.retry_index(lib, [vid, "no-such-version", vid])
+    assert (out["requeued"], out["skipped"]) == (1, {"unknown_version": 1})
+    assert out["items"][0] == {"version_id": vid, "job_id": job, "outcome": "requeued"}
+    assert service.status(lib, job)["next_run"] is not None  # queued: it runs by itself
+    assert service.retry_index(lib, [vid])["skipped"] == {"in_progress": 1}
+
+    drain(lib)  # fails again: twice is a verdict about the document
+    assert service.retry_index(lib, [vid])["skipped"] == {"known_failure": 1}
+    assert "known_failures=true" in service.status(lib, vid)["index_job"]["next_action"]
+    fake_rf.parse_outcome = "COMPLETED"  # the operator fixed the cause
+    assert service.retry_index(lib, [vid], known_failures=True)["requeued"] == 1
+    drain(lib)
+    shown = service.status(lib, vid)
+    assert shown["state"] == "indexed" and "next_action" not in shown["index_job"]
+    assert service.retry_index(lib, [vid])["skipped"] == {"indexed": 1}
+
+    item = {"item_id": "m", "source_kind": "paper", "title": "Only metadata"}
+    item |= {
+        "source_url": "https://arxiv.org/abs/2403.00001v1",
+        "identifiers": ["arxiv:2403.00001"],
+    }
+    receipt = survey_intake.submit_survey(lib, "meta", "p", [item | {"version_label": "v1"}])
+    drain(lib)
+    bare = lib.registry.get_job(receipt["items"][0]["job_id"])["result"]["version_id"]  # type: ignore[index]
+    assert service.retry_index(lib, [bare])["skipped"] == {"not_applicable": 1}
+    assert "index_job" not in service.status(lib, bare)
 
 
 def test_empty_parse_is_a_failure_not_an_index(lib: Library, fake_rf: FakeRagflow) -> None:
