@@ -72,35 +72,38 @@ def index_facts(lib: Library, version_ids: Iterable[str]) -> dict[str, dict[str,
     """Per known version, in one read: its ``state`` and ``digest``, the job of its primary index
     (``job_id``, ``job_state``, ``error_code``, ``error``) and its parse ``strikes``.
 
-    ``stage`` says where the index stands: ``indexed``, ``failed`` (the job failed for good),
-    ``in_progress`` (a job is on its way), ``not_queued`` (no job will index it: an operator
-    ``reindex``) or ``not_applicable`` (no archived PDF). ``retryable`` marks a failure that
-    ``retry_index`` takes without ``known_failures``."""
-    dataset = lib.cfg.ragflow.primary_dataset
+    ``stage`` says where the primary index of an archived PDF stands: ``indexed`` (an indexed
+    document exists; ``versions.state`` alone outlives a lost index), ``failed`` (the job failed
+    for good), ``in_progress`` (a job is on its way) or ``not_queued`` (no job will index it: an
+    operator ``reindex``). Anything else is ``not_applicable``. ``retryable`` marks a failure
+    that ``retry_index`` takes without ``known_failures``. A snapshot for reporting: the retry
+    itself decides again when it writes."""
     with lib.registry.read() as c:
         rows = c.execute(
             "SELECT v.version_id, v.state, v.digest, v.media_type, j.job_id, "
-            "j.state AS job_state, j.error_code, j.error, COALESCE((SELECT MAX(d.parse_failures) FROM index_documents d "
-            "WHERE d.version_id=v.version_id AND d.dataset_name=?),0) AS strikes FROM versions v "
+            "j.state AS job_state, j.error_code, j.error, COALESCE((SELECT MAX(d.parse_failures) "
+            "FROM index_documents d WHERE d.version_id=v.version_id AND d.dataset_name=?1),0) "
+            "AS strikes, EXISTS(SELECT 1 FROM index_documents d WHERE d.version_id=v.version_id "
+            "AND d.dataset_name=?1 AND d.state='indexed') AS indexed FROM versions v "
             # shared jobs only, through the job_retry index
             "LEFT JOIN jobs j ON ifnull(j.owner_uid,-1)=-1 AND j.idempotency_key="
-            "'index:'||v.version_id||':'||? WHERE v.version_id IN (SELECT value FROM json_each(?))",
-            (dataset, dataset, json.dumps(list(version_ids))),
+            "'index:'||v.version_id||':'||?1 WHERE v.version_id IN (SELECT value FROM json_each(?2))",
+            (lib.cfg.ragflow.primary_dataset, json.dumps(list(version_ids))),
         ).fetchall()
     out: dict[str, dict[str, Any]] = {}
     for r in rows:
         f = dict(r)
         f["stage"] = (
-            "indexed"
-            if f["state"] == VersionState.INDEXED.value
+            "not_applicable"
+            if not f["digest"] or f["media_type"] != "application/pdf"
+            else "indexed"
+            if f["indexed"]
             else "failed"
             if f["job_state"] == JobState.PERMANENT_FAILURE.value
             else "in_progress"
             if f["job_state"]
             in (JobState.QUEUED.value, JobState.LEASED.value, JobState.RETRY_WAIT.value)
             else "not_queued"
-            if f["digest"] and f["media_type"] == "application/pdf"
-            else "not_applicable"
         )
         f["retryable"] = f["stage"] == "failed" and not known_failure(f["error_code"], f["strikes"])
         out[f["version_id"]] = f
@@ -327,49 +330,77 @@ def _version_status(lib: Library, v: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def retry_job(lib: Library, job_id: str, *, force: bool = False) -> dict[str, Any]:
-    """Manual retry of a permanently failed job (also resets a failed index document).
+def retry_job(
+    lib: Library, job_id: str, *, force: bool = False, known_failures: bool = True
+) -> dict[str, Any]:
+    """Manual retry of a permanently failed job (also resets a failed index document), in one
+    registry transaction: the job as it is at that moment decides, and a refusal changes nothing.
 
     ``force`` also takes an index job that is still *waiting* (``retry_wait``) and restarts it from
     the upload step with a fresh clock. For a document RAGFlow shows as UNSTART, FAILED or STOPPED
     that restarts the parse. It cannot restart a task RAGFlow itself holds as SCHEDULED, CREATED or
     STOPPING (v1.1.0 refuses a parse for those): remove the document in RAGFlow first, and the
-    retry re-uploads it. A job a worker holds right now is never touched."""
-    job = lib.registry.get_job(job_id)
-    if job is None:
-        raise LibraryError("not_found", f"unknown job {job_id}")
-    if job["owner_uid"] not in (None, lib.actor_uid):
-        raise LibraryError("not_retryable", "Only the submitter can retry this import")
-    if job["type"] == "fetch":
-        raise LibraryError(
-            "not_retryable", "remote fetching has been retired; submit archived material"
-        )
-    waiting_too = force and job["type"] == "index"
-    states = ("permanent_failure", "retry_wait") if waiting_too else ("permanent_failure",)
-    if job["state"] == JobState.LEASED.value:
-        raise LibraryError("not_retryable", "a worker holds this job right now")
-    if job["state"] not in states:  # refuse before touching any index row
-        raise LibraryError(
-            "not_retryable",
-            f"job is {job['state']}; only permanent failures retry"
-            + (
-                " (use --force for an index job that is stuck waiting)"
-                if job["type"] == "index"
-                else ""
-            ),
-        )
-    if job["type"] == "index":
-        vid, dataset = job["payload"]["version_id"], job["payload"].get("dataset")
-        for d in lib.registry.index_documents_for_version(vid):
-            if dataset is not None and d["dataset_name"] != dataset:
-                continue  # another dataset's in-flight parse is not this job's
-            if d["state"] == "parse_failed" or (force and d["state"] == "parsing"):
-                lib.registry.update_index_document(
-                    d["id"], state="uploaded", error=None, parse_started_at=None, running_since=None
+    retry re-uploads it. A job a worker holds right now is never touched. Without
+    ``known_failures`` (the rule for agents) an index job that ``known_failure`` names is refused
+    as ``known_failure``."""
+    now = utcnow()
+    with lib.registry.write() as c:
+        job = c.execute(
+            "SELECT owner_uid, type, state, error_code, payload_json FROM jobs WHERE job_id=?",
+            (job_id,),
+        ).fetchone()
+        if job is None:
+            raise LibraryError("not_found", f"unknown job {job_id}")
+        if job["owner_uid"] not in (None, lib.actor_uid):
+            raise LibraryError("not_retryable", "Only the submitter can retry this import")
+        if job["type"] == "fetch":
+            raise LibraryError(
+                "not_retryable", "remote fetching has been retired; submit archived material"
+            )
+        waiting_too = force and job["type"] == "index"
+        states = ("permanent_failure", "retry_wait") if waiting_too else ("permanent_failure",)
+        if job["state"] == JobState.LEASED.value:
+            raise LibraryError("not_retryable", "a worker holds this job right now")
+        if job["state"] not in states:
+            raise LibraryError(
+                "not_retryable",
+                f"job is {job['state']}; only permanent failures retry"
+                + (
+                    " (use --force for an index job that is stuck waiting)"
+                    if job["type"] == "index"
+                    else ""
+                ),
+            )
+        if job["type"] == "index":
+            payload = json.loads(job["payload_json"])
+            vid, dataset = payload["version_id"], payload.get("dataset")
+            docs = c.execute(  # another dataset's in-flight parse is not this job's
+                "SELECT id, state, parse_failures FROM index_documents WHERE version_id=?1 "
+                "AND (?2 IS NULL OR dataset_name=?2)",
+                (vid, dataset),
+            ).fetchall()
+            strikes = max((d["parse_failures"] for d in docs), default=0)
+            if not known_failures and known_failure(job["error_code"], strikes):
+                raise LibraryError(
+                    "known_failure", "it failed twice, or for a cause a retry does not fix"
                 )
-                lib.registry.set_version_state(vid, VersionState.UPLOADED)
-    if not lib.registry.requeue_job(job_id, states=states):
-        raise LibraryError("not_retryable", "the job changed state while retrying; look again")
+            stale = ("parse_failed", "parsing") if force else ("parse_failed",)
+            for d in docs:
+                if d["state"] in stale:
+                    c.execute(
+                        "UPDATE index_documents SET state='uploaded', error=NULL, "
+                        "parse_started_at=NULL, running_since=NULL, updated_at=? WHERE id=?",
+                        (now, d["id"]),
+                    )
+                    c.execute(
+                        "UPDATE versions SET state=?, updated_at=? WHERE version_id=?",
+                        (VersionState.UPLOADED.value, now, vid),
+                    )
+        c.execute(
+            "UPDATE jobs SET state='queued', attempts=0, outages=0, error_code=NULL, error=NULL, "
+            "next_run=?, updated_at=? WHERE job_id=?",
+            (now, now, job_id),
+        )
     return {"job_id": job_id, "state": JobState.QUEUED.value}
 
 
@@ -379,10 +410,11 @@ def retry_index(
     """Requeue the failed index job of each version, as ``retry`` does for one job.
 
     One outcome per version, never an error for one of them: ``requeued``, or why it was left
-    alone: ``known_failure`` (it failed twice, or for a cause a retry does not fix: taken only
-    with ``known_failures``, after the cause is fixed), its stage when the job did not fail
-    (``indexed``, ``in_progress``, ``not_queued``, ``not_applicable``: see ``index_facts``),
-    ``unknown_version``, or ``not_retryable`` (the job changed state in between)."""
+    alone: its stage when the job did not fail (``indexed``, ``in_progress``, ``not_queued``,
+    ``not_applicable``: see ``index_facts``), ``unknown_version``, or what ``retry_job`` found
+    as it wrote: ``known_failure`` (it failed twice, or for a cause a retry does not fix: taken
+    only with ``known_failures``, after the cause is fixed) or ``not_retryable`` (the job is no
+    longer a failure: another caller or a worker has it)."""
     ids = list(dict.fromkeys(version_ids))
     facts = index_facts(lib, ids)
     items = []
@@ -392,14 +424,12 @@ def retry_index(
             outcome = "unknown_version"
         elif f["stage"] != "failed":
             outcome = f["stage"]
-        elif not (known_failures or f["retryable"]):
-            outcome = "known_failure"
         else:
             try:
-                retry_job(lib, f["job_id"])
+                retry_job(lib, f["job_id"], known_failures=known_failures)
                 outcome = "requeued"
             except LibraryError as e:
-                if e.code != "not_retryable":
+                if e.code not in ("known_failure", "not_retryable"):
                     raise
                 outcome = e.code
         items.append({"version_id": vid, "job_id": f["job_id"] if f else None, "outcome": outcome})

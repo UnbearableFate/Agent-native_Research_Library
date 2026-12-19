@@ -135,6 +135,65 @@ def test_status_names_the_failed_index_and_retry_index_requeues_it(
     assert "index_job" not in service.status(lib, bare)
 
 
+def test_retry_index_decides_on_the_job_as_it_is_when_it_writes(
+    lib: Library, fake_rf: FakeRagflow, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two agents share a version: what the slower one saw is stale by the time it writes."""
+    fake_rf.parse_outcome = "FAILED"
+    r = submit_pdf(lib, "arxiv:2402.12345", wait=True, timeout=30)
+    vid, job = r["version_id"], r["index_job_id"]
+    real = service.index_facts
+
+    def stale(meanwhile):  # the snapshot is taken, then the other agent and the worker act
+        def facts(*a):  # type: ignore[no-untyped-def]
+            seen = real(*a)
+            monkeypatch.setattr(service, "index_facts", real)
+            meanwhile()
+            return seen
+
+        monkeypatch.setattr(service, "index_facts", facts)
+
+    def second_failure() -> None:
+        service.retry_index(lib, [vid])
+        drain(lib)
+
+    stale(second_failure)
+    assert service.retry_index(lib, [vid])["skipped"] == {"known_failure": 1}  # no third parse
+    failed = lib.registry.get_job(job)
+    assert failed is not None and failed["state"] == "permanent_failure"
+    row = lib.registry.index_documents_for_version(vid)[0]
+    assert (row["state"], row["parse_failures"]) == ("parse_failed", 2)
+
+    def a_worker_parses_it() -> None:
+        service.retry_index(lib, [vid], known_failures=True)
+        fake_rf.polls_until_done = 99
+        w = Worker(lib)
+        w.run_once()  # starts the parse
+        with lib.registry.write() as c:
+            c.execute("UPDATE jobs SET state='leased' WHERE job_id=?", (job,))
+
+    stale(a_worker_parses_it)
+    out = service.retry_index(lib, [vid], known_failures=True)
+    assert out["skipped"] == {"not_retryable": 1}
+    row = lib.registry.index_documents_for_version(vid)[0]
+    assert row["state"] == "parsing" and row["parse_started_at"]  # the worker's parse is intact
+
+
+def test_a_lost_index_is_not_reported_as_indexed(lib: Library, fake_rf: FakeRagflow) -> None:
+    from agent_native_research_library import maintenance
+
+    r = submit_pdf(lib, "arxiv:2402.12345", wait=True, timeout=30)
+    vid = r["version_id"]
+    assert service.index_facts(lib, [vid])[vid]["stage"] == "indexed"
+    fake_rf.datasets.clear()
+    fake_rf.docs.clear()
+    maintenance.reindex(lib, limit=0)  # RAGFlow lost the dataset; nothing is requeued yet
+    assert service.get_paper(lib, r["paper_id"])["versions"][0]["state"] == "indexed"  # stale
+    assert service.index_facts(lib, [vid])[vid]["stage"] == "not_queued"
+    assert "reindex" in service.status(lib, vid)["index_job"]["next_action"]
+    assert service.retry_index(lib, [vid])["skipped"] == {"not_queued": 1}
+
+
 def test_empty_parse_is_a_failure_not_an_index(lib: Library, fake_rf: FakeRagflow) -> None:
     fake_rf.parse_outcome = "EMPTY"
     r = submit_pdf(lib, "arxiv:2402.12345", wait=True, timeout=30)

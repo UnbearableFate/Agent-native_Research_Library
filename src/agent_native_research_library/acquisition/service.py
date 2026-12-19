@@ -249,6 +249,17 @@ def _archived_as(facts: dict[str, dict[str, Any]], item: Any) -> dict[str, Any] 
     return f if f and f["digest"] == item["hash"] else None
 
 
+def _failed(facts: dict[str, dict[str, Any]], rows: list[Any]) -> dict[str, bool]:
+    """The failed index jobs behind these items, one per version however many items share it:
+    whether ``retry`` takes each without ``known_failures``."""
+    out = {}
+    for x in rows:
+        f = _archived_as(facts, x) if x["version"] else None
+        if f and f["stage"] == "failed":
+            out[x["version"]] = f["retryable"]
+    return out
+
+
 LIVE = (
     "FROM works w LEFT JOIN decisions d USING(run,id) WHERE w.run=? AND coalesce(d.withdrawn,0)=0"
 )
@@ -259,8 +270,9 @@ def progress(lib: Library, run: str) -> dict[str, Any]:
 
     ``ready`` and ``originals`` are about the originals alone. ``intake`` counts the ready
     originals by intake state and ``index`` the archived ones by index stage (``conflict``: the
-    archived bytes are not the verified ones). ``errors`` gives the error codes behind each stage,
-    ``retryable`` the index failures ``retry`` takes now, and ``next_action`` what can be done."""
+    archive holds other bytes). ``errors`` gives the error codes behind each stage. ``retryable``
+    counts the failed index jobs ``retry`` takes now (one per archived version, none once the
+    task is cancelled), and ``next_action`` says what can be done."""
     with transaction(lib) as c:
         r = access(lib, c, run)
         rows = c.execute(
@@ -278,18 +290,19 @@ def progress(lib: Library, run: str) -> dict[str, Any]:
         index=Counter[str](),
     )
     index = Counter[str]()
-    retryable = 0
     for x in rows:
         if x["version"]:
             f = _archived_as(facts, x)
             index[f["stage"] if f else "conflict"] += 1
             if f and f["stage"] == "failed":
                 errors["index"][f["error_code"] or "unknown"] += 1
-                retryable += f["retryable"]
+    # ``retry`` is refused after cancellation, so nothing is offered then
+    failed = {} if "cancelled" in (r["state"], r["closed"]) else _failed(facts, rows)
+    retryable = sum(failed.values())
     todo = []
     if retryable:
         todo.append(f'{{"op":"retry"}} requeues {retryable} failed index jobs')
-    if known := index["failed"] - retryable:
+    if known := len(failed) - retryable:
         todo.append(
             f"{known} failed twice or for a cause a retry does not fix: "
             '{"op":"retry","known_failures":true} only after the cause is fixed'
@@ -311,21 +324,33 @@ def progress(lib: Library, run: str) -> dict[str, Any]:
     )
 
 
+RETRY_CHUNK = 100
+
+
 def retry(lib: Library, run: str, known_failures: bool = False) -> dict[str, Any]:
     """Requeue the failed index jobs of the task's archived originals. Counts only: ``progress``
-    shows the stages afterwards. Not after cancellation or revocation."""
+    shows the stages afterwards.
+
+    Not after cancellation or revocation. The ledger lock is held across the registry writes of
+    a chunk (the lock order of ``transfer.admission``), so a cancellation waits for the chunk
+    and stops the next one, and each chunk commits its own audit record."""
     with transaction(lib) as c:
         access(lib, c, run, "read")
-        versions = [
-            x[0]
-            for x in c.execute("SELECT w.version " + LIVE + " AND w.version IS NOT NULL", (run,))  # noqa: S608 - constant
-        ]
-    out = retry_index(lib, versions, known_failures=known_failures)
-    del out["items"]
-    with transaction(lib) as c:
-        access(lib, c, run, "read")
-        log(c, run, "index_retried", known_failures=known_failures, **out)
-    return out
+        rows = c.execute(
+            "SELECT w.version,w.hash " + LIVE + " AND w.version IS NOT NULL",  # noqa: S608 - constant
+            (run,),
+        ).fetchall()
+    jobs = list(_failed(index_facts(lib, [x["version"] for x in rows]), rows))
+    requeued, skipped = 0, Counter[str]()
+    for i in range(0, len(jobs), RETRY_CHUNK):
+        with transaction(lib) as c:
+            access(lib, c, run, "read")
+            out = retry_index(lib, jobs[i : i + RETRY_CHUNK], known_failures=known_failures)
+            del out["items"]
+            log(c, run, "index_retried", known_failures=known_failures, **out)
+        requeued += out["requeued"]
+        skipped.update(out["skipped"])
+    return dict(requeued=requeued, skipped=dict(skipped))
 
 
 ROWS = "SELECT w.rowid AS seq,w.*,d.group_id,coalesce(d.withdrawn,0) withdrawn,d.reason correction FROM works w LEFT JOIN decisions d USING(run,id) WHERE w.run=? AND w.rowid>? ORDER BY w.rowid"

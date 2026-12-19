@@ -155,7 +155,7 @@ def test_stages_and_retry(lib, run, fake_rf):
     report = s.progress(lib, run)
     assert report["index"] == {"in_progress": 1} and report["next_action"] is None
     assert "errors" in report and "index" not in report["errors"]
-    assert api.apply(lib, run, retry) == dict(requeued=0, skipped={"in_progress": 1})
+    assert api.apply(lib, run, retry) == dict(requeued=0, skipped={})  # nothing failed is left
     assert "index_retried" in [e["kind"] for e in s.owner_view(lib, run)["events"]]
 
     index = lib.registry.get_job(item["job"])["result"]["index_job_id"]
@@ -172,6 +172,48 @@ def test_stages_and_retry(lib, run, fake_rf):
     l.control(lib, run, "cancel")
     with pytest.raises(LibraryError, match="cancelled"):
         api.apply(lib, run, retry)
+
+
+def failed_original(lib, run, fake_rf):
+    """One archived original whose first parse failed: its import job and its index job."""
+    fake_rf.parse_outcome = "FAILED"
+    add(lib, run)
+    t.pump(lib, run, fake(pdf_of("An original whose first parse fails.")))
+    job = s.owner_view(lib, run)["items"][0]["job"]
+    Worker(lib).run_until([job], 60, poll_s=0.01)
+    t.pump(lib, run)
+    return job, lib.registry.get_job(job)["result"]["index_job_id"]
+
+
+def test_a_cancellation_before_the_retry_writes_stops_it(lib, run, fake_rf, monkeypatch):
+    _, index = failed_original(lib, run, fake_rf)
+    real = s.index_facts
+
+    def cancelled_meanwhile(*a):  # after the task's versions were selected, before any write
+        l.control(lib, run, "cancel")
+        return real(*a)
+
+    monkeypatch.setattr(s, "index_facts", cancelled_meanwhile)
+    with pytest.raises(LibraryError, match="cancelled"):
+        s.retry(lib, run)
+    monkeypatch.setattr(s, "index_facts", real)
+    assert lib.registry.get_job(index)["state"] == "permanent_failure"  # nothing was queued
+    assert "index_retried" not in [e["kind"] for e in s.owner_view(lib, run)["events"]]
+    report = s.progress(lib, run)  # the failure stays visible, but no retry is offered
+    assert report["index"] == {"failed": 1} and report["retryable"] == 0
+    assert report["next_action"] is None
+
+
+def test_editions_sharing_one_archived_version_count_one_retry(lib, run, fake_rf):
+    failed_original(lib, run, fake_rf)
+    add(lib, run, "2101.12345")  # the unversioned identifier reuses the archived v2
+    t.pump(lib, run)
+    shown = s.details(lib, run)["items"]
+    assert shown[0]["version"] == shown[1]["version"] and shown[1]["state"] == "reused"
+    report = s.progress(lib, run)
+    assert report["index"] == {"failed": 2} and report["errors"]["index"] == {"parse_failed": 2}
+    assert report["retryable"] == 1 and "requeues 1 failed" in report["next_action"]
+    assert s.retry(lib, run) == dict(requeued=1, skipped={})
 
 
 def test_500(lib, run, monkeypatch):
