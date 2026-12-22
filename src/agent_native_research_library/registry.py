@@ -850,6 +850,7 @@ class Registry:
         types: list[str] | None = None,
         job_ids: list[str] | None = None,
         priority: list[str] | None = None,
+        index_window: int | None = None,
     ) -> dict[str, Any] | None:
         """Atomically lease the oldest due job. Expired leases are reclaimable.
 
@@ -872,6 +873,15 @@ class Registry:
                     return None
                 q += f" AND job_id IN ({','.join('?' * len(job_ids))})"
                 args += job_ids
+            if index_window is not None and (not types or "index" in types):
+                # Only new uploads consume a slot. Already admitted jobs must still poll,
+                # recover expired leases and retry even when the window is full. Count
+                # and lease in this same write transaction across concurrent workers.
+                active = c.execute(
+                    "SELECT count(*) FROM jobs WHERE type='index' AND state IN ('leased','retry_wait')"
+                ).fetchone()[0]
+                if active >= index_window:
+                    q += " AND NOT (type='index' AND state='queued')"
             order = "next_run, created_at"
             if priority:
                 order = (

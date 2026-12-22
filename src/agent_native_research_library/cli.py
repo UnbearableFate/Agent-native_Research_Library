@@ -446,6 +446,35 @@ def relocate(
     _emit(out, json_out, human)
 
 
+@app.command("index-progress")
+@_guard
+def index_progress(json_out: JsonOpt = False) -> None:
+    """Count archived PDF versions by primary semantic index state, without contacting services."""
+    from collections import Counter
+
+    lib = _lib()
+    with lib.registry.read() as c:
+        ids = [
+            r[0]
+            for r in c.execute(
+                "SELECT version_id FROM versions WHERE digest IS NOT NULL AND media_type='application/pdf'"
+            )
+        ]
+    facts = service.index_facts(lib, ids)
+    counts = Counter(
+        f["job_state"] if f["stage"] == "in_progress" else f["stage"] for f in facts.values()
+    )
+    _emit(
+        {
+            "dataset": lib.cfg.ragflow.primary_dataset,
+            "enabled": lib.cfg.ragflow.enabled,
+            "archived_pdfs": len(facts),
+            "states": dict(counts),
+        },
+        json_out,
+    )
+
+
 @app.command()
 @_guard
 def reindex(

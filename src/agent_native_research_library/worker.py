@@ -143,6 +143,7 @@ class Worker:
             types=list(self.handlers),
             job_ids=job_ids,
             priority=self._priority(),
+            index_window=self.lib.cfg.ragflow.max_in_flight,
         )
         if job is None:
             return False

@@ -1,0 +1,30 @@
+# WSL2 exposes the GPU via DXCore, without an NVIDIA runtime or Linux kernel modules.
+x-rocm: &rocm
+  image: anrl-rocm:local
+  runtime: runc
+  devices:
+    - /dev/dxg:/dev/dxg
+  volumes:
+    - ${LIB_STACK_DIR}/rocm/lib/python3.13/site-packages:/opt/site:ro
+    - /usr/lib/wsl/lib:/usr/lib/wsl/lib:ro
+
+x-hip: &hip
+  LD_LIBRARY_PATH: /opt/site/_rocm_sdk_core/lib:/opt/site/_rocm_sdk_libraries/lib:/usr/lib/wsl/lib
+  HIP_VISIBLE_DEVICES: "${LIB_GPU_ID:-0}"
+  OMP_NUM_THREADS: "4"
+  OPENBLAS_NUM_THREADS: "2"
+  HF_HUB_OFFLINE: "1"
+
+services:
+  embedding:
+    <<: *rocm
+    environment:
+      <<: *hip
+      EMBED_BATCH_SIZE: "${LIB_EMBED_BATCH_SIZE:-8}"
+  mineru:
+    <<: *rocm
+    environment:
+      <<: *hip
+      MINERU_DEVICE_MODE: cuda
+      MINERU_PROCESSING_WINDOW_SIZE: "${LIB_MINERU_WINDOW:-16}"
+      HIPRTC_COMPILE_OPTIONS_APPEND: "-include/opt/hiprtc.hpp"

@@ -238,3 +238,16 @@ def test_opening_a_new_registry_waits_for_a_concurrent_first_open(tmp_path: Path
     assert time.monotonic() - t0 >= 0.4
     with Registry(p, journal_mode="WAL").read() as c:
         assert c.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+
+
+def test_index_window_admits_polls_and_local_jobs(reg: Registry) -> None:
+    first, _ = reg.enqueue_job("index", "idx-a", {})
+    second, _ = reg.enqueue_job("index", "idx-b", {})
+    assert reg.lease_job("worker", 30, index_window=1, job_ids=[first["job_id"]])
+    assert reg.lease_job("other", 30, index_window=1) is None
+    local, _ = reg.enqueue_job("native_extract", "local", {})
+    assert reg.lease_job("other", 30, index_window=1)["job_id"] == local["job_id"]
+    reg.finish_job(first["job_id"], "worker", JobState.RETRY_WAIT)
+    assert reg.lease_job("other", 30, index_window=1)["job_id"] == first["job_id"]
+    reg.finish_job(first["job_id"], "other", JobState.SUCCEEDED)
+    assert reg.lease_job("worker", 30, index_window=1)["job_id"] == second["job_id"]

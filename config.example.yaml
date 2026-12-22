@@ -12,6 +12,7 @@ library:
 
 ragflow:
   enabled: true  # false for PDFium/local search without the semantic stack
+  # max_in_flight: 3  # Keep excess uploads in SQLite while one parser drains its queue.
   base_url: http://127.0.0.1:19380
   primary_dataset: papers-passages-specter3-v1
 

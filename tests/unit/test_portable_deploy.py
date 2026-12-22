@@ -69,3 +69,23 @@ def test_ssh_custom_deployment(monkeypatch):
     monkeypatch.setenv("ANRL_HOST", "-oProxyCommand=bad")
     with pytest.raises(SystemExit):
         launcher()
+
+
+def test_index_progress_is_dataset_scoped(lib, monkeypatch):
+    import json
+
+    from typer.testing import CliRunner
+
+    from agent_native_research_library import cli
+
+    submit_pdf(lib, wait=True, timeout=20, data=native_fixtures.paper_pdf())
+    monkeypatch.setattr(cli, "_lib", lambda: lib)
+
+    def progress():
+        response = CliRunner().invoke(cli.app, ["index-progress", "--json"])
+        assert response.exit_code == 0, response.output
+        return json.loads(response.stdout)
+
+    assert progress()["states"] == {"indexed": 1}
+    lib.cfg.ragflow.primary_dataset = "another"
+    assert progress()["states"] == {"not_queued": 1}

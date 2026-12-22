@@ -56,6 +56,12 @@ if [ "${1:-}" = "freeze-embedding" ]; then freeze_embedding; exit 0; fi
 dc=(docker compose -p research-library-ragflow --project-directory "$rf"
     --env-file "$rf/.env" --env-file "$envfile" --env-file "$secrets"
     -f "$rf/docker-compose.yml" -f "$here/compose/docker-compose.override.yml")
+# The portable WSL stack shares the same service names, internal ports and API keys.
+source "$here/scripts/accelerator.sh"
+accelerator=$(anrl_accelerator "$envfile")
+if [[ $accelerator == rocm-wsl ]]; then
+  dc+=(-f "$here/compose/docker-compose.rocm-wsl.yml")
+fi
 cmd="${1:-ps}"; shift || true
 case "$cmd" in
   up)     "${dc[@]}" up -d "$@" ;;

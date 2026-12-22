@@ -116,6 +116,8 @@ For the fern01 deployment only, see the [backup schedule, worker guards and reco
 
 ## Installing the stack (blank host)
 
+For AMD Radeon on Windows, follow [Full semantic stack on WSL](docs/wsl.md#full-semantic-stack-on-wsl). The steps below use the NVIDIA runtime.
+
 Prerequisites: Linux, Docker with the NVIDIA runtime, an NVIDIA GPU (tested: L4 24 GB),
 [`uv`](https://docs.astral.sh/uv/), Python 3.13, ~25 GB free for images and models.
 

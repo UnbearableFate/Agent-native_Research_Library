@@ -55,6 +55,8 @@ class LibraryConfig(_Model):
 
 class RagflowConfig(_Model):
     enabled: bool = True
+    # Backpressure for a single parser. Waiting jobs stay durable in the local queue.
+    max_in_flight: int | None = Field(None, ge=1, strict=True)
     base_url: str = "http://127.0.0.1:19380"
     api_key_env: str = "RAGFLOW_API_KEY"
     primary_dataset: str = "papers-passages-specter3-v1"
