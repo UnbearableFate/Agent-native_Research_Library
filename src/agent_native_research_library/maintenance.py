@@ -503,6 +503,8 @@ def reindex(
     Only the configured primary dataset is supported: another dataset would need its own
     embedding stack/fingerprint, and silently filling it with SPECTER3 vectors would mix spaces.
     """
+    if not lib.cfg.ragflow.enabled:
+        raise LibraryError("ragflow_unavailable", "Use native backfill with RAGFlow disabled")
     primary = lib.cfg.ragflow.primary_dataset
     dataset = dataset or primary
     if dataset != primary:

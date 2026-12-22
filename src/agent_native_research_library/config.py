@@ -54,6 +54,7 @@ class LibraryConfig(_Model):
 
 
 class RagflowConfig(_Model):
+    enabled: bool = True
     base_url: str = "http://127.0.0.1:19380"
     api_key_env: str = "RAGFLOW_API_KEY"
     primary_dataset: str = "papers-passages-specter3-v1"
@@ -98,6 +99,23 @@ class NativeConfig(_Model):
     """Local text of archived born-digital PDFs (PDFium in a bounded subprocess, run only by the
     worker). The first three limits change what an extraction contains and are part of its cache
     key; the last two only decide whether it finishes."""
+
+    directml_device: Literal["auto"] | Annotated[int, Field(ge=0, strict=True)] = "auto"
+    directml_python: Path | None = None
+    directml_script: str | None = None
+
+    @model_validator(mode="after")
+    def _ocr_pair(self) -> NativeConfig:
+        from pathlib import PureWindowsPath
+
+        if (self.directml_python is not None or self.directml_script is not None) and not (
+            self.directml_python
+            and self.directml_python.is_absolute()
+            and self.directml_script
+            and PureWindowsPath(self.directml_script).is_absolute()
+        ):
+            raise ValueError("DirectML requires absolute WSL Python and Windows script paths")
+        return self
 
     max_pages: int = Field(2000, ge=1, strict=True)
     max_page_chars: int = Field(200_000, ge=1000, strict=True)
@@ -255,7 +273,7 @@ def find_config_file() -> Path:
     if not DEFAULT_CONFIG.is_file():
         raise LibraryError(
             "config_missing",
-            f"{DEFAULT_CONFIG} does not exist: install a release (scripts/release_fern01.sh) "
+            f"{DEFAULT_CONFIG} does not exist: install the service config "
             "or select a config with --config or RESEARCH_LIBRARY_CONFIG",
         )
     return DEFAULT_CONFIG

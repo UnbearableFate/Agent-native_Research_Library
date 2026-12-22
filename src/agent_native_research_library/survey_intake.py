@@ -678,6 +678,9 @@ def handle_survey_import(lib: Library, job: dict[str, Any]) -> dict[str, Any]:
             # lane runs; the index job below may wait behind uploads and parses for a long time.
             nat, _ = native_text.enqueue(lib, vid, project=job["project"])
             result.update(native_job_id=nat["job_id"], native_state=nat["state"])
+            if not lib.cfg.ragflow.enabled:
+                result.update(index_state="disabled")
+                return result
             ds = lib.cfg.ragflow.primary_dataset
             idx, _ = reg.enqueue_job(
                 "index",

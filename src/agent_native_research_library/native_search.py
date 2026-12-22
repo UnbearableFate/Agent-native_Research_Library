@@ -539,6 +539,7 @@ def matches(
                     "region": p["region"],
                     "offset": p["start"],
                     "text_source": "native",
+                    **({"ocr": True} if p.get("ocr") else {}),
                     "generation": p["generation"],
                     "publication": p["publication"],
                     "dataset": None,
@@ -619,6 +620,7 @@ def _pool(
                             "body": text[start:end],
                             "publication": pub,
                             "generation": win.generation,
+                            "ocr": win.manifest["pages"][page - 1].get("ocr", False),
                             "versions": versions[digest],
                         }
                     )

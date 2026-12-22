@@ -93,6 +93,7 @@ def settings(lib: Library) -> dict[str, Any]:
         "max_output_bytes": n.max_output_bytes,
         "gap_min_chars": GAP_MIN_CHARS,
         "normalization": NORMALIZATION,
+        **({"ocr": "rapidocr-1.4.4-directml-sparse-v1"} if n.directml_python else {}),
     }
 
 
@@ -139,6 +140,14 @@ class NativeText:
         m = self.manifest
         return {
             "engine": m["engine"],
+            **(
+                {
+                    "ocr": m["settings"]["ocr"],
+                    "ocr_pages": [p["page"] for p in m["pages"] if p.get("ocr")],
+                }
+                if "ocr" in m["settings"]
+                else {}
+            ),
             "engine_version": m["engine_version"],
             "pdfium": m["pdfium"],
             "generation": self.generation,
@@ -199,7 +208,8 @@ class NativeText:
         (that text is not in the cache)."""
         out: list[dict[str, Any]] = []
         for p in self.manifest["pages"]:
-            if p["gap"] not in USABLE_GAPS or not p.get("file"):
+            # OCR is a reading/search aid, never automatic verbatim verification.
+            if p.get("ocr") or p["gap"] not in USABLE_GAPS or not p.get("file"):
                 continue
             for k, region in enumerate(self.regions(p["page"])):
                 if region.strip():
@@ -401,6 +411,18 @@ def extract(lib: Library, version: dict[str, Any]) -> dict[str, Any]:
         **settings(lib),
         "timeout_s": lib.cfg.native.timeout_s,
         "memory_mb": lib.cfg.native.memory_mb,
+        **(
+            {
+                "ocr_command": [
+                    str(lib.cfg.native.directml_python),
+                    "-I",
+                    lib.cfg.native.directml_script,
+                    str(lib.cfg.native.directml_device),
+                ]
+            }
+            if lib.cfg.native.directml_python
+            else {}
+        ),
     }
     staging = _root(lib) / ".staging"
     data_dir(staging, lib.cfg.home)
@@ -511,6 +533,7 @@ def _manifest(
                 images=p.get("images"),
                 breaks=p["breaks"],
                 layout=p["layout"],
+                **({"ocr": True} if p.get("ocr") else {}),
             )
         out_pages.append(entry)
     if total > lib.cfg.native.max_output_bytes:

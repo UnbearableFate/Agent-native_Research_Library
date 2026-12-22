@@ -96,6 +96,8 @@ class Worker:
         # not be able to impersonate each other when finishing a job
         self.owner = owner or f"{socket.gethostname()}:{os.getpid()}:{uuid.uuid4().hex[:8]}"
         self.handlers = dict(handlers or HANDLERS)
+        if not lib.cfg.ragflow.enabled:
+            self.handlers.pop("index", None)
         if types is not None:
             unknown = sorted(set(types) - set(self.handlers))
             if unknown or not types:

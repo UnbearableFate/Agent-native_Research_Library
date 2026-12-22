@@ -15,10 +15,16 @@ case "${1-}" in
 esac
 
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-root=/opt/anrl
-config=/etc/anrl/config.yaml
+root=${ANRL_ROOT:-/opt/anrl}
+config=${ANRL_CONFIG:-/etc/anrl/config.yaml}
+host=${ANRL_HOST:-fern01}
+backups=${ANRL_BACKUPS_ENV:-$(dirname "$config")/backups.env}
+[[ $host =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]*$ ]] || die "expected a short hostname"
+for path in "$root" "$config" "$backups"; do
+  [[ $path =~ ^/[a-zA-Z0-9._/-]+$ ]] || die "expected absolute paths without special characters"
+done
 group=${ANRL_GROUP:-$(id -gn)}
-[ "$(hostname -s)" = fern01 ] || die "run on fern01"
+[ "$(hostname -s)" = "$host" ] || die "run on $host"
 [ "$(id -u)" != 0 ] || die "run as the operator, not root (sudo is used where needed)"
 cd "$repo"
 [ -z "$(git status --porcelain --untracked-files=no)" ] || die "commit or stash tracked changes first"
@@ -50,6 +56,7 @@ else
     -r "$work/requirements.txt"
   UV_LINK_MODE=copy uv pip install --quiet --python "$dest/venv/bin/python" --no-deps \
     "$work"/dist/*.whl
+  install -D -m 644 ops/fern01.json "$dest/ops/fern01.json"
   install -D -m 644 scripts/fern01.py "$dest/ops/fern01.py"
   install -D -m 755 integrations/install-policy.sh "$dest/integrations/install-policy.sh"
   install -m 644 integrations/research-library.md "$dest/integrations/research-library.md"
@@ -73,9 +80,19 @@ fi
 sudo test -f "$config" -a ! -L "$config" || die "$config must be a regular file"
 
 [ "$switch" = 1 ] || { echo "release: not switched (current: $(readlink "$root/current"))"; exit 0; }
+if [[ $host != fern01 || $config != /etc/anrl/config.yaml ]]; then
+  sudo test -f "$(dirname "$config")/storage.json" || die "publish storage.json beside $config first"
+fi
 sudo ln -sfn "$rev" "$root/.current.new"
 sudo mv -T "$root/.current.new" "$root/current"
-install -m 600 ops/fern01/* "$HOME/.config/systemd/user/"
+units="$HOME/.config/systemd/user"
+mkdir -p "$units"
+for template in ops/fern01/*; do
+  sed -e "s|@HOST@|$host|g" -e "s|@ROOT@|$root|g" -e "s|@CONFIG@|$config|g" \
+      -e "s|@BACKUPS@|$backups|g" "$template" > "$units/${template##*/}.new"
+  chmod 600 "$units/${template##*/}.new"
+  mv "$units/${template##*/}.new" "$units/${template##*/}"
+done
 systemctl --user daemon-reload
 systemctl --user restart anrl-worker.service anrl-host.service
 echo "release: $root/current -> $rev; worker and host restarted. Restart agent clients for new MCP code."

@@ -97,7 +97,9 @@ def index_facts(lib: Library, version_ids: Iterable[str]) -> dict[str, dict[str,
         f = dict(r)
         f["stage"] = (
             "not_applicable"
-            if not f["digest"] or f["media_type"] != "application/pdf"
+            if not lib.cfg.ragflow.enabled
+            or not f["digest"]
+            or f["media_type"] != "application/pdf"
             else "indexed"
             if f["indexed"]
             else "failed"
@@ -197,16 +199,18 @@ def import_pdf(
     )
     native, _ = native_text.enqueue(lib, vid, project=project)
     ds = lib.cfg.ragflow.primary_dataset
-    job, _ = reg.enqueue_job(
-        "index", f"index:{vid}:{ds}", {"version_id": vid, "dataset": ds}, project=project
-    )
+    job = None
+    if lib.cfg.ragflow.enabled:
+        job, _ = reg.enqueue_job(
+            "index", f"index:{vid}:{ds}", {"version_id": vid, "dataset": ds}, project=project
+        )
     return {
         "paper_id": out_id.paper_id,
         "version_id": vid,
         "digest": digest,
         "local_path": str(archived),
         "native_job_id": native["job_id"],
-        "index_job_id": job["job_id"],
+        "index_job_id": job["job_id"] if job else None,
         "integrity": integrity,
     }
 
@@ -360,6 +364,8 @@ def retry_job(
             raise LibraryError(
                 "not_retryable", "remote fetching has been retired; submit archived material"
             )
+        if job["type"] == "index" and not lib.cfg.ragflow.enabled:
+            raise LibraryError("not_retryable", "RAGFlow disabled by configuration")
         waiting_too = force and job["type"] == "index"
         states = ("permanent_failure", "retry_wait") if waiting_too else ("permanent_failure",)
         if job["state"] == JobState.LEASED.value:
@@ -565,90 +571,103 @@ def doctor(lib: Library) -> dict[str, Any]:
         )
     free = shutil.disk_usage(cfg.home).free / 2**30
     add("disk_free", "fail" if free < 2 else "warn" if free < 10 else "ok", f"{free:.1f} GiB free")
-    # secrets (names only, never values)
-    for env in (cfg.ragflow.api_key_env,):
-        add(
-            f"secret:{env}",
-            "ok" if cfg.secret(env) else "fail",
-            "set" if cfg.secret(env) else "not set",
-        )
-    # embedding service + fingerprint
-    try:
-        fp = lib.current_fingerprint()
-        add(
-            "embedding",
-            "ok",
-            f"{fp['embedding']['model_id']}@{fp['embedding']['revision'][:8]} "
-            f"dim={fp['embedding']['dimension']} dtype={fp['embedding']['dtype']}",
-        )
-    except LibraryError as e:
-        add("embedding", "fail", f"{e.code}: {e.message}")
-    try:  # same vectors as when the index was built? (golden probes, re-run on demand)
-        h = lib.embedding_health(deep=True)
-        g = h.get("golden") or {}
-        rt = h.get("runtime") or {}
-        detail = (
-            f"golden={g.get('status')} min_cosine={g.get('min_cosine')} "
-            f"torch={rt.get('torch')} transformers={rt.get('transformers')} "
-            f"src={rt.get('source_digest')}"
-        )
-        gs = g.get("status")
-        add(
-            "embedding_runtime",
-            "ok" if gs == "ok" else "fail" if gs in ("drift", "mismatch_config") else "warn",
-            detail,
-        )
-    except LibraryError:
-        pass  # already reported by the "embedding" check above
-    # RAGFlow
-    try:
-        h = lib.ragflow().health()
-        bad = {k: v for k, v in h.items() if k != "message" and v != "ok"}
-        add("ragflow", "fail" if bad else "ok", f"{h}")
-        ds = lib.registry.get_dataset(cfg.ragflow.primary_dataset)
-        if ds is None:
+    if not cfg.ragflow.enabled:
+        add("ragflow", "ok", "disabled; local PDF search only")
+        if cfg.native.directml_python:
             add(
-                "primary_dataset",
-                "warn",
-                f"{cfg.ragflow.primary_dataset} not created yet (created on first index job)",
+                "parser",
+                "ok" if cfg.native.directml_python.is_file() else "fail",
+                "PDFium + DirectML OCR configured (verify with a scanned PDF)",
             )
         else:
-            try:
-                remote = lib.ragflow().get_dataset(ds["ragflow_id"])
+            add("parser", "ok", "PDFium")
+    else:
+        # secrets (names only, never values)
+        for env in (cfg.ragflow.api_key_env,):
+            add(
+                f"secret:{env}",
+                "ok" if cfg.secret(env) else "fail",
+                "set" if cfg.secret(env) else "not set",
+            )
+        # embedding service + fingerprint
+        try:
+            fp = lib.current_fingerprint()
+            add(
+                "embedding",
+                "ok",
+                f"{fp['embedding']['model_id']}@{fp['embedding']['revision'][:8]} "
+                f"dim={fp['embedding']['dimension']} dtype={fp['embedding']['dtype']}",
+            )
+        except LibraryError as e:
+            add("embedding", "fail", f"{e.code}: {e.message}")
+        try:  # same vectors as when the index was built? (golden probes, re-run on demand)
+            h = lib.embedding_health(deep=True)
+            g = h.get("golden") or {}
+            rt = h.get("runtime") or {}
+            detail = (
+                f"golden={g.get('status')} min_cosine={g.get('min_cosine')} "
+                f"torch={rt.get('torch')} transformers={rt.get('transformers')} "
+                f"src={rt.get('source_digest')}"
+            )
+            gs = g.get("status")
+            add(
+                "embedding_runtime",
+                "ok" if gs == "ok" else "fail" if gs in ("drift", "mismatch_config") else "warn",
+                detail,
+            )
+        except LibraryError:
+            pass  # already reported by the "embedding" check above
+        # RAGFlow
+        try:
+            h = lib.ragflow().health()
+            bad = {k: v for k, v in h.items() if k != "message" and v != "ok"}
+            add("ragflow", "fail" if bad else "ok", f"{h}")
+            ds = lib.registry.get_dataset(cfg.ragflow.primary_dataset)
+            if ds is None:
                 add(
                     "primary_dataset",
-                    "ok",
-                    f"{ds['name']} chunks={remote.get('chunk_count')} "
-                    f"docs={remote.get('document_count')} fp={ds['fingerprint_id']}",
+                    "warn",
+                    f"{cfg.ragflow.primary_dataset} not created yet (created on first index job)",
                 )
-                owner = dataset_owner(remote)
-                me = reg.library_id()
-                add(
-                    "dataset_owner",
-                    "ok" if owner == me else "warn" if owner is None else "fail",
-                    "marked as this library's"
-                    if owner == me
-                    else "no library marker yet (set on this library's first use)"
-                    if owner is None
-                    else f"marked as library {owner}'s index; this library is {me}",
-                )
+            else:
                 try:
-                    cur = lib.ensure_dataset(cfg.ragflow.primary_dataset, claim=False)
+                    remote = lib.ragflow().get_dataset(ds["ragflow_id"])
                     add(
-                        "fingerprint", "ok", f"stored fingerprint matches ({cur['fingerprint_id']})"
+                        "primary_dataset",
+                        "ok",
+                        f"{ds['name']} chunks={remote.get('chunk_count')} "
+                        f"docs={remote.get('document_count')} fp={ds['fingerprint_id']}",
                     )
-                except LibraryError as e:
-                    add("fingerprint", "fail", f"{e.code}: {e.message}")
-            except Exception as e:  # noqa: BLE001
-                add("primary_dataset", "fail", redact(str(e)))
-    except Exception as e:  # noqa: BLE001
-        add("ragflow", "fail", redact(f"{type(e).__name__}: {e}"))
-    add(
-        "parser",
-        "warn",
-        f"{cfg.parser.primary} ({cfg.parser.mineru_tier}) is reachable only from inside the "
-        "compose network; validated by indexing, not probed from the host",
-    )
+                    owner = dataset_owner(remote)
+                    me = reg.library_id()
+                    add(
+                        "dataset_owner",
+                        "ok" if owner == me else "warn" if owner is None else "fail",
+                        "marked as this library's"
+                        if owner == me
+                        else "no library marker yet (set on this library's first use)"
+                        if owner is None
+                        else f"marked as library {owner}'s index; this library is {me}",
+                    )
+                    try:
+                        cur = lib.ensure_dataset(cfg.ragflow.primary_dataset, claim=False)
+                        add(
+                            "fingerprint",
+                            "ok",
+                            f"stored fingerprint matches ({cur['fingerprint_id']})",
+                        )
+                    except LibraryError as e:
+                        add("fingerprint", "fail", f"{e.code}: {e.message}")
+                except Exception as e:  # noqa: BLE001
+                    add("primary_dataset", "fail", redact(str(e)))
+        except Exception as e:  # noqa: BLE001
+            add("ragflow", "fail", redact(f"{type(e).__name__}: {e}"))
+        add(
+            "parser",
+            "warn",
+            f"{cfg.parser.primary} ({cfg.parser.mineru_tier}) is reachable only from inside the "
+            "compose network; validated by indexing, not probed from the host",
+        )
     # queue
     js = lib.registry.jobs_summary()
     failed = js["by_state"].get("permanent_failure", 0)

@@ -83,6 +83,8 @@ class Library:
 
     # -- clients -----------------------------------------------------------------
     def ragflow(self) -> RagflowClient:
+        if not self.cfg.ragflow.enabled:
+            raise LibraryError("ragflow_unavailable", "RAGFlow disabled by configuration")
         if self._ragflow is None:
             key = self.cfg.secret(self.cfg.ragflow.api_key_env)
             if not key:

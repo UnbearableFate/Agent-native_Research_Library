@@ -46,6 +46,8 @@ dev = [
     "jsonschema[format]>=4.17",
     "ruamel-yaml>=0.17",
     "reportlab>=5.1.3",
+    "fastapi>=0.115",
+    "numpy>=2",
 ]
 
 [build-system]

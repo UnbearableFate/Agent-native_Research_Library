@@ -1,1 +1,2 @@
 FPDF_PAGEOBJ_IMAGE: int
+FPDFBitmap_BGR: int

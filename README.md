@@ -4,6 +4,10 @@ A shared local research library for agents. Answer concepts and supplied-text qu
 
 [Host-managed acquisition](docs/acquisition.md) shares a soft token signal and hard Scout slots per authenticated host task. `min_papers` measures breadth, not reading. Prefer local originals and pursue every relevant lawful edition, including unread ones. No automatic Prefill or unattended activation.
 
+## Deploy on Windows or Linux
+
+For [Windows Codex with WSL2](docs/wsl.md), run `uv sync --frozen` and `.venv/bin/python integrations/install-wsl.py` from WSL with uv installed on both systems. This configuration uses local full-text search and selects an AMD or NVIDIA GPU automatically for scanned pages. For a guarded Unix deployment see [site configuration](docs/fern01-reliability.md#site-configuration).
+
 ## Choose the research workflow
 
 - `ordinary-research-survey`: answer a focused question and queue relevant permitted originals.
@@ -17,7 +21,7 @@ Install all four together with `integrations/install.sh`. Put optional private [
 
 ## Run an ordinary survey
 
-1. Run `uv sync`. The library config is `/etc/anrl/config.yaml`; a release installs it from [config.example.yaml](config.example.yaml) when absent (see [fern01 install](docs/fern01-reliability.md#installupdate)). Keep it a regular file without group or other write access under trusted parents. To use another library, pass `--config` or set `RESEARCH_LIBRARY_CONFIG` to its absolute path for every command, worker and MCP registration; no per-user `config.yaml` is read. Replace the example host's `library.home` with your own library path (default `~/.local/share/research-library`) before running any command. See [cutover requirements](docs/acquisition.md) before upgrading. Set `library.import_dirs` to existing directories shared by the MCP server and your agent. The default list is empty. Service credentials belong in `~/.config/research-library/secrets.env` (mode 0600).
+1. Run `uv sync`. The library config is `/etc/anrl/config.yaml`; a release installs it from [config.example.yaml](config.example.yaml) when absent (see [fern01 install](docs/fern01-reliability.md#installupdate)). Keep it a regular file without group or other write access under trusted parents. To use another library, pass `--config` or set `RESEARCH_LIBRARY_CONFIG` to its absolute path for every command, worker and MCP registration; no per-user `config.yaml` is read. Set `library.home` to one absolute shared path for team use (single-user default `~/.local/share/research-library`) before running any command. See [cutover requirements](docs/acquisition.md) before upgrading. Set `library.import_dirs` to existing directories shared by the MCP server and your agent. The default list is empty. Service credentials belong in `~/.config/research-library/secrets.env` (mode 0600).
 2. Start `uv run research-library worker` with that same config. Start the PDF stack below for PDF indexing and semantic retrieval. Text ingestion, local text search and line reads work with the parser offline.
 3. Register the stdio MCP server and link the skill with `integrations/install.sh --codex` or `--claude`. Use `--dry-run` to preview. When upgrading a registration pointing at another checkout, update the host's MCP command to this checkout's absolute `.venv/bin/research-library-mcp` and restart the session. Remove previously installed capture hooks and old agent templates from your host configuration.
 4. Ask for a topical survey, for example “Which optimizer states does 8-bit Adam compress, and what remains in full precision?” The [ordinary-research-survey skill](skills/ordinary-research-survey/SKILL.md) links to guidance on deduplication, version-pinned citations and intake.

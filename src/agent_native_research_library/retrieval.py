@@ -91,6 +91,7 @@ def search_local(
         raise LibraryError("invalid_level", "level must be 'passage' or 'paper'")
     top_k = max(1, min(top_k, 50))
     reg = lib.registry
+    local_only = local_only or not lib.cfg.ragflow.enabled
     name = dataset or lib.cfg.ragflow.primary_dataset
     primary = name == lib.cfg.ragflow.primary_dataset
     if not primary and reg.get_dataset(name) is None:
@@ -394,9 +395,11 @@ def _envelope(
         "query": query,
         "level": level,
         "dataset": name,
-        "model": MODEL_ID,
-        "fingerprint_id": ds.get("fingerprint_id"),
-        "method": "local full-text rank (snapshots and native PDF text) and PDF hybrid rank "
+        "model": MODEL_ID if lib.cfg.ragflow.enabled else None,
+        "fingerprint_id": ds.get("fingerprint_id") if lib.cfg.ragflow.enabled else None,
+        "method": "local full-text rank (snapshots and native PDF text)"
+        if not lib.cfg.ragflow.enabled
+        else "local full-text rank (snapshots and native PDF text) and PDF hybrid rank "
         "(dense + lexical RRF); one rank per corpus when several answer",
         "legs": legs,
         "results": results,
@@ -424,6 +427,8 @@ def select_version(
     for version in reversed(versions):
         if version["media_type"] in text_index.TEXT_TYPES:
             return version, None, "text_snapshot"
+        if not lib.cfg.ragflow.enabled:
+            continue
         docs = lib.registry.index_documents_for_version(version["version_id"])
         for doc in reversed(docs):
             if doc["state"] == "indexed":
@@ -440,6 +445,8 @@ def readable_version(
 
 
 def indexed_document(lib: Library, version_id: str) -> dict[str, Any] | None:
+    if not lib.cfg.ragflow.enabled:
+        return None
     docs = [
         d for d in lib.registry.index_documents_for_version(version_id) if d["state"] == "indexed"
     ]
@@ -653,7 +660,10 @@ def read_paper(
         "version_id": v["version_id"],
         "version_label": v.get("version_label"),
         "selection_reason": reason,
-        "readiness": {"native": native["state"], "index": "indexed" if d else v["state"]},
+        "readiness": {
+            "native": native["state"],
+            "index": "disabled" if not lib.cfg.ragflow.enabled else "indexed" if d else v["state"],
+        },
     }
     if not version_id:
         out["version_unpinned"] = True
@@ -854,7 +864,12 @@ def _native_read(
             "gaps": gaps,
             "page_mapping": "physical PDF pages (1-based)",
         },
-        layout_note=LAYOUT_NOTE,
+        layout_note=LAYOUT_NOTE
+        + (
+            " OCR pages are machine transcriptions. Verify against the page image."
+            if native.get("ocr_pages")
+            else ""
+        ),
         locator=(f"page={page}" if page is not None else f"chars={offset}-{end}"),
     )
     if not usable:

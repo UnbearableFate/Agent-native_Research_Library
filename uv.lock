@@ -34,8 +34,10 @@ embedding = [
 
 [package.dev-dependencies]
 dev = [
+    { name = "fastapi" },
     { name = "jsonschema", extra = ["format"] },
     { name = "mypy" },
+    { name = "numpy" },
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "reportlab" },
@@ -66,8 +68,10 @@ provides-extras = ["embedding"]
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "fastapi", specifier = ">=0.115" },
     { name = "jsonschema", extras = ["format"], specifier = ">=4.17" },
     { name = "mypy", specifier = ">=1.14" },
+    { name = "numpy", specifier = ">=2" },
     { name = "pytest", specifier = ">=8" },
     { name = "pytest-asyncio", specifier = ">=1" },
     { name = "reportlab", specifier = ">=5.1.3" },

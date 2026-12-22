@@ -1,16 +1,16 @@
 [Unit]
 Description=Research Library authenticated transfer supervisor
-ConditionHost=fern01
+ConditionHost=@HOST@
 After=anrl-worker.service
 
 [Service]
+Environment=ANRL_HOST=@HOST@ RESEARCH_LIBRARY_CONFIG=@CONFIG@
 Type=simple
 UMask=0077
 NoNewPrivileges=yes
 UnsetEnvironment=CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY OPENAI_API_KEY
-Environment=RESEARCH_LIBRARY_CONFIG=/etc/anrl/config.yaml
-ExecStartPre=/opt/anrl/current/venv/bin/python -I /opt/anrl/current/ops/fern01.py reader
-ExecStart=/opt/anrl/current/venv/bin/research-library-host serve
+ExecStartPre=@ROOT@/current/venv/bin/python -I @ROOT@/current/ops/fern01.py reader
+ExecStart=@ROOT@/current/venv/bin/research-library-host serve
 Restart=on-failure
 RestartSec=15
 

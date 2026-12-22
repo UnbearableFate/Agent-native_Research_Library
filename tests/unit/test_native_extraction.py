@@ -187,8 +187,10 @@ def test_a_killed_or_crashing_extraction_does_not_kill_the_worker(
 
 @pytest.mark.parametrize("mb", [24, 48])
 def test_the_memory_limit_is_enforced(lib: Library, paper_bytes: bytes, mb: int) -> None:
-    # below what the interpreter needs to load PDFium (24) or to map it fully (48): either way a
-    # resource limit, never "the document is unreadable"
+    # PDFium can fit into 48 MiB on WSL. Force a real allocation beyond the address
+    # space limit, independently of interpreter size, with valid padding before startxref.
+    if mb == 48:
+        paper_bytes = paper_bytes.replace(b"startxref", b" " * (mb * 1024**2) + b"startxref")
     object.__setattr__(lib.cfg.native, "memory_mb", mb)
     r = ingest(lib, paper_bytes)
     job = lib.registry.get_job(r["native_job_id"])

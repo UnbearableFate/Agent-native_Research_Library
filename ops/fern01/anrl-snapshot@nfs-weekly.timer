@@ -1,6 +1,6 @@
 [Unit]
-Description=Weekly fern01 archive to NFS
-ConditionHost=fern01
+Description=Weekly @HOST@ archive to NFS
+ConditionHost=@HOST@
 
 [Timer]
 OnCalendar=Sun *-*-* 03:20:00 UTC

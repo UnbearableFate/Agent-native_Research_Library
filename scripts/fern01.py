@@ -19,13 +19,30 @@ from agent_native_research_library.config import Config, load_config
 from agent_native_research_library.library import Library
 from agent_native_research_library.storage import hash_file
 
-SETTINGS = Path("/etc/anrl/config.yaml")
+SETTINGS = Path(os.environ.get("RESEARCH_LIBRARY_CONFIG", "/etc/anrl/config.yaml"))
 LOCAL = "ANRL_LOCAL_BACKUP"
 REMOTE = "ANRL_NFS_BACKUP"
-PRIMARY = "f8c66d1d-6186-4c96-ac5f-d9335e8efc15"
-SECONDARY = "143f0fa5-92bb-45a3-9c0f-5018750b9111"
-NFS = "fish.internal.omni.hpcc.jp:/data/home"
-IDENTITY = "c160051cdf0498ceee6b6de2479beb25"
+HOST = os.environ.get("ANRL_HOST", "fern01")
+# A custom site must publish a full profile next to its root-owned configuration.
+PROFILE = SETTINGS.with_name("storage.json")
+LEGACY = Path(__file__).resolve().parents[1] / "ops/fern01.json"
+
+
+def storage():
+    path = PROFILE
+    if not path.exists() and HOST == "fern01" and Path("/etc/anrl/config.yaml") == SETTINGS:
+        path = LEGACY
+    info = path.lstat()
+    require(
+        path.is_file()
+        and path.resolve(strict=True) == path
+        and info.st_uid == 0
+        and not info.st_mode & 0o022,
+        "Expected root-published storage profile",
+    )
+    return json.loads(path.read_text())
+
+
 STAMP = "%Y%m%dT%H%M%SZ"
 # Location, archive included, most recent snapshots to keep. Full tiers also keep calendar points.
 TIERS = {
@@ -41,16 +58,19 @@ def require(ok: bool, message: str) -> None:
         raise RuntimeError(message)
 
 
-def mount(path: Path, target: str, identity: str) -> None:
+def mount(
+    path: Path, target: str, identity: str, filesystem: str = "xfs", *, network: bool = False
+) -> None:
     require(path.resolve(strict=True) == path, f"Unexpected redirect: {path}")
     raw = subprocess.check_output(  # noqa: S603 -- fixed binary and host paths
         ["/usr/bin/findmnt", "-J", "-T", str(path), "-o", "TARGET,SOURCE,FSTYPE,UUID"]
     )
     row = json.loads(raw)["filesystems"][-1]
-    if identity == NFS:
-        valid = row["fstype"] == "nfs4" and row["source"] == NFS
-    else:
-        valid = row["fstype"] == "xfs" and row["uuid"] == identity
+    valid = (
+        bool(identity)
+        and row["fstype"] == filesystem
+        and row["source" if network else "uuid"] == identity
+    )
     require(row["target"] == target and valid, f"Wrong filesystem: {path}")
 
 
@@ -82,7 +102,7 @@ def check_registry(db: Path, expected: str, *, integrity: bool = True) -> None:
 
 
 def preflight(*, reader: bool = False) -> Config:
-    require(socket.gethostname().split(".")[0] == "fern01", "Not fern01")
+    require(socket.gethostname().split(".")[0] == HOST, f"Not {HOST}")
     settings = SETTINGS
     info = settings.lstat()
     require(
@@ -92,23 +112,24 @@ def preflight(*, reader: bool = False) -> Config:
         and not info.st_mode & 0o022,
         "Expected root-published settings",
     )
+    site = storage()
     cfg = load_config(settings)
     for path in (
         cfg.home,
         cfg.registry_file,
         cfg.archive_dir,
         cfg.metadata_dir,
-        cfg.home.parent / "imports",
+        Path(site.get("imports", cfg.home.parent / "imports")),
     ):
-        mount(path, "/mnt/sda", PRIMARY)
+        mount(path, site["primary_mount"], site["primary"], site["filesystem"])
     if not reader:
         require(cfg.home.stat().st_uid == os.getuid(), "Wrong operator")
     require(
         cfg.registry_file == cfg.home / "registry.sqlite3"
-        and cfg.ragflow.primary_dataset == "papers-passages-specter3-v1",
+        and cfg.ragflow.primary_dataset == site["dataset"],
         "Unexpected config",
     )
-    check_registry(cfg.registry_file, IDENTITY, integrity=False)
+    check_registry(cfg.registry_file, site["identity"], integrity=False)
     return cfg
 
 
@@ -243,7 +264,7 @@ def staging(root: Path, tier: str, identity: str) -> Iterator[Path]:
         stage.rmdir()
 
 
-def snapshot(lib: Library, tier: str, root: Path) -> Path:
+def snapshot(lib: Library, tier: str, root: Path, imports: Path | None = None) -> Path:
     full = TIERS[tier][1]
     private(root)
     with staging(root, tier, lib.registry.library_id()) as stage:
@@ -262,7 +283,7 @@ def snapshot(lib: Library, tier: str, root: Path) -> Path:
                     "--no-links",
                     "--no-specials",
                     "--no-devices",
-                    str(lib.cfg.home.parent / "imports") + "/",
+                    str(imports or lib.cfg.home.parent / "imports") + "/",
                     str(snap / "imports") + "/",
                 ],
                 check=True,
@@ -297,12 +318,19 @@ def main() -> None:
     key = TIERS[role][0]
     dest = Path(os.environ[key])
     require(dest.is_absolute(), "Expected absolute backup destination")
-    target, device = ("/mnt/sdb", SECONDARY) if key == LOCAL else ("/home", NFS)
-    mount(dest.parent, target, device)
+    site = storage()
+
+    def check(path: Path) -> None:
+        if key == LOCAL:
+            mount(path, site["secondary_mount"], site["secondary"], site["filesystem"])
+        else:
+            mount(path, site["nfs_mount"], site["nfs"], site["nfs_type"], network=True)
+
+    check(dest.parent)
     private(dest)
-    mount(dest, target, device)
+    check(dest)
     private(dest / role)
-    mount(dest / role, target, device)
+    check(dest / role)
     with (dest / f".{role}.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
@@ -310,7 +338,9 @@ def main() -> None:
             raise SystemExit(128 + signum)
 
         signal.signal(signal.SIGTERM, terminate)
-        snapshot(Library(cfg), role, dest / role)
+        snapshot(
+            Library(cfg), role, dest / role, Path(site.get("imports", cfg.home.parent / "imports"))
+        )
 
 
 if __name__ == "__main__":

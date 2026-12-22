@@ -491,7 +491,7 @@ class IndexCache:
         self.observed[version_id] = index_rows(docs)
         indexed = [d for d in docs if d["state"] == "indexed"]
         out: tuple[str, Any]
-        if indexed and self.mode == "local_only":
+        if indexed and (self.mode == "local_only" or not self.lib.cfg.ragflow.enabled):
             out = "offline", None
         elif indexed:
             if self.down is not None:

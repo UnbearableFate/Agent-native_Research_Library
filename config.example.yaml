@@ -2,7 +2,7 @@
 # Set the actual absolute paths before use. Never put secrets in this file.
 # Use the process environment or a private secrets.env (0600) for API keys.
 library:
-  home: /srv/anrl/library
+  home: ~/.local/share/research-library
   import_dirs: []  # Add only approved absolute directories for local submissions.
   max_pdf_bytes: 67108864          # 64 MiB
   max_archive_bytes: 21474836480   # 20 GiB
@@ -11,6 +11,7 @@ library:
   journal_mode: auto
 
 ragflow:
+  enabled: true  # false for PDFium/local search without the semantic stack
   base_url: http://127.0.0.1:19380
   primary_dataset: papers-passages-specter3-v1
 

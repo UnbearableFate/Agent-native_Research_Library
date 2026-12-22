@@ -21,6 +21,8 @@ import json
 import os
 import re
 import resource
+import struct
+import subprocess
 import sys
 import time
 import unicodedata
@@ -287,6 +289,7 @@ def main(argv: list[str]) -> int:
     used = 0
     pages: list[dict[str, Any]] = []
     count = len(pdf)
+    ocr: subprocess.Popen[bytes] | None = None
     for i in range(count):
         n = i + 1
         if n > max_pages:
@@ -302,6 +305,17 @@ def main(argv: list[str]) -> int:
             breaks, layout = regions(textpage, raw, text)
             images = sum(1 for _ in page.get_objects(filter=[raw.FPDF_PAGEOBJ_IMAGE], max_depth=3))
             textpage.close()
+            raster = None
+            if settings.get("ocr_command") and images and word_chars(text) < GAP_MIN_CHARS:
+                scale = min(2.5, 2399 / max(page.get_size()))
+                bitmap = page.render(scale=scale, force_bitmap_format=raw.FPDFBitmap_BGR)
+                pixels = memoryview(bitmap.buffer).cast("B")
+                raster = struct.pack("<II", bitmap.width, bitmap.height) + b"".join(
+                    pixels[y * bitmap.stride : y * bitmap.stride + bitmap.width * 3]
+                    for y in range(bitmap.height)
+                )
+                pixels.release()
+                bitmap.close()
             page.close()
         except MemoryError:
             _emit(
@@ -311,8 +325,33 @@ def main(argv: list[str]) -> int:
         except Exception as exc:  # noqa: BLE001 - one bad page is a gap, not a failed document
             pages.append({"page": n, "gap": "extraction_error", "detail": type(exc).__name__})
             continue
+        recognized = False
+        if raster:
+            try:
+                if ocr is None:
+                    ocr = subprocess.Popen(  # noqa: S603 - trusted host config, no shell
+                        settings["ocr_command"], stdin=subprocess.PIPE, stdout=subprocess.PIPE
+                    )
+                assert ocr.stdin and ocr.stdout
+                ocr.stdin.write(raster)
+                ocr.stdin.flush()
+                lines = json.loads(ocr.stdout.readline(budget + 1))
+                if not isinstance(lines, list) or not all(isinstance(line, str) for line in lines):
+                    raise ValueError("invalid OCR output")
+                candidate = "\r\n".join(lines)
+                if word_chars(candidate) > word_chars(text):
+                    text = candidate
+                    breaks, layout = _line_starts(text)[1:], "lines"
+                    recognized = True
+            except (OSError, ValueError, TypeError) as exc:
+                _emit(
+                    {"ok": False, "error": "engine_unavailable", "detail": f"DirectML: {exc}"[:200]}
+                )
+                return 3
         text, breaks = _normalized(text, breaks)
         entry: dict[str, Any] = {"page": n, "gap": None}
+        if recognized:
+            entry["ocr"] = True
         if len(text) > max_page_chars:
             text = cut_at_space(text, max_page_chars)
             entry.update(gap="truncated", detail="page character limit")
@@ -345,6 +384,8 @@ def main(argv: list[str]) -> int:
         )
         pages.append(entry)
     pdf.close()
+    if ocr is not None:
+        ocr.communicate()
     _emit(
         {
             "ok": True,

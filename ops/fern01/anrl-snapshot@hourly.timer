@@ -1,6 +1,6 @@
 [Unit]
-Description=Hourly fern01 registry to secondary XFS
-ConditionHost=fern01
+Description=Hourly @HOST@ registry to secondary XFS
+ConditionHost=@HOST@
 
 [Timer]
 OnCalendar=*-*-* *:05:00 UTC

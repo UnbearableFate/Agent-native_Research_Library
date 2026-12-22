@@ -1,6 +1,6 @@
 [Unit]
-Description=Daily fern01 archive and imports to secondary XFS
-ConditionHost=fern01
+Description=Daily @HOST@ archive and imports to secondary XFS
+ConditionHost=@HOST@
 
 [Timer]
 OnCalendar=*-*-* 01:20:00 UTC

@@ -186,7 +186,11 @@ def _item(lib: Library, c: Any, project: str, r: Any) -> dict[str, Any]:
         ]
         job = _job(c, result.get("index_job_id"))
         item["index"] = {
-            "state": "indexed" if any(d["state"] == "indexed" for d in docs) else version["state"],
+            "state": "disabled"
+            if not lib.cfg.ragflow.enabled
+            else "indexed"
+            if any(d["state"] == "indexed" for d in docs)
+            else version["state"],
             "documents": docs,
             "job_state": job["state"] if job else None,
             "job_error": job["error_code"] if job else None,
