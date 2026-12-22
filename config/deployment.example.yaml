@@ -1,0 +1,21 @@
+# All keys are optional. See default.yaml and profiles/ for the complete schema.
+deployment: {mode: auto, hostname: auto, username: auto}
+paths:
+  library: ~/.local/share/anrl/library
+  stack: ~/research-library-stack
+  models: ${paths.stack}/models
+  imports: [~/.local/share/anrl/imports]
+  backup: ~/.local/share/anrl-backups
+gpu: {vendor: auto, device: auto, directml: auto}
+services:
+  semantic: true
+  ragflow: {port: 19380}
+  embedding: {port: 8610}
+clients: {codex: auto, claude: auto}
+remote:
+  enabled: false
+  # For a guarded SSH client, set enabled, hostname, root and config.
+  # hostname: archive.example.org
+  # username: reader
+  # root: /srv/library-releases
+  # config: /etc/library/config.yaml

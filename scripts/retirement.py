@@ -50,7 +50,10 @@ def registrations(relative: str, body: bytes) -> dict:
                 for name in expected
                 if name in records
                 and records[name].get("command")
-                != str(Path.home() / ".local/bin/research-library-mcp")
+                != str(
+                    Path(os.environ.get("ANRL_BIN", Path.home() / ".local/bin"))
+                    / "research-library-mcp"
+                )
             ],
             config_overrides=[
                 name
@@ -132,7 +135,9 @@ def inventory(home: Path, roots: list[Path]) -> dict:
         definitions=result,
         roots=counts,
         manual_roots_declared=bool(roots),
-        release=str((Path(os.environ.get("ANRL_ROOT", "/opt/anrl")) / "current").resolve()),
+        release=str((Path(os.environ["ANRL_ROOT"]) / "current").resolve())
+        if "ANRL_ROOT" in os.environ
+        else None,
     )
 
 

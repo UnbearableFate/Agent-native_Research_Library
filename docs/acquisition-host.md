@@ -10,7 +10,7 @@ Claude Code, Codex and Pi use the same `acquisition` tool. See the [skill protoc
 
 ## Lifecycle
 
-Install the current wheel, [configure acquisition](acquisition.md) and run the normal library worker. On fern01 use the user unit in `ops/fern01/anrl-host.service` with the matching preflight. Elsewhere run `research-library-host serve` under a supervisor as the same non-root owner. One process per UID and library holds an exclusive pump lock. The pump needs no model credentials. `research-library-host health` checks the local pump lock, whether a listener of its own protocol accepts bindings (`listener`; false after an upgrade until `serve` restarts), current policy and **invoking shell's** credential presence, not remote connectivity. `research-library acquisition status --json` and an unbound MCP policy request intentionally do not claim a connected task.
+Install the current wheel, [configure acquisition](acquisition.md) and run the normal library worker. On guarded installations use the rendered user unit from `ops/site/anrl-host.service` with the matching preflight. Elsewhere run `research-library-host serve` under a supervisor as the same non-root owner. One process per UID and library holds an exclusive pump lock. The pump needs no model credentials. `research-library-host health` checks the local pump lock, whether a listener of its own protocol accepts bindings (`listener`; false after an upgrade until `serve` restarts), current policy and **invoking shell's** credential presence, not remote connectivity. `research-library acquisition status --json` and an unbound MCP policy request intentionally do not claim a connected task.
 
 ```sh
 umask 077

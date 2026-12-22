@@ -14,3 +14,4 @@ compose/ragflow.env
 .env
 *.sqlite3*
 reports/*.log
+/config/deployment.local.yaml

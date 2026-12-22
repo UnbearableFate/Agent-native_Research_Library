@@ -6,22 +6,41 @@ set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 stack="${RAGFLOW_STACK_DIR:-$HOME/research-library-stack}"  # must be traversable by the docker daemon (root-squashed NFS homes: not under a 0700 dir)
 rf="$stack/ragflow/docker"
-envfile="$here/compose/ragflow.env"
+envfile="${LIB_COMPOSE_ENV:-$here/compose/ragflow.env}"
+export LIB_MODELS_DIR="${LIB_MODELS_DIR:-$stack/models}"
+export LIB_MINERU_HOME="${LIB_MINERU_HOME:-$stack/mineru-home}"
 secrets="${RESEARCH_LIBRARY_SECRETS:-$HOME/.config/research-library/secrets.env}"
 RAGFLOW_TAG="v1.1.0"
 RAGFLOW_COMMIT="43ee1ef65c11b15f6979c7a487fed7cc47a3da98"   # the tested release; verified after clone
 
 init() {
   # Idempotent: pinned vendor checkout, data dirs, random service secrets (never overwritten).
-  mkdir -p "$stack"/{models,mineru-home,mineru-work/uploads,mineru-work/home} "$(dirname "$secrets")"
-  chmod a+rwx "$stack/mineru-work" "$stack/mineru-work/uploads" "$stack/mineru-work/home"
-  chmod a+rx "$stack" "$stack/models" "$stack/mineru-home"
+  mkdir -p "$LIB_MODELS_DIR" "$LIB_MINERU_HOME" "$stack/mineru-work/"{uploads,home} \
+    "$(dirname "$secrets")" "$(dirname "$envfile")"
   if [ ! -d "$stack/ragflow/.git" ]; then
     git clone --quiet --depth 1 --branch "$RAGFLOW_TAG" https://github.com/infiniflow/ragflow.git "$stack/ragflow"
+    # Rotate vendor sample credentials only on a brand new checkout.
+    python3 - "$rf/.env" <<'PYTHON'
+from pathlib import Path
+import secrets, sys
+env = Path(sys.argv[1])
+keys = {"MYSQL_PASSWORD", "ELASTIC_PASSWORD", "REDIS_PASSWORD", "MINIO_PASSWORD"}
+rows = env.read_text().splitlines()
+for i, line in enumerate(rows):
+    key = line.partition("=")[0]
+    if key in keys:
+        rows[i] = key + "=" + secrets.token_hex(24)
+        keys.remove(key)
+if keys:
+    sys.exit("Missing vendor credentials")
+env.chmod(0o600)
+env.write_text("\n".join(rows) + "\n")
+PYTHON
   fi
   got="$(git -C "$stack/ragflow" rev-parse HEAD)"
   [ "$got" = "$RAGFLOW_COMMIT" ] || { echo "RAGFlow checkout is $got, tested commit is $RAGFLOW_COMMIT" >&2; exit 3; }
-  mkdir -p "$stack/ragflow/docker/ragflow-logs"; chmod a+rwx "$stack/ragflow/docker/ragflow-logs"
+  mkdir -p "$stack/ragflow/docker/ragflow-logs"
+  umask 077
   touch "$secrets"; chmod 600 "$secrets"
   for k in EMBED_API_KEY MINERU_API_KEY; do
     grep -q "^$k=" "$secrets" || echo "$k=$(python3 -c 'import secrets;print(secrets.token_urlsafe(32))')" >> "$secrets"
@@ -53,15 +72,33 @@ if [ "${1:-}" = "init" ]; then init; exit 0; fi
 if [ "${1:-}" = "freeze-embedding" ]; then freeze_embedding; exit 0; fi
 [ -f "$envfile" ] || { echo "missing $envfile (copy compose/ragflow.env.example)" >&2; exit 2; }
 [ -d "$rf" ] || { echo "missing RAGFlow checkout at $rf" >&2; exit 2; }
-dc=(docker compose -p research-library-ragflow --project-directory "$rf"
+dc=("$here/scripts/docker.sh" compose -p "${LIB_COMPOSE_PROJECT:-research-library-ragflow}" --project-directory "$rf"
     --env-file "$rf/.env" --env-file "$envfile" --env-file "$secrets"
     -f "$rf/docker-compose.yml" -f "$here/compose/docker-compose.override.yml")
 # The portable WSL stack shares the same service names, internal ports and API keys.
 source "$here/scripts/accelerator.sh"
 accelerator=$(anrl_accelerator "$envfile")
-if [[ $accelerator == rocm-wsl ]]; then
-  dc+=(-f "$here/compose/docker-compose.rocm-wsl.yml")
+# Inspect the actual environment instead of guessing a Python minor version.
+site_dir() {
+  local matches=("$1"/lib/python*/site-packages)
+  [[ ${#matches[@]} == 1 && -d ${matches[0]} ]] || {
+    echo "Expected one installed Python environment under $1" >&2; return 2;
+  }
+  printf '%s' "${matches[0]}"
+}
+if [[ $accelerator == nvidia ]]; then
+  embed=${LIB_MODEL_ENV:+$LIB_MODEL_ENV/embedding}
+  mineru=${LIB_MODEL_ENV:+$LIB_MODEL_ENV/mineru}
+  embed=${embed:-$here/services/embedding/.venv}
+  mineru=${mineru:-$here/services/mineru/.venv}
+else
+  embed=${LIB_MODEL_ENV:-$stack/${accelerator%-wsl}}
+  mineru=$embed
+  dc+=(-f "$here/compose/docker-compose.$accelerator.yml")
 fi
+LIB_EMBED_SITE=$(site_dir "$embed")
+LIB_MINERU_SITE=$(site_dir "$mineru")
+export LIB_EMBED_SITE LIB_MINERU_SITE
 cmd="${1:-ps}"; shift || true
 case "$cmd" in
   up)     "${dc[@]}" up -d "$@" ;;

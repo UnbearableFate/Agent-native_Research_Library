@@ -22,8 +22,10 @@ def target(models: list[str]) -> tuple[str, str]:
     raise ValueError("no_supported_scout")
 
 
-def sandbox(model: str, effort: str) -> list[str]:
-    binary = (Path.home() / ".local/bin/claude").resolve(strict=True)
+def sandbox(model: str, effort: str, executable: Path | None = None) -> list[str]:
+    binary = (executable or Path.home() / ".local/bin/claude").expanduser()
+    require(binary.is_absolute(), "unsafe_binary")
+    binary = binary.resolve(strict=True)
     require(binary.is_file() and not binary.stat().st_mode & 0o022, "unsafe_binary")
     return [
         sys.executable,
@@ -112,7 +114,7 @@ class Child:
         token = os.environ.get("CLAUDE_CODE_OAUTH_TOKEN")
         require(token, "missing_scout_credentials")
         assert token
-        argv = sandbox(self.model, cfg.effort)
+        argv = sandbox(self.model, cfg.effort, b.lib.cfg.library.claude_binary)
         env = dict(
             CLAUDE_CODE_OAUTH_TOKEN=token,
             HOME="/work",

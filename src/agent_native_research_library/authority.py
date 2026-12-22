@@ -6,7 +6,7 @@ from pathlib import Path
 
 import yaml
 
-from .config import Config
+from .config import Config, personal_file
 from .errors import LibraryError
 from .settings import parse
 
@@ -37,7 +37,7 @@ def snapshot(cfg: Config) -> Config:
         if cfg.config_file is None:
             raise LibraryError("absent", "Missing library configuration")
         host = _read(cfg.config_file, personal=False)
-        user = _read(Path.home() / ".config/research-library/user.yaml", personal=True)
+        user = _read(personal_file(), personal=True)
         fresh = Config.runtime(host, user)
         if fresh.model_dump(exclude={"research", "agents"}) != cfg.model_dump(
             exclude={"research", "agents"}

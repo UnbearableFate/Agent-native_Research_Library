@@ -47,6 +47,7 @@ services:
       - NVIDIA_VISIBLE_DEVICES=${LIB_GPU_ID:-0}
       - NVIDIA_DRIVER_CAPABILITIES=compute,utility
       - PYTHONPATH=/opt/src:/opt/site
+      - EMBED_BATCH_SIZE=${LIB_EMBED_BATCH_SIZE:-16}
       - EMBED_MODEL_PATH=/models/specter3-base
       - EMBED_GOLDEN_PATH=/golden/specter3-golden.json
       - EMBED_GOLDEN_WRITE=${LIB_EMBED_GOLDEN_WRITE:-0}
@@ -54,9 +55,9 @@ services:
       - EMBED_API_KEY=${EMBED_API_KEY:?set EMBED_API_KEY in ~/.config/research-library/secrets.env}
       - PYTHONDONTWRITEBYTECODE=1
     volumes:
-      - ${LIB_REPO_DIR}/services/embedding/.venv/lib/python3.13/site-packages:/opt/site:ro
+      - ${LIB_EMBED_SITE:?}:/opt/site:ro
       - ${LIB_STACK_DIR}/embedding-src:/opt/src:ro
-      - ${LIB_STACK_DIR}/models:/models:ro
+      - ${LIB_MODELS_DIR:?}:/models:ro
       # read-only except for the one deliberate first start (LIB_EMBED_GOLDEN_WRITE=1, see stack.sh)
       - ${LIB_STACK_DIR}/embedding-golden:/golden:${LIB_EMBED_GOLDEN_MODE:-ro}
     ports:
@@ -88,12 +89,13 @@ services:
       - PYTHONPATH=/opt/site
       - PYTHONDONTWRITEBYTECODE=1
       - HOME=/work/home
+      - MINERU_PROCESSING_WINDOW_SIZE=${LIB_MINERU_WINDOW:-32}
       - MINERU_HOME=/mineru-home
       - MINERU_MODEL_SOURCE=local
       - MINERU_MODEL_SMALL_BACKEND=torch
     volumes:
-      - ${LIB_REPO_DIR}/services/mineru/.venv/lib/python3.13/site-packages:/opt/site:ro
-      - ${LIB_STACK_DIR}/mineru-home:/mineru-home
+      - ${LIB_MINERU_SITE:?}:/opt/site:ro
+      - ${LIB_MINERU_HOME:?}:/mineru-home
       - ${LIB_STACK_DIR}/mineru-work:/work
     networks:
       - ragflow

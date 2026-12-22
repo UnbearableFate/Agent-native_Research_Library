@@ -279,7 +279,7 @@ def test_gated_child(lib, owned, monkeypatch):
 
     monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "fixture")
 
-    def fake_cmd(model, effort):
+    def fake_cmd(model, effort, executable):
         report = dict(
             usage=dict(input_tokens=15, output_tokens=2), modelUsage={model: {}}, result="[true]"
         )

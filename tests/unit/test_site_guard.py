@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from agent_native_research_library.library import Library
-from scripts import fern01 as ops
+from scripts import site_guard as ops
 from tests.conftest import submit_pdf
 
 
@@ -64,8 +64,9 @@ def test_corrupt_inbox_rejected(lib: Library, tmp_path: Path) -> None:
 def test_fences_and_private_destination(
     lib: Library, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(ops, "HOST", "archive")
     monkeypatch.setattr(ops.socket, "gethostname", lambda: "other-node")
-    with pytest.raises(RuntimeError, match="Not fern01"):
+    with pytest.raises(RuntimeError, match="Not archive"):
         ops.preflight()
     with pytest.raises(RuntimeError, match="Wrong filesystem"):
         ops.mount(tmp_path, "/mnt/sdb", "wrong-device")

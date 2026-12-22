@@ -1,0 +1,13 @@
+services:
+  embedding:
+    image: anrl-cpu:local
+    runtime: runc
+    environment:
+      EMBED_DEVICE: cpu
+      OMP_NUM_THREADS: "4"
+  mineru:
+    image: anrl-cpu:local
+    runtime: runc
+    environment:
+      MINERU_DEVICE_MODE: cpu
+      OMP_NUM_THREADS: "4"

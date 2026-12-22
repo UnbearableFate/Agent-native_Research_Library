@@ -375,7 +375,7 @@ def verify_archive_cmd(json_out: JsonOpt = False) -> None:
 @app.command()
 @_guard
 def backup(
-    dest: Annotated[Path, typer.Argument(help="directory that will hold the timestamped backup")],
+    dest: Annotated[Path | None, typer.Argument(help="defaults to library.backup_dir")] = None,
     include_archive: Annotated[bool, typer.Option(help="also copy archived PDFs")] = False,
     include_native: Annotated[
         bool,
@@ -392,9 +392,17 @@ def backup(
     """Consistent registry snapshot + metadata (+ archive). Never overwrites; no secrets."""
     from . import maintenance
 
+    lib = _lib()
+    dest = dest or lib.cfg.library.backup_dir
+    if dest is None:
+        raise ValueError("Provide a destination or set library.backup_dir")
     _emit(
         maintenance.backup(
-            _lib(), dest, include_archive=include_archive, include_native=include_native, keep=keep
+            lib,
+            dest.expanduser(),
+            include_archive=include_archive,
+            include_native=include_native,
+            keep=keep,
         ),
         json_out,
     )
@@ -1328,6 +1336,38 @@ def acquisition_control(
         return
     acquisition_ledger.control(_lib(), run, action)
     _emit(dict(action=action), json_out)
+
+
+@app.command()
+@_guard
+def deploy(
+    deployment_config: Annotated[
+        Path | None,
+        typer.Option("--deployment-config", help="Site overrides for config/default.yaml"),
+    ] = None,
+    dry_run: Annotated[
+        bool, typer.Option("--dry-run", help="Resolve and validate without applying changes")
+    ] = False,
+    publish: Annotated[
+        bool,
+        typer.Option("--publish", help="Publish the guarded Unix release on the configured host"),
+    ] = False,
+    refresh_stack: Annotated[
+        bool,
+        typer.Option(
+            "--refresh-stack", help="Reconcile an existing Compose project during maintenance"
+        ),
+    ] = False,
+    json_out: JsonOpt = False,
+) -> None:
+    """Install or verify the configured library, model services, worker and MCP clients."""
+    from .deployment import deploy as apply
+
+    if _state["config"]:
+        raise ValueError("Use --deployment-config and paths.config to select deployment paths")
+    _emit(
+        apply(deployment_config, dry_run=dry_run, publish=publish, refresh=refresh_stack), json_out
+    )
 
 
 def main() -> None:

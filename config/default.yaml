@@ -1,0 +1,61 @@
+# Site overrides belong in deployment.local.yaml. Never put credentials here.
+deployment:
+  mode: auto
+  docker: user
+  hostname: auto
+  username: auto
+  distribution: auto
+  worker: true
+  unit: auto
+paths:
+  library: ~/.local/share/anrl/library
+  registry: null
+  stack: ~/research-library-stack
+  models: ${paths.stack}/models
+  mineru: ${paths.stack}/mineru-home
+  model_env: ${paths.stack}/${backend}
+  imports: [~/.local/share/anrl/imports]
+  backup: ~/.local/share/anrl-backups
+  config: ~/.config/research-library/config.yaml
+  secrets: ~/.config/research-library/secrets.env
+  personal: ~/.config/research-library/user.yaml
+  compose_env: ${paths.stack}/ragflow.env
+  bin: ~/.local/bin
+  units: ~/.config/systemd/user
+  wsl_lib: /usr/lib/wsl/lib
+  windows_home: auto
+  windows_helper: ${paths.windows_home}/AppData/Local/anrl
+  windows_inbox: ${paths.windows_home}/ANRL-Inbox
+  windows_uv: auto
+  codex_config: auto
+  claude: auto
+gpu:
+  vendor: auto
+  device: auto
+  directml: auto
+  directml_device: auto
+services:
+  semantic: true
+  project: research-library-ragflow
+  startup_timeout: 600
+  ragflow:
+    port: 19380
+    admin_port: 19381
+    web_port: 18080
+    email: library@research-library.local
+    dataset: papers-passages-specter3-v1
+    memory_mb: 3072
+    max_in_flight: 3
+  embedding:
+    port: 8610
+clients:
+  codex: auto
+  claude: auto
+remote:
+  enabled: false
+  hostname: null
+  username: null
+  root: null
+  config: null
+  group: null
+  backups_env: null

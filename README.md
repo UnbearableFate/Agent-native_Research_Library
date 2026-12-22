@@ -6,7 +6,14 @@ A shared local research library for agents. Answer concepts and supplied-text qu
 
 ## Deploy on Windows or Linux
 
-For [Windows Codex with WSL2](docs/wsl.md), run `uv sync --frozen` and `.venv/bin/python integrations/install-wsl.py` from WSL with uv installed on both systems. This configuration uses local full-text search and selects an AMD or NVIDIA GPU automatically for scanned pages. For a guarded Unix deployment see [site configuration](docs/fern01-reliability.md#site-configuration).
+From a trusted checkout with uv, Docker Compose and a systemd user session, run
+
+```sh
+uv run research-library deploy --dry-run
+uv run research-library deploy
+```
+
+The installer selects an NVIDIA, AMD or CPU profile and configures RAGFlow, SPECTER3, MinerU, the worker and detected clients. See [deployment settings and prerequisites](docs/deployment.md) and [Windows Codex on WSL2](docs/wsl.md). Put site overrides in the Git-ignored `config/deployment.local.yaml`. Remote access is opt-in.
 
 ## Choose the research workflow
 
@@ -21,12 +28,14 @@ Install all four together with `integrations/install.sh`. Put optional private [
 
 ## Run an ordinary survey
 
-1. Run `uv sync`. The library config is `/etc/anrl/config.yaml`; a release installs it from [config.example.yaml](config.example.yaml) when absent (see [fern01 install](docs/fern01-reliability.md#installupdate)). Keep it a regular file without group or other write access under trusted parents. To use another library, pass `--config` or set `RESEARCH_LIBRARY_CONFIG` to its absolute path for every command, worker and MCP registration; no per-user `config.yaml` is read. Set `library.home` to one absolute shared path for team use (single-user default `~/.local/share/research-library`) before running any command. See [cutover requirements](docs/acquisition.md) before upgrading. Set `library.import_dirs` to existing directories shared by the MCP server and your agent. The default list is empty. Service credentials belong in `~/.config/research-library/secrets.env` (mode 0600).
+For a manual installation without the deploy command, follow steps 1–3. For a running deployment, verify the client and continue with step 4.
+
+1. Run `uv sync`. The default system service config is `/etc/anrl/config.yaml`; a release installs it from [config.example.yaml](config.example.yaml) when absent (see [guarded installation](docs/deployment.md#guarded-unix-site)). Keep it a regular file without group or other write access under trusted parents. To use another library, pass `--config` or set `RESEARCH_LIBRARY_CONFIG` to its absolute path for every command, worker and MCP registration; no per-user `config.yaml` is read. Set `library.home` to one absolute shared path for team use (single-user default `~/.local/share/research-library`) before running any command. See [cutover requirements](docs/acquisition.md) before upgrading. Set `library.import_dirs` to existing directories shared by the MCP server and your agent. The default list is empty. Service credentials belong in `~/.config/research-library/secrets.env` (mode 0600).
 2. Start `uv run research-library worker` with that same config. Start the PDF stack below for PDF indexing and semantic retrieval. Text ingestion, local text search and line reads work with the parser offline.
 3. Register the stdio MCP server and link the skill with `integrations/install.sh --codex` or `--claude`. Use `--dry-run` to preview. When upgrading a registration pointing at another checkout, update the host's MCP command to this checkout's absolute `.venv/bin/research-library-mcp` and restart the session. Remove previously installed capture hooks and old agent templates from your host configuration.
 4. Ask for a topical survey, for example “Which optimizer states does 8-bit Adam compress, and what remains in full precision?” The [ordinary-research-survey skill](skills/ordinary-research-survey/SKILL.md) links to guidance on deduplication, version-pinned citations and intake.
 
-For a trusted Unix team, follow the [offline upgrade](docs/unix-upgrade.md) and [agent setup guide](docs/anrl-setup.md). Local and SSH stdio use the same host files and each login's UID. No new application server. On fern01 use the [guarded launcher](docs/fern01-reliability.md#remote-clients).
+For a trusted Unix team, follow the [offline upgrade](docs/unix-upgrade.md) and [agent setup guide](docs/anrl-setup.md). Local and SSH stdio use the same host files and each login's UID. No new application server. Use the [guarded launcher](docs/deployment.md#guarded-unix-site) for shared Unix releases.
 
 ## Agent discovery and tool profiles
 
@@ -112,11 +121,11 @@ uv run research-library backup /absolute/offline/root --include-archive --includ
 uv run research-library --help
 ```
 
-For the fern01 deployment only, see the [backup schedule, worker guards and recovery procedure](docs/fern01-reliability.md). Hourly registry snapshots alone do not contain archived files.
+For a historical example see the [backup schedule, worker guards and recovery procedure](docs/fern01-reliability.md). Hourly registry snapshots alone do not contain archived files.
 
 ## Installing the stack (blank host)
 
-For AMD Radeon on Windows, follow [Full semantic stack on WSL](docs/wsl.md#full-semantic-stack-on-wsl). The steps below use the NVIDIA runtime.
+Use [deploy](docs/deployment.md) for a new host. The following low-level manual procedure uses the NVIDIA runtime and its own environment overrides. Keep its secrets and stack separate from an automated deployment.
 
 Prerequisites: Linux, Docker with the NVIDIA runtime, an NVIDIA GPU (tested: L4 24 GB),
 [`uv`](https://docs.astral.sh/uv/), Python 3.13, ~25 GB free for images and models.

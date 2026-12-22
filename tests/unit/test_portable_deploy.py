@@ -54,7 +54,7 @@ print('["Read this transcription cautiously", "Second line of OCR"]',flush=True)
 
 
 def test_ssh_custom_deployment(monkeypatch):
-    launcher = runpy.run_path("integrations/fern01_launcher.py")["main"]
+    launcher = runpy.run_path("integrations/site_launcher.py")["main"]
     monkeypatch.setenv("ANRL_HOST", "archive.example")
     monkeypatch.setenv("ANRL_ROOT", "/srv/release")
     monkeypatch.setenv("ANRL_CONFIG", "/etc/custom/library.yaml")

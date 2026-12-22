@@ -1,0 +1,70 @@
+# Deploy from a trusted checkout
+
+Run as the library owner. Use Linux or WSL2 with Git, uv, systemd user services, Docker Engine and Compose v2 supporting `!override`. Model setup needs network access on first use. The NVIDIA profile requires the NVIDIA container runtime. AMD needs compatible ROCm wheels, libnuma and GPU device access. AMD on WSL also uses curl and dpkg-deb. See [Windows integration](wsl.md) for DirectML prerequisites. The command runs from the uv checkout where the scripts and Compose overlays are available.
+
+```sh
+uv run research-library deploy --dry-run
+uv run research-library deploy
+research-library doctor
+research-library index-progress
+```
+
+Use the installed launchers under `paths.bin` for subsequent commands. Keep the checkout and its uv environment in place. A raw `uv run research-library` outside the deploy command still requires the chosen runtime config via `--config` or `RESEARCH_LIBRARY_CONFIG` unless using the system service file. Workers and clients never discover library settings in the current working directory.
+
+## Local overrides
+
+The installer merges [defaults](../config/default.yaml), a [GPU profile](../config/profiles) and an optional ignored `config/deployment.local.yaml`, in that order. Start from [the example](../config/deployment.example.yaml). Use `deploy --deployment-config /absolute/site.yaml` to select a different overrides file in place of the ignored file. Lists replace earlier lists. The installer rejects unknown keys, duplicate keys, cyclic path references, relative paths and conflicting ports. Paths support `~`, `${repo}`, `${backend}`, `${deployment.username}`, `${deployment.hostname}` and other scalar paths such as `${paths.stack}`. Keep credentials out of YAML. The dry run prints resolved machine information, performs hardware and client discovery, and writes no deployment files.
+
+```yaml
+paths:
+  stack: ~/library-services
+  models: ${paths.stack}/weights
+  imports: [~/inbox, ~/downloads/papers]
+  backup: ~/snapshots
+gpu:
+  vendor: auto
+  device: auto
+services:
+  ragflow: {port: 19380, max_in_flight: 3}
+  embedding: {port: 8610}
+clients: {codex: true, claude: false}
+```
+
+| Settings | Effect |
+|---|---|
+| `deployment.mode`, `distribution`, `hostname`, `username` | Auto-detect WSL or Linux, the distribution and the real user and machine. Explicit local account and hostname values act as identity checks. |
+| `deployment.docker` | Default `user` uses the caller's Docker access. Select `sudo` or `wsl-root` explicitly for a privileged local daemon. This elevates Docker operations only. Use trusted configuration, images, mounts and scripts. |
+| `deployment.worker`, `unit`, `paths.units` | Install and enable the named systemd user worker. Set worker to false for manual supervision. Use a unique unit for each library. |
+| `paths.library`, `registry`, `imports`, `backup` | Choose the data home, optional separate SQLite path, allowed import directories and default for `research-library backup`. Explicit backup arguments still work. This does not schedule snapshots. |
+| `paths.stack`, `models`, `mineru`, `model_env`, `compose_env` | Keep the vendor checkout, SPECTER3 files, MinerU model cache, service Python environments and administrator settings outside the code checkout. Host Python package locations are discovered at deployment. |
+| `paths.config`, `secrets`, `personal` | Select the generated runtime YAML, private service credentials and optional per-user research settings. Protect private files with mode 0600. Additional host options from [config.example.yaml](../config.example.yaml) are preserved. |
+| `gpu.vendor`, `device`, `directml`, `directml_device` | Select auto, nvidia, amd or cpu. Auto prefers CUDA, then ROCm, then CPU. The backend device defaults to the first visible GPU. DirectML uses a separate DXGI index and defaults to the largest supported dedicated video memory on WSL GPU installations. |
+| `services` | Configure the Compose project, startup timeout, API, admin, web and embedding ports, registration email, memory, dataset, queue window, embedding precision and batch size, and MinerU processing window. Set `semantic: false` for local extraction and FTS only. |
+| `clients`, `paths.bin`, `paths.codex_config`, `paths.claude` | Auto-detect clients or use booleans to select registrations. WSL targets Windows Codex. Linux uses the installed MCP launcher. An explicit Claude binary also configures the sandboxed Scout. No acquisition task, credentials or grants are created. |
+
+## First install and changes
+
+The first deployment prepares pinned services and models, generates service secrets, records golden vectors, registers the service user and providers, closes registration and verifies the runtime. Docker publishes only loopback endpoints. Container mount targets, service DNS names and internal ports are internal interfaces. Host locations and published ports can vary. The CPU profile uses float32. Verify hardware support and golden vectors before moving an index between profiles.
+
+Rerun after moving a checkout or changing configuration. Recognized WSL registrations are updated in place. Restart long-running MCP clients. Existing runtime and Codex files have a first-change sibling backup ending in `.before-deploy`. Unmanaged launchers, conflicting client commands and mismatched library identities need operator reconciliation. Settings for disabled clients or workers skip installation and leave existing registrations and services alone.
+
+Existing healthy services are checked without replacing containers. Use `deploy --refresh-stack` during a maintenance window after changing stack paths, model settings or ports. Preserve the vendor checkout's private environment, service secrets, Docker volumes and golden vectors. An existing project must retain matching credentials. A new independent stack needs a distinct project, ports, data locations, configuration, secrets and dataset. Protect and migrate the data separately. Deployment never restores a snapshot, resets a dataset, requeues all PDFs or replaces a frozen adapter automatically. For restored holdings check archive integrity and ownership before starting workers. Choose a fresh dataset when rebuilding independently, then use `research-library reindex` once.
+
+## Guarded Unix site
+
+A guarded installation uses a separate identity check on the host. Explicitly enable it in the overrides on each participating machine.
+
+```yaml
+remote:
+  enabled: true
+  hostname: archive.example.org
+  root: /srv/library-releases
+  config: /etc/library/config.yaml
+  # username: reader
+  # group: library
+  # backups_env: /etc/library/backups.env
+```
+
+1. On the designated host prepare the shared runtime YAML and a root-owned `storage.json` beside it using [the storage template](../ops/storage.example.json). Supply actual disk identities, mount targets, network source, library ID and dataset. There is no bundled site fallback. Apply the [offline upgrade procedure](unix-upgrade.md) first. Never guess storage identities.
+2. From the clean committed checkout run `uv run research-library deploy --publish` as the operator on that host. The release script uses sudo to publish, validates the guarded registry before switching and renders the [service templates](../ops/site). A newly installed example config must be filled in before switching. Configure backup destinations and timers separately.
+3. Run `uv run research-library deploy` on the client. Remote mode installs guarded stdio launchers only, without starting local model services or a local worker. Use verified SSH host keys and noninteractive login. Specify `remote.username` for an explicit SSH login. Without it, OpenSSH selects the login and the matching local host can execute directly. Check `anrl doctor --json` against the authorized library ID and account. The guard refuses a missing profile or unexpected host, disk, dataset or registry.

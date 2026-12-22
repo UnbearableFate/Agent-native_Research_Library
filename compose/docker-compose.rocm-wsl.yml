@@ -5,8 +5,7 @@ x-rocm: &rocm
   devices:
     - /dev/dxg:/dev/dxg
   volumes:
-    - ${LIB_STACK_DIR}/rocm/lib/python3.13/site-packages:/opt/site:ro
-    - /usr/lib/wsl/lib:/usr/lib/wsl/lib:ro
+    - ${LIB_WSL_LIB:-/usr/lib/wsl/lib}:/usr/lib/wsl/lib:ro
 
 x-hip: &hip
   LD_LIBRARY_PATH: /opt/site/_rocm_sdk_core/lib:/opt/site/_rocm_sdk_libraries/lib:/usr/lib/wsl/lib

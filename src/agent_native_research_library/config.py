@@ -35,6 +35,8 @@ class _Model(BaseModel):
 
 class LibraryConfig(_Model):
     home: Path = DEFAULT_HOME
+    backup_dir: Path | None = None
+    claude_binary: Path | None = None
     max_pdf_bytes: int = 64 * 1024 * 1024
     # The archive quota counts distinct staged and archived survey bytes. Zero disables it.
     max_archive_bytes: int = 20 * 1024**3
@@ -281,12 +283,18 @@ def find_config_file() -> Path:
     return DEFAULT_CONFIG
 
 
+def personal_file() -> Path:
+    return Path(
+        os.environ.get("RESEARCH_LIBRARY_PERSONAL", "~/.config/research-library/user.yaml")
+    ).expanduser()
+
+
 def load_config(path: Path | None = None) -> Config:
     load_env_file(Path(os.environ.get("RESEARCH_LIBRARY_SECRETS", DEFAULT_SECRETS)))
     path = path or find_config_file()
     with path.open("rb") as f:
         data = parse(f.read(65537))
-    personal = Path.home() / ".config/research-library/user.yaml"
+    personal = personal_file()
     try:
         with personal.open("rb") as f:
             user = parse(f.read(65537))

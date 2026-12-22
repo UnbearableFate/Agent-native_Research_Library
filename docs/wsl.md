@@ -4,25 +4,23 @@ Windows Codex starts a Linux MCP process through `wsl.exe` over stdio. No TCP li
 
 ## Install
 
-Use WSL2 with systemd, Windows interoperability, a working DirectX driver for an AMD or NVIDIA GPU, and uv on both sides. Put Windows `uv.exe` on PATH or in `%USERPROFILE%\AppData\Local\anrl`. In the WSL checkout run
+Use WSL2 with systemd, Windows interoperability and [the deployment prerequisites](deployment.md). Install Windows `uv.exe` on PATH or under `%USERPROFILE%\AppData\Local\anrl` for DirectML. Use an AMD or NVIDIA Windows driver with working GPU access inside WSL. For a Linux Docker Engine accessible only to root in this distro, add the following override to `config/deployment.local.yaml`.
 
-```sh
-uv sync --frozen
-.venv/bin/python integrations/install-wsl.py
+```yaml
+deployment: {docker: wsl-root}
+clients: {codex: true, claude: false}
 ```
 
-The installer creates a separate Windows Python 3.12 environment, probes the selected GPU, starts the user service `anrl-wsl-worker` and registers `research-library` in the Windows user's `.codex/config.toml`. Restart Windows Codex after registration. The worker runs while WSL is running. Use `loginctl enable-linger "$USER"` to start the user manager on distro startup. Neither the installer nor the MCP registration launches a research task or grants managed acquisition. See [operator setup](acquisition.md) for that separate service.
-
-The installer accepts `--config`, `--home`, `--windows-dir` (WSL paths) and `--codex-config` (a Windows file reached via its WSL path). Existing YAML is preserved. For a new library the default home is `~/.local/share/anrl/library`. To restore an existing snapshot, restore it into an empty home **before** starting the worker. Verify the registry, archive digests and account ownership. Review withdrawn publications before backfilling. A full archive snapshot excludes the semantic service and may exclude native text. Run `research-library native backfill` to rebuild the latter.
-
-For shell commands use
-
 ```sh
-export RESEARCH_LIBRARY_CONFIG="$HOME/.config/research-library/config.yaml"
-.venv/bin/research-library doctor
-.venv/bin/research-library search transformer
-systemctl --user status anrl-wsl-worker
+uv run research-library deploy --dry-run
+uv run research-library deploy
+research-library doctor
+research-library index-progress
 ```
+
+The installer detects the Windows profile, probes the GPU helper and writes a WSL stdio registration for Windows Codex when selected. Override `paths.windows_home`, `windows_helper`, `windows_uv`, `windows_inbox`, `wsl_lib` or `codex_config` with absolute paths in WSL notation. Set `windows_inbox: null` to omit that import directory. Use `gpu.directml: false` to omit the Windows OCR dependency. The legacy `integrations/install-wsl.py` entry point is for native-only setups.
+
+Restart Windows Codex after changing its registration. The default user service is `anrl-wsl-worker`. Use `loginctl enable-linger "$USER"` to start the user manager on distro startup. WSL must be running for background processing. Managed acquisition requires [separate setup](acquisition.md).
 
 Put files for explicit submission under `%USERPROFILE%\ANRL-Inbox`. Give the MCP tool their WSL paths (use `wslpath -u` on the Windows path). Copying a file there does not submit it. Other approved directories can be listed in `library.import_dirs`. Restart the worker and clients after changing the host configuration.
 
@@ -40,49 +38,9 @@ To disconnect, remove the Windows MCP entry and run `systemctl --user disable --
 
 Use this profile in addition to the local worker. It runs RAGFlow and its storage services on the CPU. The embedding and MinerU services share a GPU. The native page cache and its DirectML helper remain independent.
 
-The stack reads `LIB_ACCELERATOR` from the shell or `compose/ragflow.env`. The default `auto` selects the ROCm WSL overlay on DXG systems without NVIDIA CUDA devices or WSL CUDA libraries. Set `rocm-wsl` or `nvidia` explicitly on mixed machines. Use the [standard stack procedure](../README.md#installing-the-stack-blank-host) on NVIDIA. The AMD procedure was exercised with a Radeon RX 9070 XT, WSL2 Ubuntu 26.04, Python 3.13, Docker Engine and Compose v2. The AMD installer checks the actual GPU architecture, device wheel, BF16 multiplication and batch normalization inside a container. A different architecture still needs matching published wheels. Do not change the GPU runtime under an existing dataset without checking the golden vectors.
+The AMD WSL profile uses DXG and the configured host WSL library directory. It checks the GPU architecture, device wheel, BF16 multiplication and batch normalization inside a container. This path has been exercised with a Radeon RX 9070 XT. For mixed-vendor hosts, set `gpu.vendor` to `amd` or `nvidia` to override detection. Use a local Linux filesystem for the library and stack. See [deployment settings](deployment.md) for first startup and maintenance.
 
-Use Linux Docker inside WSL with permission to access the daemon. Keep `RAGFLOW_STACK_DIR` (default `~/research-library-stack`) on a local Linux filesystem. Install uv, curl, dpkg, Git and the host libnuma runtime. On a new deployment, run the following from the checkout as the operator. Keep the same config and UID throughout.
-
-```bash
-export RESEARCH_LIBRARY_CONFIG="$HOME/.config/research-library/config.yaml"
-scripts/stack.sh init
-services/rocm/install.sh
-scripts/download_models.sh
-scripts/stack.sh freeze-embedding
-```
-
-Before first startup set independent random values for MYSQL_PASSWORD, ELASTIC_PASSWORD, REDIS_PASSWORD and MINIO_PASSWORD in the vendor checkout's `docker/.env` and protect it with mode 0600. Preserve these settings across updates. Never reset passwords against existing data volumes. Set `MEM_LIMIT=3221225472` in `compose/ragflow.env` for Elasticsearch on a 15 GiB WSL system. If selecting another adapter, export `LIB_GPU_ID` during installation and keep its value in the Compose environment. The default AMD profile uses 16-page MinerU windows and embedding batches of eight. Adjust `LIB_MINERU_WINDOW` and `LIB_EMBED_BATCH_SIZE` for available memory.
-
-```bash
-LIB_EMBED_GOLDEN_WRITE=1 scripts/stack.sh up
-# Wait for the model to finish loading and verify the GPU and golden status.
-curl -fsS http://127.0.0.1:8610/healthz
-.venv/bin/python scripts/bootstrap_ragflow.py
-sed -i 's/^LIB_ENABLE_REGISTER=.*/LIB_ENABLE_REGISTER=0/' compose/ragflow.env
-scripts/stack.sh up
-# After services restart, verify both providers and read-only golden comparison.
-.venv/bin/python scripts/bootstrap_ragflow.py --check
-curl -fsS 'http://127.0.0.1:8610/healthz?deep=1'
-```
-
-For a restored archive without a semantic service, edit the existing host YAML. Keep `library` and `native` intact. Choose a fresh primary dataset name for this independent copy.
-
-```yaml
-ragflow:
-  enabled: true
-  primary_dataset: papers-wsl-specter3-v1
-  max_in_flight: 3
-```
-
-Restart long-running MCP clients and run the following in WSL.
-
-```bash
-systemctl --user restart anrl-wsl-worker
-.venv/bin/research-library doctor
-.venv/bin/research-library reindex
-.venv/bin/research-library index-progress
-```
+For a restored archive with a new independent semantic service, set `services.ragflow.dataset` to a new name before enabling semantic search. Check the restored database and archive, then launch the worker and run `research-library reindex` once. Track the rebuild with `research-library index-progress`.
 
 The progress command counts the primary dataset only. The global doctor queue retains historical failures from restored datasets. A job in `retry_wait` can be an ordinary poll while MinerU works. The window limits outstanding index jobs across workers without limiting the number of PDFs queued. New PDFs still get local extraction first. Keep WSL running during the rebuild. After shutdown the worker resumes when the distro starts. Docker services use the existing restart policy. Stop the worker before deliberately taking the stack offline for maintenance.
 

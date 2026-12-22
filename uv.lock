@@ -19,6 +19,7 @@ dependencies = [
     { name = "pydantic" },
     { name = "pypdfium2" },
     { name = "pyyaml" },
+    { name = "tomlkit" },
     { name = "typer" },
 ]
 
@@ -59,6 +60,7 @@ requires-dist = [
     { name = "pypdfium2", specifier = "==5.15.2" },
     { name = "pyyaml", specifier = ">=6" },
     { name = "sentence-transformers", marker = "extra == 'embedding'", specifier = ">=5.6" },
+    { name = "tomlkit", specifier = ">=0.15.3" },
     { name = "torch", marker = "extra == 'embedding'", specifier = ">=2.6" },
     { name = "transformers", marker = "extra == 'embedding'", specifier = ">=5.14" },
     { name = "typer", specifier = ">=0.15" },

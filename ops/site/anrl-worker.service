@@ -7,7 +7,7 @@ StartLimitIntervalSec=0
 Environment=ANRL_HOST=@HOST@ RESEARCH_LIBRARY_CONFIG=@CONFIG@
 Type=exec
 UMask=0077
-ExecStartPre=@ROOT@/current/venv/bin/python -I @ROOT@/current/ops/fern01.py worker
+ExecStartPre=@ROOT@/current/venv/bin/python -I @ROOT@/current/ops/site_guard.py worker
 ExecStart=@ROOT@/current/venv/bin/research-library worker
 Restart=on-failure
 RestartSec=60s

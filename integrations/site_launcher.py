@@ -1,11 +1,13 @@
 #!/usr/bin/python3 -I
-"""ANRL fern01 launcher. Install as research-library-mcp and anrl."""
+"""ANRL site launcher. Install as research-library-mcp and anrl."""
 
 import os
 import re
 import shlex
 import socket
 import sys
+
+SITE = {}
 
 # OpenSSH passes a single command to the login shell. Use the same command locally.
 # Resolve current once so the guard and server use the same release during upgrades.
@@ -15,7 +17,7 @@ cd "$HOME"
 export RESEARCH_LIBRARY_CONFIG ANRL_HOST
 root=$ANRL_ROOT
 bin=$(readlink -e "$root/current/venv/bin") || { echo 'anrl: no current release' >&2; exit 1; }
-"$bin/python" -I "$bin/../../ops/fern01.py" reader </dev/null >&2
+"$bin/python" -I "$bin/../../ops/site_guard.py" reader </dev/null >&2
 exec "$bin/python" -I "$bin/$0" "$@"
 """
 
@@ -28,9 +30,9 @@ def main() -> None:
         program = "research-library"
     else:
         program = "research-library-mcp"
-    host = os.environ.get("ANRL_HOST", "fern01")
-    root = os.environ.get("ANRL_ROOT", "/opt/anrl")
-    config = os.environ.get("ANRL_CONFIG", "/etc/anrl/config.yaml")
+    host = SITE.get("HOST") or os.environ.get("ANRL_HOST", "")
+    root = SITE.get("ROOT") or os.environ.get("ANRL_ROOT", "")
+    config = SITE.get("CONFIG") or os.environ.get("ANRL_CONFIG", "")
     if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*", host) or not all(
         os.path.isabs(p) for p in (root, config)
     ):
@@ -49,7 +51,10 @@ def main() -> None:
             *args,
         ]
     )
-    if socket.gethostname().split(".")[0] == host.split(".")[0]:
+    user = SITE.get("USER") or os.environ.get("ANRL_USER", "")
+    if user and not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*", user):
+        sys.exit("invalid ANRL_USER")
+    if not user and host in (socket.gethostname(), socket.gethostname().split(".")[0]):
         os.execl("/bin/sh", "sh", "-c", command)  # noqa: S606 -- quoted argv
     os.execl(  # noqa: S606 -- fixed SSH destination
         "/usr/bin/ssh",
@@ -63,7 +68,7 @@ def main() -> None:
         "-oConnectTimeout=10",
         "-oServerAliveInterval=30",
         "-oServerAliveCountMax=3",
-        host,
+        f"{user}@{host}" if user else host,
         command,
     )
 

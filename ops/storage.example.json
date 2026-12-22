@@ -1,0 +1,13 @@
+{
+  "primary": "REPLACE_PRIMARY_UUID",
+  "secondary": "REPLACE_BACKUP_UUID",
+  "nfs": "server.example.org:/export",
+  "identity": "REPLACE_LIBRARY_ID",
+  "primary_mount": "/srv/library",
+  "secondary_mount": "/srv/backup",
+  "nfs_mount": "/srv/network",
+  "dataset": "papers-passages-specter3-v1",
+  "filesystem": "xfs",
+  "nfs_type": "nfs4",
+  "imports": "/srv/library/imports"
+}

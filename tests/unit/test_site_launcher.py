@@ -8,13 +8,13 @@ from pathlib import Path
 import pytest
 
 INTEGRATIONS = Path(__file__).resolve().parents[2] / "integrations"
-LAUNCH = INTEGRATIONS / "fern01_launcher.py"
+LAUNCH = INTEGRATIONS / "site_launcher.py"
 
 
 def test_install(tmp_path):
     def install():
         subprocess.run(
-            [INTEGRATIONS / "install-fern01.sh"],
+            [INTEGRATIONS / "install-site.sh"],
             env={**os.environ, "HOME": str(tmp_path)},
             check=True,
         )
@@ -51,7 +51,7 @@ def test_reject_cli(monkeypatch, args):
         main()
 
 
-@pytest.mark.parametrize("host", ["fern01.example", "fern02"])
+@pytest.mark.parametrize("host", ["archive.example", "workstation"])
 @pytest.mark.parametrize(
     "name,args",
     [
@@ -61,6 +61,9 @@ def test_reject_cli(monkeypatch, args):
 )
 def test_route(tmp_path, monkeypatch, host, name, args):
     main = runpy.run_path(str(LAUNCH))["main"]
+    monkeypatch.setenv("ANRL_HOST", "archive")
+    monkeypatch.setenv("ANRL_CONFIG", "/etc/site/library.yaml")
+    monkeypatch.setenv("ANRL_ROOT", "/srv/published")
     monkeypatch.setattr(socket, "gethostname", lambda: host)
     monkeypatch.setattr(sys, "argv", [name, *args])
     calls = []
@@ -69,8 +72,8 @@ def test_route(tmp_path, monkeypatch, host, name, args):
         main()
     assert stopped.value.code == 255 and len(calls) == 1
     cmd = calls[0]
-    if host == "fern02":
-        assert cmd[:3] == ("/usr/bin/ssh", "ssh", "-T") and cmd[-2] == "fern01"
+    if host == "workstation":
+        assert cmd[:3] == ("/usr/bin/ssh", "ssh", "-T") and cmd[-2] == "archive"
         assert "-oBatchMode=yes" in cmd and "-oStrictHostKeyChecking=yes" in cmd
     else:
         assert cmd[:-1] == ("/bin/sh", "sh", "-c")
@@ -82,7 +85,7 @@ def test_route(tmp_path, monkeypatch, host, name, args):
     current.symlink_to(root.parent.parent)
     python = root / "python"
     python.write_text("""#!/bin/sh
-case "$2" in */fern01.py) cat; echo guard; exit "$(cat guard-status)";; esac
+case "$2" in */site_guard.py) cat; echo guard; exit "$(cat guard-status)";; esac
 printf '%s\\0' "$@" "$RESEARCH_LIBRARY_CONFIG" "${RESEARCH_LIBRARY_SECRETS-unset}"
 cat
 """)
@@ -92,7 +95,7 @@ cat
         (tmp_path / "guard-status").write_text(str(guard))
         assert 'HOME="${HOME:?}"' in cmd[-1]
         return subprocess.run(
-            ["/bin/sh", "-c", cmd[-1].replace("/opt/anrl", str(current.parent))],
+            ["/bin/sh", "-c", cmd[-1].replace("/srv/published", str(current.parent))],
             input=b"stdio",
             capture_output=True,
             env={
@@ -111,7 +114,7 @@ cat
         "-I",
         str(root / program),
         *args,
-        "/etc/anrl/config.yaml",
+        "/etc/site/library.yaml",
         "unset",
         "stdio",
     ]

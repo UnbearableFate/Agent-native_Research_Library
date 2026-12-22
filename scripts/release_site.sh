@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Publish the committed HEAD on fern01 as /opt/anrl/<rev>, then switch /opt/anrl/current to it and
-# restart the user units. Installs /etc/anrl/config.yaml from config.example.yaml when that file is
+# Publish the committed HEAD on the configured host, then switch current to it and
+# restart the user units. Installs the site configuration from config.example.yaml when that file is
 # absent (an existing one is never touched); a newly installed example must be edited first, so the
 # release is then left unswitched. Rerun after editing to switch.
-#   scripts/release_fern01.sh [--no-switch]
+#   scripts/release_site.sh [--no-switch]
 set -euo pipefail
 
 die() { echo "release: $*" >&2; exit 1; }
@@ -15,9 +15,9 @@ case "${1-}" in
 esac
 
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-root=${ANRL_ROOT:-/opt/anrl}
-config=${ANRL_CONFIG:-/etc/anrl/config.yaml}
-host=${ANRL_HOST:-fern01}
+root=${ANRL_ROOT:?}
+config=${ANRL_CONFIG:?}
+host=${ANRL_HOST:?}
 backups=${ANRL_BACKUPS_ENV:-$(dirname "$config")/backups.env}
 [[ $host =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]*$ ]] || die "expected a short hostname"
 for path in "$root" "$config" "$backups"; do
@@ -56,8 +56,7 @@ else
     -r "$work/requirements.txt"
   UV_LINK_MODE=copy uv pip install --quiet --python "$dest/venv/bin/python" --no-deps \
     "$work"/dist/*.whl
-  install -D -m 644 ops/fern01.json "$dest/ops/fern01.json"
-  install -D -m 644 scripts/fern01.py "$dest/ops/fern01.py"
+  install -D -m 644 scripts/site_guard.py "$dest/ops/site_guard.py"
   install -D -m 755 integrations/install-policy.sh "$dest/integrations/install-policy.sh"
   install -m 644 integrations/research-library.md "$dest/integrations/research-library.md"
   cp -r skills "$dest/skills"
@@ -80,14 +79,13 @@ fi
 sudo test -f "$config" -a ! -L "$config" || die "$config must be a regular file"
 
 [ "$switch" = 1 ] || { echo "release: not switched (current: $(readlink "$root/current"))"; exit 0; }
-if [[ $host != fern01 || $config != /etc/anrl/config.yaml ]]; then
-  sudo test -f "$(dirname "$config")/storage.json" || die "publish storage.json beside $config first"
-fi
+sudo test -f "$(dirname "$config")/storage.json" || die "publish storage.json beside $config first"
+ANRL_HOST="$host" RESEARCH_LIBRARY_CONFIG="$config" "$dest/venv/bin/python" -I "$dest/ops/site_guard.py" worker
 sudo ln -sfn "$rev" "$root/.current.new"
 sudo mv -T "$root/.current.new" "$root/current"
-units="$HOME/.config/systemd/user"
+units="${ANRL_UNITS:-$HOME/.config/systemd/user}"
 mkdir -p "$units"
-for template in ops/fern01/*; do
+for template in ops/site/*; do
   sed -e "s|@HOST@|$host|g" -e "s|@ROOT@|$root|g" -e "s|@CONFIG@|$config|g" \
       -e "s|@BACKUPS@|$backups|g" "$template" > "$units/${template##*/}.new"
   chmod 600 "$units/${template##*/}.new"

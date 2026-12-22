@@ -22,16 +22,13 @@ from agent_native_research_library.storage import hash_file
 SETTINGS = Path(os.environ.get("RESEARCH_LIBRARY_CONFIG", "/etc/anrl/config.yaml"))
 LOCAL = "ANRL_LOCAL_BACKUP"
 REMOTE = "ANRL_NFS_BACKUP"
-HOST = os.environ.get("ANRL_HOST", "fern01")
+HOST = os.environ.get("ANRL_HOST", "")
 # A custom site must publish a full profile next to its root-owned configuration.
 PROFILE = SETTINGS.with_name("storage.json")
-LEGACY = Path(__file__).resolve().parents[1] / "ops/fern01.json"
 
 
 def storage():
     path = PROFILE
-    if not path.exists() and HOST == "fern01" and Path("/etc/anrl/config.yaml") == SETTINGS:
-        path = LEGACY
     info = path.lstat()
     require(
         path.is_file()
@@ -102,6 +99,7 @@ def check_registry(db: Path, expected: str, *, integrity: bool = True) -> None:
 
 
 def preflight(*, reader: bool = False) -> Config:
+    require(bool(HOST), "Set ANRL_HOST for a guarded deployment")
     require(socket.gethostname().split(".")[0] == HOST, f"Not {HOST}")
     settings = SETTINGS
     info = settings.lstat()

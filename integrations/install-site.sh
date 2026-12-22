@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Only replace regular files installed by this launcher.
 set -euo pipefail
-src="$(dirname "$0")/fern01_launcher.py"
-bin="$HOME/.local/bin"
+src="$(dirname "$0")/site_launcher.py"
+bin="${ANRL_BIN:-$HOME/.local/bin}"
 mkdir -p "$bin"
 names=(research-library-mcp anrl)
 for name in "${names[@]}"; do
     dst="$bin/$name"
-    if [[ ! -L $dst ]] && { [[ ! -e $dst ]] || { [[ -f $dst ]] && grep -q '^"""ANRL fern01 launcher\.' "$dst"; }; }; then
+    if [[ ! -L $dst ]] && { [[ ! -e $dst ]] || { [[ -f $dst ]] && grep -q '^"""ANRL site launcher\.' "$dst"; }; }; then
         continue
     fi
     echo "Refusing to replace $dst" >&2
