@@ -379,7 +379,9 @@ def test_the_skill_commands_run_as_written(
 
     skill = (Path(__file__).resolve().parents[2] / "skills/deep-research/SKILL.md").read_text()
     assert "[save-pair.md](save-pair.md)" in skill
-    protocol = (Path(__file__).resolve().parents[2] / "skills/deep-research/save-pair.md").read_text()
+    protocol = (
+        Path(__file__).resolve().parents[2] / "skills/deep-research/save-pair.md"
+    ).read_text()
     pair_cmd = re.search(r"^research-library dossier save-pair .*$", protocol, re.M)
     confirm_cmd = re.search(
         r'`(research-library dossier save "\$label" --kind survey [^`]*)`', protocol

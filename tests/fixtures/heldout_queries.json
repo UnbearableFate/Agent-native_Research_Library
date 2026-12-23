@@ -1,0 +1,505 @@
+{
+ "_note": "Held-out queries (2026-12-23): written after the ranking structure was fixed and before the new code ran on them, on papers and terms not in scale_queries.json. Run only to report, never to choose a parameter. Ground truth is one paper each.",
+ "queries": [
+  {
+   "id": "hab-00",
+   "type": "abstract_only",
+   "q": "predicting large-run training performance when the other hyperparameters are not tuned optimally",
+   "expect_papers": [
+    "2602.10300"
+   ]
+  },
+  {
+   "id": "hab-01",
+   "type": "abstract_only",
+   "q": "decentralized stochastic optimization when the gradient estimates are biased by compression",
+   "expect_papers": [
+    "2604.08236"
+   ]
+  },
+  {
+   "id": "hab-02",
+   "type": "abstract_only",
+   "q": "preconditioning shifted Laplacian linear systems with complex shifts",
+   "expect_papers": [
+    "2408.00488"
+   ]
+  },
+  {
+   "id": "hab-03",
+   "type": "abstract_only",
+   "q": "keeping real-time interactive world models consistent over long horizons with a patch memory",
+   "expect_papers": [
+    "2608.29910"
+   ]
+  },
+  {
+   "id": "hab-04",
+   "type": "abstract_only",
+   "q": "having several agents search for new optimizers written as typed programs",
+   "expect_papers": [
+    "2607.20486"
+   ]
+  },
+  {
+   "id": "hab-05",
+   "type": "abstract_only",
+   "q": "introduction to distributions that express confidence about a parameter",
+   "expect_papers": [
+    "2602.20834"
+   ]
+  },
+  {
+   "id": "hab-06",
+   "type": "abstract_only",
+   "q": "checking during execution whether a mobile manipulation action chunk is going as predicted",
+   "expect_papers": [
+    "2607.26789"
+   ]
+  },
+  {
+   "id": "hab-07",
+   "type": "abstract_only",
+   "q": "pretraining on repeated data when unique text runs out: what batch size and regularization cost in GPU hours",
+   "expect_papers": [
+    "2610.15965"
+   ]
+  },
+  {
+   "id": "hab-08",
+   "type": "abstract_only",
+   "q": "approximation algorithm for quadratic problems with orthogonality constraints via semidefinite relaxation",
+   "expect_papers": [
+    "2501.02942"
+   ]
+  },
+  {
+   "id": "hab-09",
+   "type": "abstract_only",
+   "q": "preventing sudden gradient explosions by restoring the rank of weight matrices",
+   "expect_papers": [
+    "2602.01734"
+   ]
+  },
+  {
+   "id": "hab-10",
+   "type": "abstract_only",
+   "q": "minimum energy to run a clocked reversible computer in finite time",
+   "expect_papers": [
+    "2610.24435"
+   ]
+  },
+  {
+   "id": "hab-11",
+   "type": "abstract_only",
+   "q": "what happens when the moving averages of Adam are stored in very few bits",
+   "expect_papers": [
+    "2505.00347"
+   ]
+  },
+  {
+   "id": "hab-12",
+   "type": "abstract_only",
+   "q": "steering a droplet through a narrow channel with feedback control",
+   "expect_papers": [
+    "2609.19320"
+   ]
+  },
+  {
+   "id": "hab-13",
+   "type": "abstract_only",
+   "q": "using large language models to suggest search queries when there is little log data",
+   "expect_papers": [
+    "2405.19749"
+   ]
+  },
+  {
+   "id": "hab-14",
+   "type": "abstract_only",
+   "q": "segmenting what each of two hands is doing in long videos",
+   "expect_papers": [
+    "2605.31115"
+   ]
+  },
+  {
+   "id": "hab-15",
+   "type": "abstract_only",
+   "q": "federated local training with clipping that needs no knowledge of problem constants",
+   "expect_papers": [
+    "2610.17913"
+   ]
+  },
+  {
+   "id": "hab-16",
+   "type": "abstract_only",
+   "q": "a simple model of when splitting a task across several language model agents pays off",
+   "expect_papers": [
+    "2610.06069"
+   ]
+  },
+  {
+   "id": "hab-17",
+   "type": "abstract_only",
+   "q": "learning thermal quantum states without computing the partition function",
+   "expect_papers": [
+    "2609.28391"
+   ]
+  },
+  {
+   "id": "hab-18",
+   "type": "abstract_only",
+   "q": "low-rank tensor approximation measured in the largest entrywise error",
+   "expect_papers": [
+    "2403.11768"
+   ]
+  },
+  {
+   "id": "hab-19",
+   "type": "abstract_only",
+   "q": "getting more out of limited training data by transferring hyperparameters and ensembling",
+   "expect_papers": [
+    "2610.37842"
+   ]
+  },
+  {
+   "id": "hix-00",
+   "type": "indexed_paraphrase",
+   "q": "how the curvature and sharpness of the loss surface change over the course of language model pretraining",
+   "expect_papers": [
+    "2609.39767"
+   ]
+  },
+  {
+   "id": "hix-01",
+   "type": "indexed_paraphrase",
+   "q": "adaptive stochastic gradient methods on curved matrix spaces",
+   "expect_papers": [
+    "1902.01144"
+   ]
+  },
+  {
+   "id": "hix-02",
+   "type": "indexed_paraphrase",
+   "q": "what weight decay does mathematically to the loss landscape of transformers",
+   "expect_papers": [
+    "2605.06599"
+   ]
+  },
+  {
+   "id": "hix-03",
+   "type": "indexed_paraphrase",
+   "q": "why transformers struggle to learn parity-like functions",
+   "expect_papers": [
+    "2402.09963"
+   ]
+  },
+  {
+   "id": "hix-04",
+   "type": "indexed_paraphrase",
+   "q": "a learning rate schedule that reacts online to the state of training",
+   "expect_papers": [
+    "2609.34681"
+   ]
+  },
+  {
+   "id": "hix-05",
+   "type": "indexed_paraphrase",
+   "q": "convergence of natural gradient flow for fitting a Gaussian approximation to a posterior",
+   "expect_papers": [
+    "2612.16109"
+   ]
+  },
+  {
+   "id": "hix-06",
+   "type": "indexed_paraphrase",
+   "q": "arguing that simple quadratic approximations describe real neural network training well",
+   "expect_papers": [
+    "2607.21716"
+   ]
+  },
+  {
+   "id": "hix-07",
+   "type": "indexed_paraphrase",
+   "q": "does plain Adam still converge when the gradient noise has heavy tails",
+   "expect_papers": [
+    "2611.03201"
+   ]
+  },
+  {
+   "id": "hix-08",
+   "type": "indexed_paraphrase",
+   "q": "replacing the final learning rate decay by averaging saved checkpoints",
+   "expect_papers": [
+    "2507.17634"
+   ]
+  },
+  {
+   "id": "hix-09",
+   "type": "indexed_paraphrase",
+   "q": "solving orthogonality-constrained problems without retraction and proving fast local convergence",
+   "expect_papers": [
+    "2412.05689"
+   ]
+  },
+  {
+   "id": "hix-10",
+   "type": "indexed_paraphrase",
+   "q": "choosing how the batch size should grow during training together with the learning rate",
+   "expect_papers": [
+    "2607.27731"
+   ]
+  },
+  {
+   "id": "hix-11",
+   "type": "indexed_paraphrase",
+   "q": "explaining orthogonalized gradient updates as trust-region steps in a different geometry",
+   "expect_papers": [
+    "2503.12645"
+   ]
+  },
+  {
+   "id": "hix-12",
+   "type": "indexed_paraphrase",
+   "q": "projected gradient with a transformed direction on compact manifolds",
+   "expect_papers": [
+    "2404.19392"
+   ]
+  },
+  {
+   "id": "hix-13",
+   "type": "indexed_paraphrase",
+   "q": "how much the image generation quality score varies just from random seeds",
+   "expect_papers": [
+    "2606.20536"
+   ]
+  },
+  {
+   "id": "hix-14",
+   "type": "indexed_paraphrase",
+   "q": "does the data scaling exponent of one third depend on which optimizer is used",
+   "expect_papers": [
+    "2609.37745"
+   ]
+  },
+  {
+   "id": "hix-15",
+   "type": "indexed_paraphrase",
+   "q": "aligning language models with human feedback using loss aversion from behavioural economics",
+   "expect_papers": [
+    "2402.01306"
+   ]
+  },
+  {
+   "id": "hix-16",
+   "type": "indexed_paraphrase",
+   "q": "open multimodal model that generates images autoregressively",
+   "expect_papers": [
+    "2509.23951"
+   ]
+  },
+  {
+   "id": "hix-17",
+   "type": "indexed_paraphrase",
+   "q": "scaling limits of momentum methods when dimension is large",
+   "expect_papers": [
+    "2611.19059"
+   ]
+  },
+  {
+   "id": "hix-18",
+   "type": "indexed_paraphrase",
+   "q": "which divergence a second-order preconditioner should minimise",
+   "expect_papers": [
+    "2610.08534"
+   ]
+  },
+  {
+   "id": "hix-19",
+   "type": "indexed_paraphrase",
+   "q": "optimizer that keeps a much longer memory of past gradients than usual momentum",
+   "expect_papers": [
+    "2409.03137"
+   ]
+  },
+  {
+   "id": "hxt-00",
+   "type": "exact_term",
+   "q": "how does FedIT affect memory use and training speed",
+   "expect_papers": [
+    "2609.06073"
+   ],
+   "evidence_regex": "\\bFedIT\\b"
+  },
+  {
+   "id": "hxt-01",
+   "type": "exact_term",
+   "q": "what are the main experimental results for ArabicMMLU",
+   "expect_papers": [
+    "2604.25578"
+   ],
+   "evidence_regex": "\\bArabicMMLU\\b"
+  },
+  {
+   "id": "hxt-02",
+   "type": "exact_term",
+   "q": "how is EQUIV defined and when does it help",
+   "expect_papers": [
+    "2610.13036"
+   ],
+   "evidence_regex": "\\bEQUIV\\b"
+  },
+  {
+   "id": "hxt-03",
+   "type": "exact_term",
+   "q": "NucGD compared with existing baselines on large language models",
+   "expect_papers": [
+    "2603.22824"
+   ],
+   "evidence_regex": "\\bNucGD\\b"
+  },
+  {
+   "id": "hxt-04",
+   "type": "exact_term",
+   "q": "how does AFQMC affect memory use and training speed",
+   "expect_papers": [
+    "2303.10845"
+   ],
+   "evidence_regex": "\\bAFQMC\\b"
+  },
+  {
+   "id": "hxt-05",
+   "type": "exact_term",
+   "q": "what are the main experimental results for MomentumV",
+   "expect_papers": [
+    "2410.14574"
+   ],
+   "evidence_regex": "\\bMomentumV\\b"
+  },
+  {
+   "id": "hxt-06",
+   "type": "exact_term",
+   "q": "how is Think-DPO defined and when does it help",
+   "expect_papers": [
+    "2609.00791"
+   ],
+   "evidence_regex": "\\bThink\\-DPO\\b"
+  },
+  {
+   "id": "hxt-07",
+   "type": "exact_term",
+   "q": "Full-QKV compared with existing baselines on large language models",
+   "expect_papers": [
+    "2605.08933"
+   ],
+   "evidence_regex": "\\bFull\\-QKV\\b"
+  },
+  {
+   "id": "hxt-08",
+   "type": "exact_term",
+   "q": "how does POLARNS affect memory use and training speed",
+   "expect_papers": [
+    "2605.16311"
+   ],
+   "evidence_regex": "\\bPOLARNS\\b"
+  },
+  {
+   "id": "hxt-09",
+   "type": "exact_term",
+   "q": "what are the main experimental results for BlinkDL",
+   "expect_papers": [
+    "2509.03378"
+   ],
+   "evidence_regex": "\\bBlinkDL\\b"
+  },
+  {
+   "id": "hxt-10",
+   "type": "exact_term",
+   "q": "how is Polyak-GD defined and when does it help",
+   "expect_papers": [
+    "2312.00209"
+   ],
+   "evidence_regex": "\\bPolyak\\-GD\\b"
+  },
+  {
+   "id": "hxt-11",
+   "type": "exact_term",
+   "q": "Holm-SF compared with existing baselines on large language models",
+   "expect_papers": [
+    "2612.22004"
+   ],
+   "evidence_regex": "\\bHolm\\-SF\\b"
+  },
+  {
+   "id": "hxt-12",
+   "type": "exact_term",
+   "q": "how does AdagradPower affect memory use and training speed",
+   "expect_papers": [
+    "2505.24275"
+   ],
+   "evidence_regex": "\\bAdagradPower\\b"
+  },
+  {
+   "id": "hxt-13",
+   "type": "exact_term",
+   "q": "what are the main experimental results for RandHash",
+   "expect_papers": [
+    "2305.13999"
+   ],
+   "evidence_regex": "\\bRandHash\\b"
+  },
+  {
+   "id": "hxt-14",
+   "type": "exact_term",
+   "q": "how is ComFedL defined and when does it help",
+   "expect_papers": [
+    "2608.12710"
+   ],
+   "evidence_regex": "\\bComFedL\\b"
+  },
+  {
+   "id": "hxt-15",
+   "type": "exact_term",
+   "q": "ExpertsInt8 compared with existing baselines on large language models",
+   "expect_papers": [
+    "2408.12570"
+   ],
+   "evidence_regex": "\\bExpertsInt8\\b"
+  },
+  {
+   "id": "hxt-16",
+   "type": "exact_term",
+   "q": "how does SPECSAM-ADAMW affect memory use and training speed",
+   "expect_papers": [
+    "2607.26001"
+   ],
+   "evidence_regex": "\\bSPECSAM\\-ADAMW\\b"
+  },
+  {
+   "id": "hxt-17",
+   "type": "exact_term",
+   "q": "what are the main experimental results for BioTIER",
+   "expect_papers": [
+    "2611.26358"
+   ],
+   "evidence_regex": "\\bBioTIER\\b"
+  },
+  {
+   "id": "hxt-18",
+   "type": "exact_term",
+   "q": "how is PolarMuon defined and when does it help",
+   "expect_papers": [
+    "2505.21799"
+   ],
+   "evidence_regex": "\\bPolarMuon\\b"
+  },
+  {
+   "id": "hxt-19",
+   "type": "exact_term",
+   "q": "SynLogic compared with existing baselines on large language models",
+   "expect_papers": [
+    "2604.02007"
+   ],
+   "evidence_regex": "\\bSynLogic\\b"
+  }
+ ]
+}

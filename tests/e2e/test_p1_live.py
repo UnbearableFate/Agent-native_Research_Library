@@ -218,6 +218,9 @@ def test_30_known_answer_queries(lib: Library) -> None:
         )
         # evidence must carry stable IDs and bounded excerpts
         for r in out["results"][:1]:
+            if not r["matches"]:  # found by title and abstract: the abstract is the evidence
+                assert r["paper_id"] and r["abstract"]
+                continue
             m = r["matches"][0]
             assert m["chunk_id"] and m["paper_id"] and len(m["text"]) <= 710
     lat = sorted(r["latency_ms"] for r in rows)

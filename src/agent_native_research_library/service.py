@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from . import annotations as notes
-from . import dossiers, native_text
+from . import dossiers, native_text, search_index
 from .identifiers import InvalidIdentifier, parse_identifier
 from .labels import optional_task_label
 from .library import Library, LibraryError, dataset_owner
@@ -668,6 +668,7 @@ def doctor(lib: Library) -> dict[str, Any]:
             f"{cfg.parser.primary} ({cfg.parser.mineru_tier}) is reachable only from inside the "
             "compose network; validated by indexing, not probed from the host",
         )
+    add("search_index", *_search_index_check(lib))
     # queue
     js = lib.registry.jobs_summary()
     failed = js["by_state"].get("permanent_failure", 0)
@@ -680,6 +681,21 @@ def doctor(lib: Library) -> dict[str, Any]:
         else "ok"
     )
     return {"status": worst, "checks": checks}
+
+
+def _search_index_check(lib: Library) -> tuple[str, str]:
+    """How far the local search index is behind the library."""
+    s = search_index.status(lib)
+    if s["status"] != "ok":
+        return "warn", f"{s['reason']}: a worker builds it, or run `search-index sync`"
+    behind = s["papers"] - s["papers_indexed"] or s["documents"] - s["documents_indexed"]
+    if lib.cfg.ragflow.enabled:
+        behind = behind or s["papers"] - s["paper_vectors"]
+    return "warn" if behind else "ok", (
+        f"papers {s['papers_indexed']}/{s['papers']} (vectors {s['paper_vectors']}), "
+        f"parsed documents {s['documents_indexed']}/{s['documents']}, "
+        f"native-only PDFs {s['native_only_pdfs']}"
+    )
 
 
 __all__ = [

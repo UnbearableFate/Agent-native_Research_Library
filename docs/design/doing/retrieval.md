@@ -1,0 +1,48 @@
+# Retrieval: paper vectors and a local lexical index
+
+Status: implemented on `feature/retrieval-quality` (2026-12-23), not deployed. Measurements: [reports/R1.md](../../../reports/R1.md).
+
+## Why
+
+Before this design only parsed PDF chunks were searched well. On the production library of 2026-12-23, 5,315 of 6,535 papers had no full text and `search_local` could not find any of them, not even by exact title. RAGFlow's "lexical" leg added no recall: its first pass filters vector candidates by the text query and only reorders them, so a rare term that the vectors missed stayed missed. Native PDF passages were a separate corpus merged by rank, so they took half of the result slots with fragments of a few dozen characters.
+
+## Ranking
+
+Scores are never compared across rankings; only ranks are fused (reciprocal rank fusion, `k = 10`).
+
+| Ranking | `level="passage"` | `level="paper"` |
+| --- | --- | --- |
+| Vector | RAGFlow, chunk vectors (vector weight only, passage instruction) | The same, reduced to papers, taken in turn with the title-and-abstract vectors (paper instruction) |
+| Lexical | BM25 over chunk and native units | BM25 over paper, chunk and native units, reduced to papers |
+| Text snapshots | Their own full-text index | The same, reduced to papers |
+
+At paper level the two vector rankings are interleaved before fusion: a paper without full text can only be in the title-and-abstract one, and a paper whose evidence is in a passage may only be high in the other. Fusing four separate lists penalized every paper that had no full text.
+
+A passage result shows at most five passages of one paper; a paper result shows three. A paper found only by title and abstract has no `matches` and shows an excerpt of its abstract; `full_text_held` says whether there is a file to read.
+
+`find_similar_papers` ranks by the cosine of the title-and-abstract vectors (documents, no instruction).
+
+## The local index
+
+`<home>/search/index.sqlite3` (`search_index.py`) is derived data outside the registry, so it needs no registry migration and is not backed up.
+
+| Source | Key | Units | Stamp |
+| --- | --- | --- | --- |
+| `paper` | paper id | title and abstract; one vector | title and abstract |
+| `chunk` | RAGFlow document id | parsed chunks with their page, text and section | chunk count and title |
+| `native` | PDF digest | windows of at most 700 characters of each page | publication and title |
+
+All units share one FTS5 table (title, section, body), so one BM25 ranking covers them. A PDF that RAGFlow holds as indexed is searched as chunks and has no native source. The section of a chunk is the heading in force where it starts, by the heuristics of `outline.py`; it is a navigation aid, not a citation.
+
+A query names the sources its registry snapshot allows. A stale source is therefore not served: chunks of a document that is no longer indexed are not eligible, and a native passage is served only while its publication is the one the read path serves (checked again before the response).
+
+Writers: the index job (chunks of the document it finished), the native extraction job, a native withdrawal, and `sync`, which the worker runs in bounded passes while idle and `search-index sync` runs in one go. A worker that does not run index jobs makes no RAGFlow or embedding call.
+
+## Failure behaviour
+
+A vector outage returns the lexical and snapshot rankings with a note, only when the local index holds something in the requested scope; otherwise it is an error. `legs` reports each ranking and what it could not cover: documents without chunks, PDFs without text, papers without a row or a vector. Ownership and fingerprint errors never degrade.
+
+## Decided against
+
+* **Title or section text in the chunk vectors.** On the P3 corpus (6,155 chunks, exact nearest neighbours), a title prefix raised paper MRR of the vector ranking from 0.89 to 0.95 but lowered passage hit@10 from 0.92 to 0.89; after fusion with BM25 neither prefix gained anything (passage hit@10 0.92–0.93 against 0.93, evidence 0.76–0.80 against 0.80). Paper vectors already carry the title. Changing it would mean parsing and indexing every PDF again.
+* **A second RAGFlow dataset for titles and abstracts.** It would take a parse job per paper; 6,535 vectors embed locally in minutes and a brute-force cosine over them takes milliseconds.

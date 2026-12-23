@@ -14,6 +14,7 @@ from agent_native_research_library import mcp_server
 INTEGRATIONS = Path(__file__).resolve().parents[2] / "integrations"
 CORE = {
     "search_local",
+    "find_similar_papers",
     "get_paper",
     "read_paper",
     "record_access",

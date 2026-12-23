@@ -58,6 +58,11 @@ def prompt_for(role: Role) -> str:
     return _PROMPTS[role]
 
 
+def paper_document(title: str, abstract: str) -> str:
+    """A paper as a document (model card formatting): embedded with ``Role.DOCUMENT``."""
+    return f"Title: {title}\n\nAbstract: {abstract}" if abstract else f"Title: {title}"
+
+
 class InputTooLongError(ValueError):
     """An input exceeds the configured token bound; we never truncate silently."""
 

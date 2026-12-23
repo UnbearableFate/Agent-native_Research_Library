@@ -50,6 +50,10 @@ Rerun after moving a checkout or changing configuration. Recognized WSL registra
 
 Existing healthy services are checked without replacing containers. Use `deploy --refresh-stack` during a maintenance window after changing stack paths, model settings or ports. Preserve the vendor checkout's private environment, service secrets, Docker volumes and golden vectors. An existing project must retain matching credentials. A new independent stack needs a distinct project, ports, data locations, configuration, secrets and dataset. Protect and migrate the data separately. Deployment never restores a snapshot, resets a dataset, requeues all PDFs or replaces a frozen adapter automatically. For restored holdings check archive integrity and ownership before starting workers. Choose a fresh dataset when rebuilding independently, then use `research-library reindex` once.
 
+## Search index
+
+The worker builds `<library.home>/search/index.sqlite3` while idle and keeps it current: a lexical row and a SPECTER3 vector per paper, the parsed chunks of indexed documents and the native text of the other PDFs. It is derived data, not backed up, and no registry migration is involved. After switching a library to this release the index does not exist yet; search then ranks PDF chunks by vector only until the worker has built it. To build it at once, run `research-library search-index sync` as the library owner (on 6,535 papers and 1,233 parsed documents: about 8 minutes, mostly embedding and chunk listing; 0.5 GiB), and check `research-library search-index status`. Releases before it kept a native-text index in `<library.home>/native/search.sqlite3*`; delete those files once the switch is verified.
+
 ## Guarded Unix site
 
 A guarded installation uses a separate identity check on the host. Explicitly enable it in the overrides on each participating machine.

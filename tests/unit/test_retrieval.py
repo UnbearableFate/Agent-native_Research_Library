@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from agent_native_research_library import service
+from agent_native_research_library import search_index, service
 from agent_native_research_library.embedding.model import PASSAGE_INSTRUCTION
 from agent_native_research_library.library import Library, LibraryError
 from agent_native_research_library.ragflow import RagflowError
@@ -11,10 +11,10 @@ from tests.conftest import FakeRagflow, submit_pdf
 
 
 def test_rrf_fuses_ranks_not_scores() -> None:
-    s = rrf({"dense": ["a", "b", "c"], "lexical": ["c", "b", "d"]})
+    s = rrf({"dense": {"a": 1, "b": 2, "c": 3}, "lexical": {"c": 1, "b": 2, "d": 3}})
     assert s["b"] > s["a"] and s["c"] > s["a"]  # b, c found by both legs
     assert set(s) == {"a", "b", "c", "d"}
-    assert s["a"] == pytest.approx(1 / 61)
+    assert s["a"] == pytest.approx(1 / 11)
 
 
 def test_dense_question_prefixes_exactly_once() -> None:
@@ -30,7 +30,7 @@ def _indexed_paper(lib: Library, fake_rf: FakeRagflow) -> tuple[str, str]:
     return r["paper_id"], doc_id
 
 
-def test_search_local_uses_two_legs_and_reports_provenance(
+def test_search_local_fuses_vector_and_lexical_ranks_with_provenance(
     lib: Library, fake_rf: FakeRagflow
 ) -> None:
     pid, doc = _indexed_paper(lib, fake_rf)
@@ -38,59 +38,52 @@ def test_search_local_uses_two_legs_and_reports_provenance(
 
     def retrieve(question: str, dataset_ids: list[str], **kw: object) -> dict:
         calls.append((question, kw["keywords_similarity_weight"]))  # type: ignore[arg-type]
-        order = ["c1", "c0"] if kw["keywords_similarity_weight"] == 0.0 else ["c0", "c2"]
         return {
             "chunks": [
                 {
-                    "id": f"{doc}-{i}",
+                    "id": f"{doc}-c{i}",
                     "document_id": doc,
-                    "content": f"text {i}",
+                    "content": f"chunk {i} text",
                     "positions": [[3, 0, 1, 0, 1]],
                     "vector_similarity": 0.7,
-                    "term_similarity": 0.1,
                 }
-                for i in order
+                for i in (1, 0)
             ]
         }
 
     fake_rf.retrieve = retrieve  # type: ignore[method-assign]
-    out = search_local(lib, "refresh interval", top_k=5)
-    q_dense = next(c for c in calls if c[1] == 0.0)[0]
-    q_lex = next(c for c in calls if c[1] == 1.0)[0]
-    assert q_dense.startswith("Instruct: ") and q_lex == "refresh interval"  # prefix only on dense
+    out = search_local(lib, "0", top_k=5)
+    assert calls == [(dense_question("0"), 0.0)]  # one remote leg: vector rank only
     top = out["results"][0]
-    assert top["chunk_id"].endswith("c0") and set(top["legs"]) == {"dense", "lexical"}  # both legs
+    assert top["chunk_id"] == f"{doc}-c0" and set(top["legs"]) == {"dense", "lexical"}
     assert top["page"] == 3 and top["section"] is None  # unknown stays unknown
     assert top["paper_id"] == pid and top["dataset"] == "papers-passages-specter3-v1"
     assert top["model"] == "allenai/specter3-base" and out["fingerprint_id"]
 
 
-def test_one_failed_leg_is_reported_not_hidden(lib: Library, fake_rf: FakeRagflow) -> None:
-    _, doc = _indexed_paper(lib, fake_rf)
+def test_a_failed_vector_leg_is_reported_not_hidden(lib: Library, fake_rf: FakeRagflow) -> None:
+    _indexed_paper(lib, fake_rf)
 
-    def retrieve(question: str, dataset_ids: list[str], **kw: object) -> dict:
-        if kw["keywords_similarity_weight"] == 1.0:
-            raise RagflowError("HTTP 503", retryable=True)
-        return {
-            "chunks": [{"id": f"{doc}-c0", "document_id": doc, "content": "t", "positions": []}]
-        }
+    def boom(*a: object, **k: object) -> dict:
+        raise RagflowError("HTTP 503", retryable=True)
 
-    fake_rf.retrieve = retrieve  # type: ignore[method-assign]
-    out = search_local(lib, "q")
-    assert out["legs"]["lexical"]["status"] == "error" and out["legs"]["dense"]["status"] == "ok"
-    assert out["results"] and out["results"][0]["page"] is None  # no invented page number
+    fake_rf.retrieve = boom  # type: ignore[method-assign]
+    out = search_local(lib, "chunk")
+    assert out["legs"]["dense"]["status"] == "error" and out["legs"]["lexical"]["status"] == "ok"
+    assert out["results"] and "absence" in out["note"]
 
 
 def test_empty_library_reports_why_no_pdf_search_ran(lib: Library, fake_rf: FakeRagflow) -> None:
     result = search_local(lib, "8-bit Adam")
     assert result["results"] == []
-    assert result["legs"]["pdf"]["status"] == "skipped"
+    assert result["legs"]["dense"]["status"] == "skipped"
     assert result["legs"]["text"]["status"] == "ok"
     assert not fake_rf.datasets
 
 
-def test_both_legs_failing_is_an_error(lib: Library, fake_rf: FakeRagflow) -> None:
+def test_an_outage_without_a_local_index_is_an_error(lib: Library, fake_rf: FakeRagflow) -> None:
     _indexed_paper(lib, fake_rf)
+    search_index.path(lib).unlink()
 
     def boom(*a: object, **k: object) -> dict:
         raise RagflowError("down", retryable=True)

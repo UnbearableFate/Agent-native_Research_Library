@@ -20,7 +20,7 @@ from .config import Config, load_config
 from .export import cli as export_cli
 from .library import Library, LibraryError, unix_uid
 from .ragflow import RagflowError
-from .retrieval import read_paper, search_local
+from .retrieval import read_paper, search_local, similar_papers
 from .security import redact
 from .worker import Worker
 
@@ -49,6 +49,8 @@ native_app = typer.Typer(
     help="Native PDF text: the local, index-independent text of archived PDFs (operator steps).",
 )
 app.add_typer(native_app, name="native")
+index_app = typer.Typer(no_args_is_help=True, help="The local search index (derived data).")
+app.add_typer(index_app, name="search-index")
 review_app = typer.Typer(
     no_args_is_help=True, help="Review records bound to the exact inputs a reviewer saw."
 )
@@ -171,14 +173,13 @@ def search(
         bool,
         typer.Option(
             "--local-only",
-            help="search only local text (snapshots and native PDF text); never contacts RAGFlow "
-            "or the embedding service",
+            help="lexical search of the local indexes only; never contacts RAGFlow or the "
+            "embedding service",
         ),
     ] = False,
     json_out: JsonOpt = False,
 ) -> None:
-    """Search material in the local library. A hit with text_source=native is a lexical lead
-    from an archived PDF: read the page before relying on it."""
+    """Search the local library. A hit is a lead: read the paper before relying on it."""
     filters = {
         key: value for key, value in (("project", project), ("source_kind", source_kind)) if value
     }
@@ -197,6 +198,49 @@ def search(
             f"{r['score']:.4f} [{r.get('title') or r['paper_id'][:8]}] {loc}: {r['text'][:110]!r}"
         )
     _emit(out, json_out, "\n".join(lines) or "(no results)")
+
+
+@app.command()
+@_guard
+def similar(
+    paper_id: Annotated[str, typer.Argument(help="a paper id or identifier")],
+    top_k: int = 10,
+    project: Annotated[str | None, typer.Option(help="restrict to a project")] = None,
+    json_out: JsonOpt = False,
+) -> None:
+    """Papers in the library closest to one paper by title and abstract."""
+    out = similar_papers(_lib(), paper_id, top_k=top_k, filters={"project": project})
+    lines = [f"{r['score']:.4f} {r.get('title') or r['paper_id']}" for r in out["results"]]
+    _emit(out, json_out, "\n".join(lines) or "(no results)")
+
+
+@index_app.command("sync")
+@_guard
+def search_index_sync(
+    rebuild: Annotated[
+        bool, typer.Option("--rebuild", help="clear the index first, then build it again")
+    ] = False,
+    json_out: JsonOpt = False,
+) -> None:
+    """Bring the local search index up to date: titles and abstracts (with their vectors), the
+    chunks of indexed documents and the native text of the other PDFs. A running worker does the
+    same while idle."""
+    from . import search_index
+
+    out = search_index.sync(_lib(), rebuild=rebuild)
+    _emit(out, json_out, json.dumps(out, ensure_ascii=False))
+    if out.get("status"):  # unavailable or damaged (see out["recovery"])
+        raise typer.Exit(1)
+
+
+@index_app.command("status")
+@_guard
+def search_index_status(json_out: JsonOpt = False) -> None:
+    """How much of the library the local search index covers."""
+    from . import search_index
+
+    out = search_index.status(_lib())
+    _emit(out, json_out, json.dumps(out, ensure_ascii=False))
 
 
 @app.command("import")
@@ -1076,32 +1120,12 @@ def native_backfill(
     json_out: JsonOpt = False,
 ) -> None:
     """Queue native extraction for archived PDFs without current native text (resumable: run it
-    again to continue; a worker running native_extract does the work), and bring the native
-    search index in line with the cache (reads pages, never re-extracts)."""
-    from . import native_search, native_text
+    again to continue; a worker running native_extract does the work)."""
+    from . import native_text
 
     lib = _lib()
     out = native_text.backfill(lib, limit=limit, retry_failed=retry_failed, version_ids=version)
-    out["search_index"] = native_search.reconcile(lib, version_ids=version)
     _emit(out, json_out, json.dumps(out, ensure_ascii=False))
-
-
-@native_app.command("search-repair")
-@_guard
-def native_search_repair(
-    rebuild: Annotated[
-        bool, typer.Option("--rebuild", help="clear the search index first, then rebuild it")
-    ] = False,
-    json_out: JsonOpt = False,
-) -> None:
-    """Reconcile the native search index with the cache: index missing, replaced or partial
-    entries and remove rows nothing serves. No extraction jobs."""
-    from . import native_search
-
-    out = native_search.reconcile(_lib(), rebuild=rebuild)
-    _emit(out, json_out, json.dumps(out, ensure_ascii=False))
-    if out.get("status") == "damaged":  # needs the offline step in out["recovery"]
-        raise typer.Exit(1)
 
 
 @native_app.command("status")

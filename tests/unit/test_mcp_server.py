@@ -19,6 +19,7 @@ EXPECTED = {
     "get_progress",
     "get_search_receipts",
     "search_local",
+    "find_similar_papers",
     "submit_survey",
     "get_survey_status",
     "get_dossier",

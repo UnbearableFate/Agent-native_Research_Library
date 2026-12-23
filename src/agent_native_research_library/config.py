@@ -244,6 +244,10 @@ class Config(_Model):
     def native_dir(self) -> Path:
         return self.home / "native"
 
+    @property
+    def search_dir(self) -> Path:
+        return self.home / "search"
+
     def secret(self, env_name: str) -> str | None:
         return os.environ.get(env_name) or None
 

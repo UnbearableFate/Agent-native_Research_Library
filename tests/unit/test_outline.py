@@ -502,19 +502,16 @@ def test_an_indexed_version_keeps_each_lead_in_its_own_coordinates(
     assert out["outline"] == EXPECTED and out["readiness"]["index"] == "indexed"
     assert observations(lib) == before
 
-    # a search answers from both corpora, each hit in its own coordinates
+    # search serves an indexed version as its parsed chunks, in the parser's coordinates
     fake_rf.retrieve_results = [
         {"id": "t", "document_id": doc, "content": "Table 1: Final loss | 2.73",
          "positions": [[9, 0, 0, 0, 0]]}
     ]  # fmt: skip
     hits = retrieval.search_local(lib, "Final loss")["results"]
-    native = next(h for h in hits if h.get("text_source") == "native")
-    parsed = next(h for h in hits if h.get("text_source") != "native")
-    assert (native["page"], parsed["page"]) == (3, 9)
-    read = retrieval.read_paper(
-        lib, pid, version_id=vid, source="native", page=3, offset=native["offset"]
-    )
-    assert "Table 1: Final loss" in read["text"]  # the hit's region of physical page 3
+    [parsed] = [h for h in hits if h["chunk_id"] == "t"]
+    assert parsed["page"] == 9 and not any(h.get("text_source") == "native" for h in hits)
+    read = retrieval.read_paper(lib, pid, version_id=vid, source="native", page=3)
+    assert "Table 1: Final loss" in read["text"]  # physical page 3
     assert read["coverage"]["page_mapping"] == "physical PDF pages (1-based)"
     indexed = retrieval.read_paper(lib, pid, version_id=vid, source="index", page=9)
     assert "Table 1: Final loss | 2.73" in indexed["text"]

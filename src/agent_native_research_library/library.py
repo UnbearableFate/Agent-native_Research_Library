@@ -16,7 +16,7 @@ from typing import Any
 import httpx
 
 from .config import Config
-from .embedding.model import DOCUMENT_FORMAT_VERSION, INSTRUCTION_VERSION
+from .embedding.model import DOCUMENT_FORMAT_VERSION, INSTRUCTION_VERSION, Role
 from .errors import DatasetNotOurs, LibraryMoved
 from .errors import LibraryError as LibraryError  # re-exported: callers import it from here
 from .identifiers import InvalidIdentifier, parse_identifier
@@ -114,6 +114,28 @@ class Library:
         except (httpx.HTTPError, ValueError) as e:
             raise LibraryError(
                 "embedding_unavailable", f"embedding service not reachable: {type(e).__name__}"
+            ) from e
+
+    def encode(self, texts: list[str], role: Role) -> tuple[list[list[float]], str]:
+        """Unit vectors of ``texts`` from the embedding service, which adds the instruction of
+        ``role``, and the fingerprint of the runtime that made them."""
+        c = self.cfg.embedding
+        key = self.cfg.secret(c.api_key_env)
+        try:
+            r = httpx.post(
+                c.base_url.rstrip("/") + "/internal/encode",
+                json={"role": role.value, "texts": texts},
+                headers={"Authorization": f"Bearer {key}"} if key else {},
+                timeout=c.timeout_s,
+            )
+            if r.status_code == 413:
+                raise LibraryError("embedding_input_too_long", "an input exceeds the token limit")
+            r.raise_for_status()
+            body = r.json()
+            return body["vectors"], str(body["fingerprint_id"])
+        except (httpx.HTTPError, ValueError, KeyError) as e:
+            raise LibraryError(
+                "embedding_unavailable", f"embedding service failed: {type(e).__name__}"
             ) from e
 
     def current_fingerprint(self) -> dict[str, Any]:

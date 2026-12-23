@@ -95,8 +95,7 @@ def prune_backups(dest_root: Path, keep: int, *, protect: Path | None = None) ->
 def _copy_native(source: Path, target: Path) -> None:
     """Copy a quiescent native cache, preserving publication IDs and revocations.
 
-    Skip unpublished scratch files. SQLite backup includes committed WAL frames;
-    never transfer locks, journals or shared memory between filesystems.
+    Skip unpublished scratch files.
     """
     if not source.is_dir():
         return
@@ -110,23 +109,6 @@ def _copy_native(source: Path, target: Path) -> None:
                 source / copied.relative_to(target)
             ):
                 raise LibraryError("copy_failed", f"native publication mismatch: {copied}")
-    index = source / "search.sqlite3"
-    if not index.is_file():
-        return
-    try:
-        with (
-            contextlib.closing(
-                sqlite3.connect(index.resolve().as_uri() + "?mode=ro", uri=True)
-            ) as src,
-            contextlib.closing(sqlite3.connect(target / index.name)) as dst,
-        ):
-            (target / index.name).chmod(0o600)
-            src.backup(dst)
-            dst.execute("PRAGMA journal_mode=DELETE")
-            if dst.execute("PRAGMA quick_check").fetchone() != ("ok",):
-                raise LibraryError("copy_failed", "native search snapshot failed quick_check")
-    except sqlite3.Error as e:
-        raise LibraryError("copy_failed", f"native search snapshot failed: {e}") from e
 
 
 def _require_idle(c: sqlite3.Connection) -> None:

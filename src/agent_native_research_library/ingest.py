@@ -12,7 +12,7 @@ import time
 from datetime import UTC, datetime
 from typing import Any, BinaryIO
 
-from . import novelty
+from . import novelty, search_index
 from .errors import DatasetNotOurs, LibraryMoved
 from .identifiers import safe_filename_component
 from .library import FingerprintMismatch, Library, LibraryError, fingerprint_digest
@@ -272,6 +272,7 @@ def _poll(
             parse_finished_at=utcnow(),
         )
         vstate(VersionState.INDEXED)
+        search_index.add_document(lib, remote.id)  # never raises
         novelty.verify_pending_for_version(lib, row["version_id"])  # never raises
         return {
             "state": "indexed",

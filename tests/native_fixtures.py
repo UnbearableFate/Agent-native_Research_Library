@@ -207,6 +207,12 @@ def sparse_pdf() -> bytes:
     return buf.getvalue()
 
 
+def pdf_of(*pages: str) -> bytes:
+    """One page per string, each padded so that it is not a sparse (gap) page."""
+    filler = "This sentence pads the page beyond the sparse-page threshold of the extractor."
+    return lines_pdf([[line, filler] for line in pages])
+
+
 def lines_pdf(pages: list[list[str]]) -> bytes:
     """One column of lines per page, top to bottom (an empty page list entry: an empty page)."""
     font = _font()

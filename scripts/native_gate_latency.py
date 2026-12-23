@@ -297,7 +297,7 @@ def query_latency(search: Library, quote: str, runs: int = 20) -> dict[str, Any]
             t = time.monotonic()
             env = retrieval.search_local(search, q, local_only=True, top_k=10)
             xs.append(time.monotonic() - t)
-        out[name] = {**stats(xs), "results": len(env["results"]), "leg": env["legs"]["native"]}
+        out[name] = {**stats(xs), "results": len(env["results"]), "leg": env["legs"]["lexical"]}
     return out
 
 
@@ -370,6 +370,7 @@ def intake(pdf: Path, quote: str, trials: int, work: Path, mode: str) -> dict[st
             jid = submit(local_lib, inbox, body, f"search-{i}")
             searches.append(first_native_hit(search_lib, local_lib, jid, word))
         queries = query_latency(search_lib, quote)
+        side = side_index(local_lib)  # native sources leave the index once a PDF is indexed
         t0 = time.monotonic()  # each batch latency counts from the start of the batch submit
         jobs = [submit(local_lib, inbox, unique(data), f"batch-{i}") for i in range(5)]
         batch = [first_positive(local_lib, j, quote, t0) for j in jobs]
@@ -409,7 +410,7 @@ def intake(pdf: Path, quote: str, trials: int, work: Path, mode: str) -> dict[st
         "search_failures": sum(1 for s in searches if s == float("inf")),
         "remote_calls_during_local_only_search": refuse.calls + SearchLibrary.remote_calls,
         "native_query_seconds": queries,
-        "side_index": side_index(local_lib),
+        "side_index": side,
         "peak_rss_mib": round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024, 1),
         "batch_of_5_per_item_seconds_from_submit": stats(batch),
         "batch_of_5_all_positive_seconds": round(batch_all, 3),
@@ -424,15 +425,17 @@ def intake(pdf: Path, quote: str, trials: int, work: Path, mode: str) -> dict[st
 
 
 def side_index(lib: Library) -> dict[str, Any]:
-    from agent_native_research_library import native_search
+    from agent_native_research_library import search_index
 
-    path = native_search.path(lib)
+    path = search_index.path(lib)
     with contextlib.closing(sqlite3.connect(path)) as c:
-        entries, pages_with_text = c.execute(
-            "SELECT COUNT(*), (SELECT COUNT(DISTINCT digest || ':' || page) FROM passages) "
-            "FROM entries"
+        entries, passages = c.execute(
+            "SELECT COUNT(*), COALESCE(SUM(units), 0) FROM sources WHERE kind='native'"
         ).fetchone()
-        passages = c.execute("SELECT COUNT(*) FROM passages").fetchone()[0]
+        pages_with_text = c.execute(
+            "SELECT COUNT(DISTINCT u.source || ':' || u.page) FROM units u "
+            "JOIN sources s ON s.id=u.source WHERE s.kind='native'"
+        ).fetchone()[0]
     size = path.stat().st_size
     wal = Path(f"{path}-wal")
     return {

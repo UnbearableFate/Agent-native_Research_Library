@@ -11,6 +11,7 @@ import uuid
 from collections.abc import Callable
 from typing import Any
 
+from . import search_index
 from .errors import LibraryMoved
 from .ingest import LeaseLost, Outage, Permanent, Reschedule, Retry, handle_index
 from .library import Library, LibraryError
@@ -37,6 +38,10 @@ LOCAL_TYPES = ("survey_import", NATIVE)
 # prefers any other due job once (bounded fairness: no type starves; no latency bound either).
 IMPORT_RUN_CAP = 4
 LOCAL_RUN_CAP = 16
+# The search index is brought up to date when the queue is idle: at most this often, sooner while
+# a bounded pass still leaves work, each pass doing at most this much of each kind.
+INDEX_SYNC_S = 30.0
+INDEX_SYNC_LIMIT = 64
 
 
 def backoff(attempt: int) -> float:
@@ -236,6 +241,22 @@ class Worker:
         else:
             reg.finish_job(jid, self.owner, JobState.SUCCEEDED, result=result)
 
+    def sync_index(self) -> bool:
+        """One bounded pass over the search index; True when it made progress and has more to
+        do. Only a worker that runs index jobs calls RAGFlow or the embedding service. Never
+        raises except ``LibraryMoved``."""
+        remote = "index" in self.handlers
+        try:
+            report = search_index.sync(
+                self.lib, limit=INDEX_SYNC_LIMIT, documents=remote, vectors=remote
+            )
+        except LibraryMoved:
+            raise
+        except Exception:  # noqa: BLE001 -- the index is derived: the worker keeps running jobs
+            log.exception("search index sync failed")
+            return False
+        return search_index.pending(report)
+
     def run_until(
         self, job_ids: list[str], timeout_s: float, poll_s: float = 1.0
     ) -> dict[str, Any]:
@@ -269,10 +290,17 @@ class Worker:
         """Process jobs until interrupted. A library that ``relocate`` marked as moving or moved
         stops the worker (``library_moved``): start one with the new home's config."""
         log.info("worker %s started", self.owner)
+        next_sync = 0.0
         while True:
             try:
-                if not self.run_once():
-                    time.sleep(idle_sleep_s)
+                if self.run_once():
+                    next_sync = 0.0  # what it wrote is indexed as soon as the queue idles
+                    continue
+                if time.monotonic() >= next_sync and self.sync_index():
+                    continue  # more to index; a due job still comes first
+                if time.monotonic() >= next_sync:
+                    next_sync = time.monotonic() + INDEX_SYNC_S
+                time.sleep(idle_sleep_s)
             except KeyboardInterrupt:
                 log.info("worker stopping")
                 return

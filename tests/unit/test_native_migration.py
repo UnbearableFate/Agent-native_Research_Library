@@ -1,10 +1,8 @@
-import sqlite3
-from contextlib import closing
 from pathlib import Path
 
 import pytest
 
-from agent_native_research_library import maintenance, native_search
+from agent_native_research_library import maintenance, search_index
 from agent_native_research_library.library import Library, LibraryError
 
 
@@ -16,33 +14,16 @@ def test_native_cache_survives_transfer(lib: Library, tmp_path: Path, move: bool
     (root / publication).parent.mkdir(parents=True)
     (root / publication).write_text("published")
     (root / "pdfium/.staging").mkdir()
-    with closing(sqlite3.connect(root / "search.sqlite3")) as db:
-        assert db.execute("PRAGMA journal_mode=WAL").fetchone() == ("wal",)
-        db.execute("CREATE TABLE pages (body TEXT)")
-        db.execute("INSERT INTO pages VALUES ('committed')")
-        db.commit()
-        assert (root / "search.sqlite3-wal").stat().st_size > 0
-        if move:
-            maintenance.relocate(lib, target)
-        else:
-            backup = maintenance.backup(
-                lib, tmp_path / "bk", include_archive=True, include_native=True
-            )
-            assert backup["includes_native"]
-            maintenance.restore(Path(backup["path"]), target)
+    search_index.sync(lib, documents=False, vectors=False)
+    if move:
+        maintenance.relocate(lib, target)
+    else:
+        backup = maintenance.backup(lib, tmp_path / "bk", include_archive=True, include_native=True)
+        assert backup["includes_native"]
+        maintenance.restore(Path(backup["path"]), target)
     assert (target / "native" / publication).read_text() == "published"
     assert not (target / "native/pdfium/.staging").exists()
-    with closing(sqlite3.connect(target / "native/search.sqlite3")) as db:
-        assert db.execute("SELECT * FROM pages").fetchall() == [("committed",)]
-
-
-def test_broken_native_snapshot_aborts_move(lib: Library, tmp_path: Path) -> None:
-    lib.cfg.native_dir.mkdir(exist_ok=True)
-    (lib.cfg.native_dir / "search.sqlite3").write_bytes(b"not a sqlite database")
-    with pytest.raises(LibraryError, match="native search snapshot failed"):
-        maintenance.relocate(lib, tmp_path / "new")
-    assert lib.registry.relocation() is None
-    assert not (tmp_path / "new").exists()
+    assert not (target / "search").exists()  # derived: the next sync builds it
 
 
 def test_native_backup_rejects_worker_and_index_respects_move(lib: Library, tmp_path: Path) -> None:
@@ -52,6 +33,6 @@ def test_native_backup_rejects_worker_and_index_respects_move(lib: Library, tmp_
         maintenance.backup(lib, tmp_path / "bk", include_archive=True, include_native=True)
     assert exc.value.code == "worker_busy"
     lib.registry.set_meta("moving_to", str(tmp_path / "dest"))
-    with pytest.raises(LibraryError) as exc, native_search._writer(lib):
+    with pytest.raises(LibraryError) as exc, search_index._writer(lib):
         pytest.fail("index write allowed")
     assert exc.value.code == "library_moved"

@@ -152,6 +152,5 @@ def test_mixed_results_survive_pdf_service_outage(
 
     monkeypatch.setattr(fake_rf, "retrieve", down)
     result = retrieval.search_local(lib, "optimizer_state_dtype", filters={"project": "survey"})
-    assert [r["paper_id"] for r in result["results"]] == [pid] and result["legs"]["pdf"][
-        "status"
-    ] == "error"
+    assert [r["paper_id"] for r in result["results"]] == [pid]
+    assert result["legs"]["dense"]["status"] == "error"

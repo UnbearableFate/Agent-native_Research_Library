@@ -11,8 +11,8 @@ from agent_native_research_library.config import load_config
 from agent_native_research_library.errors import LibraryError
 from agent_native_research_library.worker import Worker
 from scripts.retirement import drill
+from tests.native_fixtures import pdf_of
 from tests.unit.test_acquisition import grant as grant
-from tests.unit.test_native_search import pdf_of
 
 RETIRED = [
     "search",

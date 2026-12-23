@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import itertools
+import math
 import time
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -14,6 +15,7 @@ from agent_native_research_library.config import Config
 from agent_native_research_library.identifiers import parse_identifier
 from agent_native_research_library.library import Library
 from agent_native_research_library.ragflow import RagflowError, RemoteDoc
+from agent_native_research_library.text_index import _terms
 from agent_native_research_library.worker import Worker
 
 PINNED = {
@@ -211,9 +213,22 @@ def lib(tmp_path: Path, fake_rf: FakeRagflow, monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setattr(
         Library,
         "embedding_health",
-        lambda self, **kw: {"status": "ok", "fingerprint": dict(PINNED)},
+        lambda self, **kw: {"status": "ok", "fingerprint": dict(PINNED), "fingerprint_id": "fake"},
     )
+    monkeypatch.setattr(Library, "encode", fake_encode)
     return library
+
+
+def fake_encode(self: Library, texts: list[str], role: object) -> tuple[list[list[float]], str]:
+    """Bag-of-words unit vectors: texts that share words are close."""
+    out = []
+    for text in texts:
+        v = [0.0] * 64
+        for term in _terms(text):
+            v[hashlib.blake2b(term.encode(), digest_size=2).digest()[0] % 64] += 1.0
+        norm = math.sqrt(sum(x * x for x in v)) or 1.0
+        out.append([x / norm for x in v])
+    return out, "fake"
 
 
 @pytest.fixture(autouse=True)

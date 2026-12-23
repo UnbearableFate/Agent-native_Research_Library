@@ -95,7 +95,7 @@ def serve(case: str, trace: Path) -> None:
     mcp.add_middleware(Record())
 
     @mcp.tool
-    def search_local(query: str, top_k: int = 10) -> dict:
+    def search_local(query: str, top_k: int = 10, level: str = "passage") -> dict:
         """Search local holdings (papers already in the library)."""
         return {"results": local[:top_k]}
 

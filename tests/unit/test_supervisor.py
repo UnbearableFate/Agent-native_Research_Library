@@ -9,9 +9,9 @@ from agent_native_research_library.acquisition import ledger, provider, scouts, 
 from agent_native_research_library.acquisition import supervisor as su
 from agent_native_research_library.errors import LibraryError
 from agent_native_research_library.worker import Worker
+from tests.native_fixtures import pdf_of
 from tests.unit.test_acquisition import grant, start  # noqa: F401
 from tests.unit.test_acquisition_transfer import add, fake
-from tests.unit.test_native_search import pdf_of
 
 
 @pytest.fixture

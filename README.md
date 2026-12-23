@@ -51,7 +51,7 @@ from the checkout if not already configured. For a config other than `/etc/anrl/
 set to an absolute path, or set `env.RESEARCH_LIBRARY_CONFIG` on every split entry.
 Reload or restart the host after changes.
 
-The default `research-library-mcp` exposes 31 standard tools, including `acquisition` but not `dossier-write`. Restart all clients and verify protocol 4 after switching. Prefer a single lazy
+The default `research-library-mcp` exposes 32 standard tools, including `acquisition` but not `dossier-write`. Restart all clients and verify protocol 4 after switching. Prefer a single lazy
 or deferred registration if the host already defers individual schemas (including
 Pi built-in MCP with codemode, which starts all enabled servers). For hosts
 that load every schema on connection, use the [split example](integrations/pi/mcp.split.example.json):
@@ -62,7 +62,7 @@ if the host exposes all four directly, splitting saves no context.
 
 | `--profile` | Tools | Purpose |
 |---|---:|---|
-| `core` | 7 | Search papers and notes, inspect metadata, read originals, list/get dossiers, record access |
+| `core` | 8 | Search papers and notes, find similar papers, inspect metadata, read originals, list/get dossiers, record access |
 | `intake` | 5 | Submit materials, inspect submission receipts, progress and ingestion, requeue failed index jobs |
 | `research` | 12 | Managed acquisition, dispatch policy, search receipts, save notes, research reviews, local audit, selection and plans |
 | `dossier-write` | 5 | Explicit opt-in only: stage, save drafts, check receipts, freeze and validate |
@@ -77,7 +77,8 @@ in one process, e.g. `--profile core --profile intake --profile research` for su
 
 | Operation | Result |
 | --- | --- |
-| `search_local`, `search_annotations` | Find PDF passages, searchable UTF-8 snapshots and prior model-written notes. Filter original material by project or source category. |
+| `search_local`, `search_annotations` | `level="paper"` finds holdings by title, abstract and text, with or without full text; `level="passage"` finds PDF passages and searchable UTF-8 snapshots; `search_annotations` finds prior model-written notes. Filter original material by project or source category. |
+| `find_similar_papers` | Papers in the library closest to one paper by title and abstract. |
 | `get_paper`, `read_paper` | Resolve an identifier and inspect archived versions. Read the relevant PDF passage or text line range. |
 | `submit_survey(submission_id, project, items)` | Accept individual files, metadata or new notes on an existing version. Each accepted item has a durable job ID. Check all items for rejection before discarding your drafts. |
 | `get_survey_status`, `get_ingestion_status` | Recover a receipt or inspect import and indexing outcomes later. A worker can resume a queued import after restart. A job's status carries its version as it is now; `index_job` names the failed index job, its error code and the `next_action`. |
@@ -101,11 +102,15 @@ it does not know unless the marker names it (`dataset_not_ours`). `research-libr
 the config file, home, dataset and library id.
 
 To move a library: stop workers and writers, run `research-library relocate NEW_HOME`
-(includes native publications and the local search database), then point
+(includes native publications; the search index is rebuilt by the worker), then point
 `library.home` at `NEW_HOME` in the config file and restart the worker and the agent sessions. From
 the moment the move starts every process still using the old home can read but not write
 (`library_moved`); the old home is kept until you delete it. See
 [storage migration precautions](docs/fern01-storage-migration.md).
+
+## Retrieval
+
+Every query is ranked several ways and only the ranks are fused: SPECTER3 vectors (parsed PDF chunks in RAGFlow and, for papers, a title-and-abstract vector of every paper) and BM25 over a local index of titles, abstracts, chunks and the native text of PDFs RAGFlow does not hold. That index (`<home>/search/index.sqlite3`) is derived data: the worker keeps it current while idle, `research-library search-index sync` builds it in one go and `search-index status` or `doctor` show how far it is. [Design](docs/design/doing/retrieval.md), [measurements](reports/R1.md).
 
 ## Local operations
 

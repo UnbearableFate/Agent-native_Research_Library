@@ -626,11 +626,11 @@ def handle_native_extract(lib: Library, job: dict[str, Any]) -> dict[str, Any]:
     if guard is not None and guard.lost:
         raise LeaseLost(job["job_id"])
     result["rechecked"] = recheck_after_publication(lib, version["digest"])  # evidence first
-    from . import native_search
+    from . import search_index
 
     # the passages of the entry served now (also after ``reused``: a crash may have come between
     # publication and indexing); optional, never fails the job
-    result["search_index"] = native_search.index_quietly(lib, version["digest"])
+    result["search_index"] = search_index.add_native(lib, version["digest"])
     return result
 
 
@@ -759,11 +759,11 @@ def revoke(lib: Library, digest: str) -> dict[str, Any]:
                 moved.append(entry.name)
         if moved:
             _fsync_path(base)
-    from . import native_search
+    from . import search_index
 
     # outside the registry lock; only rows of the withdrawn publications (a later publication's
     # rows stay); a failure is harmless: queries drop rows of publications no longer served
-    removed = native_search.forget(lib, digest, withdrawn)
+    removed = search_index.forget_native(lib, digest, withdrawn)
     return {"digest": digest, "revoked": moved, "search_rows_removed": removed}
 
 

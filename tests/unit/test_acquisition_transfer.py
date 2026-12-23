@@ -12,9 +12,9 @@ from agent_native_research_library.acquisition import service as s
 from agent_native_research_library.acquisition import transfer as t
 from agent_native_research_library.errors import LibraryError
 from agent_native_research_library.worker import Worker
+from tests.native_fixtures import pdf_of
 from tests.unit.test_acquisition import grant, start  # noqa: F401
 from tests.unit.test_acquisition import run as managed_run  # noqa: F401
-from tests.unit.test_native_search import pdf_of
 
 
 def add(lib, run, ident="2101.12345v2"):

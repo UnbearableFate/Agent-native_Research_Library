@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from . import native_search, native_text
+from . import native_text, search_index
 from .errors import LibraryError
 from .labels import task_label
 from .library import Library
@@ -104,7 +104,7 @@ def _observe_native(lib: Library, items: list[dict[str, Any]]) -> None:
     the registry's read lock while it waits)."""
     # Only bound PDFs carry a digest; text snapshots already have their final native state.
     natives = [n for i in items if (n := i["native"]) is not None and "digest" in n]
-    searches = native_search.entry_states(lib, [n["digest"] for n in natives])
+    searches = search_index.entry_states(lib, [n["digest"] for n in natives])
     for n in natives:
         digest, latest = n.pop("digest"), n.pop("latest_job_state")
         cached = native_text.load(lib, digest)
