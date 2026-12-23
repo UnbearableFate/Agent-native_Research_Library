@@ -1,0 +1,41 @@
+Agent-native Research Library — third-party notices
+
+The project's Apache License 2.0 does not replace the licenses of third-party
+material, separately installed services or model weights.
+
+Included attribution
+
+The novelty-check skill retains the MIT notice for material credited to
+wanshuiyin (Copyright (c) 2026 wanshuiyin). See skills/novelty-check/LICENSE
+for the full terms. Retain that notice with copies or substantial portions
+of the covered material.
+
+Separately installed components
+
+The following notices identify key integrations, not a complete inventory
+of dependencies. The linked upstream terms govern their respective works.
+
+* RAGFlow v1.1.0 (InfiniFlow) — Apache License 2.0.
+  https://github.com/infiniflow/ragflow/blob/v1.1.0/LICENSE
+
+* SPECTER3-base (Ai2) — the pinned model card specifies Apache License 2.0.
+  https://huggingface.co/allenai/specter3-base/blob/6bacee4d34e870d3ea41680d2e176f46d844e5d4/README.md
+  https://www.apache.org/licenses/LICENSE-2.0
+
+* MinerU 4.4.1 (MinerU Team) — MinerU Open Source License, based on
+  Apache License 2.0 with additional terms. This project uses MinerU
+  for PDF parsing.
+  https://github.com/opendatalab/MinerU/blob/mineru-4.4.1-released/LICENSE.md
+
+  If you provide MinerU-based online services to third parties, prominently
+  disclose the use of MinerU in the relevant interface or public documentation.
+  Commercial use requires a separate license before continuing if you and
+  your affiliates, on a consolidated basis, exceed 100 million monthly active
+  users or USD 20 million in total monthly revenue. Failure to meet the
+  licensing or attribution requirements results in automatic termination.
+  See the linked license for the precise conditions and definitions.
+
+When redistributing software, images or model weights, check the terms for
+those exact artifacts and include all required licenses and notices. Papers
+and other content stored in a library remain subject to their own rights
+and access conditions.

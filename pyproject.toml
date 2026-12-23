@@ -3,6 +3,8 @@ name = "agent-native-research-library"
 version = "0.2.0"
 description = "Agent-native research library: shared paper archive, registry and retrieval facade over RAGFlow + MinerU + SPECTER3"
 readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES", "skills/novelty-check/LICENSE"]
 authors = [
     { name = "unbearablefate", email = "tylov.ohno@gmail.com" }
 ]
