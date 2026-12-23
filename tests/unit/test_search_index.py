@@ -181,6 +181,22 @@ def test_vectors_and_paper_rows_follow_the_registry_and_the_runtime(
         },
     )
     assert search_index.sync(lib)["vectors"]["updated"] == 1
+    assert search_index.sync(lib)["vectors"]["updated"] == 0
+
+    # the runtime changes between choosing the work and doing it: nothing is written
+    add_paper(lib, 2, "Quillwort", "third abstract")
+    seen: list[str] = []
+
+    def switching(self: Library, **kw: Any) -> dict[str, Any]:
+        seen.append("health")
+        return {"status": "ok", "fingerprint_id": "new-runtime" if len(seen) == 1 else "newer"}
+
+    monkeypatch.setattr(Library, "pinned_runtime", switching)
+    monkeypatch.setattr(Library, "embedding_health", switching)
+    with pytest.raises(LibraryError) as e:
+        search_index.sync(lib)
+    assert e.value.code == "embedding_drift"
+    monkeypatch.undo()
 
 
 def test_an_over_long_abstract_is_cut_until_the_service_accepts_it(
@@ -362,6 +378,21 @@ def test_backfill_never_caches_chunks_of_a_dataset_that_is_not_ours(
     assert fake_rf.list_calls == 0 and rows(lib, "chunk") == 0
 
 
+def test_a_dataset_ragflow_no_longer_has_does_not_block_the_others(
+    lib: Library, fake_rf: FakeRagflow
+) -> None:
+    indexed(lib, pdf_of("Old."), "arxiv:2402.10016v1")
+    [old] = fake_rf.datasets
+    lib.cfg.ragflow.primary_dataset = "papers-new"
+    indexed(lib, pdf_of("New."), "arxiv:2402.10017v1")
+    del fake_rf.datasets[old]
+    again = Library(lib.cfg, ragflow=fake_rf)  # type: ignore[arg-type] -- nothing verified yet
+    search_index.path(lib).unlink()
+    report = search_index.sync(again, limit=1)["documents"]
+    assert (report["updated"], report["failed"], report["error"]) == (1, 1, "dataset_unavailable")
+    assert rows(lib, "chunk") == 3
+
+
 def test_versions_sharing_bytes_are_searchable_each_in_its_own_way(lib: Library) -> None:
     data = pdf_of("The duckweed line.")
     r = submit_pdf(lib, "arxiv:2402.10014v1", data=data, project="a")
@@ -377,6 +408,24 @@ def test_versions_sharing_bytes_are_searchable_each_in_its_own_way(lib: Library)
     versions = [(plain["version_id"], digest), (parsed["version_id"], digest)]
     states = search_index.entry_states(lib, versions)
     assert [states[v]["passages"] for v, _ in versions] == [1, 3]  # native text; its own chunks
+
+
+def test_shared_bytes_are_not_found_by_another_papers_title(lib: Library) -> None:
+    data = pdf_of("The shared body line.")
+    for ident, title, project in (
+        ("arxiv:2402.10021v1", "Lilypad algorithm", "a"),
+        ("arxiv:2402.10022v1", "Pondweed algorithm", "b"),
+    ):
+        r = submit_pdf(lib, ident, data=data, project=project)
+        Worker(lib, types=["survey_import"]).run_once([r["job_id"]])
+        result = lib.registry.get_job(r["job_id"])["result"]
+        with lib.registry.write() as c:
+            c.execute("UPDATE papers SET title=? WHERE paper_id=?", (title, result["paper_id"]))
+        Worker(lib, types=["native_extract"]).run_once([result["native_job_id"]])
+    search_index.sync(lib)
+    for word in ("lilypad", "pondweed"):
+        assert not native_hits(retrieval.search_local(lib, word, local_only=True))
+    assert len(native_hits(retrieval.search_local(lib, "shared body", local_only=True))) == 2
 
 
 def test_a_document_that_cannot_be_listed_does_not_starve_the_others(
@@ -482,6 +531,78 @@ def test_revocation_and_replacement_never_serve_old_rows(
     [hit] = retrieval.search_local(lib, "adderstongue", local_only=True)["results"]
     assert hit["publication"] != old["publication"]
     assert hit["publication"] == native_text.publication(native_text.winner(lib, v["digest"]))
+
+
+def damage(win: native_text.NativeText, page: int) -> tuple[Path, bytes]:
+    """Change one page file without changing its size: only its hash check notices."""
+    where = win.root / win.manifest["pages"][page - 1]["file"]
+    good = where.read_bytes()
+    where.chmod(0o600)
+    where.write_bytes(bytes(b ^ 1 for b in good))
+    return where, good
+
+
+def test_a_failed_page_takes_no_place_from_a_readable_one(lib: Library) -> None:
+    long = " ".join(["frogbit"] * 400)  # more matching windows than a paper shows
+    r = ingest(lib, pdf_of(long, "One frogbit among other words here."), "arxiv:2402.10023v1")
+    win = native_text.winner(lib, version(lib, r["version_id"])["digest"])
+    assert win is not None
+    damage(win, 1)  # after the index was built
+    env = retrieval.search_local(lib, "frogbit", local_only=True)
+    assert [h["page"] for h in native_hits(env)] == [2] and env["legs"]["lexical"]["stale"] >= 1
+    [paper] = retrieval.search_local(lib, "frogbit", level="paper", local_only=True)["results"]
+    assert [m["page"] for m in paper["matches"]] == [2]
+
+
+def test_an_unreadable_corpus_does_not_hide_an_outage(
+    lib: Library, fake_rf: FakeRagflow, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    r = ingest(lib, pdf_of("The arrowhead line."), "arxiv:2402.10024v1")
+    indexed(lib, pdf_of("Other text."), "arxiv:2402.10025v1")
+    unlist(lib, fake_rf)
+    offline(fake_rf, monkeypatch)
+    assert retrieval.search_local(lib, "nothingmatches")["results"] == []  # readable: degrade
+    win = native_text.winner(lib, version(lib, r["version_id"])["digest"])
+    assert win is not None
+    damage(win, 1)
+    for query in ("arrowhead", "nothingmatches"):
+        with pytest.raises(LibraryError) as e:
+            retrieval.search_local(lib, query)
+        assert e.value.code == "ragflow_unavailable"
+
+
+def test_a_partial_entry_follows_which_pages_survive(
+    lib: Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    r = ingest(lib, pdf_of("Page one naiad.", "Page two sedge."), "arxiv:2402.10026v1")
+    win = native_text.winner(lib, version(lib, r["version_id"])["digest"])
+    assert win is not None
+    second, good = damage(win, 2)
+    monkeypatch.setattr(cli, "_lib", lambda: lib)
+    res = runner.invoke(cli.app, ["search-index", "sync", "--rebuild", "--json"])
+    assert res.exit_code == 1 and json.loads(res.output)["native"]["partial"] == 1, res.output
+    second.write_bytes(good)
+    damage(win, 1)  # as many windows survive, on the other page
+    assert search_index.sync(lib)["native"]["updated"] == 1
+    assert native_hits(retrieval.search_local(lib, "sedge", local_only=True))
+    assert search_index.sync(lib)["native"]["updated"] == 0
+
+
+def test_a_native_entry_that_cannot_be_indexed_fails_the_command(
+    lib: Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ingest(lib, pdf_of("The bulrush line."), "arxiv:2402.10027v1")
+    monkeypatch.setattr(cli, "_lib", lambda: lib)
+
+    def locked(*a: Any, **k: Any) -> Any:
+        raise sqlite3.OperationalError("database is locked")
+
+    with monkeypatch.context() as m:
+        m.setattr(search_index, "index_native", locked)
+        res = runner.invoke(cli.app, ["search-index", "sync", "--rebuild", "--json"])
+        assert res.exit_code == 1 and json.loads(res.output)["native"]["failed"] == 1, res.output
+    res = runner.invoke(cli.app, ["search-index", "sync", "--json"])
+    assert res.exit_code == 0, res.output
 
 
 def test_a_withdrawal_during_the_query_is_not_served(

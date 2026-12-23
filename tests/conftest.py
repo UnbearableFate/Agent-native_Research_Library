@@ -220,7 +220,8 @@ def lib(tmp_path: Path, fake_rf: FakeRagflow, monkeypatch: pytest.MonkeyPatch) -
 
 
 def fake_encode(self: Library, texts: list[str], role: object) -> tuple[list[list[float]], str]:
-    """Bag-of-words unit vectors: texts that share words are close."""
+    """Bag-of-words unit vectors: texts that share words are close. Made by the runtime the
+    health check names."""
     out = []
     for text in texts:
         v = [0.0] * 64
@@ -228,7 +229,7 @@ def fake_encode(self: Library, texts: list[str], role: object) -> tuple[list[lis
             v[hashlib.blake2b(term.encode(), digest_size=2).digest()[0] % 64] += 1.0
         norm = math.sqrt(sum(x * x for x in v)) or 1.0
         out.append([x / norm for x in v])
-    return out, "fake"
+    return out, str(self.embedding_health()["fingerprint_id"])
 
 
 @pytest.fixture(autouse=True)

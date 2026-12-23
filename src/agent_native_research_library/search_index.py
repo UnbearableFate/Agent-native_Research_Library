@@ -389,6 +389,8 @@ def sync_vectors(lib: Library, limit: int | None = None) -> dict[str, int]:
         for i in range(0, len(todo), EMBED_BATCH):
             batch = todo[i : i + EMBED_BATCH]
             vectors, made_by = _embed(lib, [t for _, _, t in batch], Role.DOCUMENT)
+            if made_by != fingerprint:
+                raise LibraryError("embedding_drift", "the embedding runtime changed during a sync")
             with _transaction(conn):
                 conn.executemany(
                     "INSERT OR REPLACE INTO vectors (paper_id, stamp, fingerprint, vector) "
@@ -477,8 +479,8 @@ def index_document(lib: Library, doc: dict[str, Any]) -> str:
 
 def sync_documents(lib: Library, limit: int | None = None) -> dict[str, Any]:
     """Chunk sources for exactly the documents the registry holds as indexed. ``limit`` bounds
-    the attempts; documents that failed before are tried after the others. ``error`` names why a
-    dataset was refused (it is not this library's)."""
+    the attempts; documents that failed before are tried after the others. A dataset that is not
+    this library's, or that RAGFlow does not have, takes no attempt and is named by ``error``."""
     with _writer(lib) as conn:
         have = _stamps(conn, "chunk")  # the index first: a source added meanwhile is no orphan
         docs = _indexed_documents(lib)
@@ -490,11 +492,27 @@ def sync_documents(lib: Library, limit: int | None = None) -> dict[str, Any]:
     here = str(path(lib))
     need.sort(key=lambda d: _failed.get((here, d["ragflow_doc_id"]), 0.0))
     done = failed = tried = 0
-    refused: dict[str, str] = {}  # dataset -> error code
+    refused: dict[str, str] = {}  # dataset -> why none of its documents are listed
     for doc in need:
         if limit is not None and tried >= limit:
             break
-        if doc["dataset_name"] in refused:
+        name = doc["dataset_name"]
+        if name not in refused:
+            try:
+                lib.claim_dataset(name)  # asks RAGFlow once per process and dataset
+            except RagflowError as e:
+                if e.retryable:
+                    log.warning("chunks not indexed locally: %s", e)
+                    break  # an outage
+                log.error("dataset %s is not indexed locally: %s", name, e)
+                refused[name] = "dataset_unavailable"
+            except LibraryError as e:
+                if e.code in DEGRADABLE:
+                    log.warning("chunks not indexed locally: %s", e)
+                    break
+                log.error("dataset %s is not indexed locally: %s", name, e)
+                refused[name] = e.code
+        if name in refused:
             failed += 1
             continue
         tried += 1
@@ -507,14 +525,6 @@ def sync_documents(lib: Library, limit: int | None = None) -> dict[str, Any]:
             failed += 1
             if e.retryable:
                 break  # an outage: the rest would fail the same way
-            continue
-        except LibraryError as e:
-            failed += 1
-            if e.code in DEGRADABLE:
-                log.warning("chunks of %s not indexed locally: %s", key, e)
-                break
-            log.error("dataset %s is not indexed locally: %s", doc["dataset_name"], e)
-            refused[doc["dataset_name"]] = e.code
             continue
         if complete:
             _failed.pop((here, key), None)
@@ -591,7 +601,7 @@ def index_native(lib: Library, digest: str, title: str) -> str:
             try:
                 win = native_text.winner(lib, digest)
                 row = conn.execute(
-                    "SELECT stamp, skipped_pages, units FROM sources WHERE kind='native' AND key=?",
+                    "SELECT stamp, skipped_pages, id FROM sources WHERE kind='native' AND key=?",
                     (digest,),
                 ).fetchone()
                 if win is None:
@@ -604,7 +614,14 @@ def index_native(lib: Library, digest: str, title: str) -> str:
                     conn.execute("COMMIT")
                     return "current"
                 units, skipped = passages(win)
-                if row is not None and tuple(row) == (stamp, skipped, len(units)):
+                if (
+                    row is not None
+                    and (row[0], row[1]) == (stamp, skipped)
+                    and conn.execute(
+                        "SELECT page, start, end FROM units WHERE source=? ORDER BY id", (row[2],)
+                    ).fetchall()
+                    == [(u["page"], u["start"], u["end"]) for u in units]
+                ):
                     conn.execute("COMMIT")
                     return "current"  # nothing gained: no progress to follow up at once
                 _replace(conn, "native", digest, stamp, title, units, skipped_pages=skipped)
@@ -621,7 +638,8 @@ def index_native(lib: Library, digest: str, title: str) -> str:
 
 def _pdfs(lib: Library, digest: str | None = None) -> tuple[dict[str, str], set[str]]:
     """``{digest: title}`` of the archived PDFs (of one ``digest``), and those the primary
-    RAGFlow dataset covers: every version holding the bytes is indexed there."""
+    RAGFlow dataset covers: every version holding the bytes is indexed there. The title is empty
+    when the versions disagree, so that one paper's title never finds another's text."""
     one = "AND v.digest=? " if digest else ""
     sql = (
         "SELECT v.digest, p.title, EXISTS (SELECT 1 FROM index_documents d "  # noqa: S608
@@ -635,7 +653,8 @@ def _pdfs(lib: Library, digest: str | None = None) -> tuple[dict[str, str], set[
         ).fetchall()
     titles: dict[str, str] = {}
     for found, title, _ in rows:
-        titles.setdefault(found, title or "")
+        if titles.setdefault(found, title or "") != (title or ""):
+            titles[found] = ""
     return titles, set(titles) - {r[0] for r in rows if not r[2]}
 
 
@@ -646,7 +665,8 @@ def _covered(lib: Library, digest: str) -> set[str]:
 
 def sync_native(lib: Library, limit: int | None = None) -> dict[str, int]:
     """Native sources for exactly the archived PDFs with a version whose text RAGFlow does not
-    hold."""
+    hold. ``failed`` counts the entries this pass could not index, ``partial`` those the index
+    holds with pages that failed their check."""
     with _writer(lib) as conn:
         have = _stamps(conn, "native")  # the index first: a source added meanwhile is no orphan
         titles, indexed = _pdfs(lib)
@@ -656,7 +676,7 @@ def sync_native(lib: Library, limit: int | None = None) -> dict[str, int]:
         with _transaction(conn):
             for digest in gone:
                 _remove(conn, "native", digest)
-    done = 0
+    done = failed = 0
     pending = 0
     for digest, title in want.items():
         if limit is not None and done >= limit:
@@ -666,8 +686,14 @@ def sync_native(lib: Library, limit: int | None = None) -> dict[str, int]:
             if index_native(lib, digest, title) in ("indexed", "removed"):
                 done += 1
         except Exception as e:  # noqa: BLE001 -- one unreadable entry must not stop the rest
+            failed += 1
             log.warning("native text of %s not indexed: %s", digest[:12], e)
-    return {"updated": done, "removed": len(gone), "pending": pending}
+    with _writer(lib) as conn:
+        partial = conn.execute(
+            "SELECT COUNT(*) FROM sources WHERE kind='native' AND skipped_pages > 0"
+        ).fetchone()[0]
+    report = {"updated": done, "removed": len(gone), "pending": pending}
+    return {**report, "failed": failed, "partial": partial}
 
 
 def add_native(lib: Library, digest: str) -> str:
@@ -769,7 +795,8 @@ def pending(report: dict[str, Any]) -> bool:
 def failed(report: dict[str, Any]) -> bool:
     """Whether a ``sync`` could not bring everything in line."""
     return "status" in report or any(
-        isinstance(v, dict) and (v.get("error") or v.get("failed")) for v in report.values()
+        isinstance(v, dict) and (v.get("error") or v.get("failed") or v.get("partial"))
+        for v in report.values()
     )
 
 
@@ -856,10 +883,13 @@ def lexical(
     per_source: int,
     weights: tuple[float, float, float],
 ) -> tuple[list[dict[str, Any]], dict[str, dict[str, str]], dict[str, float]]:
-    """The best ``limit`` units of the ``allowed`` sources (``{kind: keys}``) by BM25 (title,
-    section and body ``weights``), at most ``per_source`` of one source so that a long document
-    cannot use up the ranking; ``{kind: {key: stamp}}`` of the allowed sources with units in the
-    index; and a rarity weight per term. Raises ``Unavailable``."""
+    """The units of the ``allowed`` sources (``{kind: keys}``) by BM25 (title, section and body
+    ``weights``), best first; ``{kind: {key: stamp}}`` of the allowed sources with units in the
+    index; and a rarity weight per term. Raises ``Unavailable``.
+
+    Paper and chunk units are the best ``limit``, at most ``per_source`` of one source so that a
+    long document cannot use up the ranking. Every matching native unit is returned: it is only
+    known to be servable once its page is read, so the caller applies both bounds to them."""
     with _reader(lib) as conn:
         held: dict[str, dict[str, str]] = {kind: {} for kind in allowed}
         ids = []
@@ -876,13 +906,16 @@ def lexical(
             # bm25() is only callable in the query that matches: materialise it before ranking
             "WITH hit AS MATERIALIZED (SELECT rowid AS id, bm25(units_fts, ?, ?, ?) AS score "
             "FROM units_fts WHERE units_fts MATCH ?), "
-            "ranked AS (SELECT hit.id, hit.score, row_number() OVER "
+            "ranked AS (SELECT hit.id, hit.score, s.kind, row_number() OVER "
             "(PARTITION BY u.source ORDER BY hit.score, hit.id) AS n "
-            "FROM hit JOIN units u ON u.id=hit.id "
-            "WHERE u.source IN (SELECT value FROM json_each(?))) "
+            "FROM hit JOIN units u ON u.id=hit.id JOIN sources s ON s.id=u.source "
+            "WHERE u.source IN (SELECT value FROM json_each(?))), "
+            "picked AS (SELECT * FROM (SELECT id, score FROM ranked "
+            "WHERE kind != 'native' AND n <= ? ORDER BY score, id LIMIT ?) "
+            "UNION ALL SELECT id, score FROM ranked WHERE kind = 'native') "
             "SELECT s.kind, s.key, s.stamp, u.chunk_id, u.page, u.start, u.end, u.section, u.body "
-            "FROM ranked r JOIN units u ON u.id=r.id JOIN sources s ON s.id=u.source "
-            "WHERE r.n <= ? ORDER BY r.score, r.id LIMIT ?",
+            "FROM picked r JOIN units u ON u.id=r.id JOIN sources s ON s.id=u.source "
+            "ORDER BY r.score, r.id",
             (
                 *weights,
                 " OR ".join(f'"{t}"' for t in terms),
@@ -933,13 +966,29 @@ def native_passage(
 
 def searchable(lib: Library, held: dict[str, dict[str, str]]) -> bool:
     """Whether the index holds something in scope that would be served (``held`` as ``lexical``
-    gives it): a native source counts only while its publication is the one served."""
+    gives it). A native source counts only if its publication is the one served and one of its
+    passages can be read now."""
     if held.get("chunk") or held.get("paper"):
         return True
-    return any(
-        stamp.partition("\n")[0] == publication_of(lib, digest)
-        for digest, stamp in held.get("native", {}).items()
-    )
+    winners: dict[str, native_text.NativeText | None] = {}
+    for digest, stamp in held.get("native", {}).items():
+        if stamp.partition("\n")[0] != publication_of(lib, digest):
+            continue
+        with contextlib.suppress(Unavailable), _reader(lib) as conn:
+            units = conn.execute(
+                "SELECT u.page, u.start, u.end FROM units u JOIN sources s ON s.id=u.source "
+                "WHERE s.kind='native' AND s.key=? ORDER BY u.id",
+                (digest,),
+            ).fetchall()
+        unreadable: set[int] = set()
+        for page, start, end in units:
+            if page in unreadable:
+                continue
+            row = {"key": digest, "stamp": stamp, "page": page, "start": start, "end": end}
+            if native_passage(lib, row, winners) is not None:
+                return True
+            unreadable.add(page)
+    return False
 
 
 def chunk_sections(lib: Library, chunk_ids: list[str]) -> dict[str, str]:

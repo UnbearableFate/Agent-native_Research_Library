@@ -265,13 +265,17 @@ class Library:
                 "rebuild from the archive; do not mix vector spaces."
             )
         if claim:
-            self.claim_dataset(name)
+            try:
+                self.claim_dataset(name)
+            except RagflowError as e:
+                raise LibraryError("ragflow_unavailable", str(e)) from e
         return row
 
     def claim_dataset(self, name: str) -> dict[str, Any] | None:
         """The registry's dataset ``name``, verified once per process as this library's (marked
         if it carries no marker, refused if it carries another's); None when the registry has
-        none. Nothing is created and the embedding service is not asked."""
+        none. Nothing is created and the embedding service is not asked. ``RagflowError`` means
+        RAGFlow could not answer for this dataset (``retryable`` tells an outage from a miss)."""
         row = self.registry.get_dataset(name)
         if row is not None and row["ragflow_id"] not in self._owned:
             self._claim_dataset(name, row["ragflow_id"])
@@ -283,24 +287,21 @@ class Library:
         it if it carries another library's."""
         me = self.registry.library_id()
         rf = self.ragflow()
-        try:
-            remote = rf.get_dataset(dataset_id)
-            owner = dataset_owner(remote)
-            if owner is None:
-                old = str(remote.get("description") or "").strip()
-                mark = dataset_marker(me)
-                rf.update_dataset(dataset_id, description=f"{old}\n{mark}" if old else mark)
-                if dataset_owner(rf.get_dataset(dataset_id)) != me:
-                    # an observed wrong or missing marker is an ownership question, not an
-                    # outage: never degraded to a local-only search result
-                    raise LibraryError(
-                        "dataset_ownership_unverified",
-                        f"dataset {name!r}: the library marker did not read back after the update",
-                    )
-            elif owner != me:
-                raise DatasetNotOurs(name, dataset_id, owner, me)
-        except RagflowError as e:
-            raise LibraryError("ragflow_unavailable", str(e)) from e
+        remote = rf.get_dataset(dataset_id)
+        owner = dataset_owner(remote)
+        if owner is None:
+            old = str(remote.get("description") or "").strip()
+            mark = dataset_marker(me)
+            rf.update_dataset(dataset_id, description=f"{old}\n{mark}" if old else mark)
+            if dataset_owner(rf.get_dataset(dataset_id)) != me:
+                # an observed wrong or missing marker is an ownership question, not an
+                # outage: never degraded to a local-only search result
+                raise LibraryError(
+                    "dataset_ownership_unverified",
+                    f"dataset {name!r}: the library marker did not read back after the update",
+                )
+        elif owner != me:
+            raise DatasetNotOurs(name, dataset_id, owner, me)
         self._owned.add(dataset_id)
 
     def _create_dataset(self, name: str, fp: dict[str, Any], fid: str) -> dict[str, Any]:

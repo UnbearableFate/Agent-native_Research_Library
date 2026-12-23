@@ -383,8 +383,8 @@ def _lexical(
 ) -> tuple[list[dict[str, Any]], list[str], dict[str, float], dict[str, dict[str, str]]]:
     """The BM25 ranking over the local index: passage hits, the papers in rank order (all kinds
     of units), the rarity of each term and what the index holds in scope. Native passages are
-    read from the native cache and checked; a stale one is neither served nor counted for its
-    paper."""
+    read from the native cache and checked; a stale or damaged one is neither served, counted for
+    its paper, nor counted against ``limit`` or ``per_source``."""
     versions: dict[str, list[tuple[str, str]]] = {}
     for digest, pid, vid in eligible:
         versions.setdefault(digest, []).append((pid, vid))
@@ -404,8 +404,17 @@ def _lexical(
     found: list[tuple[str, dict[str, Any] | None]] = []  # (paper, passage) in BM25 order
     winners: dict[str, native_text.NativeText | None] = {}
     stale: list[str] = []  # the digest of each native unit no longer served
-    rank = 0
+    unreadable: set[tuple[str, int]] = set()  # (digest, page)
+    per_native: dict[str, int] = {}
+    rank = taken = 0
     for row in rows:
+        if taken >= limit:
+            break
+        if row["kind"] == "native":
+            if per_native.get(row["key"], 0) >= per_source:
+                continue
+        else:
+            taken += 1
         if row["kind"] == "paper":
             found.append((row["key"], None))
             continue
@@ -429,10 +438,16 @@ def _lexical(
                 )
             )
             continue
-        passage = search_index.native_passage(lib, row, winners)
+        where = (row["key"], row["page"])
+        passage = None
+        if where not in unreadable:
+            passage = search_index.native_passage(lib, row, winners)
         if passage is None:
+            unreadable.add(where)
             stale.append(row["key"])
             continue
+        per_native[row["key"]] = per_native.get(row["key"], 0) + 1
+        taken += 1
         rank += 1
         for pid, vid in sorted(set(versions[row["key"]]))[:NATIVE_EXPAND]:
             found.append(
