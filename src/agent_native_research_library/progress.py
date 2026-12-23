@@ -103,9 +103,11 @@ def _observe_native(lib: Library, items: list[dict[str, Any]]) -> None:
     snapshot, with one search-index read for the page (an optional, derived file must not hold
     the registry's read lock while it waits)."""
     # Only bound PDFs carry a digest; text snapshots already have their final native state.
-    natives = [n for i in items if (n := i["native"]) is not None and "digest" in n]
-    searches = search_index.entry_states(lib, [n["digest"] for n in natives])
-    for n in natives:
+    natives = [
+        (i["version_id"], n) for i in items if (n := i["native"]) is not None and "digest" in n
+    ]
+    searches = search_index.entry_states(lib, list({(v, n["digest"]) for v, n in natives}))
+    for vid, n in natives:
         digest, latest = n.pop("digest"), n.pop("latest_job_state")
         cached = native_text.load(lib, digest)
         if cached is not None:
@@ -118,7 +120,7 @@ def _observe_native(lib: Library, items: list[dict[str, Any]]) -> None:
             state, reason = "missing", "native_cache_missing"
         else:
             state, reason = "pending", "native_text_not_ready"
-        search = searches[digest]
+        search = searches[vid]
         n.update(
             state=state,
             reason=reason,

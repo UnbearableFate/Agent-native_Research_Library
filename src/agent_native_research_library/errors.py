@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+DEGRADABLE = ("ragflow_unavailable", "embedding_unavailable", "missing_secret")  # outages
+
 
 class LibraryError(Exception):
     """A failure with a stable machine-readable ``code``; safe to show to agents."""

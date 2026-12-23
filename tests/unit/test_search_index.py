@@ -13,6 +13,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 from fastmcp import Client
 from typer.testing import CliRunner
@@ -26,7 +27,7 @@ from agent_native_research_library import (
     search_index,
 )
 from agent_native_research_library.identifiers import parse_identifier
-from agent_native_research_library.library import Library, LibraryError
+from agent_native_research_library.library import Library, LibraryError, dataset_marker
 from agent_native_research_library.ragflow import RagflowError
 from agent_native_research_library.schemas import PaperRecord
 from agent_native_research_library.text_index import _terms
@@ -38,6 +39,7 @@ from tests.unit.test_native_extraction import ingest, version
 from tests.unit.test_text_snapshots import import_snapshot
 
 runner = CliRunner()
+ENCODE = Library.encode  # before the fixtures replace it with a fake
 
 
 def no_remote(monkeypatch: pytest.MonkeyPatch) -> list[str]:
@@ -98,6 +100,11 @@ def unlist(lib: Library, fake_rf: FakeRagflow) -> None:
     """Rebuild the local index while RAGFlow cannot list chunks: no chunk units."""
     fake_rf.es_lost = True
     search_index.sync(lib, rebuild=True)
+
+
+def state_of(lib: Library, r: dict[str, Any], digest: str) -> str:
+    vid = r["version_id"]
+    return search_index.entry_states(lib, [(vid, digest)])[vid]["search"]
 
 
 def doc_of(lib: Library, version_id: str) -> str:
@@ -180,15 +187,109 @@ def test_an_over_long_abstract_is_cut_until_the_service_accepts_it(
     lib: Library, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     add_paper(lib, 1, "Long", "word " * 5000)
+    add_paper(lib, 2, "Short", "word " * 500 + "liverwort")
     real = Library.encode
+    sent: list[str] = []
 
-    def bounded(self: Library, texts: list[str], role: object) -> Any:
+    def bounded(self: Library, texts: list[str], role: Any) -> Any:
         if max(map(len, texts)) > 3000:
             raise LibraryError("embedding_input_too_long", "too long")
+        sent.extend(texts)
         return real(self, texts, role)
 
     monkeypatch.setattr(Library, "encode", bounded)
-    assert search_index.sync(lib)["vectors"] == {"updated": 1, "pending": 0}
+    assert search_index.sync(lib)["vectors"] == {"updated": 2, "pending": 0}
+    assert any(t.endswith("liverwort") for t in sent)  # its neighbour's length is not its own
+
+
+def test_a_drifted_or_switched_runtime_is_never_an_outage(
+    lib: Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    add_paper(lib, 1, "Waterfern", "A paper without full text.")
+    search_index.sync(lib)
+    monkeypatch.setattr(Library, "encode", ENCODE)
+    request = httpx.Request("POST", "http://encode")
+    replies = {
+        "refuses": httpx.Response(
+            503, json={"error": {"code": "embedding_drift"}}, request=request
+        ),
+        "other": httpx.Response(
+            200, json={"vectors": [[1.0]], "fingerprint_id": "x"}, request=request
+        ),
+        "busy": httpx.Response(503, json={"error": {"code": "overloaded"}}, request=request),
+    }
+    for name, reply in replies.items():
+        monkeypatch.setattr(httpx, "post", lambda *a, _r=reply, **k: _r)
+        if name == "busy":  # an ordinary outage: the lexical ranking answers
+            env = retrieval.search_local(lib, "waterfern", level="paper")
+            assert env["legs"]["paper_vectors"]["status"] == "error" and env["results"]
+            continue
+        with pytest.raises(LibraryError) as e:
+            retrieval.search_local(lib, "waterfern", level="paper")
+        assert e.value.code == "embedding_drift", name
+    add_paper(lib, 2, "Waterclover", "Another one.")
+    monkeypatch.setattr(httpx, "post", lambda *a, **k: replies["refuses"])
+    with pytest.raises(LibraryError) as e:  # nor may a sync record it as a partial success
+        search_index.sync(lib)
+    assert e.value.code == "embedding_drift"
+
+
+def test_a_write_during_a_query_cannot_slip_another_source_into_its_scope(
+    lib: Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mine = add_paper(lib, 1, "Glasswort one", "glasswort", project="mine")
+    search_index.sync(lib)
+    other = add_paper(lib, 2, "Glasswort two", "glasswort", project="other")
+    connect = search_index._connect
+    swapped: list[bool] = []
+
+    def swap(statement: str) -> None:
+        if "MATCH" not in statement or swapped:
+            return
+        with contextlib.closing(connect(lib)) as c, search_index._transaction(c):
+            search_index._remove(c, "paper", mine)  # its row id is free again
+            unit = [{"text": "glasswort"}]
+            search_index._replace(c, "paper", other, "s", "Glasswort two", unit)
+        swapped.append(True)
+
+    def traced(of: Library) -> sqlite3.Connection:
+        conn = connect(of)
+        conn.set_trace_callback(swap)
+        return conn
+
+    monkeypatch.setattr(search_index, "_connect", traced)
+    scope = {"project": "mine"}
+    env = retrieval.search_local(lib, "glasswort", level="paper", filters=scope, local_only=True)
+    assert swapped and [r["paper_id"] for r in env["results"]] == [mine]
+
+
+def test_a_recreated_index_is_not_read_from_the_cached_matrix(lib: Library) -> None:
+    first = add_paper(lib, 1, "Spikemoss one", "Spore dispersal.")
+    search_index.sync(lib)
+    assert retrieval.similar_papers(lib, first)["results"] == []  # warms the matrix
+    second = add_paper(lib, 2, "Spikemoss two", "Spore dispersal.")
+    with contextlib.closing(sqlite3.connect(search_index.path(lib))) as c:
+        c.execute("DROP TABLE units_fts")  # the next writer recreates the schema
+        c.commit()
+    search_index.sync(lib)
+    assert [r["paper_id"] for r in retrieval.similar_papers(lib, first)["results"]] == [second]
+
+
+def test_one_long_document_cannot_use_up_the_lexical_ranking(lib: Library) -> None:
+    with search_index._writer(lib) as conn, search_index._transaction(conn):
+        strong = [{"chunk_id": f"a{i}", "text": "quillwort quillwort"} for i in range(40)]
+        search_index._replace(conn, "chunk", "long", "s", "", strong)
+        weak = [{"chunk_id": "b", "text": "quillwort among many other words of a passage"}]
+        search_index._replace(conn, "chunk", "short", "s", "", weak)
+    found, _, _ = search_index.lexical(
+        lib,
+        ["quillwort"],
+        {"chunk": {"long", "short"}},
+        limit=10,
+        per_source=5,
+        weights=(1.0, 1.0, 1.0),
+    )
+    assert [r["key"] for r in found] == ["long"] * 5 + ["short"]
 
 
 # -- chunks -----------------------------------------------------------------------------------
@@ -248,6 +349,36 @@ def test_a_document_no_longer_indexed_is_never_served_and_is_dropped(
     assert result["paper_id"]
 
 
+def test_backfill_never_caches_chunks_of_a_dataset_that_is_not_ours(
+    lib: Library, fake_rf: FakeRagflow
+) -> None:
+    indexed(lib, pdf_of("Text."), "arxiv:2402.10013v1")
+    [dataset] = fake_rf.datasets.values()
+    dataset["description"] = dataset_marker("f" * 32)  # another library's now
+    again = Library(lib.cfg, ragflow=fake_rf)  # type: ignore[arg-type] -- nothing verified yet
+    fake_rf.list_calls = 0
+    report = search_index.sync(again, rebuild=True)
+    assert report["documents"]["error"] == "dataset_not_ours" and search_index.failed(report)
+    assert fake_rf.list_calls == 0 and rows(lib, "chunk") == 0
+
+
+def test_versions_sharing_bytes_are_searchable_each_in_its_own_way(lib: Library) -> None:
+    data = pdf_of("The duckweed line.")
+    r = submit_pdf(lib, "arxiv:2402.10014v1", data=data, project="a")
+    Worker(lib, types=["survey_import"]).run_once([r["job_id"]])
+    plain = lib.registry.get_job(r["job_id"])["result"]
+    Worker(lib, types=["native_extract"]).run_once([plain["native_job_id"]])
+    parsed = indexed(lib, data, "arxiv:2402.10015v1")  # project "survey"
+    search_index.sync(lib)
+    [hit] = native_hits(retrieval.search_local(lib, "duckweed", filters={"project": "a"}))
+    assert hit["version_id"] == plain["version_id"]
+    assert not native_hits(retrieval.search_local(lib, "duckweed", filters={"project": "survey"}))
+    digest = version(lib, plain["version_id"])["digest"]
+    versions = [(plain["version_id"], digest), (parsed["version_id"], digest)]
+    states = search_index.entry_states(lib, versions)
+    assert [states[v]["passages"] for v, _ in versions] == [1, 3]  # native text; its own chunks
+
+
 def test_a_document_that_cannot_be_listed_does_not_starve_the_others(
     lib: Library, fake_rf: FakeRagflow
 ) -> None:
@@ -257,7 +388,9 @@ def test_a_document_that_cannot_be_listed_does_not_starve_the_others(
     broken = doc_of(lib, first["version_id"])
     fake_rf.docs[broken]["chunks"] = []  # fewer than the registry counted: never complete
     report = search_index.sync(lib, limit=1)["documents"]
-    assert report["updated"] == 1 and report["failed"] == 1 and rows(lib, "chunk") == 3
+    assert (report["updated"], report["failed"], report["pending"]) == (0, 1, 2)  # one attempt
+    report = search_index.sync(lib, limit=1)["documents"]
+    assert (report["updated"], report["failed"]) == (1, 0) and rows(lib, "chunk") == 3
 
 
 # -- native text ------------------------------------------------------------------------------
@@ -358,6 +491,22 @@ def test_a_withdrawal_during_the_query_is_not_served(
     monkeypatch.setattr(search_index, "publication_of", lambda lib_, d: "gone")
     env = retrieval.search_local(lib, "rockcap", local_only=True)
     assert env["results"] == [] and env["legs"]["lexical"]["stale"] == 1
+    env = retrieval.search_local(lib, "rockcap", level="paper", local_only=True)
+    assert env["results"] == [] and env["legs"]["lexical"]["pdfs_without_text"] == 1
+
+
+def test_withdrawn_rows_left_behind_do_not_hide_an_outage(
+    lib: Library, fake_rf: FakeRagflow, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ingest(lib, pdf_of("The bogmoss line."), "arxiv:2402.10019v1")
+    indexed(lib, pdf_of("Other text."), "arxiv:2402.10020v1")
+    unlist(lib, fake_rf)  # no chunk units; the native rows of the first PDF remain
+    offline(fake_rf, monkeypatch)
+    assert retrieval.search_local(lib, "bogmoss")["results"]
+    monkeypatch.setattr(search_index, "publication_of", lambda lib_, d: "gone")
+    with pytest.raises(LibraryError) as e:
+        retrieval.search_local(lib, "bogmoss")
+    assert e.value.code == "ragflow_unavailable"
 
 
 def test_a_cleanup_never_removes_a_later_publication(lib: Library) -> None:
@@ -397,10 +546,12 @@ def test_a_partial_entry_is_repaired_by_ordinary_sync(lib: Library) -> None:
     page.write_bytes(bytes(b ^ 1 for b in good))  # same size, wrong hash
     assert search_index.forget_native(lib, digest, [native_text.publication(win)])  # index anew
     assert search_index.add_native(lib, digest) == "indexed"
-    assert search_index.entry_states(lib, [digest])[digest]["search"] == "partial"
+    assert state_of(lib, r, digest) == "partial"
+    assert search_index.index_native(lib, digest, "t") == "indexed"  # another title: rewritten
+    assert search_index.index_native(lib, digest, "t") == "current"  # the same page still fails
     page.write_bytes(good)  # restored exactly: the publication did not change
     assert search_index.sync(lib)["native"]["updated"] == 1
-    assert search_index.entry_states(lib, [digest])[digest]["search"] == "complete"
+    assert state_of(lib, r, digest) == "complete"
     env = retrieval.search_local(lib, "horsetail", local_only=True)
     assert sorted(h["page"] for h in env["results"]) == [1, 2]
 
@@ -523,7 +674,7 @@ def test_a_missing_table_is_unavailable_to_readers_and_rebuilt_by_sync(
     with contextlib.closing(sqlite3.connect(search_index.path(lib))) as c:
         c.execute("DROP TABLE units_fts")
         c.commit()
-    assert search_index.entry_states(lib, [digest])[digest]["search"] == "unavailable"
+    assert state_of(lib, r, digest) == "unavailable"
     res = runner.invoke(cli.app, ["search-index", "sync", "--json"])
     assert res.exit_code == 0 and json.loads(res.output)["native"]["updated"] == 1, res.output
     [hit] = native_hits(retrieval.search_local(lib, "fanwort", local_only=True))
@@ -547,7 +698,7 @@ def test_an_orphan_source_is_removed_and_comes_back(lib: Library) -> None:
     assert search_index.sync(lib)["native"]["removed"] == 1
     media("application/pdf")
     assert search_index.sync(lib)["native"]["updated"] == 1
-    assert search_index.entry_states(lib, [digest])[digest]["search"] == "complete"
+    assert state_of(lib, r, digest) == "complete"
 
 
 # -- worker and surfaces ----------------------------------------------------------------------
@@ -666,3 +817,16 @@ def test_function_words_do_not_drive_the_lexical_ranking() -> None:
     ]
     assert search_index.terms_of("to be or not to be") == ["not"]
     assert search_index.terms_of("the of") == ["the", "of"]  # nothing else to match on
+
+
+def test_the_held_out_queries_target_no_paper_of_the_tuning_set() -> None:
+    fixtures = Path(__file__).parents[1] / "fixtures"
+    targets = [
+        {
+            p
+            for q in json.loads((fixtures / name).read_text())["queries"]
+            for p in q["expect_papers"]
+        }
+        for name in ("scale_queries.json", "heldout_queries.json")
+    ]
+    assert not targets[0] & targets[1]

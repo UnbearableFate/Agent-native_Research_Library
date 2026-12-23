@@ -37,8 +37,11 @@ from agent_native_research_library.config import load_config
 from agent_native_research_library.library import Library
 
 
-def arxiv_of(r: dict[str, Any]) -> str | None:
-    return ((r.get("identifiers") or {}).get("arxiv") or [None])[0]
+def name_of(r: dict[str, Any], rel: set[str]) -> str:
+    """One returned paper at its rank: an expected arXiv id it has, else its first one, else its
+    library id, so that no result is skipped."""
+    ids = (r.get("identifiers") or {}).get("arxiv") or []
+    return next((a for a in ids if a in rel), ids[0] if ids else r["paper_id"])
 
 
 def ndcg10(ranked: list[str], rel: set[str]) -> float:
@@ -100,7 +103,8 @@ def main() -> int:
         for tag, text in variants:
             papers = search("paper", text, 20)
             passages = search("passage", text, 10)
-            ranked = [a for a in (arxiv_of(r) for r in papers) if a]
+            rel = set(q.get("expect_papers") or [])
+            ranked = [name_of(r, rel) for r in papers]
             slots.update(corpus_of(r) for r in passages)
             row: dict[str, Any] = {
                 "id": q["id"],
@@ -110,7 +114,6 @@ def main() -> int:
                 "ranked": ranked,
                 "top_score": papers[0]["score"] if papers else None,
             }
-            rel = set(q["expect_papers"])
             if q["type"] != "negative":
                 row.update(
                     rank=next((i + 1 for i, p in enumerate(ranked) if p in rel), None),
@@ -119,7 +122,7 @@ def main() -> int:
                 )
                 rx = q.get("evidence_regex")
                 rx = re.compile(rx, re.IGNORECASE | re.DOTALL) if rx else None
-                own = [(i + 1, r) for i, r in enumerate(passages) if arxiv_of(r) in rel]
+                own = [(i + 1, r) for i, r in enumerate(passages) if name_of(r, rel) in rel]
                 row["passage_rank"] = next(
                     (
                         i

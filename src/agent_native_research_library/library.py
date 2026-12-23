@@ -54,6 +54,14 @@ MOVED_TO_FILE = "MOVED_TO"
 process started later with the old config is turned away instead of creating an empty library."""
 
 
+def _error_code(response: Any) -> str | None:
+    """The ``error.code`` of an embedding service error response, if it has that shape."""
+    try:
+        return str(response.json()["error"]["code"])
+    except (ValueError, KeyError, TypeError):
+        return None
+
+
 def unix_uid() -> int:
     uid = os.getuid()
     if uid != os.geteuid():
@@ -117,8 +125,10 @@ class Library:
             ) from e
 
     def encode(self, texts: list[str], role: Role) -> tuple[list[list[float]], str]:
-        """Unit vectors of ``texts`` from the embedding service, which adds the instruction of
-        ``role``, and the fingerprint of the runtime that made them."""
+        """Unit vectors of ``texts`` from the pinned runtime, which adds the instruction of
+        ``role``, and that runtime's fingerprint id. A drifted or other model raises an error
+        that is no outage, so that no vector of another space is compared or stored."""
+        runtime = str(self.pinned_runtime().get("fingerprint_id"))
         c = self.cfg.embedding
         key = self.cfg.secret(c.api_key_env)
         try:
@@ -130,19 +140,24 @@ class Library:
             )
             if r.status_code == 413:
                 raise LibraryError("embedding_input_too_long", "an input exceeds the token limit")
+            if r.status_code == 503 and _error_code(r) == "embedding_drift":
+                raise LibraryError("embedding_drift", "the embedding service refuses: it drifted")
             r.raise_for_status()
             body = r.json()
-            return body["vectors"], str(body["fingerprint_id"])
+            vectors, made_by = body["vectors"], str(body["fingerprint_id"])
         except (httpx.HTTPError, ValueError, KeyError) as e:
             raise LibraryError(
                 "embedding_unavailable", f"embedding service failed: {type(e).__name__}"
             ) from e
+        if made_by != runtime:
+            raise LibraryError("embedding_drift", "the embedding runtime changed during a request")
+        return vectors, made_by
 
-    def current_fingerprint(self) -> dict[str, Any]:
-        """Everything that decides whether stored vectors are comparable with new ones.
+    def pinned_runtime(self) -> dict[str, Any]:
+        """The embedding service's health, only while it serves the pinned model.
 
-        Raises ``LibraryError`` if the embedding service is down or serves anything other
-        than the pinned model: we fail clearly instead of embedding into another space.
+        Raises ``LibraryError`` if the service is down or serves anything else: we fail clearly
+        instead of embedding into another space.
         """
         h = self.embedding_health()
         emb = h.get("fingerprint") or {}
@@ -165,6 +180,11 @@ class Library:
                 f"embedding service serves {emb.get('model_id')}@{emb.get('revision')} "
                 f"dim={emb.get('dimension')}, config pins {c.model_id}@{c.revision} dim={c.dimension}"
             )
+        return h
+
+    def current_fingerprint(self) -> dict[str, Any]:
+        """Everything that decides whether stored vectors are comparable with new ones."""
+        emb = self.pinned_runtime().get("fingerprint") or {}
         r = self.cfg.ragflow
         return {
             "embedding": emb,
@@ -244,7 +264,16 @@ class Library:
                 f"current model/parser stack is {fid}. Create a new dataset (new name) and "
                 "rebuild from the archive; do not mix vector spaces."
             )
-        if claim and row["ragflow_id"] not in self._owned:
+        if claim:
+            self.claim_dataset(name)
+        return row
+
+    def claim_dataset(self, name: str) -> dict[str, Any] | None:
+        """The registry's dataset ``name``, verified once per process as this library's (marked
+        if it carries no marker, refused if it carries another's); None when the registry has
+        none. Nothing is created and the embedding service is not asked."""
+        row = self.registry.get_dataset(name)
+        if row is not None and row["ragflow_id"] not in self._owned:
             self._claim_dataset(name, row["ragflow_id"])
         return row
 

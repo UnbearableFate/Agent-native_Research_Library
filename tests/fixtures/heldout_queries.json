@@ -1,5 +1,5 @@
 {
- "_note": "Held-out queries (2026-12-23): written after the ranking structure was fixed and before the new code ran on them, on papers and terms not in scale_queries.json. Run only to report, never to choose a parameter. Ground truth is one paper each.",
+ "_note": "Held-out queries (2026-12-23): written after the ranking structure was fixed and before the new code ran on them, on papers and terms not in scale_queries.json. One query (hix-14) was replaced after review because its paper was also a target there. Run only to report, never to choose a parameter. Ground truth is one paper each.",
  "queries": [
   {
    "id": "hab-00",
@@ -276,9 +276,9 @@
   {
    "id": "hix-14",
    "type": "indexed_paraphrase",
-   "q": "does the data scaling exponent of one third depend on which optimizer is used",
+   "q": "the best learning rate schedule worked out exactly for a solvable random feature model",
    "expect_papers": [
-    "2609.37745"
+    "2602.04774"
    ]
   },
   {

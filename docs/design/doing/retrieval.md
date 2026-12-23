@@ -18,6 +18,8 @@ Scores are never compared across rankings; only ranks are fused (reciprocal rank
 
 At paper level the two vector rankings are interleaved before fusion: a paper without full text can only be in the title-and-abstract one, and a paper whose evidence is in a passage may only be high in the other. Fusing four separate lists penalized every paper that had no full text.
 
+BM25 takes at most that many units of any one source (the passage or match cap below), so that a long document cannot use up the ranking before papers are told apart.
+
 A passage result shows at most five passages of one paper; a paper result shows three. A paper found only by title and abstract has no `matches` and shows an excerpt of its abstract; `full_text_held` says whether there is a file to read.
 
 `find_similar_papers` ranks by the cosine of the title-and-abstract vectors (documents, no instruction).
@@ -32,15 +34,15 @@ A passage result shows at most five passages of one paper; a paper result shows 
 | `chunk` | RAGFlow document id | parsed chunks with their page, text and section | chunk count and title |
 | `native` | PDF digest | windows of at most 700 characters of each page | publication and title |
 
-All units share one FTS5 table (title, section, body), so one BM25 ranking covers them. A PDF that RAGFlow holds as indexed is searched as chunks and has no native source. The section of a chunk is the heading in force where it starts, by the heuristics of `outline.py`; it is a navigation aid, not a citation.
+All units share one FTS5 table (title, section, body), so one BM25 ranking covers them. A version that RAGFlow holds as indexed is searched as its chunks, any other from the native text of its bytes; the native source goes once every version of those bytes is indexed. The section of a chunk is the heading in force where it starts, by the heuristics of `outline.py`; it is a navigation aid, not a citation.
 
-A query names the sources its registry snapshot allows. A stale source is therefore not served: chunks of a document that is no longer indexed are not eligible, and a native passage is served only while its publication is the one the read path serves (checked again before the response).
+A query names the sources its registry snapshot allows and reads the index in one snapshot of its own (row ids are reused after a delete). A stale source is therefore not served: chunks of a document that is no longer indexed are not eligible, and a native passage is served, and counts for its paper, only while its publication is the one the read path serves (checked again before the response).
 
-Writers: the index job (chunks of the document it finished), the native extraction job, a native withdrawal, and `sync`, which the worker runs in bounded passes while idle and `search-index sync` runs in one go. A worker that does not run index jobs makes no RAGFlow or embedding call.
+Writers: the index job (chunks of the document it finished), the native extraction job, a native withdrawal, and `sync`, which the worker runs in bounded passes while idle and `search-index sync` runs in one go. A worker that does not run index jobs makes no RAGFlow or embedding call. A bounded pass counts attempts on documents and tries the ones that failed after the others. Chunks are listed only from a dataset verified as this library's (the same marker rule as indexing and search); nothing is created by a sync. Only the text the embedding service refuses for its length is cut shorter, so a paper's vector does not depend on its batch.
 
 ## Failure behaviour
 
-A vector outage returns the lexical and snapshot rankings with a note, only when the local index holds something in the requested scope; otherwise it is an error. `legs` reports each ranking and what it could not cover: documents without chunks, PDFs without text, papers without a row or a vector. Ownership and fingerprint errors never degrade.
+A vector outage returns the lexical and snapshot rankings with a note, only when the local index holds something it would serve in the requested scope; otherwise it is an error. `legs` reports each ranking and what it could not cover: documents without chunks, PDFs without text, papers without a row or a vector. Ownership errors, a drifted or unexpected embedding model, and a runtime that changes during a request are not outages: they never degrade, and a sync fails on them. `search-index sync` exits 1 when any part of it could not be brought in line.
 
 ## Decided against
 

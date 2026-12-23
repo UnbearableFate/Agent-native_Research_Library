@@ -27,7 +27,7 @@ from typing import Any
 from . import native_text, search_index, text_index
 from . import outline as outlines
 from .embedding.model import MODEL_ID, Role, prompt_for
-from .errors import LibraryMoved
+from .errors import DEGRADABLE, LibraryMoved
 from .labels import optional_task_label
 from .library import Library, LibraryError
 from .ragflow import DeadlineExhausted, RagflowError
@@ -72,9 +72,6 @@ def chunk_page(chunk: dict[str, Any]) -> int | None:
         return None
 
 
-DEGRADABLE = ("ragflow_unavailable", "embedding_unavailable", "missing_secret")
-
-
 def search_local(
     lib: Library,
     query: str,
@@ -116,10 +113,11 @@ def search_local(
     # Explicit secondary datasets have no snapshot, native or title-and-abstract index.
     text_hits: list[dict[str, Any]] = []
     with reg.read() as c:
+        c.execute("BEGIN")  # one snapshot of the scope; closing the connection ends it
         docs = _documents(c, name, filters)
         eligible = _native_scope(c, filters) if primary else []
         papers = _paper_ids(c, filters) if primary else set()
-        indexed_digests = _indexed_digests(c, name) if lib.cfg.ragflow.enabled else set()
+        parsed = _indexed_versions(c, name) if lib.cfg.ragflow.enabled else set()
         text_in_scope = primary and text_index.in_scope(c, filters)
     if primary:
         text_hits, method = text_index.matches(lib, query, filters, cand)
@@ -174,20 +172,19 @@ def search_local(
 
     # -- local lexical leg; after the remote ones, so that its publication check is the last word
     terms = search_index.terms_of(query)
-    lexical_hits, lexical_papers, rarity, corpus = _lexical(
+    lexical_hits, lexical_papers, rarity, held = _lexical(
         lib,
         name,
         terms,
         level=level,
         docs=docs,
-        eligible=[e for e in eligible if e[0] not in indexed_digests],
+        eligible=[e for e in eligible if e[2] not in parsed],
         papers=papers if level == "paper" else set(),
         limit=max(500 if level == "paper" else 200, top_k * 10),
+        per_source=max(1, per_paper_cap),
         legs=legs,
     )
-    if remote_error is not None and not (
-        text_in_scope or corpus and legs["lexical"]["status"] == "ok"
-    ):
+    if remote_error is not None and not (text_in_scope or search_index.searchable(lib, held)):
         # degrade only when a local corpus in scope exists; ownership and drift errors never do
         if isinstance(remote_error, RagflowError):
             raise LibraryError("ragflow_unavailable", redact(str(remote_error))) from remote_error
@@ -303,13 +300,12 @@ def _documents(c: Any, dataset: str, filters: dict[str, Any]) -> dict[str, tuple
     return {r[0]: (r[1], r[2]) for r in rows}
 
 
-def _indexed_digests(c: Any, dataset: str) -> set[str]:
-    """The PDF bytes the dataset holds: searched as chunks, not as native text."""
+def _indexed_versions(c: Any, dataset: str) -> set[str]:
+    """The versions the dataset holds: searched as their chunks, not as native text."""
     return {
         r[0]
         for r in c.execute(
-            "SELECT v.digest FROM index_documents d JOIN versions v ON v.version_id=d.version_id "
-            "WHERE d.dataset_name=? AND d.state='indexed' AND v.digest IS NOT NULL",
+            "SELECT version_id FROM index_documents WHERE dataset_name=? AND state='indexed'",
             (dataset,),
         )
     }
@@ -382,11 +378,13 @@ def _lexical(
     eligible: list[tuple[str, str, str]],
     papers: set[str],
     limit: int,
+    per_source: int,
     legs: dict[str, Any],
-) -> tuple[list[dict[str, Any]], list[str], dict[str, float], bool]:
+) -> tuple[list[dict[str, Any]], list[str], dict[str, float], dict[str, dict[str, str]]]:
     """The BM25 ranking over the local index: passage hits, the papers in rank order (all kinds
-    of units), the rarity of each term and whether the index holds anything in scope. Native
-    passages are read from the native cache and checked; a stale one is dropped."""
+    of units), the rarity of each term and what the index holds in scope. Native passages are
+    read from the native cache and checked; a stale one is neither served nor counted for its
+    paper."""
     versions: dict[str, list[tuple[str, str]]] = {}
     for digest, pid, vid in eligible:
         versions.setdefault(digest, []).append((pid, vid))
@@ -397,77 +395,89 @@ def _lexical(
             terms,
             allowed,
             limit=limit,
+            per_source=per_source,
             weights=PASSAGE_WEIGHTS if level == "passage" else PAPER_WEIGHTS,
         )
     except search_index.Unavailable as e:
         legs["lexical"] = {"status": "unavailable", "reason": e.reason}
-        return [], [], {}, False
-    hits: list[dict[str, Any]] = []
-    ranked_papers: list[str] = []
+        return [], [], {}, {}
+    found: list[tuple[str, dict[str, Any] | None]] = []  # (paper, passage) in BM25 order
     winners: dict[str, native_text.NativeText | None] = {}
-    rank = stale = 0
+    stale: list[str] = []  # the digest of each native unit no longer served
+    rank = 0
     for row in rows:
         if row["kind"] == "paper":
-            ranked_papers.append(row["key"])
+            found.append((row["key"], None))
             continue
         if row["kind"] == "chunk":
             pid, vid = docs[row["key"]]
             rank += 1
-            ranked_papers.append(pid)
-            hits.append(
-                {
-                    "chunk_id": row["chunk_id"],
-                    "paper_id": pid,
-                    "version_id": vid,
-                    "text": row["body"],
-                    "page": row["page"],
-                    "section": row["section"],
-                    "dataset": dataset,
-                    "model": MODEL_ID,
-                    "legs": {"lexical": {"rank": rank}},
-                }
+            found.append(
+                (
+                    pid,
+                    {
+                        "chunk_id": row["chunk_id"],
+                        "paper_id": pid,
+                        "version_id": vid,
+                        "text": row["body"],
+                        "page": row["page"],
+                        "section": row["section"],
+                        "dataset": dataset,
+                        "model": MODEL_ID,
+                        "legs": {"lexical": {"rank": rank}},
+                    },
+                )
             )
             continue
         passage = search_index.native_passage(lib, row, winners)
         if passage is None:
-            stale += 1
+            stale.append(row["key"])
             continue
         rank += 1
         for pid, vid in sorted(set(versions[row["key"]]))[:NATIVE_EXPAND]:
-            ranked_papers.append(pid)
-            hits.append(
-                {
-                    "chunk_id": f"native:{vid}:{row['page']}:{row['start']}",
-                    "paper_id": pid,
-                    "version_id": vid,
-                    "page": row["page"],
-                    "section": None,
-                    "offset": row["start"],
-                    "text_source": "native",
-                    "digest": row["key"],
-                    **passage,
-                    "dataset": None,
-                    "model": None,
-                    "legs": {"lexical": {"rank": rank}},
-                }
+            found.append(
+                (
+                    pid,
+                    {
+                        "chunk_id": f"native:{vid}:{row['page']}:{row['start']}",
+                        "paper_id": pid,
+                        "version_id": vid,
+                        "page": row["page"],
+                        "section": None,
+                        "offset": row["start"],
+                        "text_source": "native",
+                        "digest": row["key"],
+                        **passage,
+                        "dataset": None,
+                        "model": None,
+                        "legs": {"lexical": {"rank": rank}},
+                    },
+                )
             )
     # a withdrawal may have come while pages were read: serve only what is still published
-    digests = {h["digest"] for h in hits if "digest" in h}
+    digests = {h["digest"] for _, h in found if h and "digest" in h}
     current = {d: search_index.publication_of(lib, d) for d in digests}
-    served = [h for h in hits if "digest" not in h or current[h.pop("digest")] == h["publication"]]
-    stale += len(hits) - len(served)
-    hits = served
+    hits: list[dict[str, Any]] = []
+    ranked_papers: list[str] = []
+    for pid, hit in found:
+        if hit is not None:
+            digest = hit.pop("digest", None)
+            if digest is not None and current[digest] != hit["publication"]:
+                stale.append(digest)
+                continue
+            hits.append(hit)
+        ranked_papers.append(pid)
     legs["lexical"] = {
         "status": "ok",
         "method": "bm25",
         "count": len(hits),
-        "stale": stale,
+        "stale": len(stale),
         "documents_without_chunks": len(docs) - len(held["chunk"]),
-        "pdfs_without_text": len(set(versions) - held["native"]),
+        "pdfs_without_text": len((set(versions) - set(held["native"])) | set(stale)),
     }
     if level == "paper":
-        legs["lexical"]["papers_not_indexed"] = len(papers - held["paper"])
-    return hits, ranked_papers, rarity, any(held.values())
+        legs["lexical"]["papers_not_indexed"] = len(papers - set(held["paper"]))
+    return hits, ranked_papers, rarity, held
 
 
 def _fused(ranked: dict[str, list[dict[str, Any]]]) -> list[dict[str, Any]]:

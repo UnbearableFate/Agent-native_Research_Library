@@ -229,14 +229,14 @@ def search_index_sync(
 
     out = search_index.sync(_lib(), rebuild=rebuild)
     _emit(out, json_out, json.dumps(out, ensure_ascii=False))
-    if out.get("status"):  # unavailable or damaged (see out["recovery"])
+    if search_index.failed(out):  # see the report: unavailable, damaged, refused or failed parts
         raise typer.Exit(1)
 
 
 @index_app.command("status")
 @_guard
 def search_index_status(json_out: JsonOpt = False) -> None:
-    """How much of the library the local search index covers."""
+    """How many rows the local search index holds against the library's papers and documents."""
     from . import search_index
 
     out = search_index.status(_lib())
