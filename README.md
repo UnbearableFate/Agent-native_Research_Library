@@ -4,6 +4,12 @@ A shared local research library for agents. Answer concepts and supplied-text qu
 
 [Host-managed acquisition](docs/acquisition.md) shares a soft token signal and hard Scout slots per authenticated host task. `min_papers` measures breadth, not reading. Prefer local originals and pursue every relevant lawful edition, including unread ones. No automatic Prefill or unattended activation.
 
+## Acknowledgments and licensing
+
+**This project uses [MinerU](https://github.com/opendatalab/MinerU) to parse PDFs.** [RAGFlow](https://github.com/infiniflow/ragflow) manages the passage index and retrieval, and [Ai2’s SPECTER3-base](https://huggingface.co/allenai/specter3-base) embeds papers, passages and queries for semantic search.
+
+These components have separate licenses. In particular, MinerU requires prominent attribution for third-party online services and sets thresholds for commercial licensing. See [licensing and third-party notices](LICENSE) for the pinned versions, upstream terms and the scope of the MIT notice in `skills/novelty-check`. No project-wide license has been granted for the original code.
+
 ## Deploy on Windows or Linux
 
 From a trusted checkout with uv, Docker Compose and a systemd user session, run
