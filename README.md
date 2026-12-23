@@ -35,7 +35,7 @@ For a manual installation without the deploy command, follow steps 1–3. For a 
 3. Register the stdio MCP server and link the skill with `integrations/install.sh --codex` or `--claude`. Use `--dry-run` to preview. When upgrading a registration pointing at another checkout, update the host's MCP command to this checkout's absolute `.venv/bin/research-library-mcp` and restart the session. Remove previously installed capture hooks and old agent templates from your host configuration.
 4. Ask for a topical survey, for example “Which optimizer states does 8-bit Adam compress, and what remains in full precision?” The [ordinary-research-survey skill](skills/ordinary-research-survey/SKILL.md) links to guidance on deduplication, version-pinned citations and intake.
 
-For a trusted Unix team, follow the [offline upgrade](docs/unix-upgrade.md) and [agent setup guide](docs/anrl-setup.md). Local and SSH stdio use the same host files and each login's UID. No new application server. Use the [guarded launcher](docs/deployment.md#guarded-unix-site) for shared Unix releases.
+For a trusted Unix team, follow the [offline upgrade](docs/unix-upgrade.md) and [agent setup guide](docs/anrl-setup.md) (published with site values as `SETUP.md` in each release). Local and SSH stdio use the same host files and each login's UID. No new application server. Use the [guarded launcher](docs/deployment.md#guarded-unix-site) for shared Unix releases.
 
 ## Agent discovery and tool profiles
 

@@ -24,6 +24,8 @@ for path in "$root" "$config" "$backups"; do
   [[ $path =~ ^/[a-zA-Z0-9._/-]+$ ]] || die "expected absolute paths without special characters"
 done
 group=${ANRL_GROUP:-$(id -gn)}
+bin=${ANRL_BIN:-/usr/local/bin}  # shared launchers, written into SETUP.md
+[[ $bin =~ ^/[a-zA-Z0-9._/-]+$ && $group =~ ^[a-zA-Z0-9._-]+$ ]] || die "unexpected bin or group"
 [ "$(hostname -s)" = "$host" ] || die "run on $host"
 [ "$(id -u)" != 0 ] || die "run as the operator, not root (sudo is used where needed)"
 cd "$repo"
@@ -60,7 +62,9 @@ else
   install -D -m 755 integrations/install-policy.sh "$dest/integrations/install-policy.sh"
   install -m 644 integrations/research-library.md "$dest/integrations/research-library.md"
   cp -r skills "$dest/skills"
-  install -m 644 docs/anrl-setup.md "$dest/SETUP.md"
+  sed -e "s|@HOST@|$host|g" -e "s|@ROOT@|$root|g" -e "s|@CONFIG@|$config|g" \
+      -e "s|@GROUP@|$group|g" -e "s|@BIN@|$bin|g" docs/anrl-setup.md >"$dest/SETUP.md"
+  chmod 644 "$dest/SETUP.md"
   echo "$full" >"$dest/REVISION"
   "$dest/venv/bin/research-library" --help >/dev/null
   rm "$dest/.partial"
