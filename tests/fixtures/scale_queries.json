@@ -1,0 +1,1317 @@
+{
+ "_note": "Production-scale queries, written before the retrieval changes of 2026-12-23. Ground truth is one paper each. Only meaningful against a library holding these arXiv ids.",
+ "queries": [
+  {
+   "id": "ab-00",
+   "type": "abstract_only",
+   "q": "implementing delta-rule linear attention efficiently on systolic-array accelerators with large matrix units",
+   "expect_papers": [
+    "2611.06828"
+   ]
+  },
+  {
+   "id": "ab-01",
+   "type": "abstract_only",
+   "q": "world models that ignore the chosen action because future frames are predictable from motion alone",
+   "expect_papers": [
+    "2608.04653"
+   ]
+  },
+  {
+   "id": "ab-02",
+   "type": "abstract_only",
+   "q": "generating video from text directly on a smartphone without retraining the pretrained model",
+   "expect_papers": [
+    "2502.04363"
+   ]
+  },
+  {
+   "id": "ab-03",
+   "type": "abstract_only",
+   "q": "convex stochastic optimization when smoothness grows with the gradient norm and gradients are only approximate",
+   "expect_papers": [
+    "2607.26969"
+   ]
+  },
+  {
+   "id": "ab-04",
+   "type": "abstract_only",
+   "q": "a provably convergent adaptive method that lags the preconditioner and adds a curvature correction",
+   "expect_papers": [
+    "2605.12878"
+   ]
+  },
+  {
+   "id": "ab-05",
+   "type": "abstract_only",
+   "q": "choosing deep brain stimulation policies per patient with model-based reinforcement learning",
+   "expect_papers": [
+    "2406.06714"
+   ]
+  },
+  {
+   "id": "ab-06",
+   "type": "abstract_only",
+   "q": "can accumulated second-moment statistics in an optimizer reduce forgetting across sequential tasks",
+   "expect_papers": [
+    "2612.16785"
+   ]
+  },
+  {
+   "id": "ab-07",
+   "type": "abstract_only",
+   "q": "why growing a trained small model into a bigger one often fails to save compute at scale",
+   "expect_papers": [
+    "2605.13405"
+   ]
+  },
+  {
+   "id": "ab-08",
+   "type": "abstract_only",
+   "q": "approximation guarantees for warm-started quantum optimization on three-regular graphs",
+   "expect_papers": [
+    "2402.12631"
+   ]
+  },
+  {
+   "id": "ab-09",
+   "type": "abstract_only",
+   "q": "neural operators for chemical kinetics with widely separated fast and slow time scales",
+   "expect_papers": [
+    "2601.01632"
+   ]
+  },
+  {
+   "id": "ab-10",
+   "type": "abstract_only",
+   "q": "how much of an alignment training stage can be reproduced by only changing the prompt",
+   "expect_papers": [
+    "2612.08718"
+   ]
+  },
+  {
+   "id": "ab-11",
+   "type": "abstract_only",
+   "q": "after training, telling which input features a model relies on causally rather than spuriously",
+   "expect_papers": [
+    "2607.25546"
+   ]
+  },
+  {
+   "id": "ab-12",
+   "type": "abstract_only",
+   "q": "automated machine learning for detecting network attacks on resource-limited IoT devices",
+   "expect_papers": [
+    "2511.08491"
+   ]
+  },
+  {
+   "id": "ab-13",
+   "type": "abstract_only",
+   "q": "preconditioning linear systems from discontinuous finite elements of high polynomial degree",
+   "expect_papers": [
+    "1212.6385"
+   ]
+  },
+  {
+   "id": "ab-14",
+   "type": "abstract_only",
+   "q": "compressing most of a language model's weights to one bit while keeping reasoning ability",
+   "expect_papers": [
+    "2310.00034"
+   ]
+  },
+  {
+   "id": "ab-15",
+   "type": "abstract_only",
+   "q": "does the training recipe change how many neurons a mechanistic circuit needs",
+   "expect_papers": [
+    "2612.05505"
+   ]
+  },
+  {
+   "id": "ab-16",
+   "type": "abstract_only",
+   "q": "applying a nonlinearity with a gate only to the value projection in attention",
+   "expect_papers": [
+    "2611.02145"
+   ]
+  },
+  {
+   "id": "ab-17",
+   "type": "abstract_only",
+   "q": "approximating a large matrix by sparse and low-rank parts to speed up radiotherapy planning",
+   "expect_papers": [
+    "2609.05695"
+   ]
+  },
+  {
+   "id": "ab-18",
+   "type": "abstract_only",
+   "q": "an alternative to cosine similarity for word vectors based on shared top contexts",
+   "expect_papers": [
+    "1608.07738"
+   ]
+  },
+  {
+   "id": "ab-19",
+   "type": "abstract_only",
+   "q": "ensembling randomly perturbed LLM weights with noise scaled per module",
+   "expect_papers": [
+    "2609.25745"
+   ]
+  },
+  {
+   "id": "ab-20",
+   "type": "abstract_only",
+   "q": "smooth transitions between two clips using diffusion models without additional training",
+   "expect_papers": [
+    "2408.13413"
+   ]
+  },
+  {
+   "id": "ab-21",
+   "type": "abstract_only",
+   "q": "conflicting temperature estimates in high-energy particle collisions and model-free alternatives",
+   "expect_papers": [
+    "2410.20945"
+   ]
+  },
+  {
+   "id": "ab-22",
+   "type": "abstract_only",
+   "q": "evaluating few-shot and chain-of-thought ability of vision-language models",
+   "expect_papers": [
+    "2602.21854"
+   ]
+  },
+  {
+   "id": "ab-23",
+   "type": "abstract_only",
+   "q": "making diffusion in raw pixel space converge faster with representation priors",
+   "expect_papers": [
+    "2609.24919"
+   ]
+  },
+  {
+   "id": "ab-24",
+   "type": "abstract_only",
+   "q": "per-image policies that decide how to speed up sampling of diffusion transformers",
+   "expect_papers": [
+    "2509.22323"
+   ]
+  },
+  {
+   "id": "ab-25",
+   "type": "abstract_only",
+   "q": "theory of why autoregressive image models with a diffusion loss reduce condition errors",
+   "expect_papers": [
+    "2602.07022"
+   ]
+  },
+  {
+   "id": "ab-26",
+   "type": "abstract_only",
+   "q": "what native artificial intelligence should mean for next-generation wireless systems",
+   "expect_papers": [
+    "2608.14591"
+   ]
+  },
+  {
+   "id": "ab-27",
+   "type": "abstract_only",
+   "q": "autoregressive video world model that also outputs an explicit 3D Gaussian scene",
+   "expect_papers": [
+    "2611.28792"
+   ]
+  },
+  {
+   "id": "ab-28",
+   "type": "abstract_only",
+   "q": "reward models in human feedback learning that simply prefer longer answers",
+   "expect_papers": [
+    "2310.05199"
+   ]
+  },
+  {
+   "id": "ab-29",
+   "type": "abstract_only",
+   "q": "distilling streaming video diffusion for real-time interactive generation with consistency models",
+   "expect_papers": [
+    "2606.25473"
+   ]
+  },
+  {
+   "id": "ab-30",
+   "type": "abstract_only",
+   "q": "diffusion language models that predict the next code edit inside an IDE",
+   "expect_papers": [
+    "2610.17831"
+   ]
+  },
+  {
+   "id": "ab-31",
+   "type": "abstract_only",
+   "q": "cyclic gradient descent with reused exact step sizes does not always converge superlinearly",
+   "expect_papers": [
+    "2610.00939"
+   ]
+  },
+  {
+   "id": "ab-32",
+   "type": "abstract_only",
+   "q": "efficient spatio-temporal attention that attends over whole frames in video diffusion transformers",
+   "expect_papers": [
+    "2603.09721"
+   ]
+  },
+  {
+   "id": "ab-33",
+   "type": "abstract_only",
+   "q": "probabilistic time series forecasting with flow matching in a kernel latent space without recurrent backbones",
+   "expect_papers": [
+    "2610.06039"
+   ]
+  },
+  {
+   "id": "ab-34",
+   "type": "abstract_only",
+   "q": "producing fully annotated multi-actor videos from text using an explicit event-graph world state",
+   "expect_papers": [
+    "2607.12231"
+   ]
+  },
+  {
+   "id": "ab-35",
+   "type": "abstract_only",
+   "q": "open text-to-image system that renders dense text and complex layouts well",
+   "expect_papers": [
+    "2610.23374"
+   ]
+  },
+  {
+   "id": "ab-36",
+   "type": "abstract_only",
+   "q": "learning variable-height jumping for a legged robot directly in joint torques",
+   "expect_papers": [
+    "2307.16676"
+   ]
+  },
+  {
+   "id": "ab-37",
+   "type": "abstract_only",
+   "q": "measuring whether video generators understand physics without training a judge",
+   "expect_papers": [
+    "2510.11512"
+   ]
+  },
+  {
+   "id": "ab-38",
+   "type": "abstract_only",
+   "q": "predicting contact forces and future camera views to plan robot manipulation",
+   "expect_papers": [
+    "2512.18619"
+   ]
+  },
+  {
+   "id": "ab-39",
+   "type": "abstract_only",
+   "q": "faster sampling on graphs by making a Markov chain adapt its target to its visit history",
+   "expect_papers": [
+    "2505.18300"
+   ]
+  },
+  {
+   "id": "ix-00",
+   "type": "indexed_paraphrase",
+   "q": "convergence failures and error bounds for the orthogonalizing optimizer as actually implemented with polynomial iterations",
+   "expect_papers": [
+    "2608.04607"
+   ]
+  },
+  {
+   "id": "ix-01",
+   "type": "indexed_paraphrase",
+   "q": "training small sparse expert models from scratch with a very low GPU budget",
+   "expect_papers": [
+    "2610.34582"
+   ]
+  },
+  {
+   "id": "ix-02",
+   "type": "indexed_paraphrase",
+   "q": "which experts get activated depending on the kind of task in a prompt",
+   "expect_papers": [
+    "2603.11114"
+   ]
+  },
+  {
+   "id": "ix-03",
+   "type": "indexed_paraphrase",
+   "q": "pretraining video generators with many experts for robot control",
+   "expect_papers": [
+    "2607.07675"
+   ]
+  },
+  {
+   "id": "ix-04",
+   "type": "indexed_paraphrase",
+   "q": "how matrix-orthogonalized updates escape flat saddle points in very high dimensions",
+   "expect_papers": [
+    "2605.09331"
+   ]
+  },
+  {
+   "id": "ix-05",
+   "type": "indexed_paraphrase",
+   "q": "exact dynamics of wide deep linear networks and how optimal learning rate changes with depth",
+   "expect_papers": [
+    "2502.02531"
+   ]
+  },
+  {
+   "id": "ix-06",
+   "type": "indexed_paraphrase",
+   "q": "running an orthogonalized matrix optimizer across a network of nodes without a central server",
+   "expect_papers": [
+    "2510.01377"
+   ]
+  },
+  {
+   "id": "ix-07",
+   "type": "indexed_paraphrase",
+   "q": "time-varying momentum and weight decay schedules that improve large language model pretraining",
+   "expect_papers": [
+    "2602.05298"
+   ]
+  },
+  {
+   "id": "ix-08",
+   "type": "indexed_paraphrase",
+   "q": "scaling laws for batch size in linear regression with warmup and decay schedules",
+   "expect_papers": [
+    "2605.24316"
+   ]
+  },
+  {
+   "id": "ix-09",
+   "type": "indexed_paraphrase",
+   "q": "better optimizers than Adam for training interatomic potentials with less labelled data",
+   "expect_papers": [
+    "2607.02499"
+   ]
+  },
+  {
+   "id": "ix-10",
+   "type": "indexed_paraphrase",
+   "q": "what fixed learning rate is stable for spectrally transformed gradient updates on quadratic problems",
+   "expect_papers": [
+    "2610.27747"
+   ]
+  },
+  {
+   "id": "ix-11",
+   "type": "indexed_paraphrase",
+   "q": "does spectral orthogonalization help reinforcement learning fine-tuning of agents",
+   "expect_papers": [
+    "2607.16169"
+   ]
+  },
+  {
+   "id": "ix-12",
+   "type": "indexed_paraphrase",
+   "q": "why cooling down the learning rate helps in some training setups and does nothing in others",
+   "expect_papers": [
+    "2607.12360"
+   ]
+  },
+  {
+   "id": "ix-13",
+   "type": "indexed_paraphrase",
+   "q": "raising singular values to a fractional power instead of fully flattening them",
+   "expect_papers": [
+    "2606.13867"
+   ]
+  },
+  {
+   "id": "ix-14",
+   "type": "indexed_paraphrase",
+   "q": "avoiding loss spikes in large transformer training by warming up the architecture",
+   "expect_papers": [
+    "2606.16768"
+   ]
+  },
+  {
+   "id": "ix-15",
+   "type": "indexed_paraphrase",
+   "q": "matching effective learning rate trajectories between weight normalization and weight decay",
+   "expect_papers": [
+    "2610.40362"
+   ]
+  },
+  {
+   "id": "ix-16",
+   "type": "indexed_paraphrase",
+   "q": "hyperparameter rules that let deeper transformers be trained without retuning",
+   "expect_papers": [
+    "2505.01618"
+   ]
+  },
+  {
+   "id": "ix-17",
+   "type": "indexed_paraphrase",
+   "q": "momentum-accelerated natural gradient descent on parameterized manifolds",
+   "expect_papers": [
+    "2504.05753"
+   ]
+  },
+  {
+   "id": "ix-18",
+   "type": "indexed_paraphrase",
+   "q": "empirical study of orthogonality constraints during language model pretraining",
+   "expect_papers": [
+    "2611.00593"
+   ]
+  },
+  {
+   "id": "ix-19",
+   "type": "indexed_paraphrase",
+   "q": "transferring hyperparameters across model sizes when weights live on a fixed-norm sphere",
+   "expect_papers": [
+    "2603.28743"
+   ]
+  },
+  {
+   "id": "ix-20",
+   "type": "indexed_paraphrase",
+   "q": "viewing orthogonalized gradient updates as a gradient flow over probability measures",
+   "expect_papers": [
+    "2605.23871"
+   ]
+  },
+  {
+   "id": "ix-21",
+   "type": "indexed_paraphrase",
+   "q": "adding a kinetic-energy style velocity penalty to stabilise an adaptive optimizer",
+   "expect_papers": [
+    "2505.13196"
+   ]
+  },
+  {
+   "id": "ix-22",
+   "type": "indexed_paraphrase",
+   "q": "second-order optimization computed by analog physical hardware through equilibration",
+   "expect_papers": [
+    "2405.13817"
+   ]
+  },
+  {
+   "id": "ix-23",
+   "type": "indexed_paraphrase",
+   "q": "choosing which matrix divergence to project onto for Kronecker-factored preconditioners",
+   "expect_papers": [
+    "2606.00542"
+   ]
+  },
+  {
+   "id": "ix-24",
+   "type": "indexed_paraphrase",
+   "q": "extending Adam to curved parameter spaces to speed up transformer training",
+   "expect_papers": [
+    "2305.16901"
+   ]
+  },
+  {
+   "id": "ix-25",
+   "type": "indexed_paraphrase",
+   "q": "how sharpness-aware perturbation must scale with layer width",
+   "expect_papers": [
+    "2411.00075"
+   ]
+  },
+  {
+   "id": "ix-26",
+   "type": "indexed_paraphrase",
+   "q": "reducing Adam memory by folding optimizer states block by block",
+   "expect_papers": [
+    "2512.07112"
+   ]
+  },
+  {
+   "id": "ix-27",
+   "type": "indexed_paraphrase",
+   "q": "using the orthogonalizing optimizer for every parameter when fine-tuning pretrained models",
+   "expect_papers": [
+    "2511.06086"
+   ]
+  },
+  {
+   "id": "ix-28",
+   "type": "indexed_paraphrase",
+   "q": "which common training tricks act as regularizers of the optimization path",
+   "expect_papers": [
+    "2011.06702"
+   ]
+  },
+  {
+   "id": "ix-29",
+   "type": "indexed_paraphrase",
+   "q": "continuous-time description of momentum-based adaptive methods oscillating at the stability edge",
+   "expect_papers": [
+    "2605.06821"
+   ]
+  },
+  {
+   "id": "ix-30",
+   "type": "indexed_paraphrase",
+   "q": "plain stochastic gradient descent with momentum converges even with infinite-variance noise",
+   "expect_papers": [
+    "2607.08104"
+   ]
+  },
+  {
+   "id": "ix-31",
+   "type": "indexed_paraphrase",
+   "q": "restarting the learning rate only when training stalls",
+   "expect_papers": [
+    "2603.04117"
+   ]
+  },
+  {
+   "id": "ix-32",
+   "type": "indexed_paraphrase",
+   "q": "why orthogonal optimisers beat Adam, explained by the best step size along each singular direction",
+   "expect_papers": [
+    "2608.25990"
+   ]
+  },
+  {
+   "id": "ix-33",
+   "type": "indexed_paraphrase",
+   "q": "open mixture-of-experts language model with about 140 billion total parameters",
+   "expect_papers": [
+    "2506.05767"
+   ]
+  },
+  {
+   "id": "ix-34",
+   "type": "indexed_paraphrase",
+   "q": "trillion-parameter open model designed for agentic tasks and its modified optimizer",
+   "expect_papers": [
+    "2507.20534"
+   ]
+  },
+  {
+   "id": "ix-35",
+   "type": "indexed_paraphrase",
+   "q": "low-bit quantization of preconditioners and their inverse roots to save memory",
+   "expect_papers": [
+    "2405.18144"
+   ]
+  },
+  {
+   "id": "ix-36",
+   "type": "indexed_paraphrase",
+   "q": "counting linear regions in input space to measure implicit bias",
+   "expect_papers": [
+    "2505.11370"
+   ]
+  },
+  {
+   "id": "ix-37",
+   "type": "indexed_paraphrase",
+   "q": "what warmup is really doing and whether it can be removed",
+   "expect_papers": [
+    "2410.23922"
+   ]
+  },
+  {
+   "id": "ix-38",
+   "type": "indexed_paraphrase",
+   "q": "how learning rate and initialization should scale with width when the data-parameter alignment assumption fails",
+   "expect_papers": [
+    "2407.05872"
+   ]
+  },
+  {
+   "id": "ix-39",
+   "type": "indexed_paraphrase",
+   "q": "cheaply estimating gradient noise scale from per-example gradients of a few layers",
+   "expect_papers": [
+    "2411.00999"
+   ]
+  },
+  {
+   "id": "ml-00",
+   "type": "multilingual_abstract",
+   "q": "シストリックアレイ型のアクセラレータで線形アテンションを効率化する方法",
+   "q_en": "implementing delta-rule linear attention efficiently on systolic-array accelerators with large matrix units",
+   "expect_papers": [
+    "2611.06828"
+   ]
+  },
+  {
+   "id": "ml-01",
+   "type": "multilingual_abstract",
+   "q": "动作条件世界模型忽略动作、只靠运动惯性预测画面的问题",
+   "q_en": "world models that ignore the chosen action because future frames are predictable from motion alone",
+   "expect_papers": [
+    "2608.04653"
+   ]
+  },
+  {
+   "id": "ml-06",
+   "type": "multilingual_abstract",
+   "q": "オプティマイザの内部状態は破滅的忘却を防げるか",
+   "q_en": "can accumulated second-moment statistics in an optimizer reduce forgetting across sequential tasks",
+   "expect_papers": [
+    "2612.16785"
+   ]
+  },
+  {
+   "id": "ml-14",
+   "type": "multilingual_abstract",
+   "q": "把大语言模型大部分权重压缩到1比特",
+   "q_en": "compressing most of a language model's weights to one bit while keeping reasoning ability",
+   "expect_papers": [
+    "2310.00034"
+   ]
+  },
+  {
+   "id": "ml-28",
+   "type": "multilingual_abstract",
+   "q": "人間のフィードバックによる報酬モデルが長い回答を好む偏り",
+   "q_en": "reward models in human feedback learning that simply prefer longer answers",
+   "expect_papers": [
+    "2310.05199"
+   ]
+  },
+  {
+   "id": "ml-31",
+   "type": "multilingual_abstract",
+   "q": "循环最速下降法并非总是超线性收敛",
+   "q_en": "cyclic gradient descent with reused exact step sizes does not always converge superlinearly",
+   "expect_papers": [
+    "2610.00939"
+   ]
+  },
+  {
+   "id": "ml-38",
+   "type": "multilingual_abstract",
+   "q": "接触力を予測するロボット操作向けの世界モデル",
+   "q_en": "predicting contact forces and future camera views to plan robot manipulation",
+   "expect_papers": [
+    "2512.18619"
+   ]
+  },
+  {
+   "id": "ml-23",
+   "type": "multilingual_abstract",
+   "q": "像素空间扩散模型收敛慢的改进方法",
+   "q_en": "making diffusion in raw pixel space converge faster with representation priors",
+   "expect_papers": [
+    "2609.24919"
+   ]
+  },
+  {
+   "id": "ta-00",
+   "type": "title_abstract_only",
+   "q": "Systolic Linear Attention: Co-Designing Tile-Grouped Gated Delta Attention for TPUs",
+   "expect_papers": [
+    "2611.06828"
+   ]
+  },
+  {
+   "id": "ta-01",
+   "type": "title_abstract_only",
+   "q": "Overcoming Statistical Bias in Action-Controllable World Models",
+   "expect_papers": [
+    "2608.04653"
+   ]
+  },
+  {
+   "id": "ta-02",
+   "type": "title_abstract_only",
+   "q": "On-device Sora: Enabling Training-Free Diffusion-based Text-to-Video Generation for Mobile Devices",
+   "expect_papers": [
+    "2502.04363"
+   ]
+  },
+  {
+   "id": "ta-03",
+   "type": "title_abstract_only",
+   "q": "Normalized First-Order Methods for Convex (L0, L1)-Smooth Optimization with Inexact Gradients",
+   "expect_papers": [
+    "2607.26969"
+   ]
+  },
+  {
+   "id": "ta-04",
+   "type": "title_abstract_only",
+   "q": "Adam-SHANG: A Convergent Adam-Type Method for Stochastic Smooth Convex Optimization",
+   "expect_papers": [
+    "2605.12878"
+   ]
+  },
+  {
+   "id": "ta-05",
+   "type": "title_abstract_only",
+   "q": "Coprocessor Actor Critic: A Model-Based Reinforcement Learning Approach For Adaptive Brain Stimulation",
+   "expect_papers": [
+    "2406.06714"
+   ]
+  },
+  {
+   "id": "ta-06",
+   "type": "title_abstract_only",
+   "q": "Optimizer State as Implicit Protection Against Catastrophic Forgetting",
+   "expect_papers": [
+    "2612.16785"
+   ]
+  },
+  {
+   "id": "ta-07",
+   "type": "title_abstract_only",
+   "q": "When is Warmstarting Effective for Scaling Language Models?",
+   "expect_papers": [
+    "2605.13405"
+   ]
+  },
+  {
+   "id": "ta-08",
+   "type": "title_abstract_only",
+   "q": "Theoretical Approximation Ratios for Warm-Started QAOA on 3-Regular Max-Cut Instances at Depth $p=1$",
+   "expect_papers": [
+    "2402.12631"
+   ]
+  },
+  {
+   "id": "ta-09",
+   "type": "title_abstract_only",
+   "q": "Learning Stiff Dynamical Operators: Scaling, Fast-Slow Excitation, and Eigen-Consistent Neural Models",
+   "expect_papers": [
+    "2601.01632"
+   ]
+  },
+  {
+   "id": "ta-10",
+   "type": "title_abstract_only",
+   "q": "How Much of Post-Training Is an Input?",
+   "expect_papers": [
+    "2612.08718"
+   ]
+  },
+  {
+   "id": "ta-11",
+   "type": "title_abstract_only",
+   "q": "From Training to Deployment: Post-Hoc Causal Feature Identification via Sensitivity Ratios",
+   "expect_papers": [
+    "2607.25546"
+   ]
+  },
+  {
+   "id": "ta-12",
+   "type": "title_abstract_only",
+   "q": "Toward Autonomous and Efficient Cybersecurity: A Multi-Objective AutoML-based Intrusion Detection System",
+   "expect_papers": [
+    "2511.08491"
+   ]
+  },
+  {
+   "id": "ta-13",
+   "type": "title_abstract_only",
+   "q": "Robust Preconditioners for DG-Discretizations with Arbitrary Polynomial Degrees",
+   "expect_papers": [
+    "1212.6385"
+   ]
+  },
+  {
+   "id": "ta-14",
+   "type": "title_abstract_only",
+   "q": "PB-LLM: Partially Binarized Large Language Models",
+   "expect_papers": [
+    "2310.00034"
+   ]
+  },
+  {
+   "id": "ti-00",
+   "type": "title_indexed",
+   "q": "On MUON optimization: From non-convergence to an error analysis with Polar Express and the Newton-Schulz polynomial from implementations",
+   "expect_papers": [
+    "2608.04607"
+   ]
+  },
+  {
+   "id": "ti-01",
+   "type": "title_indexed",
+   "q": "HobbyLM: A Sparse Mixture-of-Experts Model Family on a Hobby Budget",
+   "expect_papers": [
+    "2610.34582"
+   ]
+  },
+  {
+   "id": "ti-02",
+   "type": "title_indexed",
+   "q": "Task-Conditioned Routing Signatures in Sparse Mixture-of-Experts Transformers",
+   "expect_papers": [
+    "2603.11114"
+   ]
+  },
+  {
+   "id": "ti-03",
+   "type": "title_indexed",
+   "q": "Scaling Mixture-of-Experts Video Pretraining for Embodied Intelligence",
+   "expect_papers": [
+    "2607.07675"
+   ]
+  },
+  {
+   "id": "ti-04",
+   "type": "title_indexed",
+   "q": "Dimension-Free Saddle-Point Escape in Muon",
+   "expect_papers": [
+    "2605.09331"
+   ]
+  },
+  {
+   "id": "ti-05",
+   "type": "title_indexed",
+   "q": "Deep Linear Network Training Dynamics from Random Initialization: Data, Width, Depth, and Hyperparameter Transfer",
+   "expect_papers": [
+    "2502.02531"
+   ]
+  },
+  {
+   "id": "ti-06",
+   "type": "title_indexed",
+   "q": "DeMuon: A Decentralized Muon for Matrix Optimization over Graphs",
+   "expect_papers": [
+    "2510.01377"
+   ]
+  },
+  {
+   "id": "ti-07",
+   "type": "title_indexed",
+   "q": "Logarithmic-time Schedules for Scaling Language Models with Momentum",
+   "expect_papers": [
+    "2602.05298"
+   ]
+  },
+  {
+   "id": "ti-08",
+   "type": "title_indexed",
+   "q": "Scaling Laws for Dynamic Mini-Batch SGD in Sketched Linear Regression",
+   "expect_papers": [
+    "2605.24316"
+   ]
+  },
+  {
+   "id": "ti-09",
+   "type": "title_indexed",
+   "q": "Beyond Adam: SOAP and Muon for Faster, Label-Efficient Training of Machine Learning Interatomic Potentials",
+   "expect_papers": [
+    "2607.02499"
+   ]
+  },
+  {
+   "id": "ti-10",
+   "type": "title_indexed",
+   "q": "Constant Step Sizes for Muon-Type Spectral Optimizers on Strongly Convex Quadratics",
+   "expect_papers": [
+    "2610.27747"
+   ]
+  },
+  {
+   "id": "ti-11",
+   "type": "title_indexed",
+   "q": "When Does Muon Help Agentic Reinforcement Learning?",
+   "expect_papers": [
+    "2607.16169"
+   ]
+  },
+  {
+   "id": "ti-12",
+   "type": "title_indexed",
+   "q": "Same Loss, Same Noise, Opposite Schedules: Noise Structure and Optimizer Normalization Jointly Determine Whether Learning-Rate Cooldown Helps",
+   "expect_papers": [
+    "2607.12360"
+   ]
+  },
+  {
+   "id": "ti-13",
+   "type": "title_indexed",
+   "q": "Muon$^p$: Muon with Fractional Spectral Powers",
+   "expect_papers": [
+    "2606.13867"
+   ]
+  },
+  {
+   "id": "ti-14",
+   "type": "title_indexed",
+   "q": "Taming Curvature: Architecture Warm-Up for Stable Transformer Training",
+   "expect_papers": [
+    "2606.16768"
+   ]
+  },
+  {
+   "id": "xt-00",
+   "type": "exact_term",
+   "q": "how does XLARGE affect memory use and training speed",
+   "expect_papers": [
+    "2603.20527"
+   ],
+   "evidence_regex": "\\bXLARGE\\b"
+  },
+  {
+   "id": "xt-01",
+   "type": "exact_term",
+   "q": "what are the main experimental results for OlympicArena",
+   "expect_papers": [
+    "2507.18671"
+   ],
+   "evidence_regex": "\\bOlympicArena\\b"
+  },
+  {
+   "id": "xt-02",
+   "type": "exact_term",
+   "q": "how is NanoV3 defined and when does it help",
+   "expect_papers": [
+    "2607.20548"
+   ],
+   "evidence_regex": "\\bNanoV3\\b"
+  },
+  {
+   "id": "xt-03",
+   "type": "exact_term",
+   "q": "FMoETransformerMLP compared with existing baselines on large language models",
+   "expect_papers": [
+    "2103.13262"
+   ],
+   "evidence_regex": "\\bFMoETransformerMLP\\b"
+  },
+  {
+   "id": "xt-04",
+   "type": "exact_term",
+   "q": "how does DS-MGDA affect memory use and training speed",
+   "expect_papers": [
+    "2612.12134"
+   ],
+   "evidence_regex": "\\bDS\\-MGDA\\b"
+  },
+  {
+   "id": "xt-05",
+   "type": "exact_term",
+   "q": "what are the main experimental results for Nystrom-SGD",
+   "expect_papers": [
+    "2403.02833"
+   ],
+   "evidence_regex": "\\bNystrom\\-SGD\\b"
+  },
+  {
+   "id": "xt-06",
+   "type": "exact_term",
+   "q": "how is HPuSIXJaa9 defined and when does it help",
+   "expect_papers": [
+    "2603.16127"
+   ],
+   "evidence_regex": "\\bHPuSIXJaa9\\b"
+  },
+  {
+   "id": "xt-07",
+   "type": "exact_term",
+   "q": "SwitchAux compared with existing baselines on large language models",
+   "expect_papers": [
+    "2609.36724"
+   ],
+   "evidence_regex": "\\bSwitchAux\\b"
+  },
+  {
+   "id": "xt-08",
+   "type": "exact_term",
+   "q": "how does SlimQwen affect memory use and training speed",
+   "expect_papers": [
+    "2605.08738"
+   ],
+   "evidence_regex": "\\bSlimQwen\\b"
+  },
+  {
+   "id": "xt-09",
+   "type": "exact_term",
+   "q": "what are the main experimental results for ImageGPT",
+   "expect_papers": [
+    "2610.01395"
+   ],
+   "evidence_regex": "\\bImageGPT\\b"
+  },
+  {
+   "id": "xt-10",
+   "type": "exact_term",
+   "q": "how is Small-LR defined and when does it help",
+   "expect_papers": [
+    "2508.13337"
+   ],
+   "evidence_regex": "\\bSmall\\-LR\\b"
+  },
+  {
+   "id": "xt-11",
+   "type": "exact_term",
+   "q": "PowerAdam compared with existing baselines on large language models",
+   "expect_papers": [
+    "2609.37745"
+   ],
+   "evidence_regex": "\\bPowerAdam\\b"
+  },
+  {
+   "id": "xt-12",
+   "type": "exact_term",
+   "q": "how does RedCode affect memory use and training speed",
+   "expect_papers": [
+    "2611.21003"
+   ],
+   "evidence_regex": "\\bRedCode\\b"
+  },
+  {
+   "id": "xt-13",
+   "type": "exact_term",
+   "q": "what are the main experimental results for BitAgent",
+   "expect_papers": [
+    "2610.34582"
+   ],
+   "evidence_regex": "\\bBitAgent\\b"
+  },
+  {
+   "id": "xt-14",
+   "type": "exact_term",
+   "q": "how is LR-NSD defined and when does it help",
+   "expect_papers": [
+    "2602.16340"
+   ],
+   "evidence_regex": "\\bLR\\-NSD\\b"
+  },
+  {
+   "id": "xt-15",
+   "type": "exact_term",
+   "q": "ZenteiQ compared with existing baselines on large language models",
+   "expect_papers": [
+    "2612.09052"
+   ],
+   "evidence_regex": "\\bZenteiQ\\b"
+  },
+  {
+   "id": "xt-16",
+   "type": "exact_term",
+   "q": "how does MiniTriton affect memory use and training speed",
+   "expect_papers": [
+    "2607.24653"
+   ],
+   "evidence_regex": "\\bMiniTriton\\b"
+  },
+  {
+   "id": "xt-17",
+   "type": "exact_term",
+   "q": "what are the main experimental results for KBankMMLU",
+   "expect_papers": [
+    "2601.07022"
+   ],
+   "evidence_regex": "\\bKBankMMLU\\b"
+  },
+  {
+   "id": "xt-18",
+   "type": "exact_term",
+   "q": "how is MUON-RT defined and when does it help",
+   "expect_papers": [
+    "2610.41104"
+   ],
+   "evidence_regex": "\\bMUON\\-RT\\b"
+  },
+  {
+   "id": "xt-19",
+   "type": "exact_term",
+   "q": "AirBench94 compared with existing baselines on large language models",
+   "expect_papers": [
+    "2610.07103"
+   ],
+   "evidence_regex": "\\bAirBench94\\b"
+  },
+  {
+   "id": "xt-20",
+   "type": "exact_term",
+   "q": "how does DeepViT affect memory use and training speed",
+   "expect_papers": [
+    "2201.12133"
+   ],
+   "evidence_regex": "\\bDeepViT\\b"
+  },
+  {
+   "id": "xt-21",
+   "type": "exact_term",
+   "q": "what are the main experimental results for OneIG",
+   "expect_papers": [
+    "2604.12163"
+   ],
+   "evidence_regex": "\\bOneIG\\b"
+  },
+  {
+   "id": "xt-22",
+   "type": "exact_term",
+   "q": "how is BigMac defined and when does it help",
+   "expect_papers": [
+    "2502.16927"
+   ],
+   "evidence_regex": "\\bBigMac\\b"
+  },
+  {
+   "id": "xt-23",
+   "type": "exact_term",
+   "q": "NormGrad compared with existing baselines on large language models",
+   "expect_papers": [
+    "2509.02046"
+   ],
+   "evidence_regex": "\\bNormGrad\\b"
+  },
+  {
+   "id": "xt-24",
+   "type": "exact_term",
+   "q": "how does NABLA affect memory use and training speed",
+   "expect_papers": [
+    "2611.32781"
+   ],
+   "evidence_regex": "\\bNABLA\\b"
+  },
+  {
+   "id": "xt-25",
+   "type": "exact_term",
+   "q": "what are the main experimental results for Wall-OSS",
+   "expect_papers": [
+    "2606.27153"
+   ],
+   "evidence_regex": "\\bWall\\-OSS\\b"
+  },
+  {
+   "id": "xt-26",
+   "type": "exact_term",
+   "q": "how is RAEv2 defined and when does it help",
+   "expect_papers": [
+    "2611.41781"
+   ],
+   "evidence_regex": "\\bRAEv2\\b"
+  },
+  {
+   "id": "xt-27",
+   "type": "exact_term",
+   "q": "CBSHV compared with existing baselines on large language models",
+   "expect_papers": [
+    "2602.02016"
+   ],
+   "evidence_regex": "\\bCBSHV\\b"
+  },
+  {
+   "id": "xt-28",
+   "type": "exact_term",
+   "q": "how does RowNormM affect memory use and training speed",
+   "expect_papers": [
+    "2605.18106"
+   ],
+   "evidence_regex": "\\bRowNormM\\b"
+  },
+  {
+   "id": "xt-29",
+   "type": "exact_term",
+   "q": "what are the main experimental results for DenseMixer",
+   "expect_papers": [
+    "2606.01509"
+   ],
+   "evidence_regex": "\\bDenseMixer\\b"
+  },
+  {
+   "id": "xt-30",
+   "type": "exact_term",
+   "q": "how is CodeHima defined and when does it help",
+   "expect_papers": [
+    "2606.15007"
+   ],
+   "evidence_regex": "\\bCodeHima\\b"
+  },
+  {
+   "id": "xt-31",
+   "type": "exact_term",
+   "q": "PathCond compared with existing baselines on large language models",
+   "expect_papers": [
+    "2602.19799"
+   ],
+   "evidence_regex": "\\bPathCond\\b"
+  },
+  {
+   "id": "xt-32",
+   "type": "exact_term",
+   "q": "how does PolarGD affect memory use and training speed",
+   "expect_papers": [
+    "2610.30280"
+   ],
+   "evidence_regex": "\\bPolarGD\\b"
+  },
+  {
+   "id": "xt-33",
+   "type": "exact_term",
+   "q": "what are the main experimental results for MULTI-POWER",
+   "expect_papers": [
+    "2503.12811"
+   ],
+   "evidence_regex": "\\bMULTI\\-POWER\\b"
+  },
+  {
+   "id": "xt-34",
+   "type": "exact_term",
+   "q": "how is TopoEP defined and when does it help",
+   "expect_papers": [
+    "2609.35481"
+   ],
+   "evidence_regex": "\\bTopoEP\\b"
+  },
+  {
+   "id": "xt-35",
+   "type": "exact_term",
+   "q": "DynamicSlice compared with existing baselines on large language models",
+   "expect_papers": [
+    "2006.16668"
+   ],
+   "evidence_regex": "\\bDynamicSlice\\b"
+  },
+  {
+   "id": "xt-36",
+   "type": "exact_term",
+   "q": "how does Dom-GD affect memory use and training speed",
+   "expect_papers": [
+    "2405.16002"
+   ],
+   "evidence_regex": "\\bDom\\-GD\\b"
+  },
+  {
+   "id": "xt-37",
+   "type": "exact_term",
+   "q": "what are the main experimental results for PHYLATENT",
+   "expect_papers": [
+    "2608.05720"
+   ],
+   "evidence_regex": "\\bPHYLATENT\\b"
+  },
+  {
+   "id": "xt-38",
+   "type": "exact_term",
+   "q": "how is GradW defined and when does it help",
+   "expect_papers": [
+    "2602.10204"
+   ],
+   "evidence_regex": "\\bGradW\\b"
+  },
+  {
+   "id": "xt-39",
+   "type": "exact_term",
+   "q": "DiffusionOPSD compared with existing baselines on large language models",
+   "expect_papers": [
+    "2610.22945"
+   ],
+   "evidence_regex": "\\bDiffusionOPSD\\b"
+  }
+ ]
+}
