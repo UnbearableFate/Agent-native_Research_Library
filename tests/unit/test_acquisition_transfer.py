@@ -21,10 +21,32 @@ def add(lib, run, ident="2101.12345v2"):
     return s.screen(lib, run, s.Work(identifier=f"arxiv:{ident}", title="Study"), "replication")
 
 
-def fake(data):
-    return httpx.MockTransport(
-        lambda req: httpx.Response(200, content=data, headers={"content-type": "application/pdf"})
+def arxiv_record(base, sizes=(100,) * 9, note=""):
+    """The version history arXiv gives: version ``n`` dated February ``n``, 2021."""
+    rows = "".join(
+        f'<version version="v{n}"><date>Mon, {n} Feb 2021 00:00:00 GMT</date>'
+        f"<size>{size}kb</size></version>"
+        for n, size in enumerate(sizes, 1)
     )
+    return (
+        '<OAI-PMH xmlns="http://www.openarchives.org/OAI/2.0/"><GetRecord><record><metadata>'
+        f'<arXivRaw xmlns="http://arxiv.org/OAI/arXivRaw/"><id>{base}</id>{rows}'
+        f"<comments>{note}</comments></arXivRaw></metadata></record></GetRecord></OAI-PMH>"
+    )
+
+
+def oai(req):
+    base = req.url.params["identifier"].removeprefix("oai:arXiv.org:")
+    return httpx.Response(200, text=arxiv_record(base))
+
+
+def fake(data):
+    def send(req):
+        if req.url.host == "oaipmh.arxiv.org":
+            return oai(req)
+        return httpx.Response(200, content=data, headers={"content-type": "application/pdf"})
+
+    return httpx.MockTransport(send)
 
 
 def test_two_consumers(lib, run, monkeypatch):
@@ -84,6 +106,12 @@ def test_negative(lib, run, outcome):
     key = add(lib, run)
 
     def send(req):
+        if req.url.host == "oaipmh.arxiv.org" and outcome not in (
+            "cancelled",
+            "provider_outage",
+            "redirect_denied",
+        ):
+            return oai(req)
         body = pdf_of("A valid document for negative fixtures.")
         if outcome == "cancelled":
             l.control(lib, run, "cancel")
@@ -145,7 +173,7 @@ def test_stages_and_retry(lib, run, fake_rf):
     report = s.progress(lib, run)
     assert report["ready"] and report["originals"] == dict(ready=1, waiting=0, unavailable=1)
     assert report["intake"] == {"archived": 1} and report["index"] == {"failed": 1}
-    assert report["errors"] == dict(originals={"unavailable": 1}, index={"parse_failed": 1})
+    assert report["errors"] == dict(originals={"not_found": 1}, index={"parse_failed": 1})
     assert report["retryable"] == 1 and '{"op":"retry"} requeues 1' in report["next_action"]
     shown = s.details(lib, run)["items"]
     assert (shown[1]["index_state"], shown[1]["index_error"]) == ("failed", "parse_failed")

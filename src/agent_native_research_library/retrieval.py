@@ -154,7 +154,7 @@ def search_local(
                     lib,
                     vector,
                     fingerprint,
-                    allowed=papers if restricted else None,
+                    allowed=papers,
                     limit=max(MAX_CANDIDATES_PER_LEG, cand),
                 )
                 legs["paper_vectors"] = {
@@ -265,8 +265,8 @@ def similar_papers(
 
 def _paper_filter(filters: dict[str, Any]) -> tuple[str, list[Any]]:
     """The scope a search filter selects, as a predicate over ``papers p`` (the same for every
-    leg: a project means papers observed under it)."""
-    sql, args = "", []
+    leg: a project means papers observed under it). Withdrawn papers are in no scope."""
+    sql, args = " AND p.withdrawn IS NULL", []
     if filters.get("project"):
         sql += (
             " AND EXISTS (SELECT 1 FROM observations o WHERE o.paper_id=p.paper_id AND o.project=?)"

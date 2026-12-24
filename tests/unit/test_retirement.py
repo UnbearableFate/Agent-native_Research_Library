@@ -1,6 +1,6 @@
-import hashlib
 import json
 
+import httpx
 import pytest
 import yaml
 from typer.testing import CliRunner
@@ -141,7 +141,22 @@ def test_session_fence(lib, grant, action):
         assert not c.execute("SELECT 1 FROM work WHERE s=?", (session.sid,)).fetchone()
 
 
-def test_bridge(lib, grant, tmp_path):
+def publisher(doi, body):
+    """OpenAlex knows where ``doi`` is published; every other DOI has no open copy."""
+
+    def send(req):
+        if req.url.host == "api.openalex.org":
+            if not req.url.path.endswith(doi):
+                return httpx.Response(404)
+            pdf = "https://link.springer.com/content/pdf/open.pdf"
+            where = dict(version="publishedVersion", pdf_url=pdf)
+            return httpx.Response(200, json=dict(locations=[where]))
+        return httpx.Response(200, content=body, headers={"content-type": "application/pdf"})
+
+    return httpx.MockTransport(send)
+
+
+def test_bridge(lib, grant, tmp_path, monkeypatch):
     data = yaml.safe_load(grant.read_text())
     data["research"]["providers"] = ["doi"]
     data["research"]["workflows"]["research-prefill"] = {"min_papers": 2}
@@ -171,32 +186,36 @@ def test_bridge(lib, grant, tmp_path):
         )
     first = service.holdings(lib, b.run, "topic", limit=50)
     assert len(service.holdings(lib, b.run, "topic", first["next_after"])["results"]) == 15
-    doi = "doi:10.1234/example"
+    doi, published = "doi:10.1234/example", "doi:10.1234/open"
+    body = pdf_of("Study: a controlled minority result overturned the previous conclusion.")
+    real, transport = transfer.pump, publisher("10.1234/open", body)
+    monkeypatch.setattr(transfer, "pump", lambda lib, run: real(lib, run, transport))
     for when in ("", "spring 2024"):
         with pytest.raises(ValueError):
             service.screen(
                 lib, b.run, service.Work(identifier=doi, title="Study", published=when), "bad date"
             )
-    key = service.screen(
-        lib, b.run, service.Work(identifier=doi, title="Study" * 160), "minority evidence"
+    missing = service.screen(
+        lib, b.run, service.Work(identifier=doi, title="Study " * 160), "minority evidence"
     )
     b.tick()
-    job = transfer.metadata(lib, b.run, key)["job_id"]
+    job = transfer.metadata(lib, b.run, missing)["job_id"]
     [item] = service.details(lib, b.run)["items"]
     assert item["metadata_job"] == job and item["job"] is None and item["state"] == "unavailable"
+    assert item["error"] == "not_open" and item["link"] == "https://doi.org/10.1234/example"
     assert Worker(lib).run_once([job])
-    body = pdf_of("A controlled minority result overturned the previous conclusion.")
-    with pytest.raises(LibraryError):
-        transfer.deliver(lib, b.run, key, doi, body, "bad")
-    transfer.deliver(lib, b.run, key, doi, body, hashlib.blake2b(body, digest_size=32).hexdigest())
+    key = service.screen(lib, b.run, service.Work(identifier=published, title="Study"), "open")
+    with ledger.transaction(lib) as c:
+        c.execute("DELETE FROM pacing")
+    b.tick()
     assert "minority" in transfer.read(lib, b.run, key)["text"]
-    item = service.owner_view(lib, b.run)["items"][0]
+    item = service.owner_view(lib, b.run)["items"][1]
     assert item["intake"] == "accepted" and Worker(lib).run_once([item["job"]])
     b.tick()
     assert transfer.read(lib, b.run, key)["version_id"]
     pf = bridge.Bridge(lib, auth, "p", scope.model_copy(update={"workflow": "research-prefill"}))
     assert service.local(lib, pf.run, "Study")["scope"] == "metadata_only"
-    second = service.screen(lib, pf.run, service.Work(identifier=doi, title="Study"), "local")
+    second = service.screen(lib, pf.run, service.Work(identifier=published, title="Study"), "local")
     pf.tick()
     assert service.owner_view(lib, pf.run)["items"][0]["state"] == "reused"
     with pytest.raises(LibraryError):

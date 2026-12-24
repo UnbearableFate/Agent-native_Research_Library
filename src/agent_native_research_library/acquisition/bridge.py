@@ -6,8 +6,9 @@ from typing import Any
 
 from .. import PROTOCOL
 from ..autonomy import require
+from ..identifiers import parse_identifier
 from ..library import Library
-from . import cache, host, ledger, policy, service, transfer
+from . import cache, host, ledger, policy, service, sources, transfer
 
 
 @dataclass(frozen=True)
@@ -91,14 +92,9 @@ class Bridge:
                     (self.run,),
                 )
             ]
-        from ..identifiers import parse_identifier
-
         for key in keys:
             _, work, _ = transfer.lookup(self.lib, self.run, key, "transfer")
-            if parse_identifier(work.identifier).namespace in set(scope.providers) & {
-                "doi",
-                "arxiv",
-            }:
+            if sources.source_of(parse_identifier(work.identifier)) in scope.providers:
                 self._scope("transfer")
                 try:
                     transfer.metadata(self.lib, self.run, key)

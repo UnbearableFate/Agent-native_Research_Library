@@ -1,7 +1,6 @@
 """Run with an isolated wheel-only interpreter (-I). Stdio probes, not live clients."""
 
 import asyncio
-import hashlib
 import json
 import os
 import subprocess
@@ -13,8 +12,8 @@ from pathlib import Path
 from fastmcp import Client
 from fastmcp.client.transports import StdioTransport
 
-from agent_native_research_library import PROTOCOL
-from agent_native_research_library.acquisition import bridge, ledger, policy, transfer
+from agent_native_research_library import PROTOCOL, survey_intake
+from agent_native_research_library.acquisition import bridge, ledger, policy
 from agent_native_research_library.config import load_config
 from agent_native_research_library.errors import LibraryError
 from agent_native_research_library.library import Library
@@ -64,7 +63,7 @@ async def probe(home, body):
     for label, profiles in [
         ("Claude", {"full": 32}),
         ("Codex", {"full": 32}),
-        ("Pi", {"core": 7, "intake": 5, "research": 12, "novelty": 7}),
+        ("Pi", {"core": 8, "intake": 5, "research": 12, "novelty": 7}),
     ]:
         b = bridge.Bridge(
             lib,
@@ -125,25 +124,27 @@ async def probe(home, body):
                             reason="minority",
                         )
                     ).data["key"]
-                    item = (await call(op="progress")).data["items"][0]
+                    item = (await call(op="details")).data["items"][0]
                     assert not item["job"] and item["intake"] == "pending"
-                    b.tick()
                     if label == "Claude":
-                        transfer.deliver(
-                            lib,
-                            b.run,
-                            key,
-                            doi,
-                            body,
-                            hashlib.blake2b(body, digest_size=32).hexdigest(),
+                        # the original a person fetched in a browser and submitted
+                        original = home / "library/acquisition-v2/staging/wheel.pdf"
+                        original.write_bytes(body)
+                        submitted = dict(
+                            item_id="wheel",
+                            source_kind="paper",
+                            source_url="https://doi.org/10.1234/wheel",
+                            identifiers=[doi],
+                            title="Offline example",
+                            path=str(original),
+                            media_type="application/pdf",
                         )
-                        item = (await call(op="progress")).data["items"][0]
-                        assert item["intake"] == "accepted" and item["job"]
-                        assert Worker(lib).run_once([item["job"]])
-                        b.tick()
-                        assert (await call(op="progress")).data["items"][0]["intake"] == "archived"
-                    else:
-                        assert (await call(op="progress")).data["items"][0]["state"] == "reused"
+                        [ack] = survey_intake.submit_survey(lib, "wheel", "demo", [submitted])[
+                            "items"
+                        ]
+                        assert Worker(lib).run_once([ack["job_id"]])
+                    b.tick()
+                    assert (await call(op="details")).data["items"][0]["state"] == "reused"
                     assert (await call(op="read", key=key)).is_error
                     grants = [ledger.reserve(lib, b.run, "review", "opus-5.5@claude")]
                     grants.extend(

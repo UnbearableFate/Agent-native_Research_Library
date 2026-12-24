@@ -1,20 +1,23 @@
-"""Host-side arXiv adapter. No model URL, credential forwarding or automatic redirects."""
+"""Host-side requests to literature sources: one paced connection per provider, and redirects only
+to listed hosts. No model URL is fetched as given; no credential leaves the source it is for.
+Also the operator's arXiv discovery routes."""
 
 import fcntl
 import json
 import secrets
+import sqlite3
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
-from pathlib import Path
 from typing import Any
 
 import httpx
 from defusedxml import ElementTree
 from pydantic import Field
 
+from .. import BUILD
 from ..autonomy import Strict, digest, require
 from ..errors import LibraryError
 from ..identifiers import parse_identifier
@@ -22,6 +25,41 @@ from ..library import Library
 from ..search_receipts import SearchReceipt, record
 from .ledger import access, log, transaction
 from .policy import root
+
+USER_AGENT = f"research-library/{BUILD}"
+MIN_DELAY = {"arxiv": 3.0}  # seconds between two requests to one provider
+DEFAULT_DELAY = 1.0  # the same for providers not listed
+MAX_WAIT = 15.0  # a follow-up request sleeps this long for its turn; a longer wait defers it
+
+Hosts = Mapping[str, str]  # host -> the path prefix it may be asked for
+
+ARXIV_HOSTS: Hosts = {
+    "arxiv.org": "/pdf/",
+    "export.arxiv.org": "/api/query",
+    "oaipmh.arxiv.org": "/oai",
+}
+
+
+class Cooldown(LibraryError):
+    def __init__(self, until: float) -> None:
+        super().__init__("cooldown", "The provider asked for a pause")
+        self.until = until
+
+
+def allowed(url: str, hosts: Hosts) -> bool:
+    """Whether ``url`` is plain HTTPS to a listed host under its path prefix."""
+    try:
+        u = httpx.URL(url)
+    except httpx.InvalidURL:
+        return False
+    return (
+        u.scheme == "https"
+        and u.port in (None, 443)
+        and not u.userinfo
+        and u.host in hosts
+        and u.path.startswith(hosts[u.host])
+        and "/../" not in u.path + "/"
+    )
 
 
 class Route(Strict):
@@ -58,6 +96,99 @@ def retry(value: str) -> float:
 
 
 @contextmanager
+def paced(
+    lib: Library,
+    provider: str,
+    url: str,
+    transport: httpx.BaseTransport | None = None,
+    *,
+    hosts: Hosts,
+    headers: Mapping[str, str] | None = None,
+    follow: bool = True,
+    wait: bool = False,
+    before: Callable[[sqlite3.Connection], None] | None = None,
+) -> Iterator[httpx.Response]:
+    """One GET on the provider's single connection, after its pacing delay. The caller reads
+    the status (``check``). ``before`` runs in the ledger transaction that claims the turn;
+    ``wait`` sleeps for a turn that is at most ``MAX_WAIT`` away instead of raising."""
+    require(allowed(url, hosts), "redirect_denied")
+    floor = MIN_DELAY.get(provider, DEFAULT_DELAY)
+    with lock(lib, "provider:" + provider):
+        while True:
+            with transaction(lib) as c:
+                previous = c.execute(
+                    "SELECT until,delay FROM pacing WHERE provider=?", (provider,)
+                ).fetchone()
+                start = time.time()
+                left = previous[0] - start if previous else 0.0
+                if left <= 0:
+                    if before:
+                        before(c)
+                    delay = previous[1] if previous else floor
+                    c.execute(
+                        "INSERT OR REPLACE INTO pacing VALUES(?,?,?)",
+                        (provider, start + delay, delay),
+                    )
+                    break
+            if not wait or left > MAX_WAIT:
+                raise Cooldown(previous[0])
+            time.sleep(left)
+        pause = 0.0
+        overloaded = False
+        try:
+            with httpx.Client(
+                timeout=60,
+                trust_env=False,
+                transport=transport,
+                headers={
+                    "Accept-Encoding": "identity",
+                    "User-Agent": USER_AGENT,
+                    **(headers or {}),
+                },
+            ) as client:
+                for _ in range(6):
+                    response = client.send(client.build_request("GET", url), stream=True)
+                    try:
+                        if response.is_redirect:
+                            require(follow, "redirect_denied")
+                            url = str(response.url.join(response.headers.get("location", "")))
+                            require(allowed(url, hosts), "redirect_denied")
+                            continue
+                        pause = retry(response.headers.get("retry-after", ""))
+                        overloaded = response.status_code == 429 or response.status_code >= 500
+                        yield response
+                        return
+                    finally:
+                        response.close()
+                raise LibraryError("redirect_denied", "Too many redirects")
+        except httpx.HTTPError as e:
+            overloaded = True
+            raise LibraryError("provider_outage", "Check provider health") from e
+        finally:
+            elapsed = time.time() - start
+            delay = (
+                min(900.0, delay * 2 + secrets.randbelow(4))
+                if overloaded
+                else max(floor, delay * 0.8, min(60.0, elapsed / 2))
+            )
+            with transaction(lib) as c:
+                c.execute(
+                    "UPDATE pacing SET until=?,delay=? WHERE provider=?",
+                    (max(start + delay, time.time() + pause), delay, provider),
+                )
+
+
+def check(response: httpx.Response) -> None:
+    """The error code of a response that is not the asked-for content. A bot check is reported,
+    never solved or evaded."""
+    headers = response.headers
+    require("cf-mitigated" not in headers and "x-amzn-waf-action" not in headers, "challenge")
+    require(response.status_code not in (404, 410), "not_found")
+    require(response.status_code not in (401, 403, 451), "forbidden")
+    require(response.status_code == 200, "provider_outage")
+
+
+@contextmanager
 def request(
     lib: Library,
     run: str,
@@ -65,101 +196,65 @@ def request(
     url: str,
     transport: httpx.BaseTransport | None,
     *,
+    source: str = "arxiv",
+    provider: str | None = None,
+    hosts: Hosts = ARXIV_HOSTS,
+    headers: Mapping[str, str] | None = None,
+    follow: bool = False,
+    wait: bool = False,
     work_key: str | None = None,
     route_key: str | None = None,
 ) -> Iterator[httpx.Response]:
-    with lock(lib, "provider:arxiv"):
-        with transaction(lib) as c:
-            r = access(lib, c, run, mode)
-            require("arxiv" in r["scope"].providers and r["local"], "provider_denied")
-            previous = c.execute("SELECT until,delay FROM pacing WHERE provider='arxiv'").fetchone()
-            start = time.time()
-            require(not previous or previous[0] <= start, "cooldown")
-            delay = previous[1] if previous else 3.0
-            c.execute("INSERT OR REPLACE INTO pacing VALUES('arxiv',?,?)", (start + delay, delay))
-            if work_key:
-                require(
-                    not c.execute(
-                        "SELECT 1 FROM decisions WHERE run=? AND id=? AND withdrawn=1",
-                        (run, work_key),
-                    ).fetchone(),
-                    "withdrawn",
-                )
-                c.execute(
-                    "UPDATE works SET state='active',attempt=attempt+1 WHERE run=? AND id=?",
+    """A request a task makes, within its authority: the delivery ``source`` must be one of the
+    task's, and local holdings must have been checked."""
+    provider = provider or source
+
+    def before(c: sqlite3.Connection) -> None:
+        r = access(lib, c, run, mode)
+        require(source in r["scope"].providers and r["local"], "provider_denied")
+        if work_key:
+            require(
+                not c.execute(
+                    "SELECT 1 FROM decisions WHERE run=? AND id=? AND withdrawn=1",
                     (run, work_key),
-                )
-            if route_key:
-                require(
-                    c.execute(
-                        "UPDATE routes SET state='active' WHERE run=? AND id=? AND state='pending'",
-                        (run, route_key),
-                    ).rowcount,
-                    "stale_route",
-                )
-            log(
-                c,
-                run,
-                "dispatch",
-                provider="arxiv",
-                mode=mode,
-                work_key=work_key,
-                route_key=route_key,
+                ).fetchone(),
+                "withdrawn",
             )
-        wait = 0.0
-        ok = False
-        try:
-            with (
-                httpx.Client(
-                    timeout=45,
-                    trust_env=False,
-                    transport=transport,
-                    headers={"Accept-Encoding": "identity"},
-                ) as client,
-                client.stream("GET", url) as response,
-            ):
-                wait = retry(response.headers.get("retry-after", ""))
-                require(not response.is_redirect, "redirect_denied")
-                require(response.status_code not in (401, 403, 404, 410, 451), "unavailable")
-                require(response.status_code == 200, "provider_outage")
-                yield response
-                ok = True
-        except httpx.HTTPError as e:
-            raise LibraryError("provider_outage", "Check provider health") from e
-        finally:
-            elapsed = time.time() - start
-            delay = (
-                max(3.0, delay * 0.8, min(60.0, elapsed / 2))
-                if ok
-                else min(900.0, delay * 2 + secrets.randbelow(4))
+            c.execute(
+                "UPDATE works SET attempt=attempt+(state!='active'),state='active' "
+                "WHERE run=? AND id=?",
+                (run, work_key),
             )
-            with transaction(lib) as c:
+        if route_key:
+            require(
                 c.execute(
-                    "UPDATE pacing SET until=?,delay=? WHERE provider='arxiv'",
-                    (max(start + delay, time.time() + wait), delay),
-                )
-
-
-def download(
-    lib: Library, run: str, identifier: str, target: Path, transport: httpx.BaseTransport | None
-) -> None:
-    ident = parse_identifier(identifier)
-    require(ident.namespace == "arxiv" and ident.version, "edition_required")
-    url = f"https://arxiv.org/pdf/{ident.value}{ident.version}"
-    with (
-        request(lib, run, "transfer", url, transport, work_key=digest(str(ident))) as response,
-        target.open("xb") as out,
-    ):
-        require(
-            response.headers.get("content-type", "").split(";")[0] == "application/pdf", "not_pdf"
+                    "UPDATE routes SET state='active' WHERE run=? AND id=? AND state='pending'",
+                    (run, route_key),
+                ).rowcount,
+                "stale_route",
+            )
+        log(
+            c,
+            run,
+            "dispatch",
+            provider=provider,
+            mode=mode,
+            work_key=work_key,
+            route_key=route_key,
         )
-        size = response.headers.get("content-length", "")
-        require(size.isdigit() and len(size) < 20 and int(size) > 0, "unknown_extent")
-        require(int(size) <= lib.cfg.library.max_pdf_bytes, "too_large")
-        for block in response.iter_bytes(65536):
-            require(out.tell() + len(block) <= int(size), "incomplete")
-            out.write(block)
-        require(out.tell() == int(size), "incomplete")
+
+    with paced(
+        lib,
+        provider,
+        url,
+        transport,
+        hosts=hosts,
+        headers=headers,
+        follow=follow,
+        wait=wait,
+        before=before,
+    ) as response:
+        yield response
 
 
 def enqueue(lib: Library, run: str, route: Route) -> str:
@@ -207,6 +302,7 @@ def fetch(
         httpx.QueryParams(search_query=route.query, start=route.cursor, max_results=50)
     )
     with request(lib, run, "explore", url, transport, route_key=key) as response:
+        check(response)
         data = bytearray()
         for block in response.iter_bytes(65536):
             data.extend(block)

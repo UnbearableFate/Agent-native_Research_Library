@@ -232,6 +232,14 @@ def _validate_existing(lib: Library, item: SurveyItem) -> None:
                 raise LibraryError("invalid_version", "version_id must be archived for this paper")
 
 
+def _refuse_withdrawn(lib: Library, identifiers: list[PaperIdentifier]) -> None:
+    """No new file for a paper that a source has withdrawn."""
+    for ident in identifiers:
+        pid = lib.registry.resolve_paper(ident.namespace.value, ident.value)
+        if pid and (reason := lib.registry.withdrawn(pid)):
+            raise LibraryError("withdrawn", f"withdrawn: {reason}")
+
+
 def _accept(
     lib: Library,
     submission: str,
@@ -246,7 +254,10 @@ def _accept(
     if len(_json(payload).encode()) > 256 * 1024:
         raise LibraryError("too_large", "manifest item exceeds 256 KiB")
     if not item.paper_id:
-        _record(payload)  # reject contradictory explicit labels before taking ownership of bytes
+        # Reject contradictory explicit labels before taking ownership of bytes.
+        record, _, _ = _record(payload)
+        if item.path:
+            _refuse_withdrawn(lib, record.identifiers)
     with _capture(lib, item) as (tmp, digest, size):
         if expected_digest is not None and digest != expected_digest:
             raise LibraryError("changed_file", "staged bytes differ from the reserved intake")

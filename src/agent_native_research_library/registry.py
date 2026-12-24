@@ -266,6 +266,20 @@ class Registry:
             ).fetchone()
         return r["paper_id"] if r else None
 
+    def withdrawn(self, paper_id: str) -> str | None:
+        """Why a source says this paper is withdrawn; None while it stands."""
+        with self.read() as c:
+            r = c.execute("SELECT withdrawn FROM papers WHERE paper_id=?", (paper_id,)).fetchone()
+        return str(r[0]) if r and r[0] is not None else None
+
+    def set_withdrawn(self, paper_id: str, reason: str | None) -> None:
+        """Mark a paper withdrawn, or clear the mark. Nothing of the paper is removed."""
+        with self.write() as c:
+            c.execute(
+                "UPDATE papers SET withdrawn=?, updated_at=? WHERE paper_id=?",
+                (reason, utcnow(), paper_id),
+            )
+
     def upsert_paper(
         self, record: PaperRecord, provenance: str, *, source_kind: str | None = None
     ) -> IdentityOutcome:

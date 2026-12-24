@@ -1,0 +1,526 @@
+"""Which edition of a work the host fetches, and from where
+(docs/design/doing/acquisition-resolver.md).
+
+Every URL is built from an identifier or comes from OpenAlex, and is fetched only from the hosts
+listed here. A source that says a work is withdrawn ends the attempt with ``Withdrawn``."""
+
+import json
+import re
+import unicodedata
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import UTC
+from email.utils import parsedate_to_datetime
+from html.parser import HTMLParser
+from pathlib import Path
+from typing import Any
+from urllib.parse import quote, urljoin
+
+import httpx
+from defusedxml import ElementTree
+
+from ..autonomy import require
+from ..errors import LibraryError
+from ..identifiers import parse_identifier
+from ..library import Library
+from ..schemas import Namespace, PaperIdentifier
+from . import openreview, provider
+
+# Open-access publishers whose PDF or landing page the host may ask for.
+PUBLISHERS: provider.Hosts = {
+    "aclanthology.org": "/",
+    "proceedings.mlr.press": "/",
+    "raw.githubusercontent.com": "/mlresearch/",  # where PMLR keeps its files
+    "proceedings.neurips.cc": "/",
+    "papers.nips.cc": "/",
+    "openaccess.thecvf.com": "/",
+    "ojs.aaai.org": "/",
+    "www.ijcai.org": "/",
+    "jmlr.org": "/",
+    "www.jmlr.org": "/",
+    "jair.org": "/",
+    "www.jair.org": "/",
+    "vldb.org": "/",
+    "www.vldb.org": "/",
+    "www.usenix.org": "/",
+    "www.ndss-symposium.org": "/",
+    "www.isca-archive.org": "/",
+    "drops.dagstuhl.de": "/",
+    "ceur-ws.org": "/",
+    "link.springer.com": "/",
+    "www.nature.com": "/",
+    "elifesciences.org": "/",
+    "cdn.elifesciences.org": "/",
+    "peerj.com": "/",
+    "www.mdpi.com": "/",
+    "mdpi-res.com": "/",
+    "www.frontiersin.org": "/",
+    "zenodo.org": "/",
+    "www.researchsquare.com": "/article/",
+    "assets-eu.researchsquare.com": "/files/",
+    "assets.researchsquare.com": "/files/",
+}
+ZENODO: provider.Hosts = {"zenodo.org": "/api/records/"}
+OPENALEX: provider.Hosts = {"api.openalex.org": "/works/"}
+STOP_WORDS = frozenset({"and", "are", "based", "for", "from", "into", "the", "towards", "using"})
+# arXiv's own words for a paper it took down; authors' withdrawals leave an empty version
+REMOVED = re.compile(
+    r"\b(removed|withdrawn) by arxiv\b|arxiv admin note:[^.]*\b(has been|was) (removed|withdrawn)\b",
+    re.IGNORECASE,
+)
+
+
+class Withdrawn(LibraryError):
+    """A source says the work is withdrawn or retracted."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__("withdrawn", reason)
+
+
+def source_of(ident: PaperIdentifier) -> str | None:
+    """The delivery source (``research.providers``) that fetches this identifier, if any does."""
+    ns = ident.namespace
+    if ns == Namespace.ARXIV:
+        return "arxiv"
+    if ns in (Namespace.DOI, Namespace.OPENALEX):
+        return "doi"
+    if ns == Namespace.OPENREVIEW:
+        return None if ident.version else "openreview"  # a pinned revision has no route
+    if ns == Namespace.URL and publisher_url(ident.value):
+        return "doi"
+    return None
+
+
+def landing(ident: PaperIdentifier) -> str | None:
+    """The page a person opens for this identifier."""
+    value = ident.value
+    return {
+        Namespace.ARXIV: f"https://arxiv.org/abs/{value}{ident.version or ''}",
+        Namespace.DOI: "https://doi.org/" + quote(value, safe="/"),
+        Namespace.OPENREVIEW: f"https://openreview.net/forum?id={value}",
+        Namespace.OPENALEX: f"https://openalex.org/{value}",
+        Namespace.S2: f"https://www.semanticscholar.org/paper/{value}",
+        Namespace.URL: value,
+    }.get(ident.namespace)
+
+
+def publisher_url(url: str | None, *, query: bool = False) -> str | None:
+    """``url`` as a plain HTTPS address on a listed publisher; None for any other."""
+    try:
+        u = httpx.URL(url or "")
+        require(u.scheme in ("http", "https"), "no_route")
+        clean = u.copy_with(scheme="https", port=None, userinfo=b"", fragment=None)
+        if not query:
+            clean = clean.copy_with(query=None)
+    except (httpx.InvalidURL, LibraryError):
+        return None
+    return str(clean) if provider.allowed(str(clean), PUBLISHERS) else None
+
+
+class Requests:
+    """The requests made for one work, within the task's authority. The first one of an attempt
+    yields to the provider's pacing; follow-ups wait their turn."""
+
+    def __init__(
+        self,
+        lib: Library,
+        run: str,
+        key: str,
+        transport: httpx.BaseTransport | None,
+        *,
+        fetching: bool,
+    ) -> None:
+        self.lib, self.run, self.key, self.transport = lib, run, key, transport
+        self.fetching = fetching  # an attempt at the work itself, counted and fenced by the ledger
+        self.started = False
+
+    @contextmanager
+    def get(
+        self,
+        url: str,
+        *,
+        source: str,
+        pace: str | None = None,
+        hosts: provider.Hosts,
+        headers: dict[str, str] | None = None,
+        follow: bool = True,
+    ) -> Iterator[httpx.Response]:
+        with provider.request(
+            self.lib,
+            self.run,
+            "transfer",
+            url,
+            self.transport,
+            source=source,
+            provider=pace or "host:" + httpx.URL(url).host,
+            hosts=hosts,
+            headers=headers,
+            follow=follow,
+            wait=self.started,
+            work_key=self.key if self.fetching else None,
+        ) as response:
+            self.started = True
+            yield response
+
+    def read(self, url: str, *, limit: int, **kw: Any) -> bytes:
+        with self.get(url, **kw) as response:
+            provider.check(response)
+            data = bytearray()
+            for block in response.iter_bytes(65536):
+                data.extend(block)
+                require(len(data) <= limit, "too_large")
+        return bytes(data)
+
+    def save(
+        self,
+        url: str,
+        target: Path,
+        *,
+        check: Callable[[httpx.Response], None] = provider.check,
+        **kw: Any,
+    ) -> None:
+        """Download a file into ``target``; its bytes are checked afterwards."""
+        limit = self.lib.cfg.library.max_pdf_bytes
+        with self.get(url, **kw) as response:
+            check(response)
+            kind = response.headers.get("content-type", "").split(";")[0].strip().lower()
+            require(kind != "text/html", "not_pdf")
+            size = response.headers.get("content-length", "")
+            if size:
+                require(size.isdigit() and len(size) < 20 and int(size) > 0, "unknown_extent")
+                require(int(size) <= limit, "too_large")
+            with target.open("xb") as out:
+                for block in response.iter_bytes(65536):
+                    require(out.tell() + len(block) <= limit, "too_large")
+                    out.write(block)
+                require(out.tell() > 0 and (not size or out.tell() == int(size)), "incomplete")
+
+
+@dataclass(frozen=True)
+class Plan:
+    """The edition to fetch and the addresses to try, best first."""
+
+    edition: str
+    attempts: list[Callable[[Path], None]]
+
+
+def plan(requests: Requests, ident: PaperIdentifier, cutoff: str) -> Plan:
+    source = source_of(ident)
+    if source == "arxiv":
+        return _arxiv(requests, ident, cutoff)
+    if source == "openreview":
+        return _openreview(requests, ident)
+    require(source == "doi", "no_route")
+    if ident.namespace == Namespace.URL:
+        return Plan(str(ident), [_publisher(requests, str(publisher_url(ident.value)))])
+    return _doi(requests, ident)
+
+
+# -- arXiv ---------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class History:
+    versions: tuple[tuple[str, str, int], ...]  # (label, day submitted, size in kB), oldest first
+    note: str  # the comment on the latest version
+
+    def withdrawal(self) -> str | None:
+        note = self.note[:300]
+        if self.versions[-1][2] == 0:
+            return "arXiv: the latest version is withdrawn" + (f" ({note})" if note else "")
+        return f"arXiv: {note}" if REMOVED.search(self.note) else None
+
+    def choose(self, wanted: str | None, cutoff: str) -> str:
+        """The asked-for version, else the newest one submitted by the cutoff."""
+        if wanted:
+            found = [size for label, _, size in self.versions if label == wanted]
+            require(found, "not_found")
+            require(found[0], "version_withdrawn")
+            return wanted
+        usable = [label for label, day, size in self.versions if size and day <= cutoff]
+        require(usable, "outside_cutoff")
+        return usable[-1]
+
+
+def history_url(base: str) -> str:
+    query = dict(verb="GetRecord", identifier=f"oai:arXiv.org:{base}", metadataPrefix="arXivRaw")
+    return str(httpx.URL("https://oaipmh.arxiv.org/oai", params=query))
+
+
+def history(requests: Requests, base: str) -> History:
+    data = requests.read(
+        history_url(base),
+        limit=1024**2,
+        source="arxiv",
+        pace="arxiv",
+        hosts=provider.ARXIV_HOSTS,
+        follow=False,
+    )
+    return parse_history(data)
+
+
+def parse_history(data: bytes) -> History:
+    try:
+        root = ElementTree.fromstring(data)
+        if (error := root.find("{*}error")) is not None:
+            require(error.get("code") != "idDoesNotExist", "not_found")
+            raise ValueError(error.get("code"))
+        raw = root.find(".//{*}arXivRaw")
+        if raw is None:
+            raise ValueError("no record")
+        versions = []
+        for v in raw.findall("{*}version"):
+            submitted = parsedate_to_datetime(str(v.findtext("{*}date"))).astimezone(UTC)
+            size = int(str(v.findtext("{*}size")).strip().removesuffix("kb"))
+            versions.append((str(v.get("version")), submitted.date().isoformat(), size))
+        require(versions, "invalid_page")
+        return History(tuple(versions), " ".join((raw.findtext("{*}comments") or "").split()))
+    except (ValueError, TypeError, ElementTree.ParseError) as exc:
+        raise LibraryError("invalid_page", "Malformed arXiv record") from exc
+
+
+def _arxiv(requests: Requests, ident: PaperIdentifier, cutoff: str) -> Plan:
+    record = history(requests, ident.value)
+    if reason := record.withdrawal():
+        raise Withdrawn(reason)
+    label = record.choose(ident.version, cutoff)
+    url = f"https://arxiv.org/pdf/{ident.value}{label}"
+
+    def pdf(target: Path) -> None:
+        requests.save(
+            url,
+            target,
+            source="arxiv",
+            pace="arxiv",
+            hosts=provider.ARXIV_HOSTS,
+            follow=False,
+        )
+
+    return Plan(f"arxiv:{ident.value}{label}", [pdf])
+
+
+# -- DOI and publisher pages ----------------------------------------------------------------
+
+
+def openalex(requests: Requests, ident: PaperIdentifier) -> dict[str, Any] | None:
+    """OpenAlex's record of a DOI or OpenAlex work (a free lookup); None when it has none."""
+    name = (
+        "doi:" + quote(ident.value, safe="/():;,.-_") if ident.namespace == "doi" else ident.value
+    )
+    url = f"https://api.openalex.org/works/{name}?select=id,doi,is_retracted,locations"
+    try:
+        data = requests.read(url, limit=4 * 1024**2, source="doi", pace="openalex", hosts=OPENALEX)
+    except LibraryError as exc:
+        if exc.code != "not_found":
+            raise
+        return None
+    try:
+        return dict(json.loads(data))
+    except (ValueError, TypeError) as exc:
+        raise LibraryError("invalid_page", "Malformed OpenAlex record") from exc
+
+
+def venue_urls(doi: str) -> list[str]:
+    """PDF addresses a venue's own DOI scheme names."""
+    if m := re.fullmatch(r"10\.18653/(?:v1/)?([\w.\-]+)", doi):
+        anthology = m[1]
+        if re.fullmatch(r"[a-z]\d{2}-\d{4}", anthology):  # the old letter-year form
+            anthology = anthology[0].upper() + anthology[1:]
+        return [f"https://aclanthology.org/{anthology}.pdf"]
+    if m := re.fullmatch(r"10\.21203/rs\.3\.(rs-\d+)/(v\d+)", doi):
+        return [f"https://www.researchsquare.com/article/{m[1]}/{m[2]}.pdf"]
+    return []
+
+
+def _doi(requests: Requests, ident: PaperIdentifier) -> Plan:
+    record = openalex(requests, ident) or {}
+    if record.get("is_retracted"):
+        raise Withdrawn("OpenAlex marks the work as retracted")
+    direct: list[str] = []
+    pages: list[str] = []
+    attempts: list[Callable[[Path], None]] = []
+    if ident.namespace == Namespace.DOI:
+        direct += venue_urls(ident.value)
+        if m := re.fullmatch(r"10\.5281/zenodo\.(\d+)", ident.value):
+            attempts.append(_zenodo(requests, m[1]))
+    for where in record.get("locations") or []:
+        if where.get("version") != "publishedVersion":
+            continue
+        if url := publisher_url(where.get("pdf_url"), query=True):
+            direct.append(url)
+        elif url := publisher_url(where.get("landing_page_url"), query=True):
+            pages.append(url)
+    attempts += [_pdf(requests, url) for url in dict.fromkeys(direct)]
+    attempts += [_publisher(requests, url) for url in dict.fromkeys(pages)]
+    require(attempts, "not_open")
+    return Plan(str(ident), attempts[:3])
+
+
+def _pdf(requests: Requests, url: str) -> Callable[[Path], None]:
+    return lambda target: requests.save(url, target, source="doi", hosts=PUBLISHERS)
+
+
+def _zenodo(requests: Requests, record: str) -> Callable[[Path], None]:
+    def pdf(target: Path) -> None:
+        data = requests.read(
+            f"https://zenodo.org/api/records/{record}",
+            limit=4 * 1024**2,
+            source="doi",
+            hosts=ZENODO,
+        )
+        try:
+            found = json.loads(data)
+            open_ = found.get("metadata", {}).get("access_right") in (None, "open")
+            files = [f for f in found.get("files") or [] if str(f["key"]).lower().endswith(".pdf")]
+            require(open_ and files, "not_open")
+            url = publisher_url(max(files, key=lambda f: f.get("size") or 0)["links"]["self"])
+        except (ValueError, KeyError, TypeError, AttributeError) as exc:
+            raise LibraryError("invalid_page", "Malformed Zenodo record") from exc
+        require(url, "not_open")
+        requests.save(str(url), target, source="doi", hosts=PUBLISHERS)
+
+    return pdf
+
+
+class _PdfMeta(HTMLParser):
+    """The ``citation_pdf_url`` a landing page declares for indexers."""
+
+    url: str | None = None
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        a = dict(attrs)
+        if tag == "meta" and (a.get("name") or "").lower() == "citation_pdf_url":
+            self.url = self.url or a.get("content")
+
+
+def _publisher(requests: Requests, url: str) -> Callable[[Path], None]:
+    """A publisher address: the file itself, or a landing page that declares where it is."""
+    u = httpx.URL(url)
+    if u.host == "aclanthology.org" and (name := u.path.strip("/").removesuffix(".pdf")):
+        return _pdf(requests, f"https://aclanthology.org/{name}.pdf")
+    if u.path.lower().endswith(".pdf"):
+        return _pdf(requests, url)
+
+    def pdf(target: Path) -> None:
+        page = requests.read(url, limit=4 * 1024**2, source="doi", hosts=PUBLISHERS)
+        meta = _PdfMeta()
+        meta.feed(page.decode("utf-8", "replace"))
+        found = publisher_url(urljoin(url, meta.url), query=True) if meta.url else None
+        require(found, "not_open")
+        requests.save(str(found), target, source="doi", hosts=PUBLISHERS)
+
+    return pdf
+
+
+# -- OpenReview ----------------------------------------------------------------------------
+
+
+def _openreview(requests: Requests, ident: PaperIdentifier) -> Plan:
+    current = openreview.session()
+    if not current:
+        raise LibraryError("login_required", "Sign in: research-library openreview login")
+    auth = openreview.headers(current[0])
+    how: dict[str, Any] = dict(
+        source="openreview", pace="openreview", hosts=openreview.HOSTS, headers=auth
+    )
+    note = None
+    for api in (openreview.API, openreview.API_V1):
+        with requests.get(f"{api}/notes?id={quote(ident.value)}", **how) as response:
+            note = openreview.note_of(response)
+        if note:
+            break
+    if not note or note.get("id") != ident.value:
+        raise LibraryError("not_found", "OpenReview has no such submission")
+    if mark := openreview.withdrawn(note):
+        raise Withdrawn(f"OpenReview: {mark}")
+    require(openreview.public(note), "not_public")
+    require(openreview.field(note, "pdf"), "not_open")
+    url = f"{api}/pdf?id={quote(ident.value)}"
+
+    def pdf(target: Path) -> None:
+        requests.save(url, target, check=openreview.check_session, **how)
+
+    return Plan(str(ident), [pdf])
+
+
+# -- preprints and titles -------------------------------------------------------------------
+
+
+def _words(text: str) -> set[str]:
+    return {w for w in re.findall(r"\w+", text.casefold()) if len(w) > 1}
+
+
+def _plain(title: str) -> str:
+    return re.sub(r"\W+", "", unicodedata.normalize("NFKC", title).casefold())
+
+
+def _arxiv_id(url: str | None) -> str | None:
+    try:
+        ident = parse_identifier(url or "")
+    except ValueError:
+        return None
+    return ident.value if ident.namespace == Namespace.ARXIV else None
+
+
+def preprint(
+    requests: Requests, ident: PaperIdentifier, title: str, author: str, providers: list[str]
+) -> str | None:
+    """The arXiv identifier (without version) of a preprint of this work, if one is found: by the
+    library's own aliases, then OpenAlex's locations, then an arXiv search for the same title."""
+    reg = requests.lib.registry
+    if pid := reg.resolve_paper(ident.namespace.value, ident.value):
+        paper = reg.get_paper(pid) or {}
+        if known := paper.get("identifiers", {}).get("arxiv"):
+            return str(known[0])
+    if ident.namespace in (Namespace.DOI, Namespace.OPENALEX) and "doi" in providers:
+        for where in (openalex(requests, ident) or {}).get("locations") or []:
+            for url in (where.get("landing_page_url"), where.get("pdf_url")):
+                if url and "arxiv.org/" in url and (base := _arxiv_id(url)):
+                    return base
+    return _search(requests, title, author)
+
+
+def _search(requests: Requests, title: str, author: str) -> str | None:
+    words = [
+        w for w in re.findall(r"[A-Za-z0-9]+", title) if len(w) > 2 and w.lower() not in STOP_WORDS
+    ][:8]
+    if len(words) < 2:
+        return None
+    query = dict(search_query=" AND ".join(f"ti:{w}" for w in words), max_results=10)
+    data = requests.read(
+        str(httpx.URL("https://export.arxiv.org/api/query", params=query)),
+        limit=8 * 1024**2,
+        source="arxiv",
+        pace="arxiv",
+        hosts=provider.ARXIV_HOSTS,
+        follow=False,
+    )
+    try:
+        feed = ElementTree.fromstring(data)
+    except ElementTree.ParseError as exc:
+        raise LibraryError("invalid_page", "Malformed metadata page") from exc
+    for entry in feed.findall("{*}entry"):
+        if _plain(entry.findtext("{*}title") or "") != _plain(title):
+            continue
+        names = " ".join(e.text or "" for e in entry.findall("{*}author/{*}name"))
+        if author and not _words(author) & _words(names):
+            continue
+        if base := _arxiv_id(entry.findtext("{*}id")):
+            return base
+    return None
+
+
+def title_on(pages: list[str], title: str) -> bool | None:
+    """Whether the words of the title are on these first pages; None without a text layer."""
+    text = unicodedata.normalize("NFKC", "\n".join(pages)).casefold()
+    if not text.strip():
+        return None
+    text = re.sub(r"-[ \t]*\n\s*", "", text)
+    body, joined = set(re.findall(r"\w+", text)), "".join(re.findall(r"\w+", text))
+    plain = unicodedata.normalize("NFKC", re.sub(r"\\[A-Za-z]+", " ", title)).casefold()
+    words = re.findall(r"\w+", plain)
+    if not words:
+        return None
+    found = sum(w in body or (len(w) >= 5 and w in joined) for w in words)
+    return found >= 0.8 * len(words)

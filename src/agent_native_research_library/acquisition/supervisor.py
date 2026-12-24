@@ -19,7 +19,7 @@ from ..errors import LibraryError
 from ..identifiers import parse_identifier
 from ..library import Library
 from ..registry import checked_migrations
-from . import host, ledger, policy, provider, scouts, service
+from . import host, ledger, openreview, policy, provider, scouts, service, sources, transfer
 from .bridge import Bridge, Principal
 
 # Persisted `owner_enrolled` format. Independent of PROTOCOL, so a contract change never
@@ -84,15 +84,16 @@ def attach(lib: Library, run: str) -> tuple[Bridge, list[str]]:
 
 
 def sync(lib: Library) -> None:
-    """Make every hosted run of this user download from the owner's current delivery sources.
+    """Make every hosted run of this user download from the owner's current delivery sources, and
+    queue again the works that can be delivered after all.
 
-    Embedded runs keep their grants. Editions refused only for a source that is now configured
-    are retried. Until this runs, `access` revokes a run whose sources were removed.
+    Embedded runs keep their grants. Until this runs, `access` revokes a run whose sources were
+    removed.
     """
+    login = openreview.session()
     with ledger.transaction(lib) as c:
         # Read under the writer lock, so two syncs cannot apply settings in reverse order.
-        sources = policy.read(lib)[0].providers
-        c.create_function("namespace", 1, lambda ident: parse_identifier(ident).namespace)
+        configured = policy.read(lib)[0].providers
         runs = c.execute(
             """SELECT r.id,r.account,r.spec FROM runs r JOIN accounts a ON a.id=r.account
             WHERE a.owner_uid=anrl_uid() AND r.state!='cancelled' AND a.closed IS NOT 'cancelled'
@@ -104,23 +105,56 @@ def sync(lib: Library) -> None:
             except LibraryError:
                 continue
             scope = ledger.Scope.model_validate_json(spec)
-            if set(scope.providers) != set(sources):
-                scope = scope.model_copy(update={"providers": sources})
+            if set(scope.providers) != set(configured):
+                scope = scope.model_copy(update={"providers": configured})
                 c.execute("UPDATE runs SET spec=? WHERE id=?", (scope.model_dump_json(), run))
-                ledger.log(c, run, "delivery", sources=sources)
-            retried = c.execute(
-                """UPDATE works SET state='pending',error=NULL,retry=0 WHERE run=?
-                AND state='unavailable' AND error='provider_denied'
-                AND namespace(json_extract(metadata,'$.identifier')) IN (SELECT value FROM json_each(?))""",
-                (run, json.dumps(sources)),
-            ).rowcount
-            if retried:
-                ledger.log(c, run, "delivery_retry", retried=retried)
+                ledger.log(c, run, "delivery", sources=configured)
+            requeue(lib, c, run, scope, login[1] if login else None)
+
+
+def requeue(
+    lib: Library, c: sqlite3.Connection, run: str, scope: ledger.Scope, login: float | None
+) -> None:
+    """Queue unavailable works again once their cause is gone: a source was added, the owner
+    signed in to OpenReview, or the library has the edition now."""
+    rows = c.execute(
+        "SELECT id,metadata,error FROM works w WHERE run=? AND state='unavailable' "
+        "AND NOT EXISTS (SELECT 1 FROM decisions d WHERE d.run=w.run AND d.id=w.id AND withdrawn=1)",
+        (run,),
+    ).fetchall()
+    done = {
+        tuple(x)
+        for x in c.execute(
+            "SELECT json_extract(payload,'$.key'),json_extract(payload,'$.cause') FROM events "
+            "WHERE run=? AND kind='requeued'",
+            (run,),
+        )
+    }
+    for key, stored, failure in rows:
+        work = service.Stored.model_validate_json(stored)
+        source = sources.source_of(parse_identifier(work.identifier))
+        cause = None
+        if failure == "provider_denied" and source in scope.providers:
+            cause = f"source:{source}:{time.time()}"
+        elif failure == "edition_required":  # refused by a release that needed a version
+            cause = "resolver"
+        elif failure == "login_required" and login:
+            cause = f"login:{login}"
+        elif version := next(iter(transfer.holdings(lib, work, scope.cutoff)), None):
+            cause = f"held:{version['version_id']}"
+        if cause and (key, cause) not in done:  # one retry for each cause, never a loop
+            c.execute(
+                "UPDATE works SET state='pending',error=NULL,retry=0 WHERE run=? AND id=?",
+                (run, key),
+            )
+            ledger.log(c, run, "requeued", key=key, cause=cause)
 
 
 def pending(lib: Library) -> list[str]:
     with ledger.transaction(lib) as c:
         c.create_function("namespace", 1, lambda ident: parse_identifier(ident).namespace)
+        c.create_function("source", 1, lambda i: sources.source_of(parse_identifier(i)))
+        c.create_function("substitutable", 1, lambda code: code in transfer.SUBSTITUTABLE)
         return [
             r[0]
             for r in c.execute(
@@ -132,8 +166,13 @@ def pending(lib: Library) -> list[str]:
             AND (w.state IN ('active','pending','retry_wait') OR
                  (w.state='verified' AND w.intake IN ('pending','accepted')) OR
                  (w.state='unavailable' AND EXISTS (SELECT 1 FROM json_each(r.spec,'$.providers')
-                    WHERE value IN ('arxiv','doi') AND namespace(json_extract(w.metadata,'$.identifier'))=value) AND NOT EXISTS
+                    WHERE value=source(json_extract(w.metadata,'$.identifier'))) AND NOT EXISTS
                    (SELECT 1 FROM events WHERE run=r.id AND kind='metadata_accepted'
+                    AND json_extract(payload,'$.key')=w.id)) OR
+                 (w.state='unavailable' AND substitutable(w.error)
+                    AND namespace(json_extract(w.metadata,'$.identifier')) NOT IN ('arxiv','local')
+                    AND EXISTS (SELECT 1 FROM json_each(r.spec,'$.providers') WHERE value='arxiv')
+                    AND NOT EXISTS (SELECT 1 FROM events WHERE run=r.id AND kind='substitute_search'
                     AND json_extract(payload,'$.key')=w.id)))
             AND w.retry<=? ORDER BY r.rowid""",
                 (time.time(),),
@@ -246,6 +285,8 @@ def classify(b: Bridge, key: str, items: list[dict[str, Any]]) -> None:
                 try:
                     service.screen(b.lib, b.run, work, "Public abstract relevance screen")
                 except LibraryError as exc:
+                    if exc.code == "withdrawn":
+                        continue
                     if exc.code != "metadata_conflict":
                         raise
                     # Another writer described this edition differently; leave it to the owner.

@@ -5,17 +5,21 @@ from __future__ import annotations
 import json
 import logging
 import sys
+from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
+import httpx
 import typer
 
 from . import service
 from .acquisition import api as acquisition_api
 from .acquisition import ledger as acquisition_ledger
+from .acquisition import openreview as openreview_api
 from .acquisition import policy as acquisition_policy
 from .acquisition import provider as acquisition_provider
 from .acquisition import transfer as acquisition_transfer
+from .acquisition import withdrawals as acquisition_withdrawals
 from .config import Config, load_config
 from .export import cli as export_cli
 from .library import Library, LibraryError, unix_uid
@@ -1392,6 +1396,68 @@ def deploy(
     _emit(
         apply(deployment_config, dry_run=dry_run, publish=publish, refresh=refresh_stack), json_out
     )
+
+
+openreview_app = typer.Typer(
+    no_args_is_help=True,
+    help="Your OpenReview sign-in, which gets past its bot check. Only the token is stored.",
+)
+app.add_typer(openreview_app, name="openreview")
+withdrawals_app = typer.Typer(no_args_is_help=True, help="Withdrawn and retracted papers.")
+app.add_typer(withdrawals_app, name="withdrawals")
+
+
+def _day(seconds: float) -> str:
+    return datetime.fromtimestamp(seconds).astimezone().strftime("%Y-%m-%d %H:%M %Z")
+
+
+@openreview_app.command("login")
+def openreview_login(json_out: JsonOpt = False) -> None:
+    """Sign in and keep the token (a week at most). Run it yourself in your own terminal."""
+    try:
+        username = typer.prompt("OpenReview e-mail or profile ID", err=True)
+        password = typer.prompt("Password", hide_input=True, err=True)
+        expires = openreview_api.login(
+            username, password, lambda what: typer.prompt(what, err=True)
+        )
+    except LibraryError as e:
+        _fail(e, json_out)
+    path = str(openreview_api.token_file())
+    _emit(
+        dict(token_file=path, expires=_day(expires)),
+        json_out,
+        f"Signed in until {_day(expires)}. Token stored in {path}",
+    )
+
+
+@openreview_app.command("check")
+def openreview_check(forum: str, json_out: JsonOpt = False) -> None:
+    """Read one paper (its forum ID) to see that the sign-in works. Stores nothing."""
+    try:
+        result = openreview_api.probe(forum)
+    except (LibraryError, httpx.HTTPError) as e:
+        _fail(e, json_out)
+    _emit(result, json_out)
+
+
+@withdrawals_app.command("check")
+def withdrawals_check(
+    limit: Annotated[
+        int, typer.Option(help="Stop after this many papers; the next run continues")
+    ] = 0,
+    json_out: JsonOpt = False,
+) -> None:
+    """Ask arXiv which held papers were withdrawn and mark them; one request per 3 seconds."""
+
+    def report(counts: dict[str, int]) -> None:
+        if not counts["checked"] % 100:
+            typer.echo(json.dumps(counts), err=True)
+
+    try:
+        counts = acquisition_withdrawals.check(_lib(), limit, report=report)
+    except LibraryError as e:
+        _fail(e, json_out)
+    _emit(counts, json_out)
 
 
 def main() -> None:

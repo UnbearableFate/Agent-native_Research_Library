@@ -14,6 +14,7 @@ from ..identifiers import identity_key, parse_identifier
 from ..library import Library
 from ..retrieval import search_local
 from ..service import index_facts, retry_index
+from . import sources
 from .ledger import access, log, transaction
 
 
@@ -26,6 +27,13 @@ class Work(Strict):
 
     def key(self) -> str:
         return digest(str(parse_identifier(self.identifier)))
+
+
+class Stored(Work):
+    """A screened work as the ledger holds it, with what the host added."""
+
+    edition: str | None = None  # the identifier, with its version, that was fetched or reused
+    substitute_for: str | None = None  # the key of the work this preprint stands in for
 
 
 def local(lib: Library, run: str, query: str, top_k: int = 10) -> dict[str, Any]:
@@ -54,7 +62,7 @@ def _metadata(lib: Library, c: Any, run: str, query: str, after: int, limit: int
     with lib.registry.read() as db:
         rows = db.execute(
             """SELECT rowid AS cursor,paper_id,title,authors_json,year,abstract FROM papers
-            WHERE rowid>? AND (year IS NULL OR year<=?) AND
+            WHERE rowid>? AND withdrawn IS NULL AND (year IS NULL OR year<=?) AND
             (instr(lower(coalesce(title,'')||' '||coalesce(abstract,'')),lower(?)) OR EXISTS
             (SELECT 1 FROM identifiers i WHERE i.paper_id=papers.paper_id AND instr(lower(i.value),lower(?))))
             ORDER BY rowid LIMIT ?""",
@@ -99,6 +107,8 @@ def resolve(lib: Library, w: Work) -> str | None:
 def screen(lib: Library, run: str, work: Work, reason: str) -> str:
     key = work.key()
     pid = resolve(lib, work)
+    if pid and (gone := lib.registry.withdrawn(pid)):
+        raise LibraryError("withdrawn", f"withdrawn: {gone}")
     with transaction(lib) as c:
         r = access(lib, c, run, "explore")
         require(r["local"] and reason.strip() and work.title.strip(), "local_or_reason_missing")
@@ -115,7 +125,7 @@ def screen(lib: Library, run: str, work: Work, reason: str) -> str:
         if old:
             # The agent and operator discovery may both screen one edition. The first record
             # stays as stored: intake receipts are derived from it.
-            if not compatible(Work.model_validate_json(old[0]), work):
+            if not compatible(Stored.model_validate_json(old[0]), work):
                 raise LibraryError("metadata_conflict", "metadata conflict")
             return key
         c.execute(
@@ -168,11 +178,34 @@ def adjudicate(
                 c.execute("SELECT 1 FROM works WHERE run=? AND id=?", (run, group)).fetchone(),
                 "unknown_group",
             )
+        decide(c, run, key, group, withdrawn, reason)
+
+
+def decide(c: Any, run: str, key: str, group: str | None, withdrawn: bool, reason: str) -> None:
+    """Record one decision. Preprints the host took for this work share its withdrawal."""
+    targets = [(key, group)] + [
+        (other, key)
+        for other, was in c.execute(
+            "SELECT w.id,coalesce(d.withdrawn,0) FROM works w LEFT JOIN decisions d USING(run,id) "
+            "WHERE w.run=? AND json_extract(w.metadata,'$.substitute_for')=?",
+            (run, key),
+        ).fetchall()
+        if bool(was) != withdrawn
+    ]
+    for target, joined in targets:
         if c.execute(
             "INSERT INTO decisions VALUES(?,?,?,?,?) ON CONFLICT(run,id) DO UPDATE SET group_id=excluded.group_id,withdrawn=excluded.withdrawn,reason=excluded.reason WHERE group_id IS NOT excluded.group_id OR withdrawn!=excluded.withdrawn OR reason!=excluded.reason",
-            (run, key, group, withdrawn, reason),
+            (run, target, joined, withdrawn, reason),
         ).rowcount:
-            log(c, run, "adjudicated", key=key, group=group, withdrawn=withdrawn, reason=reason)
+            log(
+                c,
+                run,
+                "adjudicated",
+                key=target,
+                group=joined,
+                withdrawn=withdrawn,
+                reason=reason,
+            )
             c.execute("UPDATE runs SET epoch=epoch+1 WHERE id=?", (run,))
 
 
@@ -193,7 +226,7 @@ def breadth(rows: list[dict[str, Any]]) -> dict[str, int]:
     seen: dict[Any, int] = {}
     held = 0
     for i, row in enumerate(rows):
-        w = Work.model_validate_json(row["metadata"])
+        w = Stored.model_validate_json(row["metadata"])
         keys: list[Any] = [identity_key(parse_identifier(w.identifier))]
         if row.get("id"):
             keys.append(("group", row["id"]))
@@ -385,7 +418,7 @@ def _snapshot(lib: Library, c: Any, run: str) -> tuple[dict[str, Any], list[dict
 
 def _accounting(lib: Library, r: dict[str, Any], rows: list[dict[str, Any]]) -> dict[str, Any]:
     for item in rows:
-        item["paper"] = resolve(lib, Work.model_validate_json(item["metadata"])) or item["paper"]
+        item["paper"] = resolve(lib, Stored.model_validate_json(item["metadata"])) or item["paper"]
     b = breadth([x for x in rows if not x["withdrawn"]])
     budget = r["policy"].token_budget
     target = r["policy"].workflows[r["scope"].workflow].min_papers
@@ -421,6 +454,8 @@ def _expanded(item: dict[str, Any], facts: dict[str, dict[str, Any]]) -> dict[st
         item["index_state"] = f["stage"] if f else "conflict"
         item["index_error"] = f["error_code"] if f and f["stage"] == "failed" else None
     precision = "day" if w.get("published") else ("year" if w.get("year") else "unknown")
+    if item["state"] not in READY:  # where a person can fetch a missing original
+        item["link"] = sources.landing(parse_identifier(w["identifier"]))
     return item | w | dict(date_precision=precision)
 
 
@@ -428,6 +463,7 @@ ITEM_FIELDS = frozenset(
     ["identifier", "title", "author", "year", "published", "date_precision", "reason", "local"]
     + ["state", "intake", "error", "paper", "version", "job", "hash", "representation_gap"]
     + ["index_state", "index_error", "withdrawn", "correction", "metadata_job"]
+    + ["edition", "substitute_for", "link"]
 )
 
 
@@ -460,7 +496,7 @@ def details(lib: Library, run: str, after: int = 0, limit: int = 100) -> dict[st
     if rows is None:
         extra: dict[str, Any] = {}
         for x in page[:limit]:
-            x["paper"] = resolve(lib, Work.model_validate_json(x["metadata"])) or x["paper"]
+            x["paper"] = resolve(lib, Stored.model_validate_json(x["metadata"])) or x["paper"]
     else:
         extra = _accounting(lib, r, rows) | dict(results=routes)
     items = [
