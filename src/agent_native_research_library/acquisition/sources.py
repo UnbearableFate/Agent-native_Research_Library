@@ -7,6 +7,7 @@ with ``Withdrawn``."""
 
 import json
 import re
+import sqlite3
 import unicodedata
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -27,7 +28,7 @@ from ..identifiers import parse_identifier
 from ..library import Library
 from ..schemas import Namespace, PaperIdentifier
 from . import openreview, provider
-from .ledger import access, transaction
+from .ledger import access, log, transaction
 
 # Open-access publishers whose PDF or landing page the host may ask for.
 PUBLISHERS: provider.Hosts = {
@@ -173,11 +174,10 @@ class Requests:
         run: str,
         key: str,
         transport: httpx.BaseTransport | None,
-        *,
-        fetching: bool,
+        guard: Callable[[sqlite3.Connection], None],
     ) -> None:
         self.lib, self.run, self.key, self.transport = lib, run, key, transport
-        self.fetching = fetching  # an attempt at the work itself, counted and fenced by the ledger
+        self.guard = guard  # the work's own check, made as each request is sent
         self.started = False
 
     @contextmanager
@@ -204,7 +204,8 @@ class Requests:
             headers=headers,
             follow=follow,
             wait=self.started,
-            work_key=self.key if self.fetching else None,
+            work_key=self.key,
+            guard=self.guard,
         ) as response:
             self.started = True
             yield response
@@ -219,6 +220,21 @@ class Requests:
                     raise
                 return False
         return True
+
+    def note(self, kind: str, **facts: Any) -> None:
+        """Record a fact about this work's requests."""
+        with transaction(self.lib) as c:
+            log(c, self.run, kind, key=self.key, **facts)
+
+    def noted(self, kind: str) -> bool:
+        with transaction(self.lib) as c:
+            return bool(
+                c.execute(
+                    "SELECT 1 FROM events WHERE run=? AND kind=? "
+                    "AND json_extract(payload,'$.key')=?",
+                    (self.run, kind, self.key),
+                ).fetchone()
+            )
 
     def read(self, url: str, *, limit: int, **kw: Any) -> bytes:
         with self.get(url, **kw) as response:
@@ -373,6 +389,8 @@ def openalex(requests: Requests, ident: PaperIdentifier) -> dict[str, Any] | Non
     try:
         data = requests.read(url, limit=4 * 1024**2, source="doi", pace="openalex", hosts=OPENALEX)
     except LibraryError as exc:
+        if exc.code == "challenge":
+            requests.note("openalex_challenged")  # not asked again for this work
         if exc.code != "not_found":
             raise
         return None
@@ -482,6 +500,7 @@ def _openreview(requests: Requests, ident: PaperIdentifier) -> Plan:
     current = openreview.session()
     if not current:
         raise LibraryError("login_required", "Sign in: research-library openreview login")
+    requests.note("login_used", cause=f"login:{current[1]}")  # only a newer one retries
     auth = openreview.headers(current[0])
     how: dict[str, Any] = dict(
         source="openreview", pace="openreview", hosts=openreview.HOSTS, headers=auth
@@ -538,8 +557,18 @@ def preprint(
         paper = reg.get_paper(pid) or {}
         if known := paper.get("identifiers", {}).get("arxiv"):
             return str(known[0]), None
-    if ident.namespace in (Namespace.DOI, Namespace.OPENALEX) and "doi" in providers:
-        for where in (openalex(requests, ident) or {}).get("locations") or []:
+    if (
+        ident.namespace in (Namespace.DOI, Namespace.OPENALEX)
+        and "doi" in providers
+        and not requests.noted("openalex_challenged")
+    ):
+        try:
+            record = openalex(requests, ident) or {}
+        except LibraryError as exc:
+            if exc.code != "challenge":
+                raise
+            record = {}  # the title search is a route of its own
+        for where in record.get("locations") or []:
             for url in (where.get("landing_page_url"), where.get("pdf_url")):
                 if url and "arxiv.org/" in url and (base := _arxiv_id(url)):
                     return base, None

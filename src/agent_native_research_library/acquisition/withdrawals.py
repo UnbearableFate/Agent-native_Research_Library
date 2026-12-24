@@ -10,7 +10,7 @@ from ..errors import LibraryError
 from ..library import Library
 from . import provider, sources
 
-CURSOR = "withdrawal_check"  # library_meta: the last identifier row checked
+CURSOR = "withdrawal_check"  # library_meta: the last arXiv identifier checked
 
 
 def check(
@@ -23,29 +23,25 @@ def check(
     with lib.registry.read() as c:
         last = c.execute("SELECT value FROM library_meta WHERE key=?", (CURSOR,)).fetchone()
         rows = c.execute(
-            "SELECT id,paper_id,value FROM identifiers WHERE namespace='arxiv' AND id>? "
-            "ORDER BY id",
-            (int(last[0]) if last else 0,),
+            "SELECT value FROM (SELECT value FROM identifiers WHERE namespace='arxiv' UNION "
+            "SELECT value FROM withdrawals WHERE namespace='arxiv') WHERE value>? ORDER BY value",
+            (last[0] if last else "",),
         ).fetchall()
     batch = rows[:limit] if limit else rows
     counts = dict(checked=0, marked=0, cleared=0, unknown=0, remaining=len(rows))
-    for row, paper, base in batch:
+    for (base,) in batch:
         try:
             record = _history(lib, base, transport)
         except LibraryError as exc:
             if exc.code != "not_found":
                 raise  # the next run starts again from this paper
-            counts["unknown"] += 1  # no record of it says nothing: a mark stays
+            counts["unknown"] += 1  # no record of it says nothing: a listing stays
         else:
-            reason = record.withdrawal()
-            marked = lib.registry.withdrawn(paper)
-            if reason and not marked:
-                lib.registry.set_withdrawn(paper, reason)
-                counts["marked"] += 1
-            elif not reason and marked and marked.startswith("arXiv:"):
-                lib.registry.set_withdrawn(paper, None)  # a later version restored it
-                counts["cleared"] += 1
-        lib.registry.set_meta(CURSOR, str(row))
+            if reason := record.withdrawal():
+                counts["marked"] += lib.registry.mark_withdrawn("arxiv", base, reason)
+            else:  # never listed, or a later version restored it
+                counts["cleared"] += lib.registry.clear_withdrawn("arxiv", base)
+        lib.registry.set_meta(CURSOR, base)
         counts["checked"] += 1
         counts["remaining"] -= 1
         report(counts)

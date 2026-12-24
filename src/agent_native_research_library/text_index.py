@@ -10,6 +10,7 @@ from typing import Any
 
 from .errors import LibraryError
 from .library import Library
+from .registry import WITHDRAWN_PAPERS
 from .schemas import utcnow
 
 TEXT_TYPES = frozenset({"text/markdown", "text/plain"})
@@ -111,8 +112,9 @@ def in_scope(conn: sqlite3.Connection, filters: dict[str, Any]) -> bool:
     """Whether a snapshot passage with text passes these search filters (a local corpus in
     scope). The empty passage that marks a whitespace-only snapshot as indexed is no corpus."""
     sql = (
-        "SELECT 1 FROM text_passages t JOIN versions v ON v.version_id=t.version_id "
-        "JOIN papers p ON p.paper_id=v.paper_id WHERE t.body <> '' AND p.withdrawn IS NULL "
+        "SELECT 1 FROM text_passages t JOIN versions v ON v.version_id=t.version_id "  # noqa: S608
+        "JOIN papers p ON p.paper_id=v.paper_id WHERE t.body <> '' "
+        f"AND p.paper_id NOT IN ({WITHDRAWN_PAPERS}) "  # constant
     )
     args: list[Any] = []
     if filters.get("project"):
@@ -151,7 +153,7 @@ def matches(
         else:
             sql += "WHERE (" + " OR ".join("instr(lower(t.body),?)" for _ in terms) + ") "
             args.extend(terms)
-        sql += "AND p.withdrawn IS NULL "
+        sql += f"AND p.paper_id NOT IN ({WITHDRAWN_PAPERS}) "
         if filters.get("project"):
             sql += "AND EXISTS (SELECT 1 FROM observations o WHERE o.paper_id=p.paper_id AND o.project=?) "
             args.append(filters["project"])

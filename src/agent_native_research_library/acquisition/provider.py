@@ -30,6 +30,7 @@ USER_AGENT = f"research-library/{BUILD}"
 MIN_DELAY = {"arxiv": 3.0}  # seconds between two requests to one provider
 DEFAULT_DELAY = 1.0  # the same for providers not listed
 MAX_WAIT = 15.0  # a follow-up request sleeps this long for its turn; a longer wait defers it
+REDIRECT_WAIT = 60.0  # the longest pause a redirect may ask for before it is followed
 
 Hosts = Mapping[str, str]  # host -> the path prefix it may be asked for
 
@@ -95,6 +96,15 @@ def retry(value: str) -> float:
         return 0.0
 
 
+def pause_asked(response: httpx.Response) -> float:
+    """The pause a response asks for. Some rate limiters (Zenodo's) send Retry-After on every
+    answer, naming when their window resets: with quota left that asks for nothing."""
+    quota = response.headers.get("x-ratelimit-remaining", "0")
+    if response.status_code not in (429, 503) and quota != "0":
+        return 0.0
+    return retry(response.headers.get("retry-after", ""))
+
+
 def _claim(
     lib: Library,
     provider: str,
@@ -124,7 +134,7 @@ def _claim(
 
 
 def _settle(
-    lib: Library, provider: str, floor: float, start: float, delay: float, status: int, after: str
+    lib: Library, provider: str, floor: float, start: float, delay: float, status: int, pause: float
 ) -> None:
     """Set the provider's next turn from what it answered (``status`` 0: no answer)."""
     elapsed = time.time() - start
@@ -136,7 +146,7 @@ def _settle(
     with transaction(lib) as c:
         c.execute(
             "UPDATE pacing SET until=?,delay=? WHERE provider=?",
-            (max(start + delay, time.time() + retry(after)), delay, provider),
+            (max(start + delay, time.time() + pause), delay, provider),
         )
 
 
@@ -155,13 +165,12 @@ def paced(
 ) -> Iterator[httpx.Response]:
     """One GET, following its redirects. Every hop takes its own turn on the single connection of
     its provider (``provider``, or else its host) and passes ``before`` in the ledger transaction
-    that claims the turn. The caller reads the status (``check``). ``wait`` sleeps for a turn that
-    is at most ``MAX_WAIT`` away instead of raising; a redirect always waits."""
+    that claims the turn. The caller reads the status (``check``); a bot check is raised here,
+    before any redirect. ``wait`` sleeps for a turn at most ``MAX_WAIT`` away instead of raising.
+    A redirect is followed after the pause it asks for, up to ``REDIRECT_WAIT``."""
     require(allowed(url, hosts), "redirect_denied")
     hold = 0.0  # what a redirect asked us to wait before following it
     for hop in range(6):
-        if hold > MAX_WAIT:
-            raise Cooldown(time.time() + hold)
         time.sleep(hold)
         name = provider or "host:" + httpx.URL(url).host
         floor = MIN_DELAY.get(name, DEFAULT_DELAY)
@@ -179,17 +188,20 @@ def paced(
             ) as client,
         ):
             start, delay = _claim(lib, name, floor, wait or hop > 0, before)
-            status, after = 0, ""
+            status, pause = 0, 0.0
             try:
                 response = client.send(client.build_request("GET", url), stream=True)
                 try:
                     status = response.status_code
-                    after = response.headers.get("retry-after", "")
+                    if not response.is_redirect:  # a redirect's is about the next request only
+                        pause = pause_asked(response)
+                    require(not challenged(response), "challenge")
                     if response.is_redirect:
                         require(follow, "redirect_denied")
                         url = str(response.url.join(response.headers.get("location", "")))
                         require(allowed(url, hosts), "redirect_denied")
-                        hold = retry(after)
+                        hold = pause_asked(response)
+                        require(hold <= REDIRECT_WAIT, "redirect_deferred")
                         continue
                     yield response
                     return
@@ -199,15 +211,19 @@ def paced(
                 status = 0
                 raise LibraryError("provider_outage", "Check provider health") from e
             finally:
-                _settle(lib, name, floor, start, delay, status, after)
+                _settle(lib, name, floor, start, delay, status, pause)
     raise LibraryError("redirect_denied", "Too many redirects")
+
+
+def challenged(response: httpx.Response) -> bool:
+    """Whether a bot check answered, whatever its status."""
+    return "cf-mitigated" in response.headers or "x-amzn-waf-action" in response.headers
 
 
 def check(response: httpx.Response) -> None:
     """The error code of a response that is not the asked-for content. A bot check is reported,
     never solved or evaded."""
-    headers = response.headers
-    require("cf-mitigated" not in headers and "x-amzn-waf-action" not in headers, "challenge")
+    require(not challenged(response), "challenge")
     require(response.status_code not in (404, 410), "not_found")
     require(response.status_code not in (401, 403, 451), "forbidden")
     require(response.status_code == 200, "provider_outage")
@@ -228,32 +244,20 @@ def request(
     follow: bool = False,
     wait: bool = False,
     work_key: str | None = None,
+    guard: Callable[[sqlite3.Connection], None] | None = None,
     route_key: str | None = None,
 ) -> Iterator[httpx.Response]:
     """A request a task makes, within its authority: the delivery ``source`` must be one of the
-    task's, and local holdings must have been checked. Each redirect asks again. ``provider``
-    paces it (None: each host on its own)."""
+    task's, local holdings must have been checked, and a request for a work must pass its
+    ``guard``. Each redirect asks again. ``provider`` paces it (None: each host on its own)."""
     activated = False
 
     def before(c: sqlite3.Connection) -> None:
         nonlocal activated
         r = access(lib, c, run, mode)
         require(source in r["scope"].providers and r["local"], "provider_denied")
-        if work_key:
-            require(
-                not c.execute(
-                    "SELECT 1 FROM decisions WHERE run=? AND id=? AND withdrawn=1 UNION ALL "
-                    "SELECT 1 FROM events WHERE run=? AND kind='source_withdrawn' "
-                    "AND json_extract(payload,'$.key')=?",
-                    (run, work_key, run, work_key),
-                ).fetchone(),
-                "withdrawn",
-            )
-            c.execute(
-                "UPDATE works SET attempt=attempt+(state!='active'),state='active' "
-                "WHERE run=? AND id=?",
-                (run, work_key),
-            )
+        if guard:
+            guard(c)
         if route_key and not activated:
             require(
                 c.execute(

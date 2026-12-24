@@ -41,6 +41,10 @@ log = logging.getLogger(__name__)
 
 BUSY_TIMEOUT_MS = 30_000
 NETWORK_FS = {"nfs", "nfs4", "cifs", "smb3", "smbfs", "fuse.sshfs", "9p", "afs", "ceph", "lustre"}
+# The listed identifiers that papers hold (the short list drives the join), and so the papers a
+# source has withdrawn
+LISTED = "withdrawals x CROSS JOIN identifiers i USING(namespace,value)"
+WITHDRAWN_PAPERS = f"SELECT i.paper_id FROM {LISTED}"  # noqa: S608 - constant
 
 
 def new_id() -> str:
@@ -269,27 +273,60 @@ class Registry:
     def withdrawn(self, paper_id: str) -> str | None:
         """Why a source says this paper is withdrawn; None while it stands."""
         with self.read() as c:
-            r = c.execute("SELECT withdrawn FROM papers WHERE paper_id=?", (paper_id,)).fetchone()
-        return str(r[0]) if r and r[0] is not None else None
+            r = c.execute(
+                "SELECT x.reason FROM identifiers i JOIN withdrawals x USING(namespace,value) "
+                "WHERE i.paper_id=? ORDER BY x.observed_at",
+                (paper_id,),
+            ).fetchone()
+        return str(r[0]) if r else None
+
+    @staticmethod
+    def withdrawal(c: sqlite3.Connection, namespace: str, value: str) -> str | None:
+        """Why the paper of this identifier is withdrawn: the identifier itself is listed, or
+        another one of the paper that holds it."""
+        r = c.execute(
+            "SELECT reason FROM withdrawals WHERE (namespace,value) IN (SELECT ?,? UNION ALL "
+            "SELECT namespace,value FROM identifiers WHERE paper_id="
+            "(SELECT paper_id FROM identifiers WHERE namespace=? AND value=?))",
+            (namespace, value, namespace, value),
+        ).fetchone()
+        return str(r[0]) if r else None
+
+    def withdrawn_identifier(self, namespace: str, value: str) -> str | None:
+        with self.read() as c:
+            return self.withdrawal(c, namespace, value)
 
     def withdrawn_marks(self) -> tuple[dict[str, str], dict[tuple[str, str], str]]:
-        """The reasons of the withdrawn papers, by paper ID and by each of their identifiers."""
+        """The reasons of the withdrawn papers, by paper ID and by identifier: the listed ones
+        and every identifier of the papers that hold one."""
         with self.read() as c:
             rows = c.execute(
-                "SELECT p.paper_id,p.withdrawn,i.namespace,i.value FROM papers p "
-                "LEFT JOIN identifiers i ON i.paper_id=p.paper_id WHERE p.withdrawn IS NOT NULL"
+                "SELECT NULL AS paper_id,namespace,value,reason FROM withdrawals UNION ALL "  # noqa: S608
+                f"SELECT i.paper_id,j.namespace,j.value,x.reason FROM {LISTED} "
+                "JOIN identifiers j ON j.paper_id=i.paper_id"
             ).fetchall()
         return (
-            {r["paper_id"]: r["withdrawn"] for r in rows},
-            {(r["namespace"], r["value"]): r["withdrawn"] for r in rows},
+            {r["paper_id"]: r["reason"] for r in rows if r["paper_id"]},
+            {(r["namespace"], r["value"]): r["reason"] for r in rows},
         )
 
-    def set_withdrawn(self, paper_id: str, reason: str | None) -> None:
-        """Mark a paper withdrawn, or clear the mark. Nothing of the paper is removed."""
+    def mark_withdrawn(self, namespace: str, value: str, reason: str) -> bool:
+        """List an identifier a source reports as withdrawn; False if it was listed already."""
         with self.write() as c:
-            c.execute(
-                "UPDATE papers SET withdrawn=?, updated_at=? WHERE paper_id=?",
-                (reason, utcnow(), paper_id),
+            return bool(
+                c.execute(
+                    "INSERT OR IGNORE INTO withdrawals VALUES(?,?,?,?)",
+                    (namespace, value, reason, utcnow()),
+                ).rowcount
+            )
+
+    def clear_withdrawn(self, namespace: str, value: str) -> bool:
+        """Take an identifier off the list; False if it was not on it."""
+        with self.write() as c:
+            return bool(
+                c.execute(
+                    "DELETE FROM withdrawals WHERE namespace=? AND value=?", (namespace, value)
+                ).rowcount
             )
 
     def upsert_paper(
@@ -441,6 +478,7 @@ class Registry:
         d["versions"] = [_version_dict(v) for v in versions]
         for v in d["versions"]:
             v["version_date"] = _version_date(v, d["dates"])
+        d["withdrawn"] = self.withdrawn(paper_id)
         return d
 
     # -- dates -------------------------------------------------------------------------------

@@ -7,7 +7,7 @@ import shutil
 import sqlite3
 import tempfile
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -24,7 +24,7 @@ from ..storage import _fsync_path, hash_file
 from . import provider, sources
 from .ledger import access, log, transaction
 from .policy import root
-from .service import STANDING, Stored, decide, exclude, resolve, settle
+from .service import STANDING, Stored, decide, dropped, exclude, resolve, settle
 
 # Outcomes that waiting does not fix: the work stays unavailable.
 PERMANENT = frozenset(
@@ -45,6 +45,7 @@ PERMANENT = frozenset(
         "title_mismatch",
         "provider_denied",
         "redirect_denied",
+        "redirect_deferred",
     }
 )
 # Of those, the ones an arXiv preprint of the same work may answer.
@@ -206,7 +207,7 @@ def fetch(
     transport: httpx.BaseTransport | None,
 ) -> tuple[Stored, str, str | None]:
     """Resolve the edition and try its addresses until one delivers a file that checks out."""
-    requests = sources.Requests(lib, run, key, transport, fetching=True)
+    requests = sources.Requests(lib, run, key, transport, authorize(lib, run, key, attempt=True))
     plan = sources.plan(requests, parse_identifier(w.identifier), cutoff)
     w = w.model_copy(update={"edition": plan.edition, "edition_date": plan.date})
     # Recorded before any byte is staged, so a resumed attempt checks the same edition.
@@ -225,41 +226,47 @@ def fetch(
     raise first or LibraryError("not_open", "No address to fetch this edition from")
 
 
+def authorize(
+    lib: Library, run: str, key: str, *, attempt: bool
+) -> Callable[[sqlite3.Connection], None]:
+    """What every request made for a work checks as it is sent: no source has withdrawn the work
+    and the task still wants it. An ``attempt`` at the work itself is counted."""
+
+    def check(c: sqlite3.Connection) -> None:
+        require(key not in settle(lib, c, run), "withdrawn")
+        require(not dropped(c, run, key), "dropped")
+        if attempt:
+            c.execute(
+                "UPDATE works SET attempt=attempt+(state!='active'),state='active' "
+                "WHERE run=? AND id=?",
+                (run, key),
+            )
+
+    return check
+
+
 def withdraw(
     lib: Library, run: str, key: str, w: Stored, reason: str, *, paper: bool = True
 ) -> None:
-    """A source says this work is withdrawn: out of the task, with the preprints taken for it.
-    When the paper itself is withdrawn (not only one submission of it), the library marks it and
-    the task's other editions of it leave too."""
-    pid = resolve(lib, w) if paper else None
-    if pid:
-        lib.registry.set_withdrawn(pid, reason)
-    ident = parse_identifier(w.identifier)
+    """A source says this work is withdrawn: out of the task. When the paper itself is withdrawn
+    (not only this submission of it), the library lists its identifier, and ``settle`` takes the
+    paper's other editions and preprints, in this task and every other."""
+    if paper:
+        ident = parse_identifier(w.identifier)
+        lib.registry.mark_withdrawn(ident.namespace.value, ident.value, reason)
     with transaction(lib) as c:
         access(lib, c, run, "transfer")
-        gone = settle(lib, c, run)
-        targets = [key]
-        for other, stored, held in c.execute(
-            "SELECT id,metadata,paper FROM works WHERE run=?", (run,)
-        ).fetchall():
-            theirs = Stored.model_validate_json(stored)
-            same = parse_identifier(theirs.identifier)
-            if theirs.substitute_for == key or (
-                paper
-                and (
-                    (same.namespace, same.value) == (ident.namespace, ident.value)
-                    or (pid and held == pid)
-                )
-            ):
-                targets.append(other)
-        for target in dict.fromkeys(targets):
-            if target not in gone:
-                exclude(c, run, target, reason)
+        if key not in settle(lib, c, run):
+            exclude(c, run, key, reason)
         _set(c, run, key, state="unavailable", error="withdrawn", retry=0)
 
 
 def acquire(lib: Library, run: str, key: str, transport: httpx.BaseTransport | None = None) -> None:
     with provider.lock(lib, "edition:" + key):
+        with transaction(lib) as c:
+            access(lib, c, run, "transfer")
+            if key in settle(lib, c, run):  # withdrawn since it was screened
+                return
         r, w, row = lookup(lib, run, key, "transfer")
         if row["state"] not in ("pending", "active", "retry_wait") or row["retry"] > time.time():
             return
@@ -268,8 +275,6 @@ def acquire(lib: Library, run: str, key: str, transport: httpx.BaseTransport | N
         temp.unlink(missing_ok=True)
         source = sources.source_of(parse_identifier(w.identifier))
         try:
-            if (pid := resolve(lib, w)) and (reason := lib.registry.withdrawn(pid)):
-                raise sources.Withdrawn(reason)
             if v := archived(lib, w, r["scope"].cutoff):
                 ident = parse_identifier(w.identifier)
                 if ident.namespace == Namespace.ARXIV and re.fullmatch(
@@ -344,6 +349,9 @@ def acquire(lib: Library, run: str, key: str, transport: httpx.BaseTransport | N
             code = e.code if isinstance(e, LibraryError) else "storage"
             if code in ("cancelled", "revoked", "absent", "not_running", "invalid_policy"):
                 raise
+            if code == "dropped":  # taken up again if the task takes the work back
+                update(lib, run, key, state="pending", error=None, retry=0)
+                return
             if code == "incomplete" and row["attempt"] >= 5:
                 code = "corrupt"  # the same bytes keep arriving
             state = "conflict" if code.endswith("conflict") else "retry_wait"
@@ -383,7 +391,9 @@ def substitute(
         if row["state"] != "unavailable" or row["error"] not in SUBSTITUTABLE:
             return
         ident = parse_identifier(w.identifier)
-        requests = sources.Requests(lib, run, key, transport, fetching=False)
+        requests = sources.Requests(
+            lib, run, key, transport, authorize(lib, run, key, attempt=False)
+        )
         base = stopped = None
         try:
             base, stopped = sources.preprint(
@@ -396,6 +406,8 @@ def substitute(
             code = e.code if isinstance(e, LibraryError) else "storage"
             if code in ("cancelled", "revoked", "absent", "not_running", "invalid_policy"):
                 raise
+            if code == "dropped":  # searched if the task takes the work back
+                return
             # A refusal or a bot check is the search's answer; an outage is tried again.
             if code not in PERMANENT | {"budget_reached"}:
                 after = e.until if isinstance(e, provider.Cooldown) else time.time() + 60
@@ -417,13 +429,12 @@ def _add_preprint(
     state, error = c.execute(
         "SELECT state,error FROM works WHERE run=? AND id=?", (run, key)
     ).fetchone()
-    dropped = c.execute(
-        "SELECT 1 FROM decisions WHERE run=? AND id=? AND withdrawn=1", (run, key)
-    ).fetchone()
+    if key in gone or state != "unavailable" or dropped(c, run, key):
+        return None
+    if lib.registry.withdrawn_identifier("arxiv", base):
+        return None
     copy = Stored(identifier=f"arxiv:{base}", title=w.title, author=w.author, substitute_for=key)
     pid = resolve(lib, copy)
-    if key in gone or dropped or state != "unavailable" or (pid and lib.registry.withdrawn(pid)):
-        return None
     found = copy.key()
     for other, metadata in c.execute(
         "SELECT id,metadata FROM works WHERE run=?", (run,)
@@ -454,13 +465,8 @@ def _add_preprint(
 def admission(lib: Library, run: str, key: str) -> Iterator[None]:
     with transaction(lib) as c:
         access(lib, c, run, "transfer")
-        require(
-            key not in settle(lib, c, run)
-            and not c.execute(
-                "SELECT 1 FROM decisions WHERE run=? AND id=? AND withdrawn=1", (run, key)
-            ).fetchone(),
-            "withdrawn",
-        )
+        require(key not in settle(lib, c, run), "withdrawn")
+        require(not dropped(c, run, key), "dropped")
         yield
 
 

@@ -1447,7 +1447,8 @@ def withdrawals_check(
     ] = 0,
     json_out: JsonOpt = False,
 ) -> None:
-    """Ask arXiv which held papers were withdrawn and mark them; one request per 3 seconds."""
+    """Ask arXiv which held or listed papers are withdrawn and update the list; one request per
+    3 seconds."""
 
     def report(counts: dict[str, int]) -> None:
         if not counts["checked"] % 100:

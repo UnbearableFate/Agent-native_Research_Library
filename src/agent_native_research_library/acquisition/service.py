@@ -12,6 +12,7 @@ from ..autonomy import Strict, digest, require
 from ..errors import LibraryError
 from ..identifiers import identity_key, parse_identifier
 from ..library import Library
+from ..registry import WITHDRAWN_PAPERS
 from ..retrieval import search_local
 from ..service import index_facts, retry_index
 from . import sources
@@ -62,11 +63,11 @@ def _metadata(lib: Library, c: Any, run: str, query: str, after: int, limit: int
     require(0 < limit <= 250 and after >= 0, "invalid_page")
     with lib.registry.read() as db:
         rows = db.execute(
-            """SELECT rowid AS cursor,paper_id,title,authors_json,year,abstract FROM papers
-            WHERE rowid>? AND withdrawn IS NULL AND (year IS NULL OR year<=?) AND
+            f"""SELECT rowid AS cursor,paper_id,title,authors_json,year,abstract FROM papers
+            WHERE rowid>? AND paper_id NOT IN ({WITHDRAWN_PAPERS}) AND (year IS NULL OR year<=?) AND
             (instr(lower(coalesce(title,'')||' '||coalesce(abstract,'')),lower(?)) OR EXISTS
             (SELECT 1 FROM identifiers i WHERE i.paper_id=papers.paper_id AND instr(lower(i.value),lower(?))))
-            ORDER BY rowid LIMIT ?""",
+            ORDER BY rowid LIMIT ?""",  # noqa: S608 - constant
             (after, int(scope.cutoff[:4]), query, query, limit + 1),
         ).fetchall()
         items = [
@@ -117,9 +118,9 @@ CITABLE = (
 
 
 def settle(lib: Library, c: Any, run: str) -> dict[str, str]:
-    """Why each withdrawn work of the run was withdrawn. What the library has marked since the
-    last look is recorded first. A source's withdrawal is not a relevance decision: ``adjudicate``
-    cannot undo it."""
+    """Why each withdrawn work of the run was withdrawn. What the library lists by now is applied
+    first: a withdrawn paper takes every edition of it in the run and the preprints taken for
+    those. A source's withdrawal is not a relevance decision: ``adjudicate`` cannot undo it."""
     gone = dict(
         c.execute(
             "SELECT json_extract(payload,'$.key'),json_extract(payload,'$.reason') FROM events "
@@ -128,17 +129,36 @@ def settle(lib: Library, c: Any, run: str) -> dict[str, str]:
         ).fetchall()
     )
     papers, identifiers = lib.registry.withdrawn_marks()
-    if not papers:
+    if not identifiers:
         return gone
+    listed: dict[str, str] = {}
     for key, stored, paper in c.execute(
         "SELECT id,metadata,paper FROM works WHERE run=?", (run,)
     ).fetchall():
         ident = parse_identifier(Stored.model_validate_json(stored).identifier)
-        reason = papers.get(paper) or identifiers.get((ident.namespace.value, ident.value))
-        if key not in gone and reason:
+        if reason := identifiers.get((ident.namespace.value, ident.value)) or papers.get(paper):
+            listed[key] = reason
+    for requested, copy in c.execute(
+        "SELECT json_extract(payload,'$.key'),json_extract(payload,'$.found') FROM events "
+        "WHERE run=? AND kind='substitute_search' AND json_extract(payload,'$.found') IS NOT NULL",
+        (run,),
+    ).fetchall():
+        if requested in listed:
+            listed.setdefault(copy, listed[requested])
+    for key, reason in listed.items():
+        if key not in gone:
             exclude(c, run, key, reason)
             gone[key] = reason
     return gone
+
+
+def dropped(c: Any, run: str, key: str) -> bool:
+    """Whether the task has withdrawn the work as not relevant; it can still take it back."""
+    return bool(
+        c.execute(
+            "SELECT 1 FROM decisions WHERE run=? AND id=? AND withdrawn=1", (run, key)
+        ).fetchone()
+    )
 
 
 def exclude(c: Any, run: str, key: str, reason: str) -> None:
@@ -160,9 +180,10 @@ def resolve(lib: Library, w: Work) -> str | None:
 
 def screen(lib: Library, run: str, work: Work, reason: str) -> str:
     key = work.key()
-    pid = resolve(lib, work)
-    if pid and (gone := lib.registry.withdrawn(pid)):
+    ident = parse_identifier(work.identifier)
+    if gone := lib.registry.withdrawn_identifier(ident.namespace.value, ident.value):
         raise LibraryError("withdrawn", f"withdrawn: {gone}")
+    pid = resolve(lib, work)
     with transaction(lib) as c:
         r = access(lib, c, run, "explore")
         require(r["local"] and reason.strip() and work.title.strip(), "local_or_reason_missing")

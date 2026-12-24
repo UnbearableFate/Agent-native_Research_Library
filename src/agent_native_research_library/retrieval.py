@@ -31,6 +31,7 @@ from .errors import DEGRADABLE, LibraryMoved
 from .labels import optional_task_label
 from .library import Library, LibraryError
 from .ragflow import DeadlineExhausted, RagflowError
+from .registry import WITHDRAWN_PAPERS
 from .schemas import ReadScope
 from .security import redact
 
@@ -266,7 +267,7 @@ def similar_papers(
 def _paper_filter(filters: dict[str, Any]) -> tuple[str, list[Any]]:
     """The scope a search filter selects, as a predicate over ``papers p`` (the same for every
     leg: a project means papers observed under it). Withdrawn papers are in no scope."""
-    sql, args = " AND p.withdrawn IS NULL", []
+    sql, args = f" AND p.paper_id NOT IN ({WITHDRAWN_PAPERS})", []
     if filters.get("project"):
         sql += (
             " AND EXISTS (SELECT 1 FROM observations o WHERE o.paper_id=p.paper_id AND o.project=?)"

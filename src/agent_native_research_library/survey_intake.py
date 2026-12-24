@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import re
+import sqlite3
 import stat
 import tempfile
 from collections.abc import Iterator
@@ -24,7 +25,7 @@ from .errors import LibraryError, LibraryMoved
 from .identifiers import canonical_url, parse_identifier
 from .ingest import LeaseLost, Permanent
 from .library import Library
-from .registry import new_id
+from .registry import Registry, new_id
 from .schemas import Namespace, PaperDate, PaperIdentifier, PaperRecord, ReadScope, utcnow
 from .security import redact
 from .storage import _fsync_path, data_dir, data_file, hash_file
@@ -232,11 +233,10 @@ def _validate_existing(lib: Library, item: SurveyItem) -> None:
                 raise LibraryError("invalid_version", "version_id must be archived for this paper")
 
 
-def _refuse_withdrawn(lib: Library, identifiers: list[PaperIdentifier]) -> None:
+def _refuse_withdrawn(conn: sqlite3.Connection, identifiers: list[PaperIdentifier]) -> None:
     """No new file for a paper that a source has withdrawn."""
     for ident in identifiers:
-        pid = lib.registry.resolve_paper(ident.namespace.value, ident.value)
-        if pid and (reason := lib.registry.withdrawn(pid)):
+        if reason := Registry.withdrawal(conn, ident.namespace.value, ident.value):
             raise LibraryError("withdrawn", f"withdrawn: {reason}")
 
 
@@ -253,11 +253,12 @@ def _accept(
     payload = item.model_dump(mode="json", exclude={"path"}, exclude_none=True)
     if len(_json(payload).encode()) > 256 * 1024:
         raise LibraryError("too_large", "manifest item exceeds 256 KiB")
+    identifiers: list[PaperIdentifier] = []  # those a new file would be archived under
     if not item.paper_id:
         # Reject contradictory explicit labels before taking ownership of bytes.
         record, _, _ = _record(payload)
         if item.path:
-            _refuse_withdrawn(lib, record.identifiers)
+            identifiers = record.identifiers
     with _capture(lib, item) as (tmp, digest, size):
         if expected_digest is not None and digest != expected_digest:
             raise LibraryError("changed_file", "staged bytes differ from the reserved intake")
@@ -283,6 +284,7 @@ def _accept(
                         "job_id": prev["job_id"],
                         "duplicate": True,
                     }
+                _refuse_withdrawn(conn, identifiers)  # before its bytes are staged
                 if digest and lib.cfg.library.max_archive_bytes:
                     usage, known = conn.execute(
                         "SELECT COALESCE(SUM(bytes),0),COALESCE(MAX(digest=?),0) FROM "
@@ -307,6 +309,7 @@ def _accept(
             jid = new_id()
             now = utcnow()
             with admission or nullcontext(), reg.write(durable=True) as conn:
+                _refuse_withdrawn(conn, identifiers)  # listed while the file was copied
                 conn.execute(
                     "INSERT INTO jobs(owner_uid,job_id,idempotency_key,type,payload_json,state,next_run,project,created_at,updated_at)"
                     " VALUES (anrl_uid(),?,?,'survey_import',?,'queued',?,?,?,?)",

@@ -30,7 +30,7 @@ Expose only the delegated `acquisition` reducer (`full` or `research`) to the in
 
 A held PDF of the asked-for edition is reused without a download. When another edition cannot be fetched for a reason that waiting will not fix, and `arxiv` is a configured source, the host looks for an arXiv copy by title and author and adds it to the task as its own work (`substitute_for`); the requested edition stays listed as missing. Requests run one at a time per provider, three seconds apart for arXiv. A bot check ends the attempt (`challenge`); it is never solved or evaded.
 
-Refusals keep their reason in `details`, with a `link`. A person can download such a file in their own browser and submit it with the listed identifier; the host then marks the work `reused`. Unavailable works are queued again when a source is added, a sign-in appears or the library gains the edition.
+Refusals keep their reason in `details`, with a `link`. A person can download such a file in their own browser and submit it with the listed identifier; the host then marks the work `reused`. Unavailable works are queued again when the library gains the edition, a source is added or a newer sign-in appears.
 
 ## OpenReview sign-in
 
@@ -45,7 +45,7 @@ The token is kept in `~/.config/research-library/openreview-token.json` (0600) a
 
 ## Withdrawn papers
 
-The host downloads no version of a paper that arXiv reports as withdrawn or OpenAlex as retracted. It marks the library's record: the paper leaves search, similar papers, task holdings and running tasks, `screen` and `submit_survey` refuse it, and `get_paper` shows the reason. Nothing is deleted. A withdrawn OpenReview submission is not downloaded either, but it marks no record, since the paper may stand elsewhere. Check records that were stored earlier with
+The host downloads no version of a paper that arXiv reports as withdrawn or OpenAlex as retracted. It lists the paper's identifier in the registry: any paper holding it, also one imported later, leaves search, similar papers, task holdings and running tasks, `screen` and `submit_survey` refuse it, and `get_paper` shows the reason. Nothing is deleted. A withdrawn OpenReview submission is not downloaded either, but it lists nothing, since the paper may stand elsewhere. Check records that were stored earlier with
 
 ```sh
 research-library withdrawals check [--limit N]
@@ -55,6 +55,6 @@ It asks arXiv one record every three seconds, about an hour per 1,200 records, a
 
 ## Upgrading to these routes
 
-Back up the registry, then install: registry migration 0018 (`papers.withdrawn`) applies when the library is next opened. Add `openreview` to `research.providers` where wanted and restart the worker, the host and long-lived clients.
+Back up the registry, then install: registry migration 0018 (the `withdrawals` table) applies when the library is next opened. Add `openreview` to `research.providers` where wanted and restart the worker, the host and long-lived clients.
 
 For rollback freeze launchers, back up new state, restore matched release, settings, registrations, skill links and policy blocks, and verify restarts. Never roll a registry back over new jobs. The historical novelty importer is an offline source-tree utility (`python -m scripts.novelty_migrate --help`), excluded from the wheel. Historical queries remain visible but cannot substitute for current claim receipts.

@@ -16,7 +16,7 @@ import httpx
 from ..autonomy import require
 from ..config import personal_file
 from ..errors import LibraryError
-from .provider import USER_AGENT, check
+from .provider import USER_AGENT, challenged, check
 
 API = "https://api2.openreview.net"
 API_V1 = "https://api.openreview.net"  # venues from before 2023
@@ -147,6 +147,7 @@ def probe(forum: str, transport: httpx.BaseTransport | None = None) -> dict[str,
 
 def check_session(response: httpx.Response) -> None:
     """``check``, naming a token OpenReview no longer takes and its own form of bot check."""
+    require(not challenged(response), "challenge")
     if response.status_code == 401:
         raise LibraryError("login_required", "Sign in again: research-library openreview login")
     if response.status_code == 403:
@@ -160,6 +161,7 @@ def note_of(response: httpx.Response) -> dict[str, Any] | None:
     """The note of a ``/notes`` answer; None when this API does not hold it."""
     if response.status_code == 404:
         return None
+    require(not challenged(response), "challenge")
     if response.status_code == 403:
         response.read()
         if "ChallengeRequired" not in response.text:

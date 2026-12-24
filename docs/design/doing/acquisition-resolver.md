@@ -1,6 +1,6 @@
 # Acquisition resolver: editions, open routes, withdrawn papers
 
-Status: in implementation on `feature/acquisition-resolver`. Not deployed.
+Status: implemented and reviewed on `feature/acquisition-resolver`. Not merged or deployed.
 
 ## Why
 
@@ -52,7 +52,8 @@ reason. Withdrawing the requested work also withdraws the copy. No substitute wi
 
 The first two steps look up the identified work. The title search is discovery: it is not made
 once the task's budget is reached or the task is finished. A refusal or bot check answers the
-search; only outages are tried again.
+search; only outages are tried again. An OpenAlex lookup that met a bot check is not repeated,
+and the title search is still made.
 
 A version of the same paper from another source never satisfies a request: an arXiv file held in
 the library does not make a DOI request `reused`.
@@ -67,21 +68,25 @@ the library does not make a DOI request `reused`.
 
 A withdrawn work leaves the task's counts, reads, publication and deliveries, gets no substitute
 and no metadata record, and shows `withdrawn` with the source's reason. This is a source fact,
-kept apart from relevance decisions: `adjudicate` cannot undo it.
+kept apart from relevance decisions: `adjudicate` cannot undo it. (A work the task drops as not
+relevant is not requested further, and taking it back resumes its download.)
 
-A withdrawn paper also takes the task's other editions of it (same identifier or library record,
-and preprints taken for it) and marks the library record (`papers.withdrawn`). Marked records are
-left out of `search_local`, `find_similar_papers` and task holdings, `get_paper` shows the reason,
-`screen` refuses them and `submit_survey` refuses a new file for them. A mark set later, also by
-the operator's check, reaches running tasks. Nothing is deleted.
+A withdrawn paper is listed in the registry by the identifier the source answered for (table
+`withdrawals`). Any paper that holds a listed identifier is withdrawn, including one imported
+later: it is left out of `search_local`, `find_similar_papers` and task holdings, `get_paper`
+shows the reason, `screen` refuses it, `submit_survey` refuses a new file for it (receipts already
+given stay), and each task excludes every edition of it (same identifier or library record) and
+the preprints taken for those. A listing made later, also by the operator's check, reaches running
+tasks. Nothing is deleted.
 
 A withdrawn OpenReview submission (authors often withdraw one and publish elsewhere) removes that
-work only; the library record is not marked, and an arXiv or published edition is judged by its
+work only; nothing is listed, and a preprint taken for it or a published edition is judged by its
 own source.
 
 Existing records are checked by the operator with `research-library withdrawals check`: one
 arXiv request every three seconds, resumable, so a first pass takes about an hour per 1,200
-arXiv records. A record arXiv does not return leaves a mark as it is.
+arXiv records. It covers held and listed papers, lists withdrawn ones and takes a restored one off
+the list. A record arXiv does not return leaves a listing as it is.
 
 ## OpenReview
 
@@ -89,7 +94,8 @@ Anonymous API and PDF requests get a bot check. The owner signs in once with
 `research-library openreview login`, which asks for the password (and the MFA code if the
 account has one) on the terminal and stores only the token in
 `~/.config/research-library/openreview-token.json` (0600). OpenReview tokens last at most one
-week. With no valid token the work is `login_required` and is retried after the next login.
+week. With no valid token the work is `login_required`. Each sign-in is tried once for a work:
+after a refusal or a bot check the work waits for a newer one.
 
 The account is only a way past the bot check. Nothing of a note is used unless everyone may read
 it, and a file is fetched only when its PDF is readable by `everyone`, so a submission the owner
@@ -101,16 +107,21 @@ fields is never stored. Each user's host uses that user's own token for that use
 - The host builds every URL from an identifier or a recognised venue address, or takes it from
   OpenAlex. No other URL typed by a model is fetched.
 - HTTPS only, a fixed host list per route, redirects followed by hand, and the configured size
-  limit. Each redirect hop is authorized and paced like a new request, and waits any
-  `Retry-After` it was given.
-- A bot check (`cf-mitigated`, `x-amzn-waf-action`, `ChallengeRequiredError`) ends the attempt
-  with `challenge`, without trying further addresses. It is never solved or evaded. An
-  OpenReview one is tried once more after the next sign-in.
+  limit. Each redirect hop is authorized and paced like a new request. A `Retry-After` on a
+  redirect is waited for up to a minute; a longer one ends the attempt (`redirect_deferred`).
+- Every request, a preprint lookup included, is first checked against withdrawals and the task's
+  relevance decisions.
+- A bot check (`cf-mitigated`, `x-amzn-waf-action`, `ChallengeRequiredError`) is recognised on any
+  response, a redirect included, and ends the attempt with `challenge`, without trying further
+  addresses. It is never solved or evaded. An OpenReview one is tried once more after a newer
+  sign-in.
 - A file the PDF engine cannot open is `corrupt`; a parser failure or timeout keeps it with
   `unparsed_stamp_unchecked` or `title_unchecked`.
 - Every non-arXiv file and every substitute must carry the work's title on its first two pages.
   Without a text layer the file is kept with the gap `title_unchecked`.
-- One request at a time per provider, paced (arXiv: three seconds), honoring `Retry-After`.
+- One request at a time per provider, paced (arXiv: three seconds), honoring `Retry-After`. A
+  `Retry-After` sent while quota is left is not a pause: Zenodo's limiter adds one to every
+  answer.
 
 ## Missing originals by hand
 
@@ -122,16 +133,18 @@ the library and marks the work `reused`.
 
 `withdrawn`, `version_withdrawn`, `no_route`, `not_open`, `not_public`, `login_required`,
 `challenge`, `not_found`, `forbidden`, `not_pdf`, `corrupt`, `too_large`, `title_mismatch`,
-`outside_cutoff`, `provider_denied` and `redirect_denied` leave the work unavailable.
+`outside_cutoff`, `provider_denied`, `redirect_denied` and `redirect_deferred` leave the work
+unavailable.
 `provider_outage`, `cooldown`, `busy`, `pressure`, `quota_exceeded` and `storage` are retried.
 
 On every host cycle an unavailable work that is not withdrawn is queued again, once per cause:
-its delivery source is now configured, an OpenReview login appeared, the library now holds the
-edition, or it was refused as `edition_required` by an earlier release (that code is gone).
+the library now holds the edition (preferred, as it needs no request), its delivery source is now
+configured, a newer OpenReview sign-in appeared, or it was refused as `edition_required` by an
+earlier release (that code is gone).
 
 ## Upgrade
 
-Registry migration 0018 adds `papers.withdrawn`; it applies when the new release opens the
+Registry migration 0018 adds the `withdrawals` table; it applies when the new release opens the
 library, so back up the registry first. Owners add `openreview` to `research.providers` next to
 `doi` to use these routes.
 

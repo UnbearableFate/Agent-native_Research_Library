@@ -144,7 +144,11 @@ def submit(lib, identifier, data):
     original = lib.cfg.library.import_dirs[0] / "by-hand.pdf"
     original.write_bytes(data)
     kind, value = identifier.split(":", 1)
-    host = {"arxiv": "https://arxiv.org/abs/", "doi": "https://doi.org/"}[kind]
+    host = {
+        "arxiv": "https://arxiv.org/abs/",
+        "doi": "https://doi.org/",
+        "openreview": "https://openreview.net/forum?id=",
+    }[kind]
     submitted = dict(
         item_id=value,
         source_kind="paper",
@@ -242,12 +246,12 @@ def test_arxiv_refusals(lib, world, sizes, note, identifier, cutoff, error):
 
 def test_withdrawal_between_download_and_intake(lib, world):
     web = Web({"oaipmh.arxiv.org/oai": history(100, 100), "arxiv.org/pdf/": PDF})
-    pid = archive(lib, world, screened_and_fetched(lib, world, web, "arxiv:2102.00014v1"))
+    archive(lib, world, screened_and_fetched(lib, world, web, "arxiv:2102.00014v1"))
     run = new_run(lib, "later")
     key = screen(lib, run, "arxiv:2102.00014v2")
     t.acquire(lib, run, key, httpx.MockTransport(web))
     assert item(lib, run, key)["state"] == "verified"
-    lib.registry.set_withdrawn(pid, "arXiv: the latest version is withdrawn")
+    lib.registry.mark_withdrawn("arxiv", "2102.00014", "arXiv: the latest version is withdrawn")
     pump(lib, run, web)
     got = shown(lib, run, key)
     assert (got["state"], got["error"], got["withdrawn"]) == ("unavailable", "withdrawn", 1)
@@ -313,11 +317,11 @@ def test_withdrawal_reaches_the_task_s_ready_editions(lib, world, archived):
 def test_a_library_mark_reaches_running_tasks(lib, world):
     web = Web({"oaipmh.arxiv.org/oai": history(100), "arxiv.org/pdf/": PDF})
     key = screened_and_fetched(lib, world, web, "arxiv:2102.00031v1")
-    pid = archive(lib, world, key)
+    archive(lib, world, key)
     pump(lib, world, web)
     ref = t.read(lib, world, key)["ref"]
     epoch = s.details(lib, world)["epoch"]
-    lib.registry.set_withdrawn(pid, "arXiv: the latest version is withdrawn")
+    lib.registry.mark_withdrawn("arxiv", "2102.00031", "arXiv: the latest version is withdrawn")
     refused(lambda: s.publish(lib, world, epoch, "summary", "limits", [ref]), "stale_or_incomplete")
     got = shown(lib, world, key)
     assert got["withdrawn"] and got["correction"].startswith("arXiv:")
@@ -364,7 +368,7 @@ def test_no_preprint_for_a_work_dropped_during_the_search(lib, world):
 def test_no_record_does_not_clear_a_mark(lib, world, answer):
     web = Web({"oaipmh.arxiv.org/oai": history(100), "arxiv.org/pdf/": PDF})
     pid = archive(lib, world, screened_and_fetched(lib, world, web, "arxiv:2102.00033v1"))
-    lib.registry.set_withdrawn(pid, "arXiv: the latest version is withdrawn")
+    lib.registry.mark_withdrawn("arxiv", "2102.00033", "arXiv: the latest version is withdrawn")
     counts = withdrawals.check(
         lib, transport=httpx.MockTransport(Web({"oaipmh.arxiv.org": answer}))
     )
@@ -465,8 +469,23 @@ def test_each_redirect_hop_asks_again(lib, world, case):
     else:
         pump(lib, world, web)
         row = item(lib, world, key)
-        assert row["state"] == "retry_wait" and row["retry"] > time.time() + 3000
+        if case == "destination":
+            assert row["state"] == "retry_wait" and row["retry"] > time.time() + 3000
+        else:
+            assert (row["state"], row["error"]) == ("unavailable", "redirect_deferred")
     assert not web.asked("assets-eu.researchsquare.com")
+
+
+def test_a_short_redirect_pause_is_waited(lib, world):
+    web = Web(
+        {
+            "www.researchsquare.com/article/rs-79/v1.pdf": redirect(**{"retry-after": "1"}),
+            "assets-eu.researchsquare.com/files/a.pdf": PDF,
+        }
+    )
+    started = time.monotonic()
+    key = screened_and_fetched(lib, world, web, "doi:10.21203/rs.3.rs-79/v1")
+    assert shown(lib, world, key)["state"] == "verified" and time.monotonic() - started >= 1
 
 
 def test_a_bot_check_ends_the_attempt_and_the_search(lib, world):
@@ -891,6 +910,8 @@ def test_openreview_download_with_the_token(lib, world):
         (httpx.Response(403, json={"name": "ForbiddenError"}), "not_public"),
         (httpx.Response(403, json={"name": "ChallengeRequiredError"}), "challenge"),
         (httpx.Response(401, json={"name": "TokenExpiredError"}), "login_required"),
+        (httpx.Response(403, headers={"cf-mitigated": "challenge"}), "challenge"),
+        (httpx.Response(401, headers={"x-amzn-waf-action": "challenge"}), "challenge"),
         ({"notes": []}, "not_found"),
     ],
 )
@@ -997,7 +1018,7 @@ def test_withdrawal_check_is_resumable(lib, world):
         pump(lib, world, web)
         Worker(lib).run_once([item(lib, world, key)["job"]])
         papers.append(lib.registry.resolve_paper("arxiv", base))
-    lib.registry.set_withdrawn(papers[2], "arXiv: the latest version is withdrawn")
+    lib.registry.mark_withdrawn("arxiv", "2102.00013", "arXiv: the latest version is withdrawn")
 
     def answer(req):
         base = req.url.params["identifier"].rsplit(":", 1)[1]
@@ -1036,3 +1057,279 @@ def test_title_and_publisher_rules():
         None,
     ):
         assert sources.publisher_url(bad) is None, bad
+
+
+# -- withdrawals across tasks and requests ----------------------------------------------------
+
+
+def test_a_withdrawal_precedes_the_first_import(lib, world):
+    web = Web({"oaipmh.arxiv.org/oai": history(100), "arxiv.org/pdf/": PDF})
+    first = screened_and_fetched(lib, world, web, "arxiv:2102.00040v1")  # accepted, not imported
+    waiting = new_run(lib, "waiting")
+    before = screen(lib, waiting, "arxiv:2102.00040v1")
+    web.routes["oaipmh.arxiv.org/oai"] = history(100, 0)
+    screened_and_fetched(lib, world, web, "arxiv:2102.00040v2")
+    asked = len(web.seen)
+    pump(lib, waiting, web)  # the first run's staged bytes are not shared
+    assert shown(lib, waiting, before)["error"] == "withdrawn" and len(web.seen) == asked
+    refused(lambda: screen(lib, new_run(lib, "later"), "arxiv:2102.00040v1"), "withdrawn")
+    refused(lambda: screen(lib, world, "arxiv:2102.00040v3"), "withdrawn")
+    Worker(lib).run_once([item(lib, world, first)["job"]])
+    assert lib.registry.withdrawn(lib.registry.resolve_paper("arxiv", "2102.00040"))
+
+
+def test_a_listing_reaches_the_paper_s_other_identifiers(lib, world):
+    web = Web({"oaipmh.arxiv.org/oai": history(100), "arxiv.org/pdf/": PDF})
+    key = screened_and_fetched(lib, world, web, "arxiv:2102.00045v1")
+    pid = archive(lib, world, key)
+    with lib.registry.write() as c:
+        c.execute(
+            "INSERT INTO identifiers(paper_id,namespace,value,provenance,created_at) "
+            "VALUES(?,'doi','10.1145/45','test','x')",
+            (pid,),
+        )
+    lib.registry.mark_withdrawn("doi", "10.1145/45", "OpenAlex marks the work as retracted")
+    assert lib.registry.withdrawn(pid) and shown(lib, world, key)["withdrawn"]
+    refused(lambda: screen(lib, new_run(lib, "b"), "arxiv:2102.00045v1"), "withdrawn")
+
+
+def test_the_check_covers_listed_papers_the_library_lacks(lib, world):
+    lib.registry.mark_withdrawn("arxiv", "2102.00046", "arXiv: the latest version is withdrawn")
+    web = Web({"oaipmh.arxiv.org/oai": history(100)})
+    counts = withdrawals.check(lib, transport=httpx.MockTransport(web))
+    assert counts["cleared"] == 1
+    assert not lib.registry.withdrawn_identifier("arxiv", "2102.00046")
+
+
+def substituted(lib, run, number):
+    """A published edition that is not open, and the preprint the host took for it."""
+    doi, base = f"10.1145/{number}", f"2102.000{number}"
+    where = {"version": "submittedVersion", "landing_page_url": f"https://arxiv.org/abs/{base}"}
+    web = Web(
+        {
+            f"api.openalex.org/works/doi:{doi}": openalex(where),
+            "oaipmh.arxiv.org/oai": history(100),
+            f"arxiv.org/pdf/{base}v1": PDF,
+        }
+    )
+    key = screen(lib, run, f"doi:{doi}")
+    pump(lib, run, web)
+    copy = next(x for x in s.details(lib, run)["items"] if x["key"] != key)
+    return doi, copy["key"], web
+
+
+@pytest.mark.parametrize("downloaded", [False, True])
+def test_a_retraction_reaches_the_preprint_taken_for_it(lib, world, downloaded):
+    doi, copy, web = substituted(lib, world, 47)
+    if downloaded:
+        pump(lib, world, web)
+        assert t.read(lib, world, copy)["ref"]
+    lib.registry.mark_withdrawn("doi", doi, "OpenAlex marks the work as retracted")
+    pump(lib, world, web)
+    view = s.details(lib, world)
+    assert all(x["withdrawn"] for x in view["items"]) and view["breadth"]["relevant"] == 0
+    if downloaded:
+        refused(lambda: t.read(lib, world, copy), "withdrawn")
+    else:
+        assert not web.asked("arxiv.org")
+
+
+def hosted(lib, providers):
+    run = su.enroll(
+        lib,
+        l.Scope(
+            project="demo",
+            workflow="deep-research",
+            question="topic",
+            cutoff="2025-01-01",
+            providers=providers,
+        ),
+        [],
+    ).run
+    s.local(lib, run, "topic")
+    return run
+
+
+def test_a_withdrawn_submission_keeps_the_preprint(lib, world):
+    run = hosted(lib, ["arxiv", "openreview"])
+    web = Web(
+        {
+            "export.arxiv.org/api/query": feed(("2102.00042", TITLE, "Ada Lovelace")),
+            "oaipmh.arxiv.org/oai": history(100),
+            "arxiv.org/pdf/2102.00042v1": PDF,
+        }
+    )
+    key = screen(lib, run, "openreview:Xy12")
+    pump(lib, run, web)
+    pump(lib, run, web)
+    copy = next(x for x in s.details(lib, run)["items"] if x["key"] != key)["key"]
+    assert shown(lib, run, copy)["state"] == "verified"
+    signed_in()
+    su.sync(lib)
+    withdrawn = note(venue={"value": "ICLR 2025 Conference Withdrawn Submission"})
+    pump(lib, run, Web({"api2.openreview.net/": withdrawn}))
+    assert shown(lib, run, key)["error"] == "withdrawn"
+    assert t.read(lib, run, copy)["ref"] and s.details(lib, run)["breadth"]["relevant"] == 1
+
+
+def test_a_listing_during_a_redirect_stops_the_next_hop(lib, world):
+    def moved(req):
+        lib.registry.mark_withdrawn("doi", "10.21203/rs.3.rs-80/v1", "listed meanwhile")
+        return redirect()
+
+    web = Web(
+        {
+            "www.researchsquare.com/article/rs-80/v1.pdf": moved,
+            "assets-eu.researchsquare.com/files/a.pdf": PDF,
+        }
+    )
+    key = screened_and_fetched(lib, world, web, "doi:10.21203/rs.3.rs-80/v1")
+    assert shown(lib, world, key)["error"] == "withdrawn"
+    assert not web.asked("assets-eu.researchsquare.com")
+
+
+def test_a_drop_suspends_a_transfer_without_failing_it(lib, world):
+    def moved(req):
+        s.adjudicate(lib, world, key, None, True, "off topic")
+        return redirect()
+
+    web = Web(
+        {
+            "www.researchsquare.com/article/rs-81/v1.pdf": moved,
+            "assets-eu.researchsquare.com/files/a.pdf": PDF,
+        }
+    )
+    key = screen(lib, world, "doi:10.21203/rs.3.rs-81/v1")
+    pump(lib, world, web)
+    assert item(lib, world, key)["state"] == "pending"
+    assert not web.asked("assets-eu.researchsquare.com")
+    web.routes["www.researchsquare.com/article/rs-81/v1.pdf"] = redirect()
+    s.adjudicate(lib, world, key, None, False, "on topic after all")
+    pump(lib, world, web)
+    assert shown(lib, world, key)["state"] == "verified"
+
+
+def test_a_work_dropped_mid_search_is_searched_once_it_returns(lib, world):
+    lookups = []
+
+    def answer(req):
+        lookups.append(req)
+        if len(lookups) == 2:  # the search's own lookup
+            s.adjudicate(lib, world, key, None, True, "off topic")
+        return openalex()
+
+    web = Web({"api.openalex.org/works/": answer, "export.arxiv.org/api/query": feed()})
+    key = screen(lib, world, "doi:10.1145/48")
+    pump(lib, world, web)
+    assert not web.asked("export.arxiv.org")
+    s.adjudicate(lib, world, key, None, False, "on topic after all")
+    pump(lib, world, web)
+    assert len(web.asked("export.arxiv.org")) == 1
+
+
+def test_a_listing_during_a_hand_submission_refuses_it(lib, world, monkeypatch):
+    copy = survey_intake._copy
+
+    def listed_meanwhile(*args):
+        result = copy(*args)
+        lib.registry.mark_withdrawn("arxiv", "2102.00043", "listed meanwhile")
+        return result
+
+    monkeypatch.setattr(survey_intake, "_copy", listed_meanwhile)
+    got = submit(lib, "arxiv:2102.00043v1", PDF)
+    assert (got["status"], got["error_code"]) == ("rejected", "withdrawn")
+
+
+def test_a_listing_keeps_an_accepted_receipt(lib, world):
+    first = submit(lib, "arxiv:2102.00044v1", PDF)
+    lib.registry.mark_withdrawn("arxiv", "2102.00044", "listed later")
+    again = submit(lib, "arxiv:2102.00044v1", PDF)
+    assert (again["status"], again["job_id"]) == ("accepted", first["job_id"])
+    assert submit(lib, "arxiv:2102.00044v2", OTHER)["error_code"] == "withdrawn"
+
+
+def test_a_challenged_redirect_is_not_followed(lib, world):
+    web = Web(
+        {
+            "www.researchsquare.com/article/rs-82/v1.pdf": redirect(
+                **{"cf-mitigated": "challenge"}
+            ),
+            "assets-eu.researchsquare.com/files/a.pdf": PDF,
+        }
+    )
+    key = screened_and_fetched(lib, world, web, "doi:10.21203/rs.3.rs-82/v1")
+    assert shown(lib, world, key)["error"] == "challenge"
+    assert not web.asked("assets-eu.researchsquare.com")
+
+
+def test_a_challenged_lookup_is_not_repeated(lib, world):
+    challenge = httpx.Response(403, headers={"cf-mitigated": "challenge"})
+    web = Web({"api.openalex.org/works/": challenge, "export.arxiv.org/api/query": feed()})
+    key = screened_and_fetched(lib, world, web, "doi:10.1145/49")
+    pump(lib, world, web)
+    assert shown(lib, world, key)["error"] == "challenge"
+    assert len(web.asked("api.openalex.org")) == 1 and len(web.asked("export.arxiv.org")) == 1
+
+
+def test_a_session_is_tried_once_and_a_holding_comes_first(lib, world):
+    signed_in()
+    run = hosted(lib, ["openreview"])
+    key = screen(lib, run, "openreview:Xy12")
+    web = Web(
+        {"api2.openreview.net/notes": httpx.Response(403, json={"name": "ChallengeRequiredError"})}
+    )
+    pump(lib, run, web)
+    su.sync(lib)  # the same sign-in
+    assert item(lib, run, key)["state"] == "unavailable"
+    openreview.save("another-token", 4102444801.0)  # a new one
+    su.sync(lib)
+    pump(lib, run, web)
+    su.sync(lib)
+    assert item(lib, run, key)["state"] == "unavailable"
+    assert len(web.asked("api2.openreview.net")) == 2
+    # the public PDF added by hand is used, though the sign-in has not changed
+    Worker(lib).run_once([submit(lib, "openreview:Xy12", PDF)["job_id"]])
+    su.sync(lib)
+    pump(lib, run, web)
+    assert shown(lib, run, key)["state"] == "reused"
+    assert len(web.asked("api2.openreview.net")) == 2
+
+
+def zenodo(**quota):
+    """Zenodo's answers for a concept record: a redirect, the record and the file, each carrying
+    Retry-After as its rate limiter adds it."""
+    limits = {"retry-after": "57"} | quota
+    record = {
+        "metadata": {"access_right": "open"},
+        "files": [
+            {
+                "key": "paper.pdf",
+                "links": {"self": "https://zenodo.org/api/records/8/files/paper.pdf/content"},
+            }
+        ],
+    }
+    return Web(
+        {
+            "api.openalex.org/works/": openalex(),
+            "zenodo.org/api/records/7": httpx.Response(
+                302, headers={"location": "/api/records/8"} | limits
+            ),
+            "zenodo.org/api/records/8/files/paper.pdf": httpx.Response(
+                200, content=PDF, headers={"content-type": "application/pdf"} | limits
+            ),
+            "zenodo.org/api/records/8": httpx.Response(200, json=record, headers=limits),
+        }
+    )
+
+
+def test_retry_after_with_quota_left_is_no_pause(lib, world):
+    web = zenodo(**{"x-ratelimit-remaining": "131"})
+    key = screened_and_fetched(lib, world, web, "doi:10.5281/zenodo.7")
+    assert shown(lib, world, key)["state"] == "verified"
+
+
+def test_retry_after_without_quota_is_a_pause(lib, world):
+    web = zenodo(**{"x-ratelimit-remaining": "0"})
+    key = screened_and_fetched(lib, world, web, "doi:10.5281/zenodo.8")
+    row = item(lib, world, key)
+    assert row["state"] == "retry_wait" and row["retry"] > time.time() + 30

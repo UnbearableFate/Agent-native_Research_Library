@@ -128,25 +128,25 @@ def requeue(
         tuple(x)
         for x in c.execute(
             "SELECT json_extract(payload,'$.key'),json_extract(payload,'$.cause') FROM events "
-            "WHERE run=? AND kind='requeued'",
+            "WHERE run=? AND kind IN ('requeued','login_used')",
             (run,),
         )
     }
     for key, stored, failure in rows:
         work = service.Stored.model_validate_json(stored)
         source = sources.source_of(parse_identifier(work.identifier))
-        cause = None
+        # A holding comes first: it needs no request and no source.
+        causes = [f"held:{v['version_id']}" for v in transfer.holdings(lib, work, scope.cutoff)[:1]]
         if failure == "provider_denied" and source in scope.providers:
-            cause = f"source:{source}:{time.time()}"
+            causes.append(f"source:{source}:{time.time()}")
         elif failure == "edition_required":  # refused by a release that needed a version
-            cause = "resolver"
+            causes.append("resolver")
         elif login and (
             failure == "login_required" or (failure == "challenge" and source == "openreview")
         ):
-            cause = f"login:{login}"
-        elif version := next(iter(transfer.holdings(lib, work, scope.cutoff)), None):
-            cause = f"held:{version['version_id']}"
-        if cause and (key, cause) not in done:  # one retry for each cause, never a loop
+            causes.append(f"login:{login}")
+        # one retry for each cause, never a loop
+        if cause := next((x for x in causes if (key, x) not in done), None):
             c.execute(
                 "UPDATE works SET state='pending',error=NULL,retry=0 WHERE run=? AND id=?",
                 (run, key),
