@@ -1,6 +1,6 @@
 # Acquisition resolver: editions, open routes, withdrawn papers
 
-Status: implemented and reviewed on `feature/acquisition-resolver`. Not merged or deployed.
+Status: implemented, reviewed, merged into `develop` and deployed to fern01 on 2026-12-24 (85daceb). The OpenReview route has not run with a real sign-in.
 
 ## Why
 
