@@ -66,7 +66,13 @@ PUBLISHERS: provider.Hosts = {
 }
 ZENODO: provider.Hosts = {"zenodo.org": "/api/records/"}
 OPENALEX: provider.Hosts = {"api.openalex.org": "/works/"}
-STOP_WORDS = frozenset({"and", "are", "based", "for", "from", "into", "the", "towards", "using"})
+# Words left out of a title search. arXiv indexes no English stop word, so asking for one matches
+# nothing (words under three letters are dropped anyway); the last four only narrow nothing.
+STOP_WORDS = frozenset(
+    {"and", "are", "but", "for", "into", "not", "such", "that", "the", "their", "then"}
+    | {"there", "these", "they", "this", "was", "will", "with"}
+    | {"based", "from", "towards", "using"}
+)
 # arXiv's own words for a paper it took down; authors' withdrawals leave an empty version
 REMOVED = re.compile(
     r"\b(removed|withdrawn) by arxiv\b|arxiv admin note:[^.]*\b(has been|was) (removed|withdrawn)\b",

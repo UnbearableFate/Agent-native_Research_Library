@@ -758,6 +758,14 @@ def test_a_paced_search_puts_off_one_work_a_pass(lib, world):
     assert put_off > time.time() and untouched == 0 and not web.seen
 
 
+def test_title_search_skips_words_arxiv_does_not_index(lib, world):
+    web = Web({"export.arxiv.org/api/query": feed()})
+    screen(lib, world, "s2:" + "b" * 40, title="Planning with Proofs that are not Slow")
+    pump(lib, world, web)
+    [asked] = web.asked("export.arxiv.org")
+    assert httpx.URL(asked).params["search_query"] == "ti:Planning AND ti:Proofs AND ti:Slow"
+
+
 def test_preprint_found_by_its_title(lib, world):
     web = Web(
         {
