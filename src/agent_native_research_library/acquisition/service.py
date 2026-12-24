@@ -33,6 +33,7 @@ class Stored(Work):
     """A screened work as the ledger holds it, with what the host added."""
 
     edition: str | None = None  # the identifier, with its version, that was fetched or reused
+    edition_date: str | None = None  # the day that version was submitted, as its source says
     substitute_for: str | None = None  # the key of the work this preprint stands in for
 
 
@@ -97,6 +98,59 @@ def _metadata(lib: Library, c: Any, run: str, query: str, after: int, limit: int
         scope="metadata_only",
         date_check="year_only",
     )
+
+
+# A work no source has withdrawn (the alias is the ``works`` row ``w``)
+STANDING = (
+    "NOT EXISTS (SELECT 1 FROM events x WHERE x.run=w.run AND x.kind='source_withdrawn' "
+    "AND json_extract(x.payload,'$.key')=w.id)"
+)
+
+
+# A read receipt that still supports an answer: same bytes, no conflict, not withdrawn
+CITABLE = (
+    "SELECT 1 FROM events e JOIN works w ON w.run=e.run AND w.id=json_extract(e.payload,'$.key') "  # noqa: S608
+    "LEFT JOIN decisions d ON d.run=w.run AND d.id=w.id WHERE e.run=? AND e.kind='read' "
+    "AND json_extract(e.payload,'$.ref')=? AND w.hash=json_extract(e.payload,'$.hash') "
+    "AND w.state!='conflict' AND coalesce(d.withdrawn,0)=0 AND " + STANDING
+)
+
+
+def settle(lib: Library, c: Any, run: str) -> dict[str, str]:
+    """Why each withdrawn work of the run was withdrawn. What the library has marked since the
+    last look is recorded first. A source's withdrawal is not a relevance decision: ``adjudicate``
+    cannot undo it."""
+    gone = dict(
+        c.execute(
+            "SELECT json_extract(payload,'$.key'),json_extract(payload,'$.reason') FROM events "
+            "WHERE run=? AND kind='source_withdrawn'",
+            (run,),
+        ).fetchall()
+    )
+    papers, identifiers = lib.registry.withdrawn_marks()
+    if not papers:
+        return gone
+    for key, stored, paper in c.execute(
+        "SELECT id,metadata,paper FROM works WHERE run=?", (run,)
+    ).fetchall():
+        ident = parse_identifier(Stored.model_validate_json(stored).identifier)
+        reason = papers.get(paper) or identifiers.get((ident.namespace.value, ident.value))
+        if key not in gone and reason:
+            exclude(c, run, key, reason)
+            gone[key] = reason
+    return gone
+
+
+def exclude(c: Any, run: str, key: str, reason: str) -> None:
+    """A source withdrew this work: out of the task's counts, reads and deliveries. A ready
+    original keeps its row, so an accepted import is still reconciled."""
+    log(c, run, "source_withdrawn", key=key, reason=reason)
+    c.execute(
+        "UPDATE works SET state='unavailable',error='withdrawn',retry=0 WHERE run=? AND id=? "
+        "AND state IN ('pending','active','retry_wait','unavailable')",
+        (run, key),
+    )
+    c.execute("UPDATE runs SET epoch=epoch+1 WHERE id=?", (run,))
 
 
 def resolve(lib: Library, w: Work) -> str | None:
@@ -294,7 +348,8 @@ def _failed(facts: dict[str, dict[str, Any]], rows: list[Any]) -> dict[str, bool
 
 
 LIVE = (
-    "FROM works w LEFT JOIN decisions d USING(run,id) WHERE w.run=? AND coalesce(d.withdrawn,0)=0"
+    "FROM works w LEFT JOIN decisions d USING(run,id) WHERE w.run=? AND coalesce(d.withdrawn,0)=0 "
+    "AND " + STANDING
 )
 
 
@@ -307,6 +362,7 @@ def progress(lib: Library, run: str) -> dict[str, Any]:
     counts the failed index jobs ``retry`` takes now (one per archived version, none once the
     task is cancelled), and ``next_action`` says what can be done."""
     with transaction(lib) as c:
+        settle(lib, c, run)
         r = access(lib, c, run)
         rows = c.execute(
             "SELECT w.state,w.intake,w.error,w.version,w.hash " + LIVE,  # noqa: S608 - constant
@@ -378,6 +434,7 @@ def retry(lib: Library, run: str, known_failures: bool = False) -> dict[str, Any
     the next one."""
     with transaction(lib) as c:
         access(lib, c, run, "read")
+        settle(lib, c, run)
         rows = c.execute(
             "SELECT w.version,w.hash " + LIVE + " AND w.version IS NOT NULL",  # noqa: S608 - constant
             (run,),
@@ -399,9 +456,18 @@ def retry(lib: Library, run: str, known_failures: bool = False) -> dict[str, Any
 ROWS = "SELECT w.rowid AS seq,w.*,d.group_id,coalesce(d.withdrawn,0) withdrawn,d.reason correction FROM works w LEFT JOIN decisions d USING(run,id) WHERE w.run=? AND w.rowid>? ORDER BY w.rowid"
 
 
+def _withdrawn(rows: list[dict[str, Any]], gone: dict[str, str]) -> list[dict[str, Any]]:
+    """The item view of source withdrawals: withdrawn, with the source's reason."""
+    for x in rows:
+        if x["id"] in gone:
+            x.update(withdrawn=1, correction=gone[x["id"]])
+    return rows
+
+
 def _snapshot(lib: Library, c: Any, run: str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    gone = settle(lib, c, run)
     r = access(lib, c, run)
-    rows = [dict(x) for x in c.execute(ROWS, (run, 0))]
+    rows = _withdrawn([dict(x) for x in c.execute(ROWS, (run, 0))], gone)
     r["unmeasured"] = [
         dict(x)
         for x in c.execute(
@@ -476,8 +542,10 @@ def details(lib: Library, run: str, after: int = 0, limit: int = 100) -> dict[st
     require(0 < limit <= 250 and after >= 0, "invalid_page")
     with transaction(lib) as c:
         if after:
+            gone = settle(lib, c, run)
             r, rows = access(lib, c, run), None
             page = [dict(x) for x in c.execute(ROWS + " LIMIT ?", (run, after, limit + 1))]
+            page = _withdrawn(page, gone)
         else:
             r, rows = _snapshot(lib, c, run)
             page = rows[: limit + 1]
@@ -549,6 +617,8 @@ def publish(
 ) -> dict[str, Any]:
     """Freeze a foreground snapshot, not a validation or owner-confirmation decision."""
     with transaction(lib) as c:
+        access(lib, c, run, "read")
+        settle(lib, c, run)  # a withdrawal learnt since the snapshot changes the epoch
         r = access(lib, c, run, "read")
         result = dict(epoch=epoch, summary=summary, limitations=limitations, refs=refs)
         if r["answer"]:
@@ -560,10 +630,7 @@ def publish(
         )
         for ref in refs:
             require(
-                c.execute(
-                    "SELECT 1 FROM events e JOIN works w ON w.run=e.run AND w.id=json_extract(e.payload,'$.key') LEFT JOIN decisions d ON d.run=w.run AND d.id=w.id WHERE e.run=? AND e.kind='read' AND json_extract(e.payload,'$.ref')=? AND w.hash=json_extract(e.payload,'$.hash') AND w.state!='conflict' AND coalesce(d.withdrawn,0)=0",
-                    (run, ref),
-                ).fetchone(),
+                c.execute(CITABLE, (run, ref)).fetchone(),
                 "invalid_evidence",
             )
         c.execute("UPDATE runs SET answer=?,state='finished' WHERE id=?", (json.dumps(result), run))

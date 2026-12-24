@@ -1,8 +1,9 @@
 """Which edition of a work the host fetches, and from where
 (docs/design/doing/acquisition-resolver.md).
 
-Every URL is built from an identifier or comes from OpenAlex, and is fetched only from the hosts
-listed here. A source that says a work is withdrawn ends the attempt with ``Withdrawn``."""
+Every URL is built from an identifier or a recognised venue address, or comes from OpenAlex, and
+is fetched only from the hosts listed here. A source that says a work is withdrawn ends the attempt
+with ``Withdrawn``."""
 
 import json
 import re
@@ -26,6 +27,7 @@ from ..identifiers import parse_identifier
 from ..library import Library
 from ..schemas import Namespace, PaperIdentifier
 from . import openreview, provider
+from .ledger import access, transaction
 
 # Open-access publishers whose PDF or landing page the host may ask for.
 PUBLISHERS: provider.Hosts = {
@@ -71,11 +73,54 @@ REMOVED = re.compile(
 )
 
 
-class Withdrawn(LibraryError):
-    """A source says the work is withdrawn or retracted."""
+# The venue addresses that name one edition, as (host, path pattern, canonical path)
+VENUES = (
+    (
+        "aclanthology.org",
+        r"/(\d{4}\.[a-z0-9]+(?:-[a-z0-9]+)*\.\d+|[A-Za-z]\d{2}-\d{4})(?:\.pdf|/)?",
+        "/{}.pdf",
+    ),
+    *(
+        (host, pattern, "{}")
+        for host in ("proceedings.neurips.cc", "papers.nips.cc")
+        for pattern in (
+            r"(/paper(?:_files/paper)?/\d{4}/hash/[0-9a-f]{32}-Abstract(?:-\w+)?\.html)",
+            r"(/paper(?:_files/paper)?/\d{4}/file/[0-9a-f]{32}-Paper(?:-\w+)?\.pdf)",
+        )
+    ),
+    ("papers.nips.cc", r"(/paper/\d+-[\w\-]+?)(?:\.pdf)?", "{}.pdf"),
+    ("proceedings.mlr.press", r"(/v\d+/([\w\-]+)(?:\.html|/\2\.pdf))", "{}"),
+    ("openaccess.thecvf.com", r"(/content(?:[_/]\w+)*/html/[\w.\-]+\.html)", "{}"),
+    ("openaccess.thecvf.com", r"(/content(?:[_/]\w+)*/papers/[\w.\-]+\.pdf)", "{}"),
+)
 
-    def __init__(self, reason: str) -> None:
+
+class Withdrawn(LibraryError):
+    """A source says the work is withdrawn or retracted: the paper itself, or (``paper`` False)
+    only this submission of it."""
+
+    def __init__(self, reason: str, *, paper: bool = True) -> None:
         super().__init__("withdrawn", reason)
+        self.paper = paper
+
+
+def venue_url(url: str) -> str | None:
+    """A paper's page or file on a venue that names editions by address, rebuilt from its parts;
+    None for any other address."""
+    try:
+        u = httpx.URL(url)
+    except httpx.InvalidURL:
+        return None
+    if u.scheme not in ("http", "https") or u.userinfo or u.port not in (None, 80, 443):
+        return None
+    path = u.raw_path.split(b"?")[0].decode("ascii")
+    for host, pattern, canonical in VENUES:
+        if u.host == host and (m := re.fullmatch(pattern, path)):
+            name = m[1]
+            if host == "aclanthology.org" and "-" in name[:4]:  # the old letter-year form
+                name = name[0].upper() + name[1:]
+            return f"https://{host}{canonical.format(name)}"
+    return None
 
 
 def source_of(ident: PaperIdentifier) -> str | None:
@@ -87,7 +132,7 @@ def source_of(ident: PaperIdentifier) -> str | None:
         return "doi"
     if ns == Namespace.OPENREVIEW:
         return None if ident.version else "openreview"  # a pinned revision has no route
-    if ns == Namespace.URL and publisher_url(ident.value):
+    if ns == Namespace.URL and venue_url(ident.value):
         return "doi"
     return None
 
@@ -145,15 +190,16 @@ class Requests:
         hosts: provider.Hosts,
         headers: dict[str, str] | None = None,
         follow: bool = True,
+        mode: str = "transfer",
     ) -> Iterator[httpx.Response]:
         with provider.request(
             self.lib,
             self.run,
-            "transfer",
+            mode,
             url,
             self.transport,
             source=source,
-            provider=pace or "host:" + httpx.URL(url).host,
+            provider=pace,
             hosts=hosts,
             headers=headers,
             follow=follow,
@@ -162,6 +208,17 @@ class Requests:
         ) as response:
             self.started = True
             yield response
+
+    def may_explore(self) -> bool:
+        """Whether the task still looks for new material: running and within its budget."""
+        with transaction(self.lib) as c:
+            try:
+                access(self.lib, c, self.run, "explore")
+            except LibraryError as exc:
+                if exc.code not in ("budget_reached", "not_running"):
+                    raise
+                return False
+        return True
 
     def read(self, url: str, *, limit: int, **kw: Any) -> bytes:
         with self.get(url, **kw) as response:
@@ -203,6 +260,7 @@ class Plan:
 
     edition: str
     attempts: list[Callable[[Path], None]]
+    date: str | None = None  # the day of that version, when the source dates it
 
 
 def plan(requests: Requests, ident: PaperIdentifier, cutoff: str) -> Plan:
@@ -213,7 +271,7 @@ def plan(requests: Requests, ident: PaperIdentifier, cutoff: str) -> Plan:
         return _openreview(requests, ident)
     require(source == "doi", "no_route")
     if ident.namespace == Namespace.URL:
-        return Plan(str(ident), [_publisher(requests, str(publisher_url(ident.value)))])
+        return Plan(str(ident), [_publisher(requests, str(venue_url(ident.value)))])
     return _doi(requests, ident)
 
 
@@ -241,6 +299,9 @@ class History:
         usable = [label for label, day, size in self.versions if size and day <= cutoff]
         require(usable, "outside_cutoff")
         return usable[-1]
+
+    def day(self, label: str) -> str:
+        return next(day for found, day, _ in self.versions if found == label)
 
 
 def history_url(base: str) -> str:
@@ -297,7 +358,7 @@ def _arxiv(requests: Requests, ident: PaperIdentifier, cutoff: str) -> Plan:
             follow=False,
         )
 
-    return Plan(f"arxiv:{ident.value}{label}", [pdf])
+    return Plan(f"arxiv:{ident.value}{label}", [pdf], record.day(label))
 
 
 # -- DOI and publisher pages ----------------------------------------------------------------
@@ -316,9 +377,12 @@ def openalex(requests: Requests, ident: PaperIdentifier) -> dict[str, Any] | Non
             raise
         return None
     try:
-        return dict(json.loads(data))
+        record = dict(json.loads(data))
     except (ValueError, TypeError) as exc:
         raise LibraryError("invalid_page", "Malformed OpenAlex record") from exc
+    if record.get("is_retracted"):
+        raise Withdrawn("OpenAlex marks the work as retracted")
+    return record
 
 
 def venue_urls(doi: str) -> list[str]:
@@ -335,8 +399,6 @@ def venue_urls(doi: str) -> list[str]:
 
 def _doi(requests: Requests, ident: PaperIdentifier) -> Plan:
     record = openalex(requests, ident) or {}
-    if record.get("is_retracted"):
-        raise Withdrawn("OpenAlex marks the work as retracted")
     direct: list[str] = []
     pages: list[str] = []
     attempts: list[Callable[[Path], None]] = []
@@ -432,10 +494,12 @@ def _openreview(requests: Requests, ident: PaperIdentifier) -> Plan:
             break
     if not note or note.get("id") != ident.value:
         raise LibraryError("not_found", "OpenReview has no such submission")
-    if mark := openreview.withdrawn(note):
-        raise Withdrawn(f"OpenReview: {mark}")
-    require(openreview.public(note), "not_public")
+    require(openreview.visible(note), "not_public")
+    if openreview.withdrawn(note):
+        # one submission, not the paper: an arXiv or published edition stands on its own
+        raise Withdrawn("OpenReview: the submission is withdrawn", paper=False)
     require(openreview.field(note, "pdf"), "not_open")
+    require(openreview.public(note), "not_public")
     url = f"{api}/pdf?id={quote(ident.value)}"
 
     def pdf(target: Path) -> None:
@@ -465,20 +529,23 @@ def _arxiv_id(url: str | None) -> str | None:
 
 def preprint(
     requests: Requests, ident: PaperIdentifier, title: str, author: str, providers: list[str]
-) -> str | None:
+) -> tuple[str | None, str | None]:
     """The arXiv identifier (without version) of a preprint of this work, if one is found: by the
-    library's own aliases, then OpenAlex's locations, then an arXiv search for the same title."""
+    library's own aliases, then OpenAlex's locations, then an arXiv search for the same title. The
+    second value says why the title search was not made."""
     reg = requests.lib.registry
     if pid := reg.resolve_paper(ident.namespace.value, ident.value):
         paper = reg.get_paper(pid) or {}
         if known := paper.get("identifiers", {}).get("arxiv"):
-            return str(known[0])
+            return str(known[0]), None
     if ident.namespace in (Namespace.DOI, Namespace.OPENALEX) and "doi" in providers:
         for where in (openalex(requests, ident) or {}).get("locations") or []:
             for url in (where.get("landing_page_url"), where.get("pdf_url")):
                 if url and "arxiv.org/" in url and (base := _arxiv_id(url)):
-                    return base
-    return _search(requests, title, author)
+                    return base, None
+    if not requests.may_explore():
+        return None, "exploration_ended"
+    return _search(requests, title, author), None
 
 
 def _search(requests: Requests, title: str, author: str) -> str | None:
@@ -495,6 +562,7 @@ def _search(requests: Requests, title: str, author: str) -> str | None:
         pace="arxiv",
         hosts=provider.ARXIV_HOSTS,
         follow=False,
+        mode="explore",
     )
     try:
         feed = ElementTree.fromstring(data)

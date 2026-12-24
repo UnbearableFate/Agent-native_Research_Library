@@ -26,9 +26,9 @@ Each route belongs to one delivery source in `research.providers`.
 | arXiv ID with or without version, or DOI `10.48550/arXiv.*` | Version history from arXiv (OAI-PMH `arXivRaw`), then `arxiv.org/pdf/<id>v<n>` | `arxiv` |
 | DOI in the ACL Anthology, Zenodo or Research Square | The venue's own URL rule or record API | `doi` |
 | Other DOI, or `openalex:` ID | OpenAlex record, then its `publishedVersion` PDF on an allowed host | `doi` |
-| Venue URL (ACL Anthology, NeurIPS, PMLR, CVF) | The URL is parsed and rebuilt by the host | `doi` |
+| A paper's page or file on ACL Anthology, NeurIPS, PMLR or CVF | The address must match the venue's pattern; the host rebuilds it | `doi` |
 | `openreview:` ID | OpenReview API with the owner's token | `openreview` |
-| `s2:`, other URLs, private files | None (`no_route`) | |
+| `s2:`, any other URL, private files | None (`no_route`) | |
 
 A download for an unversioned arXiv ID takes the newest version dated on or before the task
 cutoff. The chosen version is stored with the work as its `edition` and is what intake, reading
@@ -36,7 +36,8 @@ and citations use.
 
 The library is checked first: a held PDF of the asked-for edition from the same source is reused.
 An unversioned arXiv request reuses a held version unless that version is known to be dated after
-the cutoff.
+the cutoff. A version the host downloads is archived with arXiv's date for it, so later cutoffs
+can tell.
 
 ## Preprint substitute
 
@@ -49,26 +50,38 @@ requested one, so breadth counts them once. The requested work stays unavailable
 reason. Withdrawing the requested work also withdraws the copy. No substitute without the
 `arxiv` source.
 
+The first two steps look up the identified work. The title search is discovery: it is not made
+once the task's budget is reached or the task is finished. A refusal or bot check answers the
+search; only outages are tried again.
+
 A version of the same paper from another source never satisfies a request: an arXiv file held in
 the library does not make a DOI request `reused`.
 
 ## Withdrawn papers
 
-| Source | Withdrawn when |
-|---|---|
-| arXiv | The latest version is an empty withdrawal stub (size 0, source type `I`), or arXiv's admin note says it removed or withdrew the paper |
-| OpenReview | The submission's venue or invitation says withdrawn |
-| DOI | OpenAlex marks the work retracted |
+| Source | Withdrawn when | Reach |
+|---|---|---|
+| arXiv | The latest version is an empty withdrawal stub (size 0, source type `I`), or arXiv's admin note says it removed or withdrew the paper | The paper |
+| DOI | Any OpenAlex lookup marks the work retracted | The paper |
+| OpenReview | The submission's venue or invitation says withdrawn | That submission |
 
-For a withdrawn paper the work ends `unavailable` with `withdrawn`, leaves the task's counts
-(a ledger withdrawal with the source's reason), gets no substitute and no metadata record. A
-library record of the same paper is marked (`papers.withdrawn`). Marked records are left out of
-`search_local`, `find_similar_papers` and task holdings, `get_paper` shows the reason, and
-`screen` refuses them. `submit_survey` refuses a new file for them. Nothing is deleted.
+A withdrawn work leaves the task's counts, reads, publication and deliveries, gets no substitute
+and no metadata record, and shows `withdrawn` with the source's reason. This is a source fact,
+kept apart from relevance decisions: `adjudicate` cannot undo it.
+
+A withdrawn paper also takes the task's other editions of it (same identifier or library record,
+and preprints taken for it) and marks the library record (`papers.withdrawn`). Marked records are
+left out of `search_local`, `find_similar_papers` and task holdings, `get_paper` shows the reason,
+`screen` refuses them and `submit_survey` refuses a new file for them. A mark set later, also by
+the operator's check, reaches running tasks. Nothing is deleted.
+
+A withdrawn OpenReview submission (authors often withdraw one and publish elsewhere) removes that
+work only; the library record is not marked, and an arXiv or published edition is judged by its
+own source.
 
 Existing records are checked by the operator with `research-library withdrawals check`: one
 arXiv request every three seconds, resumable, so a first pass takes about an hour per 1,200
-arXiv records.
+arXiv records. A record arXiv does not return leaves a mark as it is.
 
 ## OpenReview
 
@@ -78,19 +91,23 @@ account has one) on the terminal and stores only the token in
 `~/.config/research-library/openreview-token.json` (0600). OpenReview tokens last at most one
 week. With no valid token the work is `login_required` and is retried after the next login.
 
-The account is only a way past the bot check. A file is fetched only when the note and its PDF
-are readable by `everyone`, so a submission the owner can see as a reviewer or chair is never
-copied into the shared library. Each user's host uses that user's own token for that user's
-tasks.
+The account is only a way past the bot check. Nothing of a note is used unless everyone may read
+it, and a file is fetched only when its PDF is readable by `everyone`, so a submission the owner
+can see as a reviewer or chair is never copied into the shared library. The text of restricted
+fields is never stored. Each user's host uses that user's own token for that user's tasks.
 
 ## Safety
 
-- The host builds every URL from an identifier or takes it from OpenAlex. A URL typed by a model
-  is only parsed, never fetched as given.
-- HTTPS only, a fixed host list per route, redirects followed by hand with each hop checked, and
-  the configured size limit.
+- The host builds every URL from an identifier or a recognised venue address, or takes it from
+  OpenAlex. No other URL typed by a model is fetched.
+- HTTPS only, a fixed host list per route, redirects followed by hand, and the configured size
+  limit. Each redirect hop is authorized and paced like a new request, and waits any
+  `Retry-After` it was given.
 - A bot check (`cf-mitigated`, `x-amzn-waf-action`, `ChallengeRequiredError`) ends the attempt
-  with `challenge`. It is never solved or evaded.
+  with `challenge`, without trying further addresses. It is never solved or evaded. An
+  OpenReview one is tried once more after the next sign-in.
+- A file the PDF engine cannot open is `corrupt`; a parser failure or timeout keeps it with
+  `unparsed_stamp_unchecked` or `title_unchecked`.
 - Every non-arXiv file and every substitute must carry the work's title on its first two pages.
   Without a text layer the file is kept with the gap `title_unchecked`.
 - One request at a time per provider, paced (arXiv: three seconds), honoring `Retry-After`.

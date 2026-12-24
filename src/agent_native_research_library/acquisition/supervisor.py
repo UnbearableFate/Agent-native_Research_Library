@@ -117,9 +117,11 @@ def requeue(
 ) -> None:
     """Queue unavailable works again once their cause is gone: a source was added, the owner
     signed in to OpenReview, or the library has the edition now."""
+    service.settle(lib, c, run)
     rows = c.execute(
-        "SELECT id,metadata,error FROM works w WHERE run=? AND state='unavailable' "
-        "AND NOT EXISTS (SELECT 1 FROM decisions d WHERE d.run=w.run AND d.id=w.id AND withdrawn=1)",
+        "SELECT id,metadata,error FROM works w WHERE run=? AND state='unavailable' "  # noqa: S608
+        "AND NOT EXISTS (SELECT 1 FROM decisions d WHERE d.run=w.run AND d.id=w.id AND withdrawn=1) "
+        "AND " + service.STANDING,
         (run,),
     ).fetchall()
     done = {
@@ -138,7 +140,9 @@ def requeue(
             cause = f"source:{source}:{time.time()}"
         elif failure == "edition_required":  # refused by a release that needed a version
             cause = "resolver"
-        elif failure == "login_required" and login:
+        elif login and (
+            failure == "login_required" or (failure == "challenge" and source == "openreview")
+        ):
             cause = f"login:{login}"
         elif version := next(iter(transfer.holdings(lib, work, scope.cutoff)), None):
             cause = f"held:{version['version_id']}"
@@ -163,6 +167,8 @@ def pending(lib: Library) -> list[str]:
               (SELECT 1 FROM events WHERE run=r.id AND kind='owner_enrolled')
             AND (w.intake='accepted' OR NOT EXISTS (SELECT 1 FROM decisions d
                 WHERE d.run=w.run AND d.id=w.id AND d.withdrawn=1))
+            AND NOT (w.state='unavailable' AND EXISTS (SELECT 1 FROM events x WHERE x.run=w.run
+                AND x.kind='source_withdrawn' AND json_extract(x.payload,'$.key')=w.id))
             AND (w.state IN ('active','pending','retry_wait') OR
                  (w.state='verified' AND w.intake IN ('pending','accepted')) OR
                  (w.state='unavailable' AND EXISTS (SELECT 1 FROM json_each(r.spec,'$.providers')

@@ -95,10 +95,55 @@ def retry(value: str) -> float:
         return 0.0
 
 
+def _claim(
+    lib: Library,
+    provider: str,
+    floor: float,
+    wait: bool,
+    before: Callable[[sqlite3.Connection], None] | None,
+) -> tuple[float, float]:
+    """Take this provider's next turn: its start and the delay it leaves behind."""
+    while True:
+        with transaction(lib) as c:
+            previous = c.execute(
+                "SELECT until,delay FROM pacing WHERE provider=?", (provider,)
+            ).fetchone()
+            start = time.time()
+            left = previous[0] - start if previous else 0.0
+            if left <= 0:
+                if before:
+                    before(c)
+                delay = previous[1] if previous else floor
+                c.execute(
+                    "INSERT OR REPLACE INTO pacing VALUES(?,?,?)", (provider, start + delay, delay)
+                )
+                return start, delay
+        if not wait or left > MAX_WAIT:
+            raise Cooldown(previous[0])
+        time.sleep(left)
+
+
+def _settle(
+    lib: Library, provider: str, floor: float, start: float, delay: float, status: int, after: str
+) -> None:
+    """Set the provider's next turn from what it answered (``status`` 0: no answer)."""
+    elapsed = time.time() - start
+    delay = (
+        min(900.0, delay * 2 + secrets.randbelow(4))
+        if status == 0 or status == 429 or status >= 500
+        else max(floor, delay * 0.8, min(60.0, elapsed / 2))
+    )
+    with transaction(lib) as c:
+        c.execute(
+            "UPDATE pacing SET until=?,delay=? WHERE provider=?",
+            (max(start + delay, time.time() + retry(after)), delay, provider),
+        )
+
+
 @contextmanager
 def paced(
     lib: Library,
-    provider: str,
+    provider: str | None,
     url: str,
     transport: httpx.BaseTransport | None = None,
     *,
@@ -108,35 +153,21 @@ def paced(
     wait: bool = False,
     before: Callable[[sqlite3.Connection], None] | None = None,
 ) -> Iterator[httpx.Response]:
-    """One GET on the provider's single connection, after its pacing delay. The caller reads
-    the status (``check``). ``before`` runs in the ledger transaction that claims the turn;
-    ``wait`` sleeps for a turn that is at most ``MAX_WAIT`` away instead of raising."""
+    """One GET, following its redirects. Every hop takes its own turn on the single connection of
+    its provider (``provider``, or else its host) and passes ``before`` in the ledger transaction
+    that claims the turn. The caller reads the status (``check``). ``wait`` sleeps for a turn that
+    is at most ``MAX_WAIT`` away instead of raising; a redirect always waits."""
     require(allowed(url, hosts), "redirect_denied")
-    floor = MIN_DELAY.get(provider, DEFAULT_DELAY)
-    with lock(lib, "provider:" + provider):
-        while True:
-            with transaction(lib) as c:
-                previous = c.execute(
-                    "SELECT until,delay FROM pacing WHERE provider=?", (provider,)
-                ).fetchone()
-                start = time.time()
-                left = previous[0] - start if previous else 0.0
-                if left <= 0:
-                    if before:
-                        before(c)
-                    delay = previous[1] if previous else floor
-                    c.execute(
-                        "INSERT OR REPLACE INTO pacing VALUES(?,?,?)",
-                        (provider, start + delay, delay),
-                    )
-                    break
-            if not wait or left > MAX_WAIT:
-                raise Cooldown(previous[0])
-            time.sleep(left)
-        pause = 0.0
-        overloaded = False
-        try:
-            with httpx.Client(
+    hold = 0.0  # what a redirect asked us to wait before following it
+    for hop in range(6):
+        if hold > MAX_WAIT:
+            raise Cooldown(time.time() + hold)
+        time.sleep(hold)
+        name = provider or "host:" + httpx.URL(url).host
+        floor = MIN_DELAY.get(name, DEFAULT_DELAY)
+        with (
+            lock(lib, "provider:" + name),
+            httpx.Client(
                 timeout=60,
                 trust_env=False,
                 transport=transport,
@@ -145,37 +176,31 @@ def paced(
                     "User-Agent": USER_AGENT,
                     **(headers or {}),
                 },
-            ) as client:
-                for _ in range(6):
-                    response = client.send(client.build_request("GET", url), stream=True)
-                    try:
-                        if response.is_redirect:
-                            require(follow, "redirect_denied")
-                            url = str(response.url.join(response.headers.get("location", "")))
-                            require(allowed(url, hosts), "redirect_denied")
-                            continue
-                        pause = retry(response.headers.get("retry-after", ""))
-                        overloaded = response.status_code == 429 or response.status_code >= 500
-                        yield response
-                        return
-                    finally:
-                        response.close()
-                raise LibraryError("redirect_denied", "Too many redirects")
-        except httpx.HTTPError as e:
-            overloaded = True
-            raise LibraryError("provider_outage", "Check provider health") from e
-        finally:
-            elapsed = time.time() - start
-            delay = (
-                min(900.0, delay * 2 + secrets.randbelow(4))
-                if overloaded
-                else max(floor, delay * 0.8, min(60.0, elapsed / 2))
-            )
-            with transaction(lib) as c:
-                c.execute(
-                    "UPDATE pacing SET until=?,delay=? WHERE provider=?",
-                    (max(start + delay, time.time() + pause), delay, provider),
-                )
+            ) as client,
+        ):
+            start, delay = _claim(lib, name, floor, wait or hop > 0, before)
+            status, after = 0, ""
+            try:
+                response = client.send(client.build_request("GET", url), stream=True)
+                try:
+                    status = response.status_code
+                    after = response.headers.get("retry-after", "")
+                    if response.is_redirect:
+                        require(follow, "redirect_denied")
+                        url = str(response.url.join(response.headers.get("location", "")))
+                        require(allowed(url, hosts), "redirect_denied")
+                        hold = retry(after)
+                        continue
+                    yield response
+                    return
+                finally:
+                    response.close()
+            except httpx.HTTPError as e:
+                status = 0
+                raise LibraryError("provider_outage", "Check provider health") from e
+            finally:
+                _settle(lib, name, floor, start, delay, status, after)
+    raise LibraryError("redirect_denied", "Too many redirects")
 
 
 def check(response: httpx.Response) -> None:
@@ -197,7 +222,7 @@ def request(
     transport: httpx.BaseTransport | None,
     *,
     source: str = "arxiv",
-    provider: str | None = None,
+    provider: str | None = "arxiv",
     hosts: Hosts = ARXIV_HOSTS,
     headers: Mapping[str, str] | None = None,
     follow: bool = False,
@@ -206,17 +231,21 @@ def request(
     route_key: str | None = None,
 ) -> Iterator[httpx.Response]:
     """A request a task makes, within its authority: the delivery ``source`` must be one of the
-    task's, and local holdings must have been checked."""
-    provider = provider or source
+    task's, and local holdings must have been checked. Each redirect asks again. ``provider``
+    paces it (None: each host on its own)."""
+    activated = False
 
     def before(c: sqlite3.Connection) -> None:
+        nonlocal activated
         r = access(lib, c, run, mode)
         require(source in r["scope"].providers and r["local"], "provider_denied")
         if work_key:
             require(
                 not c.execute(
-                    "SELECT 1 FROM decisions WHERE run=? AND id=? AND withdrawn=1",
-                    (run, work_key),
+                    "SELECT 1 FROM decisions WHERE run=? AND id=? AND withdrawn=1 UNION ALL "
+                    "SELECT 1 FROM events WHERE run=? AND kind='source_withdrawn' "
+                    "AND json_extract(payload,'$.key')=?",
+                    (run, work_key, run, work_key),
                 ).fetchone(),
                 "withdrawn",
             )
@@ -225,7 +254,7 @@ def request(
                 "WHERE run=? AND id=?",
                 (run, work_key),
             )
-        if route_key:
+        if route_key and not activated:
             require(
                 c.execute(
                     "UPDATE routes SET state='active' WHERE run=? AND id=? AND state='pending'",
@@ -233,11 +262,12 @@ def request(
                 ).rowcount,
                 "stale_route",
             )
+            activated = True
         log(
             c,
             run,
             "dispatch",
-            provider=provider,
+            provider=provider or source,
             mode=mode,
             work_key=work_key,
             route_key=route_key,

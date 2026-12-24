@@ -24,7 +24,7 @@ from ..storage import _fsync_path, hash_file
 from . import provider, sources
 from .ledger import access, log, transaction
 from .policy import root
-from .service import Stored, decide, resolve
+from .service import STANDING, Stored, decide, exclude, resolve, settle
 
 # Outcomes that waiting does not fix: the work stays unavailable.
 PERMANENT = frozenset(
@@ -127,13 +127,12 @@ def extract(lib: Library, path: Path, out: Path) -> dict[str, Any]:
         data = json.loads(raw)
     except (ValueError, native_text.ExtractionFailed) as exc:
         raise LibraryError("parser_failed", "No usable parser result") from exc
-    require(
-        not code
-        and data.get("ok")
-        and data["page_count"] > 0
-        and data["digest"] == hash_file(path),
-        "corrupt",
-    )
+    # Only a document the engine cannot open is broken; a missing engine, a resource limit or a
+    # full cache leave it unchecked.
+    if data.get("error") == "unreadable" or (data.get("ok") and not data.get("page_count")):
+        raise LibraryError("corrupt", "The PDF cannot be opened")
+    require(not code and data.get("ok"), "parser_failed")
+    require(data["digest"] == hash_file(path), "corrupt")
     return dict(data)
 
 
@@ -149,7 +148,7 @@ def verify(lib: Library, path: Path, work: Stored, *, titled: bool) -> tuple[str
         try:
             summary = extract(lib, path, Path(folder))
         except LibraryError as exc:
-            if exc.code not in ("parser_failed", "corrupt"):
+            if exc.code != "parser_failed":
                 raise
             return hash_file(path), "title_unchecked" if titled else "unparsed_stamp_unchecked"
         pages = [
@@ -209,7 +208,7 @@ def fetch(
     """Resolve the edition and try its addresses until one delivers a file that checks out."""
     requests = sources.Requests(lib, run, key, transport, fetching=True)
     plan = sources.plan(requests, parse_identifier(w.identifier), cutoff)
-    w = w.model_copy(update={"edition": plan.edition})
+    w = w.model_copy(update={"edition": plan.edition, "edition_date": plan.date})
     # Recorded before any byte is staged, so a resumed attempt checks the same edition.
     update(lib, run, key, metadata=w.model_dump_json())
     first: LibraryError | None = None
@@ -220,23 +219,43 @@ def fetch(
             h, gap = verify(lib, temp, w, titled=titled(w))
             return w, h, gap
         except LibraryError as exc:
-            if exc.code not in PERMANENT:
-                raise
+            if exc.code not in PERMANENT or exc.code == "challenge":
+                raise  # a bot check ends the attempt
             first = first or exc
     raise first or LibraryError("not_open", "No address to fetch this edition from")
 
 
-def withdraw(lib: Library, run: str, key: str, w: Stored, reason: str) -> None:
-    """A source says the work is withdrawn: out of the task, and marked in the library."""
+def withdraw(
+    lib: Library, run: str, key: str, w: Stored, reason: str, *, paper: bool = True
+) -> None:
+    """A source says this work is withdrawn: out of the task, with the preprints taken for it.
+    When the paper itself is withdrawn (not only one submission of it), the library marks it and
+    the task's other editions of it leave too."""
+    pid = resolve(lib, w) if paper else None
+    if pid:
+        lib.registry.set_withdrawn(pid, reason)
+    ident = parse_identifier(w.identifier)
     with transaction(lib) as c:
         access(lib, c, run, "transfer")
+        gone = settle(lib, c, run)
+        targets = [key]
+        for other, stored, held in c.execute(
+            "SELECT id,metadata,paper FROM works WHERE run=?", (run,)
+        ).fetchall():
+            theirs = Stored.model_validate_json(stored)
+            same = parse_identifier(theirs.identifier)
+            if theirs.substitute_for == key or (
+                paper
+                and (
+                    (same.namespace, same.value) == (ident.namespace, ident.value)
+                    or (pid and held == pid)
+                )
+            ):
+                targets.append(other)
+        for target in dict.fromkeys(targets):
+            if target not in gone:
+                exclude(c, run, target, reason)
         _set(c, run, key, state="unavailable", error="withdrawn", retry=0)
-        group = c.execute(
-            "SELECT group_id FROM decisions WHERE run=? AND id=?", (run, key)
-        ).fetchone()
-        decide(c, run, key, group[0] if group else None, True, reason)
-    if pid := resolve(lib, w):
-        lib.registry.set_withdrawn(pid, reason)
 
 
 def acquire(lib: Library, run: str, key: str, transport: httpx.BaseTransport | None = None) -> None:
@@ -298,8 +317,9 @@ def acquire(lib: Library, run: str, key: str, transport: httpx.BaseTransport | N
                 if joined and stage(lib, joined[0], key).is_file():
                     os.link(stage(lib, joined[0], key), temp)
                     require(hash_file(temp) == joined[1], "archive_conflict")
+                    theirs = Stored.model_validate_json(joined[2])
                     w = w.model_copy(
-                        update={"edition": Stored.model_validate_json(joined[2]).edition}
+                        update={"edition": theirs.edition, "edition_date": theirs.edition_date}
                     )
                     update(lib, run, key, metadata=w.model_dump_json())
                     h, gap = verify(lib, temp, w, titled=titled(w))
@@ -319,7 +339,7 @@ def acquire(lib: Library, run: str, key: str, transport: httpx.BaseTransport | N
                 lib, run, key, state="verified", hash=h, error=None, retry=0, representation_gap=gap
             )
         except sources.Withdrawn as e:
-            withdraw(lib, run, key, w, e.message)
+            withdraw(lib, run, key, w, e.message, paper=e.paper)
         except (OSError, LibraryError) as e:
             code = e.code if isinstance(e, LibraryError) else "storage"
             if code in ("cancelled", "revoked", "absent", "not_running", "invalid_policy"):
@@ -364,50 +384,70 @@ def substitute(
             return
         ident = parse_identifier(w.identifier)
         requests = sources.Requests(lib, run, key, transport, fetching=False)
+        base = stopped = None
         try:
-            base = sources.preprint(requests, ident, w.title, w.author, r["scope"].providers)
+            base, stopped = sources.preprint(
+                requests, ident, w.title, w.author, r["scope"].providers
+            )
+        except sources.Withdrawn as e:
+            withdraw(lib, run, key, w, e.message, paper=e.paper)
+            return
         except (OSError, LibraryError) as e:
             code = e.code if isinstance(e, LibraryError) else "storage"
             if code in ("cancelled", "revoked", "absent", "not_running", "invalid_policy"):
                 raise
-            after = e.until if isinstance(e, provider.Cooldown) else time.time() + 60
-            update(lib, run, key, retry=after)
-            return
-        found = None
-        if base:
-            copy = Stored(
-                identifier=f"arxiv:{base}", title=w.title, author=w.author, substitute_for=key
-            )
-            found = copy.key()
-            with transaction(lib) as c:
-                access(lib, c, run, "transfer")
-                for other, metadata in c.execute(
-                    "SELECT id,metadata FROM works WHERE run=?", (run,)
-                ).fetchall():
-                    held_as = parse_identifier(Stored.model_validate_json(metadata).identifier)
-                    if held_as.namespace == Namespace.ARXIV and held_as.value == base:
-                        found = other  # already screened: only count the two as one
-                        break
-                else:
-                    c.execute(
-                        "INSERT INTO works(run,id,metadata,reason,local,paper) VALUES(?,?,?,?,?,?)",
-                        (
-                            run,
-                            found,
-                            copy.model_dump_json(),
-                            f"Preprint of {w.identifier}, not deliverable: {row['error']}",
-                            int(bool(resolve(lib, copy))),
-                            resolve(lib, copy),
-                        ),
-                    )
-                    log(c, run, "included", key=found, reason="preprint substitute")
-                if not c.execute(
-                    "SELECT 1 FROM decisions WHERE run=? AND id=?", (run, found)
-                ).fetchone():
-                    decide(c, run, found, key, False, "preprint of the requested work")
+            # A refusal or a bot check is the search's answer; an outage is tried again.
+            if code not in PERMANENT | {"budget_reached"}:
+                after = e.until if isinstance(e, provider.Cooldown) else time.time() + 60
+                update(lib, run, key, retry=after)
+                return
+            stopped = code
         with transaction(lib) as c:
             access(lib, c, run, "transfer")
-            log(c, run, "substitute_search", key=key, found=found)
+            found = _add_preprint(lib, c, run, key, w, base) if base else None
+            log(c, run, "substitute_search", key=key, found=found, stopped=stopped)
+
+
+def _add_preprint(
+    lib: Library, c: sqlite3.Connection, run: str, key: str, w: Stored, base: str
+) -> str | None:
+    """The preprint as a work counted with the request. None when the request has been withdrawn
+    or delivered while it was searched for, or the preprint itself is withdrawn."""
+    gone = settle(lib, c, run)
+    state, error = c.execute(
+        "SELECT state,error FROM works WHERE run=? AND id=?", (run, key)
+    ).fetchone()
+    dropped = c.execute(
+        "SELECT 1 FROM decisions WHERE run=? AND id=? AND withdrawn=1", (run, key)
+    ).fetchone()
+    copy = Stored(identifier=f"arxiv:{base}", title=w.title, author=w.author, substitute_for=key)
+    pid = resolve(lib, copy)
+    if key in gone or dropped or state != "unavailable" or (pid and lib.registry.withdrawn(pid)):
+        return None
+    found = copy.key()
+    for other, metadata in c.execute(
+        "SELECT id,metadata FROM works WHERE run=?", (run,)
+    ).fetchall():
+        held_as = parse_identifier(Stored.model_validate_json(metadata).identifier)
+        if held_as.namespace == Namespace.ARXIV and held_as.value == base:
+            found = other  # already screened: only count the two as one
+            break
+    else:
+        c.execute(
+            "INSERT INTO works(run,id,metadata,reason,local,paper) VALUES(?,?,?,?,?,?)",
+            (
+                run,
+                found,
+                copy.model_dump_json(),
+                f"Preprint of {w.identifier}, not deliverable: {error}",
+                int(bool(pid)),
+                pid,
+            ),
+        )
+        log(c, run, "included", key=found, reason="preprint substitute")
+    if not c.execute("SELECT 1 FROM decisions WHERE run=? AND id=?", (run, found)).fetchone():
+        decide(c, run, found, key, False, "preprint of the requested work")
+    return found
 
 
 @contextmanager
@@ -415,7 +455,8 @@ def admission(lib: Library, run: str, key: str) -> Iterator[None]:
     with transaction(lib) as c:
         access(lib, c, run, "transfer")
         require(
-            not c.execute(
+            key not in settle(lib, c, run)
+            and not c.execute(
                 "SELECT 1 FROM decisions WHERE run=? AND id=? AND withdrawn=1", (run, key)
             ).fetchone(),
             "withdrawn",
@@ -428,6 +469,8 @@ def metadata(lib: Library, run: str, key: str) -> dict[str, Any]:
     require(row["state"] == "unavailable", "not_unavailable")
     ident = parse_identifier(w.identifier)
     require(sources.source_of(ident) in r["scope"].providers, "provider_denied")
+    with transaction(lib) as c:
+        require(key not in settle(lib, c, run), "withdrawn")
     item = survey_intake.SurveyItem(
         item_id=key,
         source_kind="paper",
@@ -462,8 +505,10 @@ def handoff(lib: Library, run: str, key: str, *, existing_only: bool = False) ->
             if existing_only:
                 return
             lookup(lib, run, key, "transfer")
-            if (pid := resolve(lib, w)) and (reason := lib.registry.withdrawn(pid)):
-                withdraw(lib, run, key, w, reason)  # marked since the download
+            with transaction(lib) as c:
+                gone = settle(lib, c, run)
+            if key in gone:  # withdrawn since the download
+                update(lib, run, key, state="unavailable", error="withdrawn", retry=0)
                 path.unlink(missing_ok=True)
                 return
             item = survey_intake.SurveyItem(
@@ -473,6 +518,8 @@ def handoff(lib: Library, run: str, key: str, *, existing_only: bool = False) ->
                 title=w.title,
                 identifiers=[str(ident)],
                 version_label=ident.version,
+                updated_at=w.edition_date,  # the version's day, so later cutoffs can tell
+                date_source=sources.history_url(ident.value) if w.edition_date else None,
                 path=str(path),
                 media_type="application/pdf",
             )
@@ -573,6 +620,7 @@ def read(
         text = file.read_text()[offset : offset + limit] if file.is_file() else ""
     with transaction(lib) as c:
         access(lib, c, run, "read")
+        require(key not in settle(lib, c, run), "withdrawn")
         current = c.execute("SELECT * FROM works WHERE run=? AND id=?", (run, key)).fetchone()
         require(
             current["hash"] == row["hash"] and current["state"] != "conflict", "binding_conflict"
@@ -650,6 +698,7 @@ def pump(lib: Library, run: str, transport: httpx.BaseTransport | None = None) -
     """One resumable pass, not a polling loop. Import is always the normal worker's job."""
     with transaction(lib) as c:
         access(lib, c, run, "transfer")
+        settle(lib, c, run)
         keys = list(
             c.execute(
                 "SELECT id,state,metadata FROM works WHERE run=? AND (intake='accepted' OR NOT EXISTS(SELECT 1 FROM decisions d WHERE d.run=works.run AND d.id=works.id AND withdrawn=1)) AND retry<=? AND (state IN ('active','pending','retry_wait') OR (state='verified' AND intake IN ('pending','accepted'))) ORDER BY state='verified' DESC,attempt,rowid",
@@ -694,8 +743,10 @@ def unsearched(lib: Library, run: str) -> list[str]:
         r = access(lib, c, run, "transfer")
         if "arxiv" not in r["scope"].providers:
             return []
+        settle(lib, c, run)
         rows = c.execute(
-            "SELECT id,metadata,error FROM works w WHERE run=? AND state='unavailable' AND retry<=? "
+            "SELECT id,metadata,error FROM works w WHERE run=? AND state='unavailable' AND retry<=? "  # noqa: S608
+            "AND " + STANDING + " "
             "AND NOT EXISTS (SELECT 1 FROM decisions d WHERE d.run=w.run AND d.id=w.id AND withdrawn=1) "
             "AND NOT EXISTS (SELECT 1 FROM events e WHERE e.run=w.run AND e.kind='substitute_search' "
             "AND json_extract(e.payload,'$.key')=w.id)",

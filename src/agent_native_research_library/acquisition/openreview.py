@@ -146,13 +146,13 @@ def probe(forum: str, transport: httpx.BaseTransport | None = None) -> dict[str,
 
 
 def check_session(response: httpx.Response) -> None:
-    """``check``, naming a token OpenReview no longer takes."""
+    """``check``, naming a token OpenReview no longer takes and its own form of bot check."""
     if response.status_code == 401:
         raise LibraryError("login_required", "Sign in again: research-library openreview login")
     if response.status_code == 403:
         response.read()
         if "ChallengeRequired" in response.text:
-            raise LibraryError("login_required", "OpenReview did not take the token")
+            raise LibraryError("challenge", "OpenReview asked for a bot check; sign in again")
     check(response)
 
 
@@ -177,15 +177,21 @@ def field(note: dict[str, Any], name: str) -> Any:
     return value.get("value") if isinstance(value, dict) else value
 
 
+def visible(note: dict[str, Any]) -> bool:
+    """Whether everyone may read the note, not just this account."""
+    return "everyone" in (note.get("readers") or [])
+
+
 def public(note: dict[str, Any]) -> bool:
-    """Whether everyone may read the note and its PDF, not just this account."""
+    """Whether everyone may read the note and its PDF."""
     pdf = (note.get("content") or {}).get("pdf")
     restricted = isinstance(pdf, dict) and "readers" in pdf and "everyone" not in pdf["readers"]
-    return "everyone" in (note.get("readers") or []) and not restricted
+    return visible(note) and not restricted
 
 
-def withdrawn(note: dict[str, Any]) -> str | None:
-    """What marks the submission as withdrawn, if anything does."""
+def withdrawn(note: dict[str, Any]) -> bool:
+    """Whether the submission is marked withdrawn. The marks may be restricted fields, so their
+    text is never passed on."""
     marks = [field(note, "venueid"), field(note, "venue"), note.get("invitation")]
     marks += note.get("invitations") or []
-    return next((str(m) for m in marks if m and "withdraw" in str(m).lower()), None)
+    return any("withdraw" in str(m).lower() for m in marks if m)

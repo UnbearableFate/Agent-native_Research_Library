@@ -267,12 +267,8 @@ def test_held_version_dated_after_cutoff_is_not_reused(lib, world):
     pump(lib, world, web)
     Worker(lib).run_once([item(lib, world, first)["job"]])
     pid = lib.registry.resolve_paper("arxiv", "2102.00004")
-    with lib.registry.write() as c:
-        c.execute(
-            "INSERT INTO paper_dates(paper_id,source,kind,detail,date,precision,observed_at) "
-            "VALUES(?, 'arxiv', 'arxiv_version', 'v2', '2021-02-02', 'day', 'x')",
-            (pid,),
-        )
+    [held] = lib.registry.get_paper(pid)["versions"]
+    assert held["version_date"]["date"] == "2021-02-02"  # as arXiv dated the version fetched
     early = new_run(lib, "early", cutoff="2021-02-01")
     key = screen(lib, early, "arxiv:2102.00004")
     web.routes["arxiv.org/pdf/2102.00004v1"] = PDF
@@ -284,6 +280,290 @@ def test_held_version_dated_after_cutoff_is_not_reused(lib, world):
     pump(lib, late, web)
     got = shown(lib, late, key)
     assert (got["state"], got["edition"]) == ("reused", "arxiv:2102.00004v2") and not web.seen
+
+
+def refused(call, code):
+    with pytest.raises(LibraryError) as error:
+        call()
+    assert error.value.code == code
+
+
+@pytest.mark.parametrize("archived", [False, True])
+def test_withdrawal_reaches_the_task_s_ready_editions(lib, world, archived):
+    web = Web({"oaipmh.arxiv.org/oai": history(100), "arxiv.org/pdf/": PDF})
+    first = screened_and_fetched(lib, world, web, "arxiv:2102.00030v1")
+    if archived:
+        archive(lib, world, first)
+        pump(lib, world, web)
+    ref = t.read(lib, world, first)["ref"]
+    web.routes["oaipmh.arxiv.org/oai"] = history(100, 0)
+    screened_and_fetched(lib, world, web, "arxiv:2102.00030v2")
+    s.adjudicate(lib, world, first, None, False, "relevant after all")  # cannot undo it
+    view = s.details(lib, world)
+    assert [x["withdrawn"] for x in view["items"]] == [1, 1]
+    assert view["breadth"]["relevant"] == 0
+    assert s.progress(lib, world)["originals"] == {"ready": 0, "waiting": 0, "unavailable": 0}
+    refused(lambda: t.read(lib, world, first), "withdrawn")
+    refused(
+        lambda: s.publish(lib, world, view["epoch"], "summary", "limits", [ref]),
+        "invalid_evidence",
+    )
+
+
+def test_a_library_mark_reaches_running_tasks(lib, world):
+    web = Web({"oaipmh.arxiv.org/oai": history(100), "arxiv.org/pdf/": PDF})
+    key = screened_and_fetched(lib, world, web, "arxiv:2102.00031v1")
+    pid = archive(lib, world, key)
+    pump(lib, world, web)
+    ref = t.read(lib, world, key)["ref"]
+    epoch = s.details(lib, world)["epoch"]
+    lib.registry.set_withdrawn(pid, "arXiv: the latest version is withdrawn")
+    refused(lambda: s.publish(lib, world, epoch, "summary", "limits", [ref]), "stale_or_incomplete")
+    got = shown(lib, world, key)
+    assert got["withdrawn"] and got["correction"].startswith("arXiv:")
+    assert s.details(lib, world)["breadth"]["relevant"] == 0
+    refused(lambda: t.read(lib, world, key), "withdrawn")
+
+
+def test_a_decision_cannot_undo_a_retraction(lib, world):
+    web = Web({"api.openalex.org/works/": openalex(retracted=True)})
+    key = screened_and_fetched(lib, world, web, "doi:10.1000/retracted2")
+    s.adjudicate(lib, world, key, None, False, "relevant")
+    got = shown(lib, world, key)
+    assert got["withdrawn"] and got["error"] == "withdrawn"
+    assert s.details(lib, world)["breadth"]["relevant"] == 0
+    refused(lambda: t.metadata(lib, world, key), "withdrawn")
+
+
+def test_retraction_learnt_while_looking_for_a_preprint(lib, world):
+    answers = [openalex(), openalex(retracted=True)]
+    web = Web({"api.openalex.org/works/": lambda req: answers.pop(0)})
+    key = screened_and_fetched(lib, world, web, "doi:10.1000/later")
+    got = shown(lib, world, key)
+    assert got["error"] == "withdrawn" and len(s.details(lib, world)["items"]) == 1
+
+
+def test_no_preprint_for_a_work_dropped_during_the_search(lib, world):
+    def answer(req):
+        s.adjudicate(lib, world, key, None, True, "off topic")
+        return feed(("2102.00032", TITLE, "Ada Lovelace"))
+
+    key = screen(lib, world, "s2:" + "9" * 40)
+    pump(lib, world, Web({"export.arxiv.org/api/query": answer}))
+    assert len(s.details(lib, world)["items"]) == 1
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        httpx.Response(404),
+        httpx.Response(410),
+        '<OAI-PMH><error code="idDoesNotExist">none</error></OAI-PMH>',
+    ],
+)
+def test_no_record_does_not_clear_a_mark(lib, world, answer):
+    web = Web({"oaipmh.arxiv.org/oai": history(100), "arxiv.org/pdf/": PDF})
+    pid = archive(lib, world, screened_and_fetched(lib, world, web, "arxiv:2102.00033v1"))
+    lib.registry.set_withdrawn(pid, "arXiv: the latest version is withdrawn")
+    counts = withdrawals.check(
+        lib, transport=httpx.MockTransport(Web({"oaipmh.arxiv.org": answer}))
+    )
+    assert (counts["unknown"], counts["cleared"]) == (1, 0) and lib.registry.withdrawn(pid)
+
+
+def test_model_addresses_are_only_recognised_venue_pages(lib, world):
+    web = Web({"www.nature.com/sample.pdf": PDF, "export.arxiv.org/api/query": feed()})
+    key = screened_and_fetched(lib, world, web, "https://www.nature.com/sample.pdf")
+    assert shown(lib, world, key)["error"] == "no_route" and not web.asked("www.nature.com")
+
+
+@pytest.mark.parametrize(
+    "url,fetched",
+    [
+        (
+            "http://aclanthology.org/p19-1001/?x=1",
+            "https://aclanthology.org/P19-1001.pdf",
+        ),
+        (
+            "https://aclanthology.org/2020.findings-emnlp.12.pdf",
+            "https://aclanthology.org/2020.findings-emnlp.12.pdf",
+        ),
+        (
+            "https://proceedings.neurips.cc/paper_files/paper/2023/hash/"
+            + "a" * 32
+            + "-Abstract-Conference.html",
+            "https://proceedings.neurips.cc/paper_files/paper/2023/hash/"
+            + "a" * 32
+            + "-Abstract-Conference.html",
+        ),
+        (
+            "https://papers.nips.cc/paper/7181-attention-is-all-you-need",
+            "https://papers.nips.cc/paper/7181-attention-is-all-you-need.pdf",
+        ),
+        (
+            "https://proceedings.mlr.press/v139/radford21a/radford21a.pdf",
+            "https://proceedings.mlr.press/v139/radford21a/radford21a.pdf",
+        ),
+        (
+            "https://openaccess.thecvf.com/content_CVPR_2019/html/A_B_CVPR_2019_paper.html",
+            "https://openaccess.thecvf.com/content_CVPR_2019/html/A_B_CVPR_2019_paper.html",
+        ),
+        (
+            "https://openaccess.thecvf.com/content/CVPR2023/papers/A_paper.pdf",
+            "https://openaccess.thecvf.com/content/CVPR2023/papers/A_paper.pdf",
+        ),
+    ],
+)
+def test_venue_addresses(url, fetched):
+    assert sources.venue_url(url) == fetched
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://aclanthology.org/people/a/ada/",
+        "https://proceedings.neurips.cc/paper/2020/file/" + "a" * 32 + "-Supplemental.pdf",
+        "https://proceedings.mlr.press/v139/radford21a/radford21a-supp.pdf",
+        "https://openaccess.thecvf.com/content/CVPR2023/supplemental/A.pdf",
+        "https://proceedings.mlr.press/v139/../x.html",
+        "https://evil.example/v1/a.html",
+        "https://user@aclanthology.org/P19-1001",
+        "https://aclanthology.org:8443/P19-1001",
+    ],
+)
+def test_other_addresses_are_not_venue_pages(url):
+    assert sources.venue_url(url) is None
+
+
+def redirect(**headers):
+    target = "https://assets-eu.researchsquare.com/files/a.pdf"
+    return httpx.Response(302, headers={"location": target} | headers)
+
+
+@pytest.mark.parametrize("case", ["cancelled", "destination", "retry_after"])
+def test_each_redirect_hop_asks_again(lib, world, case):
+    def moved(req):
+        if case == "cancelled":
+            l.control(lib, world, "cancel")
+        return redirect(**({"retry-after": "3600"} if case == "retry_after" else {}))
+
+    web = Web(
+        {
+            "www.researchsquare.com/article/rs-78/v1.pdf": moved,
+            "assets-eu.researchsquare.com/files/a.pdf": PDF,
+        }
+    )
+    key = screen(lib, world, "doi:10.21203/rs.3.rs-78/v1")
+    if case == "destination":
+        with l.transaction(lib) as c:
+            c.execute(
+                "INSERT INTO pacing VALUES('host:assets-eu.researchsquare.com',?,1)",
+                (time.time() + 3600,),
+            )
+    if case == "cancelled":
+        refused(lambda: pump(lib, world, web), "cancelled")
+    else:
+        pump(lib, world, web)
+        row = item(lib, world, key)
+        assert row["state"] == "retry_wait" and row["retry"] > time.time() + 3000
+    assert not web.asked("assets-eu.researchsquare.com")
+
+
+def test_a_bot_check_ends_the_attempt_and_the_search(lib, world):
+    challenge = httpx.Response(403, headers={"cf-mitigated": "challenge"})
+    web = Web(
+        {
+            "api.openalex.org/works/": openalex(
+                published("https://www.nature.com/a.pdf"),
+                published("https://link.springer.com/b.pdf"),
+            ),
+            "www.nature.com/a.pdf": challenge,
+            "link.springer.com/b.pdf": PDF,
+            "export.arxiv.org/api/query": challenge,
+        }
+    )
+    key = screened_and_fetched(lib, world, web, "doi:10.1145/8")
+    pump(lib, world, web)
+    assert shown(lib, world, key)["error"] == "challenge"
+    assert not web.asked("link.springer.com") and len(web.asked("export.arxiv.org")) == 1
+
+
+def test_no_title_search_after_the_budget(lib, world):
+    web = Web({"export.arxiv.org/api/query": feed()})
+    key = screen(lib, world, "s2:" + "f" * 40)
+    l.observe(lib, world, "call", "main", estimate=1050)
+    pump(lib, world, web)
+    pump(lib, world, web)
+    assert shown(lib, world, key)["error"] == "no_route" and not web.seen
+    with l.transaction(lib) as c:
+        [(stopped,)] = c.execute(
+            "SELECT json_extract(payload,'$.stopped') FROM events WHERE kind='substitute_search'"
+        ).fetchall()
+    assert stopped == "exploration_ended"
+
+
+@pytest.mark.parametrize(
+    "note_,error",
+    [
+        (
+            {"readers": ["ICLR/Reviewers"], "content": {"venueid": {"value": "Hidden/Withdrawn"}}},
+            "not_public",
+        ),
+        (
+            {
+                "readers": ["everyone"],
+                "content": {"venueid": {"value": "Hidden/Withdrawn", "readers": ["ICLR/Chairs"]}},
+            },
+            "withdrawn",
+        ),
+    ],
+)
+def test_restricted_openreview_text_is_never_kept(lib, world, note_, error):
+    signed_in()
+    answer = {"notes": [{"id": "Xy12"} | note_]}
+    key = screened_and_fetched(lib, world, Web({"api2.openreview.net/": answer}), "openreview:Xy12")
+    assert shown(lib, world, key)["error"] == error
+    with l.transaction(lib) as c:
+        kept = json.dumps([tuple(x) for x in c.execute("SELECT payload FROM events")])
+    assert "Hidden" not in kept + json.dumps(s.details(lib, world))
+
+
+def test_a_withdrawn_submission_does_not_hide_the_paper(lib, world):
+    signed_in()
+    web = Web({"oaipmh.arxiv.org/oai": history(100), "arxiv.org/pdf/": PDF})
+    pid = archive(lib, world, screened_and_fetched(lib, world, web, "arxiv:2102.00034v1"))
+    with lib.registry.write() as c:  # the library knows the two are one paper
+        c.execute(
+            "INSERT INTO identifiers(paper_id,namespace,value,provenance,created_at) "
+            "VALUES(?,'openreview','Xy12','test','x')",
+            (pid,),
+        )
+    withdrawn = note(venue={"value": "ICLR 2025 Conference Withdrawn Submission"})
+    key = screened_and_fetched(
+        lib, world, Web({"api2.openreview.net/": withdrawn}), "openreview:Xy12"
+    )
+    assert shown(lib, world, key)["error"] == "withdrawn"
+    assert not lib.registry.withdrawn(pid)
+
+
+@pytest.mark.parametrize("second", [PDF, None])
+def test_an_unreadable_file_is_refused(lib, world, second):
+    junk = b"%PDF-1.4\njunk\nstartxref\n0\n%%EOF"
+    locations = [published("https://www.nature.com/a.pdf")]
+    if second:
+        locations.append(published("https://link.springer.com/b.pdf"))
+    web = Web(
+        {
+            "api.openalex.org/works/": openalex(*locations),
+            "www.nature.com/a.pdf": junk,
+            "link.springer.com/b.pdf": PDF,
+        }
+    )
+    key = screened_and_fetched(lib, world, web, "doi:10.1145/7")
+    got = shown(lib, world, key)
+    assert (got["state"], got["error"]) == (
+        ("verified", None) if second else ("unavailable", "corrupt")
+    )
 
 
 # -- DOI and publishers -----------------------------------------------------------------------
@@ -609,7 +889,7 @@ def test_openreview_download_with_the_token(lib, world):
         (note(pdf={"value": "/pdf/a.pdf", "readers": ["ICLR/Authors"]}), "not_public"),
         (note(venueid={"value": "ICLR.cc/2025/Conference/Withdrawn_Submission"}), "withdrawn"),
         (httpx.Response(403, json={"name": "ForbiddenError"}), "not_public"),
-        (httpx.Response(403, json={"name": "ChallengeRequiredError"}), "login_required"),
+        (httpx.Response(403, json={"name": "ChallengeRequiredError"}), "challenge"),
         (httpx.Response(401, json={"name": "TokenExpiredError"}), "login_required"),
         ({"notes": []}, "not_found"),
     ],

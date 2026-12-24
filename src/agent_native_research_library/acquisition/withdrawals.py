@@ -31,19 +31,20 @@ def check(
     counts = dict(checked=0, marked=0, cleared=0, unknown=0, remaining=len(rows))
     for row, paper, base in batch:
         try:
-            reason = _history(lib, base, transport).withdrawal()
+            record = _history(lib, base, transport)
         except LibraryError as exc:
             if exc.code != "not_found":
                 raise  # the next run starts again from this paper
-            reason = None
-            counts["unknown"] += 1
-        marked = lib.registry.withdrawn(paper)
-        if reason and not marked:
-            lib.registry.set_withdrawn(paper, reason)
-            counts["marked"] += 1
-        elif not reason and marked and marked.startswith("arXiv:"):
-            lib.registry.set_withdrawn(paper, None)  # a later version restored it
-            counts["cleared"] += 1
+            counts["unknown"] += 1  # no record of it says nothing: a mark stays
+        else:
+            reason = record.withdrawal()
+            marked = lib.registry.withdrawn(paper)
+            if reason and not marked:
+                lib.registry.set_withdrawn(paper, reason)
+                counts["marked"] += 1
+            elif not reason and marked and marked.startswith("arXiv:"):
+                lib.registry.set_withdrawn(paper, None)  # a later version restored it
+                counts["cleared"] += 1
         lib.registry.set_meta(CURSOR, str(row))
         counts["checked"] += 1
         counts["remaining"] -= 1

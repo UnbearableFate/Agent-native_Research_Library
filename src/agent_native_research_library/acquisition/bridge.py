@@ -85,10 +85,12 @@ class Bridge:
         scope = self._scope("transfer")
         result = transfer.pump(self.lib, self.run)
         with ledger.transaction(self.lib) as c:
+            service.settle(self.lib, c, self.run)
             keys = [
                 x[0]
                 for x in c.execute(
-                    "SELECT id FROM works w WHERE run=? AND state='unavailable' AND NOT EXISTS (SELECT 1 FROM events e WHERE e.run=w.run AND e.kind='metadata_accepted' AND json_extract(e.payload,'$.key')=w.id) AND NOT EXISTS (SELECT 1 FROM decisions d WHERE d.run=w.run AND d.id=w.id AND withdrawn=1)",
+                    "SELECT id FROM works w WHERE run=? AND state='unavailable' AND NOT EXISTS (SELECT 1 FROM events e WHERE e.run=w.run AND e.kind='metadata_accepted' AND json_extract(e.payload,'$.key')=w.id) AND NOT EXISTS (SELECT 1 FROM decisions d WHERE d.run=w.run AND d.id=w.id AND withdrawn=1) AND "  # noqa: S608
+                    + service.STANDING,
                     (self.run,),
                 )
             ]

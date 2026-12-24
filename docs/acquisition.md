@@ -24,9 +24,9 @@ Expose only the delegated `acquisition` reducer (`full` or `research`) to the in
 | arXiv ID or `10.48550/arXiv.*` | The version asked for; without one, the newest version dated on or before the task cutoff | `arxiv` |
 | DOI in the ACL Anthology, Zenodo or Research Square | The venue's own open file | `doi` |
 | Other DOI or `openalex:` ID | The `publishedVersion` PDF that OpenAlex lists, if its host is on the fixed list | `doi` |
-| ACL Anthology, NeurIPS, PMLR or CVF URL | That edition, from a URL the host rebuilds | `doi` |
+| A paper's page or file on ACL Anthology, NeurIPS, PMLR or CVF | That edition, from a URL the host rebuilds | `doi` |
 | `openreview:` ID | The public PDF, read with the owner's sign-in | `openreview` |
-| `s2:`, other URLs, private files | Nothing | |
+| `s2:`, any other URL, private files | Nothing | |
 
 A held PDF of the asked-for edition is reused without a download. When another edition cannot be fetched for a reason that waiting will not fix, and `arxiv` is a configured source, the host looks for an arXiv copy by title and author and adds it to the task as its own work (`substitute_for`); the requested edition stays listed as missing. Requests run one at a time per provider, three seconds apart for arXiv. A bot check ends the attempt (`challenge`); it is never solved or evaded.
 
@@ -45,7 +45,7 @@ The token is kept in `~/.config/research-library/openreview-token.json` (0600) a
 
 ## Withdrawn papers
 
-The host downloads no version of a paper that arXiv or OpenReview reports as withdrawn, or OpenAlex as retracted. It marks the library's record: the paper leaves search, similar papers and task holdings, `screen` and `submit_survey` refuse it, and `get_paper` shows the reason. Nothing is deleted. Check records that were stored earlier with
+The host downloads no version of a paper that arXiv reports as withdrawn or OpenAlex as retracted. It marks the library's record: the paper leaves search, similar papers, task holdings and running tasks, `screen` and `submit_survey` refuse it, and `get_paper` shows the reason. Nothing is deleted. A withdrawn OpenReview submission is not downloaded either, but it marks no record, since the paper may stand elsewhere. Check records that were stored earlier with
 
 ```sh
 research-library withdrawals check [--limit N]

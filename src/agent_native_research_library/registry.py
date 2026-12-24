@@ -272,6 +272,18 @@ class Registry:
             r = c.execute("SELECT withdrawn FROM papers WHERE paper_id=?", (paper_id,)).fetchone()
         return str(r[0]) if r and r[0] is not None else None
 
+    def withdrawn_marks(self) -> tuple[dict[str, str], dict[tuple[str, str], str]]:
+        """The reasons of the withdrawn papers, by paper ID and by each of their identifiers."""
+        with self.read() as c:
+            rows = c.execute(
+                "SELECT p.paper_id,p.withdrawn,i.namespace,i.value FROM papers p "
+                "LEFT JOIN identifiers i ON i.paper_id=p.paper_id WHERE p.withdrawn IS NOT NULL"
+            ).fetchall()
+        return (
+            {r["paper_id"]: r["withdrawn"] for r in rows},
+            {(r["namespace"], r["value"]): r["withdrawn"] for r in rows},
+        )
+
     def set_withdrawn(self, paper_id: str, reason: str | None) -> None:
         """Mark a paper withdrawn, or clear the mark. Nothing of the paper is removed."""
         with self.write() as c:
