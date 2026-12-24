@@ -744,6 +744,20 @@ def feed(*entries):
     return f'<feed xmlns="http://www.w3.org/2005/Atom">{body}</feed>'
 
 
+def test_a_paced_search_puts_off_one_work_a_pass(lib, world):
+    web = Web({"export.arxiv.org/api/query": feed()})
+    for n in "ab":
+        screen(lib, world, "s2:" + n * 40, title=f"{TITLE} {n}")
+    with l.transaction(lib) as c:
+        c.execute("INSERT OR REPLACE INTO pacing VALUES('arxiv',?,3)", (time.time() + 30,))
+    pump(lib, world, web)
+    with l.transaction(lib) as c:
+        put_off, untouched = sorted(
+            (r[0] for r in c.execute("SELECT retry FROM works")), reverse=True
+        )
+    assert put_off > time.time() and untouched == 0 and not web.seen
+
+
 def test_preprint_found_by_its_title(lib, world):
     web = Web(
         {

@@ -383,13 +383,13 @@ def acquire(lib: Library, run: str, key: str, transport: httpx.BaseTransport | N
 
 def substitute(
     lib: Library, run: str, key: str, transport: httpx.BaseTransport | None = None
-) -> None:
+) -> bool:
     """Once per undeliverable work: add its arXiv preprint as a work of its own, counted as one
-    with the request, which stays listed as missing."""
+    with the request, which stays listed as missing. True when the search was put off."""
     with provider.lock(lib, "edition:" + key):
         r, w, row = lookup(lib, run, key, "transfer")
         if row["state"] != "unavailable" or row["error"] not in SUBSTITUTABLE:
-            return
+            return False
         ident = parse_identifier(w.identifier)
         requests = sources.Requests(
             lib, run, key, transport, authorize(lib, run, key, attempt=False)
@@ -401,23 +401,24 @@ def substitute(
             )
         except sources.Withdrawn as e:
             withdraw(lib, run, key, w, e.message, paper=e.paper)
-            return
+            return False
         except (OSError, LibraryError) as e:
             code = e.code if isinstance(e, LibraryError) else "storage"
             if code in ("cancelled", "revoked", "absent", "not_running", "invalid_policy"):
                 raise
             if code == "dropped":  # searched if the task takes the work back
-                return
+                return False
             # A refusal or a bot check is the search's answer; an outage is tried again.
             if code not in PERMANENT | {"budget_reached"}:
                 after = e.until if isinstance(e, provider.Cooldown) else time.time() + 60
                 update(lib, run, key, retry=after)
-                return
+                return True
             stopped = code
         with transaction(lib) as c:
             access(lib, c, run, "transfer")
             found = _add_preprint(lib, c, run, key, w, base) if base else None
             log(c, run, "substitute_search", key=key, found=found, stopped=stopped)
+        return False
 
 
 def _add_preprint(
@@ -735,7 +736,8 @@ def pump(lib: Library, run: str, transport: httpx.BaseTransport | None = None) -
                 raise
     for key in unsearched(lib, run):
         try:
-            substitute(lib, run, key, transport)
+            if substitute(lib, run, key, transport):
+                break  # paced or unreachable: the others would be too; the next pass goes on
         except LibraryError as e:
             if e.code != "busy":
                 raise
