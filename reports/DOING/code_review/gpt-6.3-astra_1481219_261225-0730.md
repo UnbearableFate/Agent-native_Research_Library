@@ -1,5 +1,7 @@
 # Client settings and guarded installation review — 1481219
 
+> Note (2026-12-25): before publication the reviewed commits were rewritten to replace one address in a test. `1481219` is now `2710925`, `9d2b136` is `f3dd70f` and its successor `3369be5` is `0cf7550`. No other content changed.
+
 **Verdict: request changes.** The configuration split is sound, but an update can delete unrelated skills, ship files outside the commit, or expose a release before its launchers work. The setup guide can verify a different library from the one the agent actually uses.
 
 Reviewed `0f86ef1..1481219fdec513023c20a381699e4d1c92e2a1c4` on `feature/client-settings`, including the existing installation, guard, service, documentation and test paths. Locations below are relative to `/home/yu/workspace/Agent-native_Research_Library`. Findings cover the subsystem, including inherited issues where noted.

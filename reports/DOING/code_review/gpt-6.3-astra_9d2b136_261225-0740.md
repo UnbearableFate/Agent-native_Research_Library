@@ -1,5 +1,7 @@
 # Client settings and installation — final review, 9d2b136
 
+> Note (2026-12-25): before publication the reviewed commits were rewritten to replace one address in a test. `1481219` is now `2710925`, `9d2b136` is `f3dd70f` and its successor `3369be5` is `0cf7550`. No other content changed.
+
 **Verdict: request changes.** Rollback can still erase unrelated data. Two interleaved installs can both succeed with a mixed set. A failed launcher update can break the still-current release, and the client can silently select another library.
 
 Reviewed `0f86ef1..9d2b13696560ca7e95ca24b968e2f0bf45f5fea1` on `feature/client-settings`, including the installation subsystem and the nine findings at `1481219`. Locations are relative to `/home/yu/workspace/Agent-native_Research_Library`.
