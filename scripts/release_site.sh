@@ -36,7 +36,8 @@ rev=$(git rev-parse --short=7 HEAD)
 dest=$root/$rev
 
 if [ -e "$dest" ]; then
-  [ "$(cat "$dest/REVISION" 2>/dev/null)" = "$full" ] || die "$dest exists but is not $full"
+  [ "$(cat "$dest/REVISION" 2>/dev/null)" = "$full" ] && [ ! -e "$dest/.partial" ] ||
+    die "$dest exists but is not a complete build of $full"
   echo "release: $dest already built"
 else
   work=$(mktemp -d)
@@ -59,18 +60,19 @@ else
     -r "$work/requirements.txt"
   UV_LINK_MODE=copy uv pip install --quiet --python "$dest/venv/bin/python" --no-deps \
     "$work"/dist/*.whl
-  install -D -m 644 scripts/site_guard.py "$dest/ops/site_guard.py"
-  install -D -m 755 integrations/install-policy.sh "$dest/integrations/install-policy.sh"
-  install -m 644 integrations/research-library.md "$dest/integrations/research-library.md"
-  cp -r skills "$dest/skills"
+  # From the archive: the checkout may hold untracked files.
+  install -D -m 644 "$work/src/scripts/site_guard.py" "$dest/ops/site_guard.py"
+  install -D -m 755 "$work/src/integrations/install-policy.sh" "$dest/integrations/install-policy.sh"
+  install -m 644 "$work/src/integrations/research-library.md" "$dest/integrations/research-library.md"
+  cp -r "$work/src/skills" "$dest/skills"
   sed -e "s|@HOST@|$host|g" -e "s|@ROOT@|$root|g" -e "s|@CONFIG@|$config|g" \
-      -e "s|@GROUP@|$group|g" -e "s|@BIN@|$bin|g" docs/anrl-setup.md >"$dest/SETUP.md"
+      -e "s|@GROUP@|$group|g" -e "s|@BIN@|$bin|g" "$work/src/docs/anrl-setup.md" >"$dest/SETUP.md"
   chmod 644 "$dest/SETUP.md"
   echo "$full" >"$dest/REVISION"
   "$dest/venv/bin/research-library" --help >/dev/null
-  rm "$dest/.partial"
   sudo chown -R root:root "$dest"
   sudo chmod -R u=rwX,go=rX "$dest"
+  sudo rm "$dest/.partial"
   rm -rf "$work"
   trap - EXIT
   echo "release: built $dest"
@@ -92,8 +94,8 @@ for name in anrl research-library-mcp; do
   fi
 done
 ANRL_HOST="$host" RESEARCH_LIBRARY_CONFIG="$config" "$dest/venv/bin/python" -I "$dest/ops/site_guard.py" worker
-sudo ln -sfn "$rev" "$root/.current.new"
-sudo mv -T "$root/.current.new" "$root/current"
+# Before the switch, so that a failure leaves the running release in place. The launchers also
+# work with the previous release.
 if [ ! -e "$client" ]; then
   printf 'host = "%s"\nroot = "%s"\nconfig = "%s"\n' "$host" "$root" "$config" |
     sudo install -D -o root -g root -m 644 /dev/stdin "$client"
@@ -101,9 +103,11 @@ fi
 for name in anrl research-library-mcp; do
   sudo install -D -o root -g "$group" -m 750 integrations/site_launcher.py "$bin/$name"
 done
+sudo ln -sfn "$rev" "$root/.current.new"
+sudo mv -T "$root/.current.new" "$root/current"
 units="${ANRL_UNITS:-$HOME/.config/systemd/user}"
 mkdir -p "$units"
-for template in ops/site/*; do
+for template in $(git ls-files ops/site); do
   sed -e "s|@HOST@|$host|g" -e "s|@ROOT@|$root|g" -e "s|@CONFIG@|$config|g" \
       -e "s|@BACKUPS@|$backups|g" "$template" > "$units/${template##*/}.new"
   chmod 600 "$units/${template##*/}.new"

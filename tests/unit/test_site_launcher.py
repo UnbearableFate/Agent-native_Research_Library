@@ -1,6 +1,7 @@
 import io
 import os
 import runpy
+import shutil
 import socket
 import subprocess
 import sys
@@ -11,6 +12,7 @@ import pytest
 
 LAUNCH = Path(__file__).resolve().parents[2] / "integrations/site_launcher.py"
 REVISION = "0123456789abcdef0123456789abcdef01234567"
+HERE = socket.gethostname().split(".")[0]
 
 
 @pytest.fixture
@@ -85,11 +87,11 @@ cat
 """)
     python.chmod(0o700)
 
-    def execute(guard):
+    def execute(guard, shell="/bin/sh"):
         (tmp_path / "guard-status").write_text(str(guard))
         assert 'HOME="${HOME:?}"' in cmd[-1]
         return subprocess.run(
-            ["/bin/sh", "-c", cmd[-1].replace("/srv/published", str(current.parent))],
+            [shell, "-c", cmd[-1].replace("/srv/published", str(current.parent))],
             input=b"stdio",
             capture_output=True,
             env={
@@ -101,17 +103,19 @@ cat
 
     failed = execute(9)
     assert failed.returncode == 9 and not failed.stdout
-    ok = execute(0)
-    assert ok.returncode == 0 and ok.stderr == b"guard\n"
     target = "research-library" if name == "anrl" else name
-    assert ok.stdout.decode().split("\0") == [
-        "-I",
-        str(root / target),
-        *args,
-        "/etc/site/library.yaml",
-        "unset",
-        "stdio",
-    ]
+    # OpenSSH hands the command to the login shell of the account.
+    for shell in filter(None, map(shutil.which, ("sh", "bash", "zsh", "fish"))):
+        ok = execute(0, shell)
+        assert ok.returncode == 0 and ok.stderr == b"guard\n", shell
+        assert ok.stdout.decode().split("\0") == [
+            "-I",
+            str(root / target),
+            *args,
+            "/etc/site/library.yaml",
+            "unset",
+            "stdio",
+        ]
     current.unlink()
     missing = execute(0)
     assert missing.returncode and b"no current release" in missing.stderr
@@ -166,8 +170,7 @@ def release(tmp_path, client, monkeypatch):
         (skills / name / "references/more.md").write_text("more")
     (skills.parent / "REVISION").write_text(REVISION + "\n")
     (tmp_path / "site/current").symlink_to("one")
-    monkeypatch.setattr(socket, "gethostname", lambda: "archive")
-    client.path.write_text(f'host = "archive"\nroot = "{tmp_path}/site"\n')
+    client.path.write_text(f'host = "{HERE}"\nroot = "{tmp_path}/site"\n')
     return skills
 
 
@@ -201,19 +204,21 @@ def test_install_skills(client, release, capsys):
     }
     assert all(snapshot(t) == expected for t in targets)
 
-    # A new release replaces the copies, drops a retired skill and keeps the user's own ones.
-    own = targets[0] / "mine/SKILL.md"
-    own.parent.mkdir()
-    own.write_text("mine")
-    (targets[0] / "survey/local-edit").write_text("edit")
+    # A new release replaces its copies only. A retired skill and a user's backup of a copy stay.
+    shutil.copytree(targets[0] / "deep-research", targets[0] / "my-backup")
+    (targets[0] / "my-backup/notes.md").write_text("mine")
+    (targets[0] / "deep-research/retired.md").write_text("old release")
     (release / "survey").rename(release / "overview")
     (release.parent / "REVISION").write_text(REVISION[::-1])
+    capsys.readouterr()
     client("anrl", "install-skills", "--claude")
-    assert sorted(os.listdir(targets[0])) == ["deep-research", "mine", "overview"]
-    assert own.read_text() == "mine"
+    assert sorted(os.listdir(targets[0])) == ["deep-research", "my-backup", "overview", "survey"]
+    assert (targets[0] / "my-backup/notes.md").read_text() == "mine"
+    assert not (targets[0] / "deep-research/retired.md").exists()
     assert (targets[0] / "overview/.anrl-revision").read_text() == REVISION[::-1] + "\n"
     assert snapshot(targets[2]) == expected
-    assert REVISION[::-1][:7] in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert REVISION[::-1][:7] in out and f"{targets[0]}/survey is a copy this release" in out
 
 
 def test_install_skills_conflicts(client, release, tmp_path, capsys):
@@ -237,13 +242,72 @@ def test_install_skills_conflicts(client, release, tmp_path, capsys):
     assert (checkout / "SKILL.md").read_text() == "checkout"
 
     # One foreign directory keeps the whole set unchanged, with either option.
-    (skills / "survey/.anrl-revision").unlink()
-    before = snapshot(skills)
     (client.home / ".pi/agent").mkdir(parents=True)
+    marker = skills / "survey/.anrl-revision"
+    (tmp_path / "revision").write_text(REVISION)
+    for change in (
+        marker.unlink,
+        lambda: marker.write_text("mine"),
+        lambda: (marker.unlink(), marker.symlink_to(tmp_path / "revision")),
+    ):
+        change()
+        before = snapshot(skills)
+        with pytest.raises(SystemExit):
+            client("anrl", "install-skills", "--replace-links")
+        assert snapshot(skills) == before
+    assert (client.home / ".pi/agent/skills/survey/SKILL.md").exists()
+
+
+@pytest.mark.parametrize("step", range(4))
+@pytest.mark.parametrize("failure", ["rename", "race"])
+def test_install_skills_restores_on_failure(client, release, monkeypatch, capsys, step, failure):
+    """Two skills take four renames: out and in for each."""
+    skills = client.home / ".claude/skills"
+    skills.mkdir(parents=True)
+    client("anrl", "install-skills")
+    (skills / "survey").rename(release.parent / "mine")
+    (skills / "survey").symlink_to(release.parent / "mine")
+    (release.parent / "REVISION").write_text(REVISION[::-1])
+    before = snapshot(skills)
+    rename, calls = os.rename, []
+
+    def fail(source, target):
+        calls.append(source)
+        if len(calls) == step + 1:
+            if failure == "rename":
+                raise OSError("no space")
+            if step % 2 == 0:  # Another program puts its own directory there just before.
+                rename(source, release.parent / "other")
+                os.mkdir(source)
+                Path(source, "SKILL.md").write_text("foreign")
+            else:
+                Path(target).mkdir()
+                Path(target, "SKILL.md").write_text("foreign")
+        rename(source, target)
+
+    monkeypatch.setattr(os, "rename", fail)
     with pytest.raises(SystemExit):
         client("anrl", "install-skills", "--replace-links")
-    assert snapshot(skills) == before
-    assert (client.home / ".pi/agent/skills/survey/SKILL.md").exists()
+    out = capsys.readouterr()
+    if failure == "rename":
+        assert snapshot(skills) == before and "no space" in out.out
+        return
+    # Nothing is lost: the foreign directory and what this command had moved both exist.
+    texts = [p.read_text() for p in skills.rglob("SKILL.md")]
+    assert "foreign" in texts
+    assert (release.parent / "mine/SKILL.md").read_text() == "survey one"
+    kept = {p.name for p in [*skills.iterdir(), *skills.glob(".anrl-*/old/*")]}
+    assert {"deep-research", "survey"} <= kept
+
+
+def test_skills_come_only_from_the_named_host(client, release, monkeypatch, capfd):
+    (client.home / ".claude").mkdir()
+    monkeypatch.setattr(socket, "gethostname", lambda: "archive")
+    client.path.write_text(client.path.read_text().replace(HERE, "archive"))
+    with pytest.raises(SystemExit, match="cannot read"):
+        client("anrl", "install-skills")
+    assert "not archive" in capfd.readouterr().err
+    assert not (client.home / ".claude/skills").exists()
 
 
 def archive(**entries):
@@ -263,6 +327,7 @@ def archive(**entries):
         (archive(REVISION=REVISION.encode()), "incomplete"),
         (archive(**{"REVISION": b"x", "skills/a/SKILL.md": b"a"}), "incomplete"),
         (archive(**{"REVISION": REVISION.encode(), "skills/../../x": b"a"}), "unexpected"),
+        (archive(**{"REVISION": REVISION.encode(), "skills/a/README": b"a"}), "not a skill"),
     ],
 )
 def test_install_skills_rejects_bad_release(client, monkeypatch, sent, error):

@@ -27,6 +27,7 @@ VALID = {
     "config": r"/[a-zA-Z0-9._/-]+",
 }
 MARKER = ".anrl-revision"
+REVISION = r"[0-9a-f]{40}"
 
 # OpenSSH passes a single command to the login shell. Use the same command locally.
 # Resolve current once so the guard and server use the same release during upgrades.
@@ -41,6 +42,8 @@ exec "$bin/python" -I "$bin/$0" "$@"
 """
 # The working directory stays in one release even if current is switched meanwhile.
 FETCH = """set -eu
+name=$(uname -n)
+[ "${name%%.*}" = "$ANRL_HOST" ] || { echo "anrl: reached $name, not $ANRL_HOST" >&2; exit 1; }
 cd "$ANRL_ROOT/current"
 exec tar -cf - REVISION skills
 """
@@ -76,8 +79,13 @@ def settings():
 def command(site, script, *args):
     """The argv that runs script on the library host, here or over SSH."""
     host, user = site["host"], site["user"]
-    line = 'exec /usr/bin/env -i HOME="${HOME:?}" ' + shlex.join(
+    # The login shell, which may be fish, only sees quoted words. /bin/sh expands HOME.
+    line = "exec " + shlex.join(
         [
+            "/bin/sh",
+            "-c",
+            'exec /usr/bin/env -i HOME="${HOME:?}" "$@"',
+            "anrl",
             "PATH=/usr/local/bin:/usr/bin:/bin",
             "LANG=C.UTF-8",
             f"ANRL_HOST={host.split('.')[0]}",
@@ -146,33 +154,48 @@ def fetch(site):
                     skills.setdefault(parts[1], {})["/".join(parts[2:])] = body
     except tarfile.TarError as exc:
         sys.exit(f"anrl: {site['host']} did not send an archive (login shell output?): {exc}")
-    if not re.fullmatch(r"[0-9a-f]{40}", revision) or not skills:
+    if not re.fullmatch(REVISION, revision) or not skills:
         sys.exit(f"anrl: incomplete release on {site['host']}")
+    for name, files in skills.items():
+        if "SKILL.md" not in files:
+            sys.exit(f"anrl: {name} in the release on {site['host']} is not a skill")
     return revision, skills
 
 
 def copied(path):
-    return not os.path.islink(path) and os.path.isfile(os.path.join(path, MARKER))
+    """Whether path is a copy made by this command."""
+    marker = os.path.join(path, MARKER)
+    if os.path.islink(path) or os.path.islink(marker) or not os.path.isfile(marker):
+        return False
+    with open(marker, "rb") as f:
+        return bool(re.fullmatch(REVISION, f.read(100).decode("ascii", "replace").strip()))
 
 
 def install(directory, skills, revision, replace_links, dry_run):
-    """Make directory hold exactly these skills, next to the ones that did not come from here."""
-    present = sorted(os.listdir(directory)) if os.path.isdir(directory) else []
-    old = [name for name in present if name in skills or copied(os.path.join(directory, name))]
+    """Put the skills into directory, all or none. Never delete what is not a copy or a link."""
     conflicts = False
-    for name in old:
+    for name in sorted(skills):
         path = os.path.join(directory, name)
         if os.path.islink(path):
             conflicts |= not replace_links
             action = "replaces" if replace_links else "conflict: --replace-links would replace"
             print(f"  {action} link {path} -> {os.readlink(path)}")
-        elif not copied(path):
+        elif os.path.lexists(path) and not copied(path):
             conflicts = True
             print(f"  conflict: {path} is not a copy made by this command; move it away")
+    for name in sorted(os.listdir(directory)) if os.path.isdir(directory) else []:
+        if name not in skills and copied(os.path.join(directory, name)):
+            print(f"  note: {os.path.join(directory, name)} is a copy this release does not have")
     if conflicts or dry_run:
         return not conflicts
     os.makedirs(directory, exist_ok=True)
     stage = tempfile.mkdtemp(prefix=".anrl-", dir=directory)
+    moves = []
+
+    def move(source, target):
+        os.rename(source, target)
+        moves.append((source, target))
+
     try:
         for name, files in skills.items():
             for relative, body in {**files, MARKER: f"{revision}\n".encode()}.items():
@@ -181,14 +204,23 @@ def install(directory, skills, revision, replace_links, dry_run):
                 with open(path, "wb") as f:
                     f.write(body)
         os.mkdir(os.path.join(stage, "old"))
-        for name in sorted({*old, *skills}):
-            path = os.path.join(directory, name)
-            if name in old:
-                os.rename(path, os.path.join(stage, "old", name))
-            if name in skills:
-                os.rename(os.path.join(stage, "new", name), path)
-    finally:
+        for name in sorted(skills):
+            path, old = os.path.join(directory, name), os.path.join(stage, "old", name)
+            if os.path.lexists(path):
+                move(path, old)
+                # Check what was really moved: another program may have replaced it meanwhile.
+                if not (copied(old) or (replace_links and os.path.islink(old))):
+                    raise OSError(f"{path} changed during the installation")
+            move(os.path.join(stage, "new", name), path)
+    except BaseException:
+        try:
+            for source, target in reversed(moves):
+                os.rename(target, source)
+        except OSError as exc:
+            sys.exit(f"anrl: {exc}. Restore the previous skills from {stage}/old")
         shutil.rmtree(stage)
+        raise
+    shutil.rmtree(stage)
     return True
 
 
@@ -214,8 +246,12 @@ def install_skills(site, args):
     for name in chosen:
         directory = known[name][1]
         print(f"{name}: {directory}")
-        done = install(directory, skills, revision, options.replace_links, options.dry_run)
-        state = "unchanged, see conflicts" if not done else "ready" if options.dry_run else "copied"
+        try:
+            done = install(directory, skills, revision, options.replace_links, options.dry_run)
+        except OSError as exc:
+            done = False
+            print(f"  failed: {exc}")
+        state = "unchanged" if not done else "ready" if options.dry_run else "copied"
         print(f"  {state}: {', '.join(sorted(skills))} from {site['host']} {revision[:7]}")
         ok &= done
     if not ok:

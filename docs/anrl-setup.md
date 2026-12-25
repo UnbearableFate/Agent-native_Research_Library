@@ -9,7 +9,7 @@ Everything below is for the agent. That request covers the launcher and its sett
 ## Rules
 
 - Configure **the agent you are running in, on the machine it runs on**. If that is not @HOST@, do not install anything into the agent settings on @HOST@.
-- Change only this agent's user-level settings and, on a remote machine, the files of step 3. No sudo, no shell startup files, no worker, no submissions, no paid services, no host configuration or group permissions.
+- Change only this agent's user-level settings and, with the remote paths of step 1, the files of steps 2 and 3. No sudo, no shell startup files, no worker, no submissions, no paid services, no host configuration or group permissions.
 - Keep unrelated MCP servers, skills and instructions. Report a conflicting entry instead of replacing it, except as the steps below allow.
 - The library is shared: members of group `@GROUP@` can read and change it. Never submit private material. Never print, copy or look for another user's credentials.
 
@@ -27,42 +27,62 @@ Everything below is for the agent. That request covers the launcher and its sett
 Run `hostname -s` where you are.
 
 - **Local** (it prints `@HOST@`): run the host commands below directly.
-- **Remote** (anything else): prefix host commands with `ssh -T -oBatchMode=yes @HOST@`. It must log in under that name without a prompt. If it does not, stop and ask the user to set up key login, accept the host key and, when the name does not resolve or needs another login, port or jump host, add a `Host @HOST@` entry to `~/.ssh/config`. Do not disable host key checking.
+- **Remote** (anything else): prefix host commands with `ssh -T -oBatchMode=yes @HOST@`. It must log in under that name without a prompt and print nothing of its own: `ssh -T -oBatchMode=yes @HOST@ hostname -s` prints `@HOST@` and nothing else. If it does not, stop and ask the user to set up key login, accept the host key, silence the login shell or, when the name does not resolve or needs another login, port or jump host, add a `Host @HOST@` entry to `~/.ssh/config`. Do not disable host key checking.
 
-If the home directory on @HOST@ is shared with other machines where the user runs agents, follow the **remote** steps on @HOST@ too. They work on every machine that shares it.
+Below, `ANRL` is the command line launcher and `MCP` the server launcher, as absolute paths:
 
-## 2. Check access
+| | `ANRL` | `MCP` |
+| --- | --- | --- |
+| Local | `@BIN@/anrl` | `@BIN@/research-library-mcp` |
+| Remote | `$HOME/.local/bin/anrl` | `$HOME/.local/bin/research-library-mcp` |
 
-Run `@BIN@/anrl doctor --json` on @HOST@. Require that `actor.uid` equals `id -u` on @HOST@. Record `library_id`. The launcher itself refuses a wrong host, disk or library. On a permission error, tell the user to ask the operator for membership of group `@GROUP@`. Never fall back to another library.
+If you are on @HOST@ but its home directory is shared with other machines where the user runs agents, use the remote paths, which work on all of them, and install them with step 2 without the `ssh` prefix.
+
+## 2. Install the launchers (remote paths only)
+
+They need `/usr/bin/python3` (3.8 or later) and `/usr/bin/ssh`. The block changes nothing if a file under one of the two names is not an ANRL launcher. If it fails, stop and report its output.
+
+```sh
+(
+set -eu
+ours() {
+  [ ! -L "$1" ] && [ "$(sed -n 1p "$1")" = '#!/usr/bin/python3 -I' ] &&
+    sed -n 2p "$1" | grep -q '^"""ANRL site launcher\.'
+}
+bin=$HOME/.local/bin
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+ssh -T -oBatchMode=yes @HOST@ cat @BIN@/anrl > "$tmp/anrl"
+ours "$tmp/anrl" || { echo "unexpected launcher from @HOST@"; exit 1; }
+for name in anrl research-library-mcp; do
+  if [ -e "$bin/$name" ] || [ -L "$bin/$name" ]; then
+    ours "$bin/$name" || { echo "conflict: $bin/$name"; exit 1; }
+  fi
+done
+mkdir -p "$bin"
+for name in anrl research-library-mcp; do install -m 700 "$tmp/anrl" "$bin/$name"; done
+echo installed
+)
+```
+
+## 3. Select the library host and check access
+
+`~/.config/research-library/client.toml` selects the library host for every agent of this user, on the machine where the agent runs. On @HOST@ itself a user without this file gets the values below.
+
+```toml
+host = "@HOST@"
+root = "@ROOT@"
+config = "@CONFIG@"
+```
+
+- If the file is absent, create it with these three lines when you use the remote paths.
+- If it exists, compare it. A missing `root` or `config` means `/opt/anrl` or `/etc/anrl/config.yaml`, and `user` is the SSH login. If it selects anything else than the values above, ask the user which library they want before changing it, and stop this setup if they keep the other one.
+
+Now run `ANRL doctor --json`, the same route that the MCP server will take. In the check `library`, require `config_file` `@CONFIG@` and an `actor.uid` equal to `id -u` on @HOST@, and record `library_id`. The launcher itself refuses a wrong host, disk or library. On a permission error, tell the user to ask the operator for membership of group `@GROUP@`. Never fall back to another library.
 
 If the check `secret:RAGFLOW_API_KEY` is not ok, continue the setup, and tell the user that semantic search is degraded until they get the key from the operator and put `RAGFLOW_API_KEY=...` into `~/.config/research-library/secrets.env` (mode 0600) in their home **on @HOST@**.
 
-## 3. Install the launcher (remote only)
-
-The launcher needs `/usr/bin/python3` (3.8 or later) and `/usr/bin/ssh`. Without them, stop and report it.
-
-```sh
-bin=$HOME/.local/bin; settings=$HOME/.config/research-library/client.toml
-mkdir -p "$bin" "$(dirname "$settings")"
-tmp=$(mktemp -d)
-if ssh -T -oBatchMode=yes @HOST@ cat @BIN@/anrl > "$tmp/anrl" && grep -q '^"""ANRL site launcher\.' "$tmp/anrl"; then
-  for name in anrl research-library-mcp; do
-    # Any other file or link under this name was not installed by this guide: leave it.
-    if [ -L "$bin/$name" ] || { [ -e "$bin/$name" ] && ! grep -q '^"""ANRL site launcher\.' "$bin/$name"; }; then
-      echo "conflict: $bin/$name"
-    else
-      install -m 700 "$tmp/anrl" "$bin/$name"
-    fi
-  done
-  [ -e "$settings" ] || printf 'host = "%s"\nroot = "%s"\nconfig = "%s"\n' @HOST@ @ROOT@ @CONFIG@ > "$settings"
-else
-  echo "failed: launcher"
-fi
-rm -rf "$tmp"
-cat "$settings"
-```
-
-`client.toml` selects the library host for every agent of this user. If an existing file names another host, ask the user before changing it. To move to another library host later, the user edits `host` (the host's name, never an address) and restarts the agents.
+To move to another library host later, the user edits `host` (the host's name, never an address) and restarts the agents.
 
 ## 4. Register the MCP server
 
@@ -70,20 +90,17 @@ Identify your client and inspect its existing registrations. Keep a matching `re
 
 | Client | Command | Flag |
 | --- | --- | --- |
-| Claude Code | `claude mcp add --scope user research-library -- COMMAND` | `--claude` |
-| Codex | `codex mcp add research-library -- COMMAND` | `--codex` |
-| Pi | `pi mcp add research-library -- COMMAND` | `--pi` |
+| Claude Code | `claude mcp add --scope user research-library -- MCP` | `--claude` |
+| Codex | `codex mcp add research-library -- MCP` | `--codex` |
+| Pi | `pi mcp add research-library -- MCP` | `--pi` |
 
-`COMMAND` is:
-
-- local: `@BIN@/research-library-mcp`
-- remote: the absolute path of `$HOME/.local/bin/research-library-mcp`
+`MCP` is the path from step 1.
 
 For another client, register the same command as a user-scoped stdio server.
 
 ## 5. Install the skills
 
-Run this on the machine where you run, with the flag from the table. `ANRL` is `@BIN@/anrl` (local) or `$HOME/.local/bin/anrl` (remote).
+Run this on the machine where you run, with the flag from the table.
 
 ```sh
 ANRL install-skills FLAG --dry-run
@@ -92,8 +109,8 @@ ANRL install-skills FLAG
 
 It copies every skill of the current release on @HOST@ side by side into the client's user skill directory and records the release in `.anrl-revision` inside each copy. On a conflict it changes nothing:
 
-- A **link** to the same skill in an ANRL release or checkout is left from an earlier installation: rerun with `--replace-links`. Report any other link.
-- A **directory** without `.anrl-revision` was not installed by this command: report it and leave it.
+- A **link** to the same skill in an ANRL release or checkout is left from an earlier installation: if that is true of **every** reported link, rerun with `--replace-links`, which replaces them all. Otherwise report them and leave them.
+- A **directory** that is not a copy made by this command: report it and leave it.
 
 For another client, ask the user where its skills belong.
 
@@ -101,8 +118,10 @@ For another client, ask the user where its skills belong.
 
 The policy is `@ROOT@/current/integrations/research-library.md`. Its installer is `install-policy.sh` beside it, and takes the same flag.
 
+First look at the file it would change, which `--dry-run` prints. Stop if that is an unexpected symlink or a file shared with others.
+
 - **Local:** run `@ROOT@/current/integrations/install-policy.sh FLAG --dry-run`, then without `--dry-run`.
-- **Remote:** fetch both files into a new temporary directory, then run it locally with `bash`:
+- **Remote:** fetch both files into a new temporary directory and run it there with `bash`, first with `--dry-run`, then without. Remove the directory afterwards.
 
   ```sh
   tmp=$(mktemp -d)
@@ -110,7 +129,7 @@ The policy is `@ROOT@/current/integrations/research-library.md`. Its installer i
   bash "$tmp/install-policy.sh" FLAG --dry-run
   ```
 
-If the installer reports an existing or outdated policy and the file has exactly one `<!-- research-library:begin -->`…`<!-- research-library:end -->` block, replace only that block, markers included, with the policy file, keeping the file mode. Report an unmarked or duplicated Research Library section instead of editing it. Stop if the destination is an unexpected symlink or shared file.
+If the installer reports an existing or outdated policy and the file has exactly one `<!-- research-library:begin -->`…`<!-- research-library:end -->` block, replace only that block, markers included, with the policy file, keeping the file mode. Report an unmarked or duplicated Research Library section instead of editing it.
 
 ## 7. Report status and usage
 
@@ -145,4 +164,4 @@ Without an agent, on @HOST@: `anrl search "query"`, `anrl get ID`, `anrl status 
 
 ## Disconnect
 
-Remove the `research-library` MCP registration, the skill copies that contain `.anrl-revision` and the policy block. On a remote machine, once no agent uses them, also remove `client.toml` and the two launchers.
+Remove the `research-library` MCP registration, the skill copies that contain `.anrl-revision` and the policy block. Once no agent of the user needs them, also remove `client.toml` and the two launchers in `~/.local/bin`.

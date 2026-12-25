@@ -92,6 +92,7 @@ def test_auto_detection(site, monkeypatch):
         {"gpu": {"unknown": 1}},
         {"remote": {"enabled": True}},
         {"remote": {"enabled": True, "hostname": "-oProxyCommand=bad"}},
+        {"remote": {"enabled": True, "hostname": "192.0.2.1", "root": "/a", "config": "/b"}},
     ],
 )
 def test_invalid_before_write(site, section, tmp_path):

@@ -119,7 +119,13 @@ def inventory(home: Path, roots: list[Path]) -> dict:
             in body,
         )
     links = {
-        str(p.relative_to(user)): str(p.resolve()) if p.is_symlink() else "unmanaged"
+        str(p.relative_to(user)): str(p.resolve())
+        if p.is_symlink()
+        else "copy of " + (p / ".anrl-revision").read_text().strip()
+        if (p / ".anrl-revision").is_file()
+        else "unmanaged"
+        if p.exists()
+        else "absent"
         for client in (".claude", ".agents", ".pi/agent")
         for skill in (
             "deep-research",

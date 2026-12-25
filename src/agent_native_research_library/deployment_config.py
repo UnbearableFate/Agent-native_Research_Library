@@ -246,6 +246,8 @@ def plan(source: Path | None = None) -> Plan:
     if remote.enabled:
         if not remote.hostname or not remote.root or not remote.config:
             raise ValueError("Remote deployment needs a hostname, root and config")
+        if re.fullmatch(r"[0-9.]+", remote.hostname):
+            raise ValueError("remote.hostname is a name; put its address into ~/.ssh/config")
         for path in (remote.root, remote.config, remote.backups_env):
             if path is not None and not re.fullmatch(r"/[a-zA-Z0-9._/-]+", path):
                 raise ValueError("Expected an absolute remote path without special characters")
