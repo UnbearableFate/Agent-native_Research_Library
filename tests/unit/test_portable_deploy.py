@@ -1,6 +1,3 @@
-import os
-import runpy
-import socket
 import sys
 from pathlib import Path
 
@@ -51,24 +48,6 @@ print('["Read this transcription cautiously", "Second line of OCR"]',flush=True)
     out = retrieval.read_paper(lib, hit["paper_id"], version_id=vid, page=1, record=False)
     assert "Second line" in out["text"] and out["readiness"]["index"] == "disabled"
     assert not native_text.load(lib, lib.registry.get_version(vid)["digest"]).chunks()
-
-
-def test_ssh_custom_deployment(monkeypatch):
-    launcher = runpy.run_path("integrations/site_launcher.py")["main"]
-    monkeypatch.setenv("ANRL_HOST", "archive.example")
-    monkeypatch.setenv("ANRL_ROOT", "/srv/release")
-    monkeypatch.setenv("ANRL_CONFIG", "/etc/custom/library.yaml")
-    monkeypatch.setattr(socket, "gethostname", lambda: "client")
-    monkeypatch.setattr(sys, "argv", ["research-library-mcp"])
-    calls = []
-    monkeypatch.setattr(os, "execl", lambda *cmd: calls.append(cmd))
-    launcher()
-    assert calls[0][-2] == "archive.example"
-    assert "ANRL_ROOT=/srv/release" in calls[0][-1]
-    assert "RESEARCH_LIBRARY_CONFIG=/etc/custom/library.yaml" in calls[0][-1]
-    monkeypatch.setenv("ANRL_HOST", "-oProxyCommand=bad")
-    with pytest.raises(SystemExit):
-        launcher()
 
 
 def test_index_progress_is_dataset_scoped(lib, monkeypatch):

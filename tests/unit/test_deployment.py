@@ -166,11 +166,7 @@ def test_windows_move_keeps_other_entries(site, tmp_path):
         apply(src)
 
 
-def test_no_implicit_remote(site, monkeypatch, tmp_path):
-    monkeypatch.delenv("ANRL_HOST", raising=False)
-    monkeypatch.setattr(sys, "argv", ["research-library-mcp"])
-    with pytest.raises(SystemExit):
-        runpy.run_path("integrations/site_launcher.py")["main"]()
+def test_guarded_client(site, monkeypatch, tmp_path):
     monkeypatch.setattr(site_guard, "HOST", "")
     with pytest.raises(RuntimeError, match="ANRL_HOST"):
         site_guard.preflight()
@@ -186,14 +182,31 @@ def test_no_implicit_remote(site, monkeypatch, tmp_path):
             "config": "/etc/site/library.yaml",
         }
     )
+    settings = tmp_path / ".config/research-library/client.toml"
+    report = apply(cfg, dry=True)
+    assert report["client_settings"] == {"path": str(settings), "kept": False}
+    assert not settings.parent.exists()
     apply(cfg)
-    assert not (tmp_path / ".config").exists()
+    assert sorted(p.name for p in settings.parent.iterdir()) == ["client.toml"]
     launcher = tmp_path / ".local/bin/research-library-mcp"
+    assert launcher.with_name("anrl").read_bytes() == launcher.read_bytes()
+    assert launcher.stat().st_mode & 0o777 == 0o700
     commands = []
-    monkeypatch.setattr(os, "execl", lambda *argv: commands.append(argv))
+    monkeypatch.setattr(sys, "argv", ["research-library-mcp"])
+    monkeypatch.setattr(os, "execv", lambda path, argv: commands.append(argv))
     runpy.run_path(str(launcher))["main"]()
     assert commands[0][-2] == "reader@archive.example"
     assert "ANRL_ROOT=/srv/release" in commands[0][-1]
+    assert "RESEARCH_LIBRARY_CONFIG=/etc/site/library.yaml" in commands[0][-1]
+    # A later deploy updates an older launcher and keeps the user's choice of host.
+    settings.write_text('host = "elsewhere"\n')
+    launcher.write_text(launcher.read_text() + "# older\n")
+    assert apply(cfg)["client_settings"]["kept"]
+    runpy.run_path(str(launcher))["main"]()
+    assert commands[1][-2] == "elsewhere" and "# older" not in launcher.read_text()
+    launcher.write_text("unmanaged")
+    with pytest.raises(ValueError, match="Unmanaged launcher"):
+        apply(cfg)
 
 
 def test_registration_is_closed_on_bootstrap_failure(site, monkeypatch):

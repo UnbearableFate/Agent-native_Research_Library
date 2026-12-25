@@ -169,17 +169,7 @@ WantedBy=default.target
 def launcher(cfg: Plan, name: str) -> tuple[Path, str]:
     path = Path(cfg.paths.bin) / name
     if cfg.remote.enabled:
-        site = dict(
-            HOST=cfg.remote.hostname,
-            ROOT=cfg.remote.root,
-            CONFIG=cfg.remote.config,
-            USER=cfg.remote.username,
-        )
-        body = (
-            (ROOT / "integrations/site_launcher.py")
-            .read_text()
-            .replace("SITE = {}", f"SITE = {site!r}")
-        )
+        body = (ROOT / "integrations/site_launcher.py").read_text()
         marker = '#!/usr/bin/python3 -I\n"""ANRL site launcher.'
     else:
         marker = "#!/bin/sh\n" + MANAGED
@@ -209,6 +199,14 @@ def launcher(cfg: Plan, name: str) -> tuple[Path, str]:
     ):
         raise ValueError(f"Unmanaged launcher {path}")
     return path, body
+
+
+def client_settings(cfg: Plan) -> tuple[Path, str]:
+    """The user's choice of library host, which the installed site launcher reads."""
+    site = cfg.remote
+    values = dict(host=site.hostname, user=site.username, root=site.root, config=site.config)
+    body = "".join(f'{key} = "{value}"\n' for key, value in values.items() if value)
+    return Path("~/.config/research-library/client.toml").expanduser(), body
 
 
 def registration(cfg: Plan) -> tuple[str, list[str]]:
@@ -293,6 +291,8 @@ def deploy(source: Path | None, *, dry_run: bool, publish: bool, refresh: bool) 
             if not dry_run:
                 run(ROOT / "scripts/release_site.sh", env=env)
             return report
+        client, chosen = client_settings(cfg)
+        report["client_settings"] = dict(path=str(client), kept=client.exists())
     elif publish:
         raise ValueError("--publish requires an explicit remote site")
     else:
@@ -333,6 +333,8 @@ def deploy(source: Path | None, *, dry_run: bool, publish: bool, refresh: bool) 
             save(path, yaml.safe_dump(data, sort_keys=False, allow_unicode=True))
         if cfg.deployment.worker:
             worker(cfg, changed)
+    if remote.enabled and not client.exists():  # An existing file is the user's choice.
+        write(client, chosen)
     for path, body in launchers:
         if not path.exists() or path.read_text() != body:
             write(path, body, 0o700)

@@ -64,11 +64,31 @@ remote:
   hostname: archive.example.org
   root: /srv/library-releases
   config: /etc/library/config.yaml
-  # username: reader
+  # username: reader  # SSH login of this client
   # group: library
   # backups_env: /etc/library/backups.env
 ```
 
 1. On the designated host prepare the shared runtime YAML and a root-owned `storage.json` beside it using [the storage template](../ops/storage.example.json). Supply actual disk identities, mount targets, network source, library ID and dataset. There is no bundled site fallback. Apply the [offline upgrade procedure](unix-upgrade.md) first. Never guess storage identities.
-2. From the clean committed checkout run `uv run research-library deploy --publish` as the operator on that host. The release script uses sudo to publish, validates the guarded registry before switching and renders the [service templates](../ops/site). A newly installed example config must be filled in before switching. Configure backup destinations and timers separately. The release publishes [the agent setup guide](anrl-setup.md) as `SETUP.md` with this site's host, root, config and group filled in; set `ANRL_BIN` if the shared launchers are not in `/usr/local/bin`.
-3. Run `uv run research-library deploy` on the client. Remote mode installs guarded stdio launchers only, without starting local model services or a local worker. Use verified SSH host keys and noninteractive login. Specify `remote.username` for an explicit SSH login. Without it, OpenSSH selects the login and the matching local host can execute directly. Check `anrl doctor --json` against the authorized library ID and account. The guard refuses a missing profile or unexpected host, disk, dataset or registry.
+2. From the clean committed checkout run `uv run research-library deploy --publish` as the operator on that host. The release script uses sudo to publish, validates the guarded registry before switching and renders the [service templates](../ops/site). A newly installed example config must be filled in before switching. Configure backup destinations and timers separately. After the switch the script installs the shared launchers `anrl` and `research-library-mcp` for the group in `/usr/local/bin` (`ANRL_BIN` selects another directory) and, when absent, their default settings `/etc/anrl/client.toml`. The release publishes [the agent setup guide](anrl-setup.md) as `SETUP.md` with this site's host, root, config and group filled in.
+3. Run `uv run research-library deploy` on the client. Remote mode installs guarded stdio launchers and, when absent, the user's `client.toml` from the `remote` values, without starting local model services or a local worker. A client without a checkout follows `SETUP.md` instead. Use verified SSH host keys and noninteractive login. Then run `anrl install-skills`. Check `anrl doctor --json` against the authorized library ID and account. The guard refuses a missing profile or unexpected host, disk, dataset or registry.
+
+### Choose the library host on a client
+
+The launchers connect to the host named in `~/.config/research-library/client.toml`, or in `/etc/anrl/client.toml` for a user without that file. Edit the file to use the library of another host, then restart the agents.
+
+```toml
+host = "archive"
+# Optional, with these defaults except user:
+# user = "reader"
+# root = "/opt/anrl"
+# config = "/etc/anrl/config.yaml"
+```
+
+`host` is the name that `hostname` prints on the library host, and also the SSH destination. Put its address, port or jump host under that name in `~/.ssh/config`. The guard on the host refuses another name, so an IP address is rejected. Without `user`, OpenSSH selects the login, and on the library host itself the launcher runs the server directly. The file accepts only these `key = "value"` lines. Machines that share a home directory share this choice. Another host is another library: records, notes and dossiers stay where they were saved. `deploy` never changes an existing file, and `remote` in `deployment.local.yaml` then only selects where `--publish` releases.
+
+The MCP server states its host in its instructions, so an agent knows that returned file paths are on that machine.
+
+### Install the skills
+
+`anrl install-skills` reads `<root>/current/skills` on the library host and copies them into the user skill directory of each agent in use: `~/.claude/skills` for Claude Code, `~/.agents/skills` for Codex and `~/.pi/agent/skills` for Pi (`CLAUDE_CONFIG_DIR` and `PI_CODING_AGENT_DIR` are honored). `--claude`, `--codex` and `--pi` select agents and `--dry-run` only reports. The skills stay side by side because they refer to each other, so a conflict leaves that agent's directory unchanged. Each copy records its release in `.anrl-revision`. Do not edit a copy: the next run replaces it, and removes copies of skills that the release no longer has. `--replace-links` replaces links left by an earlier installation and prints their targets. A directory without the marker is never touched. Copies do not follow a release. Rerun the command on every client after publishing.

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Publish the committed HEAD on the configured host, then switch current to it and
-# restart the user units. Installs the site configuration from config.example.yaml when that file is
+# Publish the committed HEAD on the configured host, then switch current to it, install the shared
+# launchers with their default client.toml and restart the user units. Installs the site configuration from config.example.yaml when that file is
 # absent (an existing one is never touched); a newly installed example must be edited first, so the
 # release is then left unswitched. Rerun after editing to switch.
 #   scripts/release_site.sh [--no-switch]
@@ -25,6 +25,7 @@ for path in "$root" "$config" "$backups"; do
 done
 group=${ANRL_GROUP:-$(id -gn)}
 bin=${ANRL_BIN:-/usr/local/bin}  # shared launchers, written into SETUP.md
+client=/etc/anrl/client.toml  # read by site_launcher.py for users without their own
 [[ $bin =~ ^/[a-zA-Z0-9._/-]+$ && $group =~ ^[a-zA-Z0-9._-]+$ ]] || die "unexpected bin or group"
 [ "$(hostname -s)" = "$host" ] || die "run on $host"
 [ "$(id -u)" != 0 ] || die "run as the operator, not root (sudo is used where needed)"
@@ -84,9 +85,22 @@ sudo test -f "$config" -a ! -L "$config" || die "$config must be a regular file"
 
 [ "$switch" = 1 ] || { echo "release: not switched (current: $(readlink "$root/current"))"; exit 0; }
 sudo test -f "$(dirname "$config")/storage.json" || die "publish storage.json beside $config first"
+for name in anrl research-library-mcp; do
+  if [ -e "$bin/$name" ] || [ -L "$bin/$name" ]; then
+    [ ! -L "$bin/$name" ] && sudo grep -q '^"""ANRL site launcher\.' "$bin/$name" ||
+      die "$bin/$name is not a site launcher"
+  fi
+done
 ANRL_HOST="$host" RESEARCH_LIBRARY_CONFIG="$config" "$dest/venv/bin/python" -I "$dest/ops/site_guard.py" worker
 sudo ln -sfn "$rev" "$root/.current.new"
 sudo mv -T "$root/.current.new" "$root/current"
+if [ ! -e "$client" ]; then
+  printf 'host = "%s"\nroot = "%s"\nconfig = "%s"\n' "$host" "$root" "$config" |
+    sudo install -D -o root -g root -m 644 /dev/stdin "$client"
+fi
+for name in anrl research-library-mcp; do
+  sudo install -D -o root -g "$group" -m 750 integrations/site_launcher.py "$bin/$name"
+done
 units="${ANRL_UNITS:-$HOME/.config/systemd/user}"
 mkdir -p "$units"
 for template in ops/site/*; do
@@ -97,4 +111,4 @@ for template in ops/site/*; do
 done
 systemctl --user daemon-reload
 systemctl --user restart anrl-worker.service anrl-host.service
-echo "release: $root/current -> $rev; worker and host restarted. Restart agent clients for new MCP code."
+echo "release: $root/current -> $rev; worker and host restarted. On each client run anrl install-skills and restart the agents."
