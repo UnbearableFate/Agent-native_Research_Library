@@ -121,7 +121,7 @@ def inventory(home: Path, roots: list[Path]) -> dict:
     links = {
         str(p.relative_to(user)): str(p.resolve())
         if p.is_symlink()
-        else "copy of " + (p / ".anrl-revision").read_text().strip()
+        else "copy"
         if (p / ".anrl-revision").is_file()
         else "unmanaged"
         if p.exists()

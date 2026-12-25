@@ -29,6 +29,11 @@ client=/etc/anrl/client.toml  # read by site_launcher.py for users without their
 [[ $bin =~ ^/[a-zA-Z0-9._/-]+$ && $group =~ ^[a-zA-Z0-9._-]+$ ]] || die "unexpected bin or group"
 [ "$(hostname -s)" = "$host" ] || die "run on $host"
 [ "$(id -u)" != 0 ] || die "run as the operator, not root (sudo is used where needed)"
+guide() {  # SETUP.md with this site's values
+  git show HEAD:docs/anrl-setup.md |
+    sed -e "s|@HOST@|$host|g" -e "s|@ROOT@|$root|g" -e "s|@CONFIG@|$config|g" \
+        -e "s|@GROUP@|$group|g" -e "s|@BIN@|$bin|g"
+}
 cd "$repo"
 [ -z "$(git status --porcelain --untracked-files=no)" ] || die "commit or stash tracked changes first"
 full=$(git rev-parse HEAD)
@@ -38,6 +43,7 @@ dest=$root/$rev
 if [ -e "$dest" ]; then
   [ "$(cat "$dest/REVISION" 2>/dev/null)" = "$full" ] && [ ! -e "$dest/.partial" ] ||
     die "$dest exists but is not a complete build of $full"
+  guide | cmp -s - "$dest/SETUP.md" || die "$dest was built with other site settings; remove it"
   echo "release: $dest already built"
 else
   work=$(mktemp -d)
@@ -65,8 +71,7 @@ else
   install -D -m 755 "$work/src/integrations/install-policy.sh" "$dest/integrations/install-policy.sh"
   install -m 644 "$work/src/integrations/research-library.md" "$dest/integrations/research-library.md"
   cp -r "$work/src/skills" "$dest/skills"
-  sed -e "s|@HOST@|$host|g" -e "s|@ROOT@|$root|g" -e "s|@CONFIG@|$config|g" \
-      -e "s|@GROUP@|$group|g" -e "s|@BIN@|$bin|g" "$work/src/docs/anrl-setup.md" >"$dest/SETUP.md"
+  guide >"$dest/SETUP.md"
   chmod 644 "$dest/SETUP.md"
   echo "$full" >"$dest/REVISION"
   "$dest/venv/bin/research-library" --help >/dev/null
@@ -98,11 +103,13 @@ ANRL_HOST="$host" RESEARCH_LIBRARY_CONFIG="$config" "$dest/venv/bin/python" -I "
 # work with the previous release.
 if [ ! -e "$client" ]; then
   printf 'host = "%s"\nroot = "%s"\nconfig = "%s"\n' "$host" "$root" "$config" |
-    sudo install -D -o root -g root -m 644 /dev/stdin "$client"
+    sudo install -D -o root -g root -m 644 /dev/stdin "$client.new"
+  sudo mv -T "$client.new" "$client"
 fi
 for name in anrl research-library-mcp; do
-  sudo install -D -o root -g "$group" -m 750 integrations/site_launcher.py "$bin/$name"
+  sudo install -D -o root -g "$group" -m 750 integrations/site_launcher.py "$bin/.$name.new"
 done
+for name in anrl research-library-mcp; do sudo mv -T "$bin/.$name.new" "$bin/$name"; done
 sudo ln -sfn "$rev" "$root/.current.new"
 sudo mv -T "$root/.current.new" "$root/current"
 units="${ANRL_UNITS:-$HOME/.config/systemd/user}"

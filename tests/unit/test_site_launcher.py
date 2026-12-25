@@ -57,6 +57,7 @@ def test_reject_cli(client, launched, args):
     [
         ("research-library-mcp", ["--profile", "core", "--profile", "research"]),
         ("anrl", ["search", "x' $(exit 42); \n*", "--local-only"]),
+        ("anrl", ["search", r"a\\b \' \n $HOME " + "\\"]),
     ],
 )
 def test_route(tmp_path, monkeypatch, client, launched, host, name, args):
@@ -134,6 +135,20 @@ def test_settings_choose_the_host(client, launched, monkeypatch, tmp_path):
     line = launched[1][1][-1]
     assert "ANRL_HOST=other ANRL_ROOT=/opt/anrl " in line
     assert "RESEARCH_LIBRARY_CONFIG=/etc/anrl/config.yaml" in line
+
+
+def test_unreadable_settings_do_not_select_the_machine_default(client, launched, tmp_path):
+    (tmp_path / "machine.toml").write_text('host = "shared"\n')
+    client.path.symlink_to(tmp_path / "missing")
+    with pytest.raises(FileNotFoundError):
+        client("research-library-mcp")
+    client.path.parent.chmod(0)
+    try:
+        with pytest.raises(PermissionError):
+            client("research-library-mcp")
+    finally:
+        client.path.parent.chmod(0o700)
+    assert not launched
 
 
 @pytest.mark.parametrize(
@@ -298,6 +313,46 @@ def test_install_skills_restores_on_failure(client, release, monkeypatch, capsys
     assert (release.parent / "mine/SKILL.md").read_text() == "survey one"
     kept = {p.name for p in [*skills.iterdir(), *skills.glob(".anrl-*/old/*")]}
     assert {"deep-research", "survey"} <= kept
+
+
+def test_install_skills_keeps_a_directory_that_replaced_a_new_copy(client, release, monkeypatch):
+    skills = client.home / ".claude/skills"
+    skills.mkdir(parents=True)
+    client("anrl", "install-skills")
+    rename, calls = os.rename, []
+
+    def fail(source, target):
+        calls.append(source)
+        if len(calls) == 3:  # deep-research is new; someone replaces it, then survey fails.
+            shutil.rmtree(skills / "deep-research")
+            (skills / "deep-research").mkdir()
+            (skills / "deep-research/notes.md").write_text("mine")
+            raise OSError("no space")
+        rename(source, target)
+
+    monkeypatch.setattr(os, "rename", fail)
+    with pytest.raises(SystemExit, match="now in"):
+        client("anrl", "install-skills")
+    assert [p.read_text() for p in skills.rglob("notes.md")] == ["mine"]
+    assert (skills / ".anrl-install/old/deep-research/SKILL.md").exists()
+
+
+def test_install_skills_runs_alone(client, release, monkeypatch, capsys):
+    skills = client.home / ".claude/skills"
+    skills.mkdir(parents=True)
+    rename, nested = os.rename, []
+
+    def second(source, target):
+        if not nested:
+            nested.append(True)
+            with pytest.raises(SystemExit):
+                client("anrl", "install-skills")
+        rename(source, target)
+
+    monkeypatch.setattr(os, "rename", second)
+    client("anrl", "install-skills")
+    assert "another installation" in capsys.readouterr().out
+    assert sorted(os.listdir(skills)) == ["deep-research", "survey"]
 
 
 def test_skills_come_only_from_the_named_host(client, release, monkeypatch, capfd):

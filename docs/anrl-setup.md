@@ -53,21 +53,23 @@ bin=$HOME/.local/bin
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 ssh -T -oBatchMode=yes @HOST@ cat @BIN@/anrl > "$tmp/anrl"
-ours "$tmp/anrl" || { echo "unexpected launcher from @HOST@"; exit 1; }
+ours "$tmp/anrl" && /usr/bin/python3 -I -c 'import sys; compile(open(sys.argv[1]).read(), "anrl", "exec")' "$tmp/anrl" ||
+  { echo "unexpected launcher from @HOST@"; exit 1; }
 for name in anrl research-library-mcp; do
   if [ -e "$bin/$name" ] || [ -L "$bin/$name" ]; then
     ours "$bin/$name" || { echo "conflict: $bin/$name"; exit 1; }
   fi
 done
 mkdir -p "$bin"
-for name in anrl research-library-mcp; do install -m 700 "$tmp/anrl" "$bin/$name"; done
+for name in anrl research-library-mcp; do install -m 700 "$tmp/anrl" "$bin/.$name.new"; done
+for name in anrl research-library-mcp; do mv -f "$bin/.$name.new" "$bin/$name"; done
 echo installed
 )
 ```
 
 ## 3. Select the library host and check access
 
-`~/.config/research-library/client.toml` selects the library host for every agent of this user, on the machine where the agent runs. On @HOST@ itself a user without this file gets the values below.
+`~/.config/research-library/client.toml` selects the library host for every agent of this user, on the machine where the agent runs. Without this file, `/etc/anrl/client.toml` on that machine applies. The file that applies must select this library:
 
 ```toml
 host = "@HOST@"
@@ -75,8 +77,8 @@ root = "@ROOT@"
 config = "@CONFIG@"
 ```
 
-- If the file is absent, create it with these three lines when you use the remote paths.
-- If it exists, compare it. A missing `root` or `config` means `/opt/anrl` or `/etc/anrl/config.yaml`, and `user` is the SSH login. If it selects anything else than the values above, ask the user which library they want before changing it, and stop this setup if they keep the other one.
+- If neither file exists, or you use the remote paths and the user has no file, create the user's file with these three lines.
+- Otherwise compare the file that applies. A missing `root` or `config` means `/opt/anrl` or `/etc/anrl/config.yaml`, and `user` is the SSH login. If it selects anything else than the values above, ask the user which library they want before changing it, and stop this setup if they keep the other one.
 
 Now run `ANRL doctor --json`, the same route that the MCP server will take. In the check `library`, require `config_file` `@CONFIG@` and an `actor.uid` equal to `id -u` on @HOST@, and record `library_id`. The launcher itself refuses a wrong host, disk or library. On a permission error, tell the user to ask the operator for membership of group `@GROUP@`. Never fall back to another library.
 

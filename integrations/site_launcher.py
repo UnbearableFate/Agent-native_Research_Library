@@ -15,7 +15,6 @@ import socket
 import subprocess
 import sys
 import tarfile
-import tempfile
 
 SETTINGS = ("~/.config/research-library/client.toml", "/etc/anrl/client.toml")
 DEFAULTS = {"user": "", "root": "/opt/anrl", "config": "/etc/anrl/config.yaml"}
@@ -53,8 +52,11 @@ def settings():
     """The first settings file that exists. Only `key = "value"` lines, a subset of TOML."""
     for name in SETTINGS:
         path = os.path.expanduser(name)
-        if os.path.lexists(path):
+        try:
+            os.lstat(path)
             break
+        except FileNotFoundError:
+            continue  # Any other error stops here: it must not select another library.
     else:
         sys.exit(f'anrl: no library host. Write host = "NAME" into {SETTINGS[0]}')
     with open(path, encoding="utf-8") as f:
@@ -80,6 +82,7 @@ def command(site, script, *args):
     """The argv that runs script on the library host, here or over SSH."""
     host, user = site["host"], site["user"]
     # The login shell, which may be fish, only sees quoted words. /bin/sh expands HOME.
+    # fish reads a backslash in single quotes as an escape, so each goes in double quotes.
     line = "exec " + shlex.join(
         [
             "/bin/sh",
@@ -96,7 +99,7 @@ def command(site, script, *args):
             script,
             *args,
         ]
-    )
+    ).replace("\\", "'\"\\\\\"'")
     here = socket.gethostname()
     if not user and host in (here, here.split(".")[0]):
         return ["/bin/sh", "-c", line]
@@ -189,7 +192,14 @@ def install(directory, skills, revision, replace_links, dry_run):
     if conflicts or dry_run:
         return not conflicts
     os.makedirs(directory, exist_ok=True)
-    stage = tempfile.mkdtemp(prefix=".anrl-", dir=directory)
+    stage = os.path.join(directory, ".anrl-install")  # Also the lock, on NFS homes too.
+    try:
+        os.mkdir(stage)
+    except FileExistsError:
+        raise OSError(
+            f"another installation runs or was interrupted: {stage}. If none runs, move back "
+            "what is missing from its old/ and delete it"
+        ) from None
     moves = []
 
     def move(source, target):
@@ -216,6 +226,8 @@ def install(directory, skills, revision, replace_links, dry_run):
         try:
             for source, target in reversed(moves):
                 os.rename(target, source)
+                if source.startswith(stage) and not copied(source):
+                    raise OSError(f"{target} changed during the installation, now in {source}")
         except OSError as exc:
             sys.exit(f"anrl: {exc}. Restore the previous skills from {stage}/old")
         shutil.rmtree(stage)
