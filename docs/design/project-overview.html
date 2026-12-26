@@ -1,0 +1,394 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>项目总览 · Agent-native Research Library</title>
+<meta name="description" content="Agent-native Research Library 的设计、架构、工作流与 API">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='8' fill='%230d1520'/%3E%3Cpath d='M14 14v36M26 14v36M38 16l12 34' fill='none' stroke='%23ffb547' stroke-width='5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* Blueprint register: tokens */
+:root {
+  color-scheme: light dark;
+  --bg: #0d1520; --surface: #132031; --border: #22324a; --border-bright: #596b87;
+  --text: #e3ecf5; --text-dim: #92a6bb; --accent: #ffb547; --accent-dim: rgba(255,181,71,.14);
+  --ok: #6fd3a0; --warn: #e8d36a; --risk: #ff7b6b; --info: #7cc0f0;
+  --node-top: color-mix(in srgb, var(--text) 7%, var(--surface)); --lift: rgb(0 0 0 / .45); --halo: 32%;
+  --font-body: 'IBM Plex Sans', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif;
+  --font-mono: 'IBM Plex Mono', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', monospace;
+  --t-label: .75rem; --t-small: .875rem; --t-body: 1rem; --t-lead: 1.25rem; --t-h2: 1.625rem; --t-h1: clamp(2.25rem, 4.6vw, 3.5rem);
+  --s-1: .25rem; --s-2: .5rem; --s-3: .75rem; --s-4: 1rem; --s-5: 1.5rem; --s-6: 2rem; --s-7: 3rem; --s-8: 4.5rem;
+  --r-1: 4px;
+  --ease: cubic-bezier(.16,1,.3,1); --fast: 150ms; --med: 300ms; --slow: 500ms;
+}
+@media (prefers-color-scheme: light) {
+  :root {
+    --bg: #f2f6fa; --surface: #ffffff; --border: #d6e0ea; --border-bright: #818f9e;
+    --text: #0f1a26; --text-dim: #4d6074; --accent: #a34700; --accent-dim: rgba(163,71,0,.12);
+    --ok: #1c7443; --warn: #776300; --risk: #b0341e; --info: #145f99;
+    --node-top: var(--surface); --lift: rgb(18 22 20 / .12); --halo: 22%;
+  }
+}
+html { font-size: 17px; scroll-behavior: smooth; }
+* { box-sizing: border-box; margin: 0; }
+body { background: var(--bg); color: var(--text); font: 400 var(--t-body)/1.7 var(--font-body); text-wrap: pretty; font-kerning: normal; font-synthesis: none; -webkit-font-smoothing: antialiased; }
+::selection { background: var(--accent-dim); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+a { color: var(--text); text-decoration: underline var(--accent) 1px; text-underline-offset: .22em; }
+a:hover { color: var(--accent); }
+code { font: .875em var(--font-mono); font-variant-ligatures: none; overflow-wrap: anywhere; }
+p { max-width: 40em; }
+
+/* page: sticky contents on the left, figures on the right */
+.page { max-width: 80rem; margin: 0 auto; padding: 0 var(--s-5); display: grid; grid-template-columns: minmax(0, 1fr); gap: 0 var(--s-6); }
+main { min-width: 0; padding: var(--s-7) 0 var(--s-8); display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s-8); }
+.toc { position: sticky; top: 0; z-index: 5; background: var(--bg); border-bottom: 1px solid var(--border); padding: var(--s-3) 0; min-width: 0; display: flex; gap: var(--s-4); align-items: center; }
+.pages { display: flex; gap: var(--s-2); flex: none; }
+.pages a { font: 600 var(--t-label) var(--font-mono); padding: var(--s-2) var(--s-3); border: 1px solid var(--border-bright); border-radius: var(--r-1); text-decoration: none; background: var(--surface); white-space: nowrap; }
+.pages a:hover, .pages a:focus-visible { border-color: var(--accent); }
+.pages a[aria-current] { border-color: var(--accent); color: var(--accent); }
+.toc ol { list-style: none; padding: 0; display: flex; gap: var(--s-4); overflow-x: auto; scrollbar-width: none; min-width: 0; mask-image: linear-gradient(90deg, #000 88%, transparent); }
+.toc ol::-webkit-scrollbar { display: none; }
+.toc ol a { font-size: var(--t-small); color: var(--text-dim); text-decoration: none; white-space: nowrap; display: block; padding: var(--s-1) 0; }
+.toc ol a:hover, .toc ol a.is-here { color: var(--text); }
+.toc ol a.is-here { font-weight: 600; }
+@media (min-width: 62rem) {
+  .page { grid-template-columns: 11.5rem minmax(0, 1fr); }
+  .toc { align-self: start; height: 100vh; border: 0; flex-direction: column; align-items: stretch; gap: var(--s-5); padding: var(--s-7) 0 var(--s-5); overflow-y: auto; }
+  .pages { flex-direction: column; }
+  .toc ol { flex-direction: column; gap: 0; mask-image: none; overflow: visible; border-left: 1px solid var(--border); }
+  .toc ol a { padding: var(--s-1) var(--s-3); margin-left: -1px; border-left: 2px solid transparent; }
+  .toc ol a.is-here { border-color: var(--accent); }
+}
+section { min-width: 0; scroll-margin-top: var(--s-7); display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s-5); }
+figure, header { min-width: 0; }
+figure + figure { margin-top: var(--s-4); }
+header { display: grid; gap: var(--s-4); }
+header + figure { margin-top: calc(var(--s-6) - var(--s-8)); }
+h1 { font-size: var(--t-h1); line-height: 1.18; font-weight: 600; letter-spacing: -.02em; text-wrap: balance; max-width: 15em; }
+h2 { font-size: var(--t-h2); line-height: 1.35; font-weight: 600; letter-spacing: -.01em; text-wrap: balance; }
+h3 { font-size: var(--t-body); line-height: 1.4; font-weight: 600; }
+.sec-head { display: grid; gap: var(--s-2); border-top: 1px solid var(--border); padding-top: var(--s-5); }
+.eyebrow { display: flex; align-items: center; gap: var(--s-2); font: 600 var(--t-label) var(--font-mono); color: var(--accent); }
+.eyebrow::before { content: ''; width: 1.25rem; height: 2px; background: currentColor; }
+.ve-label { font: 600 var(--t-label) var(--font-mono); color: var(--text-dim); }
+.lead { font-size: var(--t-lead); line-height: 1.6; color: var(--text-dim); max-width: 34em; }
+.lead b { color: var(--text); font-weight: 600; }
+.meta { max-width: none; font: 500 var(--t-label) var(--font-mono); color: var(--text-dim); }
+.dim { color: var(--text-dim); }
+
+/* figure: 24px blueprint grid */
+.frame { background: linear-gradient(color-mix(in srgb, var(--border) 50%, transparent) 1px, transparent 1px) 0 0 / 24px 24px, linear-gradient(90deg, color-mix(in srgb, var(--border) 50%, transparent) 1px, transparent 1px) 0 0 / 24px 24px, var(--bg); border: 1px solid var(--border); border-radius: var(--r-1); padding: var(--s-5); overflow-x: auto; }
+figcaption { color: var(--text-dim); margin-top: var(--s-3); max-width: 44em; }
+.fig-n { font: 600 var(--t-label) var(--font-mono); color: var(--text); margin-right: var(--s-2); }
+
+/* diagram kit */
+.ve-svg { width: 100%; min-width: 830px; height: auto; display: block; font: 500 17px var(--font-body); }
+.ve-n .sh { fill: url(#ve-node); stroke: var(--border-bright); stroke-width: 1.5; filter: drop-shadow(0 4px 10px var(--lift)); transition: stroke var(--fast) var(--ease), opacity var(--med) var(--ease); }
+.ve-n .lid { fill: var(--node-top); }
+.ve-n.is-key .sh { fill: color-mix(in srgb, var(--accent) 11%, var(--surface)); stroke: var(--accent); stroke-width: 2; filter: drop-shadow(0 0 14px color-mix(in srgb, var(--accent) var(--halo), transparent)); }
+.ve-n.is-dash .sh { stroke-dasharray: 5 4; }
+.ve-n text { fill: var(--text); text-anchor: middle; dominant-baseline: central; font-weight: 600; }
+.ve-n text.mono { font: 600 15px var(--font-mono); }
+.ve-n .sub { fill: var(--text-dim); font: 500 14px var(--font-mono); }
+.ve-e { fill: none; stroke: var(--text-dim); stroke-width: 1.75; marker-end: url(#ve-ah); }
+.ve-e.is-hot { stroke: var(--accent); stroke-width: 2.75; filter: drop-shadow(0 0 5px color-mix(in srgb, var(--accent) 55%, transparent)); }
+.ve-e.is-async { stroke-dasharray: 6 5; }
+.ve-e.no-ah { marker-end: none; }
+.ve-el { fill: var(--text-dim); font: 500 14px var(--font-mono); text-anchor: middle; paint-order: stroke; stroke: var(--bg); stroke-width: 5px; stroke-linejoin: round; }
+.ve-el.l { text-anchor: end; } .ve-el.r { text-anchor: start; }
+.ve-el.plain, .mrow .ve-el { stroke: none; }
+.ve-el.hi { fill: var(--text); font-weight: 600; }
+.ve-b rect { fill: none; stroke: var(--border-bright); stroke-width: 1; stroke-dasharray: 4 4; }
+.ve-b text { fill: var(--text-dim); font: 600 14px var(--font-mono); paint-order: stroke; stroke: var(--bg); stroke-width: 6px; }
+.ve-co circle { fill: var(--surface); stroke: var(--accent); stroke-width: 1.75; }
+.ve-co text { fill: var(--accent); font: 600 14px var(--font-mono); text-anchor: middle; dominant-baseline: central; }
+.ve-co.now circle { fill: var(--accent); } .ve-co.now text { fill: var(--surface); }
+.ve-dim path { fill: none; stroke-width: 1; } .ve-dim .ext { stroke: var(--border-bright); } .ve-dim .ln { stroke: var(--text-dim); }
+.ve-dim text { fill: var(--text); font: 500 14px var(--font-mono); text-anchor: middle; }
+.ve-dim.is-key .ln { stroke: var(--accent); } .ve-dim.is-key text { fill: var(--accent); }
+.bar { fill: var(--border-bright); } .bar.hot { fill: var(--accent); }
+/* matrix cells: filled, dashed and empty differ in form, not only in color */
+.do { fill: var(--accent); } .may { fill: none; stroke: var(--accent); stroke-width: 1.75; stroke-dasharray: 5 3; } .no-box { fill: none; stroke: var(--border-bright); stroke-width: 1.5; }
+.no { fill: none; stroke: var(--border-bright); stroke-width: 2; }
+.on-hot { fill: var(--bg); font: 600 14px var(--font-mono); text-anchor: middle; }
+.mrow { cursor: pointer; } .mrow .hit { fill: transparent; stroke: transparent; } .mrow:hover .hit { stroke: var(--border-bright); }
+.mrow.is-picked .hit { fill: var(--accent-dim); stroke: var(--accent); }
+.is-off .sh { stroke-dasharray: 5 4; fill: var(--bg); filter: none; opacity: .55; }
+.is-off text { fill: var(--text-dim); font-weight: 500; }
+.ve-e.is-off { opacity: .25; stroke-dasharray: 5 4; }
+
+/* linked highlighting */
+.ve-ref { text-decoration: underline dotted var(--text-dim) 1px; text-underline-offset: .22em; border-radius: var(--r-1); transition: background var(--fast) var(--ease); }
+.ve-ref.is-lit { background: var(--accent-dim); text-decoration-color: var(--accent); }
+svg.has-lit path[data-ref]:not(.is-lit), svg.has-lit g[data-ref]:not(.is-lit) .sh { opacity: .25; }
+svg.has-lit g[data-ref]:not(.is-lit) text, svg.has-lit text[data-ref]:not(.is-lit) { fill: var(--text-dim); }
+.ve-n.is-lit .sh, .ve-e.is-lit { stroke: var(--accent); }
+.ve-el.is-lit { fill: var(--text); }
+
+/* stepper */
+.ve-steps [data-s] { transition: opacity var(--slow) var(--ease); }
+.ve-steps [data-s]:not(.on) { opacity: .15; }
+.ve-steps g[data-s]:not(.on) text, .ve-steps text[data-s]:not(.on) { opacity: 0; }
+.ve-steps:not(.is-full) .ve-n.now > .sh { stroke: var(--accent); }
+.ve-steps:not(.is-full) .ve-e.now { stroke: var(--accent); stroke-width: 2.75; }
+.ve-tok { fill: var(--accent); visibility: hidden; }
+.ve-steps:not(.is-still) .ve-tok.now { visibility: visible; animation: ve-run var(--dur, 900ms) ease-in-out both; }
+@keyframes ve-run { from { offset-distance: 0%; opacity: 0; } 10%, 75% { opacity: 1; } to { offset-distance: 100%; opacity: 0; } }
+.ve-player { display: grid; grid-template-columns: auto auto minmax(0, 1fr) auto; align-items: center; gap: var(--s-2) var(--s-3); margin-top: var(--s-4); }
+.ve-cap { grid-column: 1 / -1; list-style: none; padding: 0; min-height: 3.4em; max-width: 44em; }
+.ve-cap li::before { content: attr(data-n); font: 600 var(--t-label) var(--font-mono); color: var(--accent); margin-right: var(--s-3); }
+.ve-player input { accent-color: var(--accent); min-width: 0; }
+button { font: 500 var(--t-small) var(--font-mono); color: var(--text); background: var(--surface); border: 1px solid var(--border-bright); border-radius: var(--r-1); padding: var(--s-2) var(--s-3); cursor: pointer; transition: border-color var(--fast) var(--ease); }
+button:hover, button:focus-visible { border-color: var(--accent); }
+button[aria-pressed=true] { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+.controls { display: flex; flex-wrap: wrap; gap: var(--s-2); margin-bottom: var(--s-4); }
+.readout { margin-top: var(--s-3); min-height: 1.7em; max-width: 44em; }
+.readout b { font-weight: 600; }
+
+/* grids of cells and cases */
+.kpis { display: flex; flex-wrap: wrap; gap: 1px; background: var(--border); border: 1px solid var(--border); border-radius: var(--r-1); overflow: hidden; }
+.kpi { flex: 1 1 17rem; background: var(--surface); padding: var(--s-5); display: grid; gap: var(--s-3); align-content: start; min-width: 0; }
+.kpi .val { font: 600 2.75rem/1 var(--font-body); font-variant-numeric: tabular-nums; letter-spacing: -.04em; }
+.unit { font-size: .5em; font-weight: 500; color: var(--text-dim); letter-spacing: 0; margin-left: .15em; }
+.ve-bars { width: 100%; max-width: 18rem; height: auto; font: 500 13px var(--font-mono); overflow: visible; }
+.ve-bars text { fill: var(--text-dim); dominant-baseline: central; }
+.ve-bars .hi { fill: var(--text); }
+.cases { display: grid; grid-template-columns: repeat(auto-fit, minmax(14.5rem, 1fr)); gap: var(--s-4); }
+.cases.four { grid-template-columns: repeat(auto-fit, minmax(min(24rem, 100%), 1fr)); }
+.cases.four .ve-mini { max-width: 20rem; }
+.case { background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-1); padding: var(--s-4); display: grid; gap: var(--s-3); align-content: start; min-width: 0; }
+.case p { color: var(--text-dim); font-size: var(--t-body); line-height: 1.6; }
+.case[data-st=ok] { --st: var(--ok); } .case[data-st=warn] { --st: var(--warn); } .case[data-st=risk] { --st: var(--risk); } .case[data-st=info] { --st: var(--info); } .case { --st: var(--accent); }
+.ve-mini { width: 100%; height: auto; font: 600 15px var(--font-body); }
+.ve-mini .ve-n .sh { filter: none; }
+.ve-mini .ve-n .sub, .ve-mini .ve-el { font-size: 13px; }
+.ve-mini .ve-el { stroke: var(--surface); }
+.ve-mini .is-st.ve-e { stroke: var(--st); stroke-width: 2.5; }
+.ve-mini .is-st .sh { stroke: var(--st); stroke-width: 2; }
+.chip { display: inline-flex; align-items: center; gap: var(--s-2); font: 600 var(--t-label) var(--font-mono); padding: 2px var(--s-2); border: 1px solid currentColor; border-radius: var(--r-1); white-space: nowrap; justify-self: start; }
+.chip::before { content: ''; width: .5rem; height: .5rem; background: currentColor; flex: none; }
+.chip.ok { color: var(--ok); } .chip.ok::before { border-radius: 50%; }
+.chip.warn { color: var(--warn); } .chip.warn::before { clip-path: polygon(50% 0, 100% 100%, 0 100%); }
+.chip.risk { color: var(--risk); }
+.chip.info { color: var(--info); } .chip.info::before { transform: rotate(45deg) scale(.8); }
+
+/* tables */
+.table-scroll { overflow-x: auto; border: 1px solid var(--border); border-radius: var(--r-1); background: var(--surface); }
+table { border-collapse: collapse; width: 100%; min-width: 46rem; font-size: var(--t-body); line-height: 1.55; }
+th { text-align: left; font: 600 var(--t-label) var(--font-mono); color: var(--text-dim); padding: var(--s-3) var(--s-4); border-bottom: 1px solid var(--border-bright); white-space: nowrap; }
+td { padding: var(--s-3) var(--s-4); border-top: 1px solid var(--border); vertical-align: top; }
+tbody tr:first-child td { border-top: 0; }
+td:first-child { font-weight: 600; }
+td code { overflow-wrap: normal; white-space: nowrap; }
+td .bar-in { display: block; height: 6px; background: var(--border-bright); margin-top: var(--s-2); }
+.num { font-variant-numeric: tabular-nums; }
+
+/* the catalogue card: one row per stamp */
+.stamp { display: inline-block; font: 600 var(--t-label) var(--font-mono); letter-spacing: .08em; color: var(--accent); border: 2px solid currentColor; border-radius: var(--r-1); padding: var(--s-1) var(--s-2); transform: rotate(-2deg); white-space: nowrap; }
+
+/* tool catalogue */
+.groups { display: grid; grid-template-columns: repeat(auto-fit, minmax(20rem, 1fr)); gap: var(--s-4); align-items: start; }
+.group { background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-1); padding: var(--s-4); min-width: 0; }
+.group header { display: flex; justify-content: space-between; align-items: baseline; gap: var(--s-3); border-bottom: 1px solid var(--border-bright); padding-bottom: var(--s-2); }
+.group h3 { font-family: var(--font-mono); }
+.group dl { display: grid; gap: var(--s-3); margin-top: var(--s-3); }
+.group dt { font: 600 var(--t-small) var(--font-mono); overflow-wrap: anywhere; }
+.group dd { color: var(--text-dim); line-height: 1.55; }
+@media (max-width: 30rem) { .groups { grid-template-columns: minmax(0, 1fr); } }
+
+pre { background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-1); padding: var(--s-4); overflow-x: auto; font: 400 var(--t-small)/1.65 var(--font-mono); font-variant-ligatures: none; }
+pre code { font: inherit; overflow-wrap: normal; }
+.two { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(22rem, 100%), 1fr)); gap: var(--s-4); align-items: start; }
+.two > * { min-width: 0; display: grid; gap: var(--s-2); align-content: start; }
+.tree { list-style: none; padding: 0; font: 500 var(--t-small)/1.6 var(--font-mono); display: grid; gap: var(--s-2); }
+.tree ul { list-style: none; padding-left: var(--s-5); display: grid; gap: var(--s-2); margin-top: var(--s-2); border-left: 1px solid var(--border); }
+.tree span:not(.chip) { font-family: var(--font-body); font-size: var(--t-body); color: var(--text-dim); font-weight: 400; margin-left: var(--s-2); }
+.tree .chip { margin-left: var(--s-2); }
+.terms { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(20rem, 100%), 1fr)); gap: var(--s-4) var(--s-6); }
+.terms dt { font-weight: 600; } .terms dd { color: var(--text-dim); }
+.steps { padding-left: 1.4em; display: grid; gap: var(--s-2); max-width: 42em; }
+.next { display: grid; gap: var(--s-2); background: var(--surface); border: 1px solid var(--border-bright); border-radius: var(--r-1); padding: var(--s-5); text-decoration: none; }
+.next:hover, .next:focus-visible { border-color: var(--accent); }
+.next b { font-size: var(--t-lead); color: var(--text); }
+.next span { color: var(--text-dim); }
+.sources { border-top: 1px solid var(--border); padding-top: var(--s-4); gap: var(--s-2); }
+
+.js-motion main > * { transition: opacity var(--slow) var(--ease), transform var(--slow) var(--ease); }
+.js-motion main > :not(.in) { opacity: 0; transform: translateY(1rem); }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } html { scroll-behavior: auto; } .ve-tok { display: none; } }
+@media print {
+  :root { --bg: #fff; --surface: #fff; --border: #d6e0ea; --border-bright: #818f9e; --text: #0f1a26; --text-dim: #4d6074; --accent: #a34700; --ok: #1c7443; --warn: #776300; --risk: #b0341e; --info: #145f99; --node-top: #fff; }
+  .toc ol, .ve-player button, .ve-player input, .controls { display: none; }
+  .toc { position: static; height: auto; } .page { grid-template-columns: minmax(0, 1fr); }
+  .frame { overflow: visible; background: #fff; } .ve-svg, table { min-width: 0; }
+  .frame, .case, .kpi, .group, tr { break-inside: avoid; } h2 { break-after: avoid; }
+  svg * { filter: none !important; }
+  .js-motion main > * { opacity: 1 !important; transform: none !important; }
+  .ve-steps [data-s]:not(.on), .ve-steps g[data-s]:not(.on) text, .ve-steps text[data-s]:not(.on) { opacity: 1; }
+  .ve-tok { display: none; }
+}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+<marker id="ve-ah" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="11" markerHeight="11" orient="auto"><path d="M0 0L10 5L0 10z" fill="context-stroke"/></marker>
+<linearGradient id="ve-node" x1="0" y1="0" x2="0" y2="1"><stop offset="0" style="stop-color:var(--node-top)"/><stop offset="1" style="stop-color:var(--surface)"/></linearGradient>
+</defs></svg>
+<div class="page">
+<nav class="toc" aria-label="页面与章节"><div class="pages"><a href="project-overview.html" aria-current=page>① 项目总览</a><a href="skills-workflow.html">② Skills 工作流</a></div><ol><li><a href="#principles">设计原则</a></li><li><a href="#processes">进程与入口</a></li><li><a href="#data">数据</a></li><li><a href="#intake">入库</a></li><li><a href="#retrieval">检索与阅读</a></li><li><a href="#acquisition">托管采集</a></li><li><a href="#api">API</a></li><li><a href="#identity">身份与配置</a></li><li><a href="#deploy">部署</a></li><li><a href="#code">代码地图</a></li><li><a href="#terms">术语</a></li></ol></nav>
+<main>
+<header>
+<p class="eyebrow">Agent-native Research Library</p>
+<h1>agent 负责找和读，资料库负责存和索引</h1>
+<p class="lead">这是一座供多个 agent 共用的本地论文库。<b>下载、归档和建索引都在后台进行</b>，agent 不必等它们完成，就能打开原文回答问题。</p>
+<p class="meta">版本 0.2.0 · 依据 develop@016932d · registry schema 18 · 采集协议 4 · 2026-12-25</p>
+</header>
+<figure class="ve-steps"><div class="frame"><svg class="ve-svg" viewBox="0 0 960 540" role="img" aria-label="架构图：agent 经 MCP server 查询和读取资料库；agent 自己检索公开来源并登记版本；采集 host 下载原件并交接；Worker 归档、抽取并交给 RAGFlow 解析。"><g class="ve-b"><rect x="8" y="28" width="176" height="176" rx="4"/><text x="20" y="33">agent 所在机器</text></g><g class="ve-b"><rect x="276" y="28" width="676" height="372" rx="4"/><text x="288" y="33">资料库主机</text></g><path class="ve-e " data-ref="agent mcp" data-s="1" d="M170 92H296"/><circle class="ve-tok" data-s="1" r="5" style="offset-path: path('M170 92H296')"/><text class="ve-el " data-ref="agent mcp" data-s="1" x="233" y="83">查馆藏</text><path class="ve-e " data-ref="mcp reg" data-s="1" d="M456 125H540"/><text class="ve-el " data-ref="mcp reg" data-s="1" x="498" y="116">查询</text><path class="ve-e " data-ref="agent web" data-s="2" d="M95 180V480H296"/><circle class="ve-tok" data-s="2" r="5" style="offset-path: path('M95 180V480H296')"/><text class="ve-el r" data-ref="agent web" data-s="2" x="105" y="330">自带工具检索</text><path class="ve-e " data-ref="agent mcp host" data-s="3" d="M170 125H296"/><circle class="ve-tok" data-s="3" r="5" style="offset-path: path('M170 125H296')"/><text class="ve-el " data-ref="agent mcp host" data-s="3" x="233" y="116">登记版本</text><path class="ve-e " data-ref="mcp host" data-s="3" d="M340 180V280"/><text class="ve-el l" data-ref="mcp host" data-s="3" x="330" y="235">采集账本</text><path class="ve-e is-async" data-ref="host web" data-s="4" d="M376 450V370"/><circle class="ve-tok" data-s="4" r="5" style="offset-path: path('M376 450V370')"/><text class="ve-el r" data-ref="host web" data-s="4" x="386" y="414">下载原件</text><path class="ve-e " data-ref="host arch" data-s="5" d="M456 325H540"/><circle class="ve-tok" data-s="5" r="5" style="offset-path: path('M456 325H540')"/><text class="ve-el " data-ref="host arch" data-s="5" x="498" y="316">交接</text><path class="ve-e " data-ref="host reg" data-s="5" d="M600 280V170"/><text class="ve-el r" data-ref="host reg" data-s="5" x="608" y="250">入队</text><path class="ve-e " data-ref="worker reg" data-s="6" d="M700 125H776"/><circle class="ve-tok" data-s="6" r="5" style="offset-path: path('M700 125H776')"/><text class="ve-el " data-ref="worker reg" data-s="6" x="738" y="116">领任务</text><path class="ve-e " data-ref="worker arch" data-s="6" d="M820 170V225H670V280"/><text class="ve-el " data-ref="worker arch" data-s="6" x="745" y="216">归档</text><path class="ve-e is-async" data-ref="worker rag" data-s="7" d="M880 170V280"/><circle class="ve-tok" data-s="7" r="5" style="offset-path: path('M880 170V280')"/><text class="ve-el l" data-ref="worker rag" data-s="7" x="870" y="258">解析与嵌入</text><path class="ve-e is-hot" data-ref="read arch mcp" data-s="8" d="M560 280V225H410V180"/><text class="ve-el " data-ref="read arch mcp" data-s="8" x="485" y="216">read_paper</text><path class="ve-e is-hot" data-ref="read agent mcp" data-s="8" d="M296 158H170"/><circle class="ve-tok" data-s="8" r="5" style="offset-path: path('M296 158H170')"/><text class="ve-el " data-ref="read agent mcp" data-s="8" x="233" y="149">原文</text><g class="ve-n " data-ref="agent read" data-s="0" transform="translate(20 70)"><rect class="sh" width="150" height="110" rx="4"/><text x="75.0" y="34">Agent</text><text class="sub" x="75.0" y="55">Claude Code</text><text class="sub" x="75.0" y="76">Codex · Pi</text></g><g class="ve-n is-key" data-ref="mcp read" data-s="0" transform="translate(296 70)"><rect class="sh" width="160" height="110" rx="4"/><text x="80.0" y="34">MCP server</text><text class="sub" x="80.0" y="55">32 个标准工具</text><text class="sub" x="80.0" y="76">每会话一个进程</text></g><g class="ve-n " data-ref="reg" data-s="0" transform="translate(540 80)"><path class="sh" d="M0 8V82A80.0 8 0 0 0 160 82V8"/><ellipse class="sh lid" cx="80.0" cy="8" rx="80.0" ry="8"/><text x="80.0" y="38.5">Registry</text><text class="sub" x="80.0" y="59.5">SQLite + 队列</text></g><g class="ve-n " data-ref="worker" data-s="0" transform="translate(776 80)"><rect class="sh" width="160" height="90" rx="4"/><text x="80.0" y="34.5">Worker</text><text class="sub" x="80.0" y="55.5">唯一执行后台任务</text></g><g class="ve-n " data-ref="host" data-s="0" transform="translate(296 280)"><rect class="sh" width="160" height="90" rx="4"/><text x="80.0" y="34.5">采集 host</text><text class="sub" x="80.0" y="55.5">后台下载</text></g><g class="ve-n " data-ref="arch read" data-s="0" transform="translate(540 280)"><path class="sh" d="M0 8V82A80.0 8 0 0 0 160 82V8"/><ellipse class="sh lid" cx="80.0" cy="8" rx="80.0" ry="8"/><text x="80.0" y="38.5">Archive</text><text class="sub" x="80.0" y="59.5">原件只增不改</text></g><g class="ve-n " data-ref="rag" data-s="0" transform="translate(776 280)"><rect class="sh" width="160" height="90" rx="4"/><text x="80.0" y="34.5">RAGFlow</text><text class="sub" x="80.0" y="55.5">MinerU · SPECTER3</text></g><g class="ve-n is-dash" data-ref="web" data-s="0" transform="translate(296 450)"><rect class="sh" width="404" height="60" rx="4"/><text x="202.0" y="19.5">公开来源</text><text class="sub" x="202.0" y="40.5">arXiv · DOI 出版方 · OpenReview</text></g></svg></div><div class="ve-player"><ol class="ve-cap"><li data-n="1/8">agent 先查馆藏：<code>search_local</code> 找论文，<code>get_paper</code> 查已知编号。馆里有原件就直接读。</li><li data-n="2/8">馆藏的缺口由 agent 用<b>自己的</b>搜索工具去公开来源找。资料库不限制检索，也不代劳。</li><li data-n="3/8">每个相关版本用 <code>acquisition screen</code> 登记进采集账本。这时只有意图，还没有文件。</li><li data-n="4/8">采集 host 按固定路由下载，每个来源一次只发一个请求。URL 由 host 自己拼，不接受模型给的任意地址。</li><li data-n="5/8">host 校验原件后交接：字节先落盘，导入任务再入队。此时状态是 accepted。</li><li data-n="6/8">Worker 领取任务，把文件绑定到确切的论文版本，写入归档，再抽取原生文本。</li><li data-n="7/8">Worker 把 PDF 交给 RAGFlow：MinerU 解析，SPECTER3 编码。完成后状态才是 indexed。</li><li data-n="8/8">agent 用 <code>read_paper</code> 读确切版本。第 6 步之后就能读，不必等第 7 步。只有这一步算“读过”。</li></ol><button data-go="-1" aria-label="上一步">←</button><button data-play>播放</button><input type="range" min="0" value="0" aria-label="步骤"><button data-go="1" aria-label="下一步">→</button></div><figcaption><span class="fig-n">Fig. 1</span>一篇论文从被找到到被引用要走八步。按播放逐步查看；橙色是最终的阅读路径。</figcaption></figure>
+<section id="principles"><div class="sec-head"><p class="ve-label">设计原则</p><h2>五条规则决定了其余的设计</h2></div><figure class=""><div class="cases four"><div class="case"><h3>先用馆藏，再去外面找</h3><svg class="ve-mini" viewBox="0 0 240 120" role="img" aria-label="先查馆藏，再到公开来源补缺口"><path class="ve-e is-st" d="M100 60H140"/><g class="ve-n is-st" transform="translate(4 32)"><rect class="sh" width="96" height="56" rx="4"/><text x="48.0" y="17.5">馆藏</text><text class="sub" x="48.0" y="38.5">先查</text></g><g class="ve-n " transform="translate(140 32)"><rect class="sh" width="96" height="56" rx="4"/><text x="48.0" y="17.5">公开来源</text><text class="sub" x="48.0" y="38.5">补缺口</text></g><text class="ve-el " x="120" y="18">只补缺口</text></svg></div><div class="case"><h3>收得宽，读得少</h3><svg class="ve-mini" viewBox="0 0 240 120" role="img" aria-label="收集范围大于阅读范围，示意"><text class="ve-el r" x="4" y="22">收集：所有相关的合法原件</text><rect class="bar" x="4" y="32" width="230" height="16" rx="2"/><text class="ve-el r" x="4" y="76">阅读：agent 自己挑</text><rect class="bar hot" x="4" y="86" width="74" height="16" rx="2"/></svg></div><div class="case"><h3>预算是软线，并发是硬线</h3><svg class="ve-mini" viewBox="0 0 240 120" role="img" aria-label="token 预算是软线，可以略微越过；Scout 并发是硬上限"><text class="ve-el r" x="4" y="18">token：越线后停止新探索</text><rect class="bar" x="4" y="27" width="190" height="14" rx="2"/><path class="ve-e no-ah is-async" d="M160 22V48"/><text class="ve-el r" x="4" y="76">Scout：名额用完就不能再开</text><rect x="4" y="86" width="28" height="22" rx="3" style="fill:var(--accent)"/><rect x="38" y="86" width="28" height="22" rx="3" style="fill:var(--accent)"/><rect x="72" y="86" width="28" height="22" rx="3" style="fill:var(--accent)"/><path d="M108 80V114" style="stroke:var(--text);stroke-width:3"/></svg></div><div class="case"><h3>agent 判断，库只核对</h3><svg class="ve-mini" viewBox="0 0 240 120" role="img" aria-label="agent 下结论，资料库核对并返回警告"><path class="ve-e is-st" d="M100 52H140"/><g class="ve-n " transform="translate(4 32)"><rect class="sh" width="96" height="56" rx="4"/><text x="48.0" y="17.5">agent</text><text class="sub" x="48.0" y="38.5">下结论</text></g><g class="ve-n is-st" transform="translate(140 32)"><rect class="sh" width="96" height="56" rx="4"/><text x="48.0" y="17.5">资料库</text><text class="sub" x="48.0" y="38.5">核对事实</text></g><text class="ve-el " x="120" y="18"></text><path class="ve-e is-st" d="M140 70H100"/><text class="ve-el " x="120" y="110">返回警告，不改判定</text></svg></div></div><figcaption><span class="fig-n">Fig. 2</span>收集和阅读各自决定：达到 <code>min_papers</code> 目标不是停止收集的理由，下载了也不等于要读。</figcaption></figure><p>前四条见图，第五条贯穿全库：<b>每个状态词只表示它自己</b>。下面这张“馆藏卡”是全文的词汇表。</p><figure class=""><div class="table-scroll" tabindex="0"><table><thead><tr><th>盖章</th><th>由谁盖</th><th>凭据</th><th>到这一步可以做什么</th></tr></thead><tbody><tr><td><span class="stamp">SCREENED</span></td><td>agent，经 <code>acquisition screen</code></td><td>条目 <code>key</code></td><td>只登记了意图，还没有文件</td></tr><tr><td><span class="stamp">ACCEPTED</span></td><td>MCP server 或采集 host</td><td><code>job_id</code></td><td>字节已归资料库持有，会话结束或进程重启都不丢</td></tr><tr><td><span class="stamp">ARCHIVED</span></td><td>Worker 的 <code>survey_import</code></td><td><code>version_id</code></td><td>按确切版本引用，打开 PDF</td></tr><tr><td><span class="stamp">NATIVE TEXT</span></td><td>Worker 的 <code>native_extract</code></td><td>页面文件与清单</td><td>逐页读文字、核对引文，不依赖任何模型服务</td></tr><tr><td><span class="stamp">INDEXED</span></td><td>Worker 的 <code>index</code> 与 RAGFlow</td><td>文本块数量</td><td>按语义检索；表格是 Markdown，公式是 LaTeX</td></tr><tr><td><span class="stamp">READ</span></td><td>agent，经 <code>read_paper</code></td><td>阅读记录与范围</td><td>把它当作证据引用</td></tr></tbody></table></div><figcaption><span class="fig-n">Fig. 3</span>六个章按时间先后排列，但后一个不能代替前一个。例如 indexed 的论文没人读过，就不能当作证据。</figcaption></figure></section>
+<section id="processes"><div class="sec-head"><p class="ve-label">进程与入口</p><h2>长期进程只有 Worker 和采集 host，其余按需启动</h2></div><figure class=""><div class="table-scroll" tabindex="0"><table><thead><tr><th>进程</th><th>启动命令</th><th>谁启动</th><th>负责</th><th>明确不做</th></tr></thead><tbody><tr><td>MCP server</td><td><code>research-library-mcp</code></td><td>agent 客户端，经 stdio 或 SSH</td><td>把资料库能力暴露为工具</td><td>不搜索公网，不启动 agent，不暴露删除、备份等维护操作</td></tr><tr><td>Worker</td><td><code>research-library worker</code></td><td>systemd 用户单元，通常全库一个</td><td>导入、抽取原生文本、建索引；空闲时同步检索索引</td><td>不抓取清单里的 URL</td></tr><tr><td>采集 host</td><td><code>research-library-host serve</code></td><td>systemd 用户单元，每个参与账号一个</td><td>绑定任务、下载原件、交接给 Worker</td><td>不持有模型凭据，不接受任意 URL</td></tr><tr><td>CLI</td><td><code>research-library</code></td><td>人，或获准的 agent</td><td>审计与保存 dossier、备份、迁移、诊断、部署</td><td>—</td></tr><tr><td>模型服务</td><td>Docker Compose</td><td>部署脚本</td><td>RAGFlow 存块向量，MinerU 解析 PDF，SPECTER3 编码</td><td>端口只绑定 127.0.0.1</td></tr></tbody></table></div><figcaption><span class="fig-n">Fig. 4</span>MCP 和 CLI 是同一套服务函数的两层薄包装，所以两边的行为一致。</figcaption></figure><p>“采集 host”是一个本机守护进程，和“资料库主机”（那台机器）是两回事。它的操作者命令 <code>start</code>、<code>continue</code> 可以另外提交经批准的 arXiv 查询，这属于人工操作，不会由 agent 触发。</p></section>
+<section id="data"><div class="sec-head"><p class="ve-label">数据</p><h2>原件和 Registry 是权威，索引都可以重建</h2></div><figure class=""><div class="frame"><ul class="tree">
+<li>&lt;library.home&gt;/<ul>
+<li>registry.sqlite3 <span class="chip ok">权威</span><span>论文、版本、任务和全部研究记录</span></li>
+<li>archive/blake2b/ab/&lt;digest&gt;.pdf · .txt <span class="chip ok">权威</span><span>按内容寻址；写入后设为只读，从不覆盖</span></li>
+<li>metadata/&lt;paper&gt;/&lt;version&gt;.json <span class="chip info">快照</span><span>书目元数据的副本</span></li>
+<li>acquisition-v2/ledger.sqlite <span class="chip ok">权威</span><span>采集任务、下载状态、用量；<code>staging/</code> 放下载中的文件</span></li>
+<li>native/pdfium/… <span class="chip warn">派生</span><span>逐页原生文本；删掉只会让引文核对回到待定</span></li>
+<li>search/index.sqlite3 <span class="chip warn">派生</span><span>BM25 与题名摘要向量；Worker 空闲时自动同步，不进备份</span></li></ul></li>
+<li>RAGFlow dataset <span class="chip warn">派生</span><span>PDF 块与向量；写有本库 <code>library_id</code>，别的库的 dataset 会被拒绝</span></li>
+</ul></div><figcaption><span class="fig-n">Fig. 5</span>“资料库”就是一个配置文件：<code>library.home</code> 与 <code>ragflow.primary_dataset</code> 一起决定用哪座库。内容哈希用 BLAKE2b-256。</figcaption></figure><figure class=""><div class="frame"><svg class="ve-svg" viewBox="0 0 960 500" role="img" aria-label="数据库表的四个分组：论文身份全局去重，个人记录按 Unix UID 归属，dossier 由团队共享，入库与索引表连接任务队列。"><g class="ve-b"><rect x="8" y="28" width="200" height="460" rx="4"/><text x="20" y="33">个人记录 · 按 UID</text></g><g class="ve-b"><rect x="268" y="28" width="424" height="208" rx="4"/><text x="280" y="33">论文身份 · 全局去重</text></g><g class="ve-b"><rect x="268" y="276" width="424" height="212" rx="4"/><text x="280" y="281">入库与索引</text></g><g class="ve-b"><rect x="752" y="28" width="200" height="460" rx="4"/><text x="764" y="33">团队共享记录</text></g><path class="ve-e " d="M194 186H284"/><text class="ve-el " x="239" y="177">引用</text><path class="ve-e " d="M766 186H676"/><text class="ve-el " x="721" y="177">引用</text><path class="ve-e no-ah" d="M370 116V156"/><path class="ve-e " d="M456 186H504"/><text class="ve-el " x="480" y="177">1:n</text><path class="ve-e is-async" d="M504 86H456"/><path class="ve-e " d="M590 304V216"/><text class="ve-el r" x="600" y="262">n:1</text><path class="ve-e " d="M370 364V408"/><text class="ve-el r" x="380" y="392">1:1</text><g class="ve-n " transform="translate(22 56)"><rect class="sh" width="172" height="60" rx="4"/><text class="mono" x="86.0" y="19.5">observations</text><text class="sub" x="86.0" y="40.5">发现·取得·读·引</text></g><g class="ve-n " transform="translate(22 156)"><rect class="sh" width="172" height="60" rx="4"/><text class="mono" x="86.0" y="19.5">annotations</text><text class="sub" x="86.0" y="40.5">模型写的笔记</text></g><g class="ve-n " transform="translate(22 256)"><rect class="sh" width="172" height="60" rx="4"/><text class="mono" x="86.0" y="19.5">search_runs</text><text class="sub" x="86.0" y="40.5">检索收据</text></g><g class="ve-n " transform="translate(22 356)"><rect class="sh" width="172" height="104" rx="4"/><text class="mono" x="86.0" y="31">novelty_*</text><text class="sub" x="86.0" y="52">提案 · 声明</text><text class="sub" x="86.0" y="73">证据 · 判定 · 审查</text></g><g class="ve-n " transform="translate(284 56)"><rect class="sh" width="172" height="60" rx="4"/><text class="mono" x="86.0" y="19.5">identifiers</text><text class="sub" x="86.0" y="40.5">arXiv · DOI · …</text></g><g class="ve-n " transform="translate(504 56)"><rect class="sh" width="172" height="60" rx="4"/><text class="mono" x="86.0" y="19.5">withdrawals</text><text class="sub" x="86.0" y="40.5">撤稿名单</text></g><g class="ve-n is-key" transform="translate(284 156)"><rect class="sh" width="172" height="60" rx="4"/><text class="mono" x="86.0" y="19.5">papers</text><text class="sub" x="86.0" y="40.5">题名 · 摘要</text></g><g class="ve-n is-key" transform="translate(504 156)"><rect class="sh" width="172" height="60" rx="4"/><text class="mono" x="86.0" y="19.5">versions</text><text class="sub" x="86.0" y="40.5">版本 · 内容哈希</text></g><g class="ve-n " transform="translate(284 304)"><rect class="sh" width="172" height="60" rx="4"/><text class="mono" x="86.0" y="19.5">survey_items</text><text class="sub" x="86.0" y="40.5">提交凭据</text></g><g class="ve-n " transform="translate(504 304)"><rect class="sh" width="172" height="60" rx="4"/><text class="mono" x="86.0" y="19.5">index_documents</text><text class="sub" x="86.0" y="40.5">解析状态</text></g><g class="ve-n " transform="translate(284 408)"><rect class="sh" width="172" height="60" rx="4"/><text class="mono" x="86.0" y="19.5">jobs</text><text class="sub" x="86.0" y="40.5">任务队列</text></g><g class="ve-n " transform="translate(766 56)"><rect class="sh" width="172" height="60" rx="4"/><text class="mono" x="86.0" y="19.5">dossiers</text><text class="sub" x="86.0" y="40.5">综述 · 问题清单</text></g><g class="ve-n " transform="translate(766 156)"><rect class="sh" width="172" height="60" rx="4"/><text class="mono" x="86.0" y="19.5">dossier_citations</text><text class="sub" x="86.0" y="40.5">引用的版本</text></g><g class="ve-n " transform="translate(766 256)"><rect class="sh" width="172" height="60" rx="4"/><text class="mono" x="86.0" y="19.5">dossier_pins</text><text class="sub" x="86.0" y="40.5">清单 → 综述</text></g><g class="ve-n " transform="translate(766 356)"><rect class="sh" width="172" height="60" rx="4"/><text class="mono" x="86.0" y="19.5">research_reviews</text><text class="sub" x="86.0" y="40.5">独立审查</text></g></svg></div><figcaption><span class="fig-n">Fig. 6</span>两个人提交同一篇论文时，论文和版本只有一份，各自的收据和笔记分开保存。虚线表示按编号匹配，不是外键。图中省略了辅助表。</figcaption></figure></section>
+<section id="intake"><div class="sec-head"><p class="ve-label">工作流一 · 入库</p><h2>凭据给出之前，字节已经归资料库持有</h2></div><figure class=""><div class="frame"><svg class="ve-svg" viewBox="0 0 960 480" role="img" aria-label="入库流程：submit_survey 把文件复制进收件箱，登记任务，Worker 导入并归档，再派生原生文本抽取和索引两个任务。"><path class="ve-e " d="M194 100H270"/><text class="ve-el " x="232" y="91">复制</text><path class="ve-e " d="M440 100H516"/><text class="ve-el " x="478" y="91">登记</text><path class="ve-e " d="M686 100H770"/><text class="ve-el " x="728" y="91">领取</text><path class="ve-e " d="M853 140V185H495V230"/><text class="ve-el " x="674" y="176">先归档，再派生两个任务</text><path class="ve-e " d="M400 270H340"/><text class="ve-el " x="370" y="261">派生</text><path class="ve-e " d="M590 270H650"/><text class="ve-el " x="620" y="261">派生</text><path class="ve-e " d="M245 310V390"/><text class="ve-el r" x="255" y="355">发布</text><path class="ve-e " d="M495 310V390"/><text class="ve-el r" x="505" y="355">归档</text><path class="ve-e " d="M745 310V390"/><text class="ve-el r" x="755" y="355">建块</text><g class="ve-n " transform="translate(24 60)"><rect class="sh" width="170" height="80" rx="4"/><text class="mono" x="85.0" y="29.5">submit_survey</text><text class="sub" x="85.0" y="50.5">每次 1–250 条</text></g><g class="ve-n " transform="translate(270 60)"><path class="sh" d="M0 8V72A85.0 8 0 0 0 170 72V8"/><ellipse class="sh lid" cx="85.0" cy="8" rx="85.0" ry="8"/><text x="85.0" y="33.5">收件箱</text><text class="sub" x="85.0" y="54.5">字节先落盘</text></g><g class="ve-n is-key" transform="translate(516 60)"><rect class="sh" width="170" height="80" rx="4"/><text class="mono" x="85.0" y="29.5">jobs</text><text class="sub" x="85.0" y="50.5">凭据与任务同事务</text></g><g class="ve-n " transform="translate(770 60)"><rect class="sh" width="166" height="80" rx="4"/><text x="83.0" y="29.5">Worker</text><text class="sub" x="83.0" y="50.5">租约 120 s</text></g><g class="ve-n " transform="translate(150 230)"><rect class="sh" width="190" height="80" rx="4"/><text class="mono" x="95.0" y="29.5">native_extract</text><text class="sub" x="95.0" y="50.5">PDFium 子进程</text></g><g class="ve-n " transform="translate(400 230)"><rect class="sh" width="190" height="80" rx="4"/><text class="mono" x="95.0" y="29.5">survey_import</text><text class="sub" x="95.0" y="50.5">绑定论文与版本</text></g><g class="ve-n " transform="translate(650 230)"><rect class="sh" width="190" height="80" rx="4"/><text class="mono" x="95.0" y="29.5">index</text><text class="sub" x="95.0" y="50.5">上传·解析·试检索</text></g><g class="ve-n " transform="translate(150 390)"><path class="sh" d="M0 8V64A95.0 8 0 0 0 190 64V8"/><ellipse class="sh lid" cx="95.0" cy="8" rx="95.0" ry="8"/><text x="95.0" y="29.5">原生文本</text><text class="sub" x="95.0" y="50.5">native/</text></g><g class="ve-n " transform="translate(400 390)"><path class="sh" d="M0 8V64A95.0 8 0 0 0 190 64V8"/><ellipse class="sh lid" cx="95.0" cy="8" rx="95.0" ry="8"/><text x="95.0" y="29.5">原件</text><text class="sub" x="95.0" y="50.5">archive/</text></g><g class="ve-n " transform="translate(650 390)"><path class="sh" d="M0 8V64A95.0 8 0 0 0 190 64V8"/><ellipse class="sh lid" cx="95.0" cy="8" rx="95.0" ry="8"/><text x="95.0" y="29.5">RAGFlow 数据集</text><text class="sub" x="95.0" y="50.5">块 + 向量</text></g><g class="ve-co" transform="translate(24 60)"><circle r="11"/><text>1</text></g><g class="ve-co" transform="translate(270 60)"><circle r="11"/><text>2</text></g><g class="ve-co" transform="translate(516 60)"><circle r="11"/><text>3</text></g><g class="ve-co" transform="translate(400 230)"><circle r="11"/><text>4</text></g><g class="ve-co" transform="translate(150 230)"><circle r="11"/><text>5</text></g><g class="ve-co" transform="translate(650 230)"><circle r="11"/><text>6</text></g></svg></div><figcaption><span class="fig-n">Fig. 7</span>① 提交 ② 复制进收件箱 ③ 凭据与任务同事务写入 ④ 导入 ⑤ 抽取 ⑥ 建索引。文件必须位于 <code>library.import_dirs</code> 之下。Markdown 和纯文本跳过 ⑤⑥，导入时直接建本地全文索引。</figcaption></figure><figure class=""><div class="frame"><svg class="ve-svg" viewBox="0 0 960 285" role="img" aria-label="任务状态：queued 被领取为 leased，成功为 succeeded；可重试的失败进入 retry_wait；用尽次数进入 permanent_failure，可由 retry_index 重新入队。"><path class="ve-e " d="M154 138H270"/><text class="ve-el " x="212" y="129">领取</text><path class="ve-e " d="M335 110V48H560"/><text class="ve-el " x="450" y="39">完成</text><path class="ve-e " d="M400 126H560"/><text class="ve-el " x="480" y="117">可重试的失败</text><path class="ve-e is-async" d="M560 152H400"/><text class="ve-el " x="480" y="173">到时间再领取</text><path class="ve-e " d="M335 166V222H855V166"/><text class="ve-el " x="595" y="213">次数用尽，或不可重试</text><path class="ve-e is-async" d="M915 166V268H89V166"/><text class="ve-el " x="500" y="259">索引任务：原因排除后用 retry_index 重新入队</text><g class="ve-n " transform="translate(24 110)"><rect class="sh" width="130" height="56" rx="4"/><text class="mono" x="65.0" y="28">queued</text></g><g class="ve-n is-key" transform="translate(270 110)"><rect class="sh" width="130" height="56" rx="4"/><text class="mono" x="65.0" y="28">leased</text></g><g class="ve-n " transform="translate(560 20)"><rect class="sh" width="150" height="56" rx="4"/><text class="mono" x="75.0" y="28">succeeded</text></g><g class="ve-n " transform="translate(560 110)"><rect class="sh" width="150" height="56" rx="4"/><text class="mono" x="75.0" y="28">retry_wait</text></g><g class="ve-n " transform="translate(760 110)"><rect class="sh" width="190" height="56" rx="4"/><text class="mono" x="95.0" y="28">permanent_failure</text></g></svg></div><figcaption><span class="fig-n">Fig. 8</span>重跑同一个任务是安全的：Worker 可以在任意时刻被杀掉，另一个 Worker 会在租约过期后接手。</figcaption></figure><figure class=""><div class="kpis">
+<div class="kpi"><span class="ve-label">自身出错：最多尝试</span><span class="val">5<span class="unit">次</span></span><svg class="ve-bars" viewBox="0 0 260 96" role="img" aria-label="内部错误的退避间隔依次为 15、30、60、120 秒"><text class="" x="0" y="12">第 1 次后</text><rect class="bar" x="66" y="5" width="16" height="14" rx="2"/><text class="" x="88" y="12">15 s</text><text class="" x="0" y="36">第 2 次后</text><rect class="bar" x="66" y="29" width="32" height="14" rx="2"/><text class="" x="104" y="36">30 s</text><text class="" x="0" y="60">第 3 次后</text><rect class="bar" x="66" y="53" width="65" height="14" rx="2"/><text class="" x="137" y="60">60 s</text><text class="hi" x="0" y="84">第 4 次后</text><rect class="bar hot" x="66" y="77" width="130" height="14" rx="2"/><text class="hi" x="202" y="84">120 s</text></svg></div>
+<div class="kpi"><span class="ve-label">依赖中断：单独计数，最多</span><span class="val">40<span class="unit">次</span></span><svg class="ve-bars" viewBox="0 0 260 48" role="img" aria-label="自身出错最多 5 次，依赖中断最多 40 次"><text class="" x="0" y="12">自身出错</text><rect class="bar" x="66" y="5" width="16" height="14" rx="2"/><text class="" x="88" y="12">5 次</text><text class="hi" x="0" y="36">依赖中断</text><rect class="bar hot" x="66" y="29" width="130" height="14" rx="2"/><text class="hi" x="202" y="36">40 次</text></svg></div>
+<div class="kpi"><span class="ve-label">Worker 崩溃后，任务最迟释放</span><span class="val">120<span class="unit">s</span></span><svg class="ve-bars" viewBox="0 0 260 48" role="img" aria-label="每 40 秒续租一次，租约 120 秒"><text class="" x="0" y="12">续租间隔</text><rect class="bar" x="66" y="5" width="43" height="14" rx="2"/><text class="" x="115" y="12">40 s</text><text class="hi" x="0" y="36">租约</text><rect class="bar hot" x="66" y="29" width="130" height="14" rx="2"/><text class="hi" x="202" y="36">120 s</text></svg></div></div><figcaption><span class="fig-n">Fig. 9</span>RAGFlow 停机不会耗掉论文自己的重试次数。图中为代码默认值。</figcaption></figure><p>Worker 优先处理本地任务：导入在先，抽取其次，索引最后。连续 4 个导入后会先让一次抽取，连续 16 个本地任务后会先让一次索引，所以没有哪一类会一直等。</p></section>
+<section id="retrieval"><div class="sec-head"><p class="ve-label">工作流二 · 检索与阅读</p><h2>没有全文的论文也能找到，但命中只是线索</h2></div><figure class=""><div class="controls" id="modes" role="group" aria-label="检索模式"></div><div class="frame"><svg class="ve-svg" id="legs" viewBox="0 0 960 360" role="img" aria-label="检索：查询同时走最多四路排名，按名次融合后返回结果。论文级检索用全部四路，段落级不用题名摘要向量，仅本地模式只用 BM25 和文本快照。"><path class="ve-e " data-leg="dense" d="M126 189H180V48H230"/><path class="ve-e " data-leg="pv" d="M126 189H180V136H230"/><path class="ve-e " data-leg="bm" d="M126 189H180V224H230"/><path class="ve-e " data-leg="text" d="M126 189H180V312H230"/><path class="ve-e " data-leg="dense" d="M490 48H550V189H610"/><path class="ve-e " data-leg="pv" d="M490 136H550V189H610"/><path class="ve-e " data-leg="bm" d="M490 224H550V189H610"/><path class="ve-e " data-leg="text" d="M490 312H550V189H610"/><path class="ve-e is-hot" d="M770 189H820"/><g class="ve-n " transform="translate(16 154)"><rect class="sh" width="110" height="70" rx="4"/><text x="55.0" y="35">查询</text></g><g class="ve-n " transform="translate(230 16)" data-leg="dense"><rect class="sh" width="260" height="64" rx="4"/><text x="130.0" y="21.5">正文块向量</text><text class="sub" x="130.0" y="42.5">RAGFlow 服务</text></g><g class="ve-n " transform="translate(230 104)" data-leg="pv"><rect class="sh" width="260" height="64" rx="4"/><text x="130.0" y="21.5">题名摘要向量</text><text class="sub" x="130.0" y="42.5">SPECTER3 · 每篇一个</text></g><g class="ve-n " transform="translate(230 192)" data-leg="bm"><rect class="sh" width="260" height="64" rx="4"/><text x="130.0" y="21.5">BM25</text><text class="sub" x="130.0" y="42.5">本地词面索引</text></g><g class="ve-n " transform="translate(230 280)" data-leg="text"><rect class="sh" width="260" height="64" rx="4"/><text x="130.0" y="21.5">文本快照</text><text class="sub" x="130.0" y="42.5">本地全文索引</text></g><g class="ve-n is-key" transform="translate(610 139)"><rect class="sh" width="160" height="100" rx="4"/><text x="80.0" y="29">按名次融合</text><text class="sub" x="80.0" y="50">不比较分数</text><text class="sub" x="80.0" y="71">RRF · k = 10</text></g><g class="ve-n " transform="translate(820 139)"><rect class="sh" width="124" height="100" rx="4"/><text x="62.0" y="39.5">结果</text><text class="sub" x="62.0" y="60.5">线索</text></g></svg></div><p class="readout" id="mode-text"><b>level="paper"</b>：四路都参与，每篇论文最多附 3 段匹配。用来回答“馆里有没有这篇”。</p><figcaption><span class="fig-n">Fig. 10</span>切换模式，看哪几路参与排名。论文级检索会先把两路向量交替合并成一路，再与 BM25 融合。</figcaption></figure><figure class=""><div class="frame"><svg class="ve-svg" viewBox="0 0 960 250" role="img" aria-label="留出查询集的论文召回率 recall@10：全部 0.550 到 0.950；只有摘要 0 到 1.000；换个说法 0.950 不变；罕见术语 0.700 到 0.900"><text class="ve-el r hi" x="0" y="36">全部 60 个查询</text><rect class="bar" x="210" y="10" width="352" height="16" rx="2"/><text class="ve-el r" x="572" y="23">0.550 之前</text><rect class="bar hot" x="210" y="30" width="608" height="16" rx="2"/><text class="ve-el r hi" x="828" y="43">0.950</text><text class="ve-el r" x="0" y="98">只有摘要的论文 · 20</text><rect class="bar" x="210" y="72" width="2" height="16" rx="2"/><text class="ve-el r" x="220" y="85">0.000 之前</text><rect class="bar hot" x="210" y="92" width="640" height="16" rx="2"/><text class="ve-el r hi" x="860" y="105">1.000</text><text class="ve-el r" x="0" y="160">换个说法问 · 20</text><rect class="bar" x="210" y="134" width="608" height="16" rx="2"/><text class="ve-el r" x="828" y="147">0.950 之前</text><rect class="bar hot" x="210" y="154" width="608" height="16" rx="2"/><text class="ve-el r hi" x="828" y="167">0.950</text><text class="ve-el r" x="0" y="222">罕见术语 · 20</text><rect class="bar" x="210" y="196" width="448" height="16" rx="2"/><text class="ve-el r" x="668" y="209">0.700 之前</text><rect class="bar hot" x="210" y="216" width="576" height="16" rx="2"/><text class="ve-el r hi" x="796" y="229">0.900</text></svg></div><figcaption><span class="fig-n">Fig. 11</span>加入题名摘要向量和本地 BM25 后，60 个留出查询的 recall@10 从 0.550 升到 0.950。查询由一个 agent 编写，每个只有一篇目标论文，所以它衡量“能否找回已知论文”，不衡量其他结果是否有用。</figcaption></figure><figure class=""><div class="cases four"><div class="case" data-st=info><span class="chip info">导航</span><h3>outline=true</h3><p>列出每页的标题、图表和算法说明。用来定位，不算阅读，也不能引用。</p></div><div class="case" data-st=ok><span class="chip ok">物理页</span><h3>source="native"</h3><p>PDF 自带的文字，按物理页和偏移定位。全程本地，扫描件可能没有文字。</p></div><div class="case" data-st=ok><span class="chip ok">解析页</span><h3>source="index"</h3><p>MinerU 的结果，表格为 Markdown，公式为 LaTeX。页码是解析器的位置，未必等于物理页。</p></div><div class="case" data-st=ok><span class="chip ok">行号</span><h3>line_start / line_end</h3><p>博客、仓库文档等文本快照按行读取。</p></div></div><figcaption><span class="fig-n">Fig. 12</span>同一篇论文有不同的坐标系。outline 和 native 命中用 <code>native</code> 打开，其他 PDF 命中用 <code>index</code> 打开，页码不能互相套用。</figcaption></figure><p>某一路不可用时，返回里的 <code>legs</code> 会写明缺了什么。这时“没搜到”不能说成“没有”。</p></section>
+<section id="acquisition"><div class="sec-head"><p class="ve-label">工作流三 · 托管采集</p><h2>agent 只登记版本，下载由采集 host 完成</h2></div><figure class=""><div class="frame"><svg class="ve-svg" viewBox="0 0 960 400" role="img" aria-label="采集条目的状态：screen 登记后为 pending；馆藏已有则 reused；下载并校验后 verified，交接为 accepted，导入后 archived；暂时失败重试；无法取得为 unavailable，可能找到 arXiv 预印本。"><path class="ve-e " d="M136 150H200"/><text class="ve-el " x="168" y="141">登记</text><path class="ve-e " d="M330 135H380V50H430"/><text class="ve-el r" x="390" y="92">馆藏已有</text><path class="ve-e is-hot" d="M330 150H430"/><text class="ve-el " x="407" y="141">下载</text><path class="ve-e " d="M330 165H380V246H430"/><text class="ve-el r" x="390" y="210">暂时失败</text><path class="ve-e is-async" d="M430 268H300V180"/><text class="ve-el r" x="310" y="289">到时间重试</text><path class="ve-e " d="M255 180V340H430"/><text class="ve-el " x="342" y="331">无法取得</text><path class="ve-e is-async" d="M430 366H225V180"/><text class="ve-el " x="327" y="387">原因消除，重排一次</text><path class="ve-e is-hot" d="M560 150H650"/><text class="ve-el " x="605" y="141">交接</text><path class="ve-e is-hot" d="M780 150H836"/><text class="ve-el " x="808" y="141">导入</text><path class="ve-e is-async" d="M560 350H650"/><text class="ve-el " x="605" y="341">找替身</text><g class="ve-n " transform="translate(16 120)"><rect class="sh" width="120" height="60" rx="4"/><text class="mono" x="60.0" y="19.5">screen</text><text class="sub" x="60.0" y="40.5">agent</text></g><g class="ve-n " transform="translate(200 120)"><rect class="sh" width="130" height="60" rx="4"/><text class="mono" x="65.0" y="30">pending</text></g><g class="ve-n " transform="translate(430 20)"><rect class="sh" width="130" height="60" rx="4"/><text class="mono" x="65.0" y="19.5">reused</text><text class="sub" x="65.0" y="40.5">不用下载</text></g><g class="ve-n is-key" transform="translate(430 120)"><rect class="sh" width="130" height="60" rx="4"/><text class="mono" x="65.0" y="19.5">verified</text><text class="sub" x="65.0" y="40.5">已校验</text></g><g class="ve-n " transform="translate(430 226)"><rect class="sh" width="130" height="60" rx="4"/><text class="mono" x="65.0" y="30">retry_wait</text></g><g class="ve-n " transform="translate(430 320)"><rect class="sh" width="130" height="60" rx="4"/><text class="mono" x="65.0" y="30">unavailable</text></g><g class="ve-n " transform="translate(650 120)"><rect class="sh" width="130" height="60" rx="4"/><text class="mono" x="65.0" y="19.5">accepted</text><text class="sub" x="65.0" y="40.5">有 job_id</text></g><g class="ve-n " transform="translate(836 120)"><rect class="sh" width="112" height="60" rx="4"/><text class="mono" x="56.0" y="30">archived</text></g><g class="ve-n is-dash" transform="translate(650 320)"><rect class="sh" width="298" height="60" rx="4"/><text x="149.0" y="19.5">arXiv 预印本</text><text class="sub" x="149.0" y="40.5">单独成条，原版本仍列为缺失</text></g></svg></div><figcaption><span class="fig-n">Fig. 13</span>橙色是正常路径。失败会区分“等等就好”和“等也没用”，后者要等原因消失才会重排，而且每个原因只重排一次。</figcaption></figure><figure class=""><div class="table-scroll" tabindex="0"><table><thead><tr><th>登记的编号</th><th>host 实际下载</th><th>所需来源</th></tr></thead><tbody><tr><td>arXiv 编号</td><td>指定的版本；没写版本时，取任务截止日当天或之前的最新版</td><td><code>arxiv</code></td></tr><tr><td>ACL Anthology、Zenodo、Research Square 的 DOI</td><td>出版方自己的公开文件</td><td><code>doi</code></td></tr><tr><td>其他 DOI，或 <code>openalex:</code> 编号</td><td>OpenAlex 列出的出版版 PDF，且主机在固定名单内</td><td><code>doi</code></td></tr><tr><td>ACL、NeurIPS、PMLR、CVF 的论文页</td><td>按该站点规则重新拼出的地址</td><td><code>doi</code></td></tr><tr><td><code>openreview:</code> 编号</td><td>公开 PDF，用本人账号的登录令牌读取</td><td><code>openreview</code></td></tr><tr><td><code>s2:</code>、其他 URL、私有文件</td><td>不下载，在 <code>details</code> 里给出链接</td><td>—</td></tr></tbody></table></div><figcaption><span class="fig-n">Fig. 14</span>来源由本人在 <code>user.yaml</code> 的 <code>research.providers</code> 里开启。它只决定从哪里下载，不限制 agent 去哪里搜索。</figcaption></figure><figure class=""><div class="frame"><svg class="ve-svg" viewBox="0 0 960 165" role="img" aria-label="请求节奏：arXiv 两次请求至少间隔 3 秒，其他来源至少 1 秒"><text class="ve-el r hi" x="0" y="36">arXiv</text><text class="ve-el r hi" x="0" y="116">其他来源</text><path d="M120 31H940M120 111H940" style="stroke:var(--border-bright);stroke-width:1;fill:none"/><circle cx="130" cy="31" r="6" style="fill:var(--accent)"/><circle cx="370" cy="31" r="6" style="fill:var(--accent)"/><circle cx="610" cy="31" r="6" style="fill:var(--accent)"/><circle cx="850" cy="31" r="6" style="fill:var(--accent)"/><circle cx="130" cy="111" r="5" style="fill:var(--text-dim)"/><circle cx="210" cy="111" r="5" style="fill:var(--text-dim)"/><circle cx="290" cy="111" r="5" style="fill:var(--text-dim)"/><circle cx="370" cy="111" r="5" style="fill:var(--text-dim)"/><circle cx="450" cy="111" r="5" style="fill:var(--text-dim)"/><circle cx="530" cy="111" r="5" style="fill:var(--text-dim)"/><circle cx="610" cy="111" r="5" style="fill:var(--text-dim)"/><circle cx="690" cy="111" r="5" style="fill:var(--text-dim)"/><circle cx="770" cy="111" r="5" style="fill:var(--text-dim)"/><circle cx="850" cy="111" r="5" style="fill:var(--text-dim)"/><circle cx="930" cy="111" r="5" style="fill:var(--text-dim)"/><g class="ve-dim is-key"><path class="ext" d="M130 42V61M370 42V61"/><path class="ln" d="M130 56H370M126 60l8-8M366 60l8-8"/><text x="250.0" y="76">≥ 3 s</text></g><g class="ve-dim"><path class="ext" d="M130 122V141M210 122V141"/><path class="ln" d="M130 136H210M126 140l8-8M206 140l8-8"/><text x="170.0" y="156">≥ 1 s</text></g></svg></div><figcaption><span class="fig-n">Fig. 15</span>每个来源同一时间只有一个请求，并遵守对方的 <code>Retry-After</code>。遇到机器人验证就停止，不破解也不绕过。</figcaption></figure><figure class=""><div class="cases four"><div class="case" data-st=risk><span class="chip risk">withdrawn</span><h3>撤稿或撤回</h3><p>任何版本都不下载。论文从检索和任务中隐藏，记录不删除，<code>get_paper</code> 会说明原因。</p></div><div class="case" data-st=warn><span class="chip warn">login_required</span><h3>需要登录</h3><p>用户自己在终端运行 <code>openreview login</code>。agent 不得索要密码或令牌。</p></div><div class="case" data-st=warn><span class="chip warn">challenge</span><h3>出现人机验证</h3><p>本次尝试立即结束，条目记为无法取得。</p></div><div class="case" data-st=ok><span class="chip ok">reused</span><h3>人工补件</h3><p>人用浏览器下载后，以同一编号提交。host 发现馆藏已有，自动改记为 reused。</p></div></div><figcaption><span class="fig-n">Fig. 16</span>取不到的原件会明确列出，不会悄悄换成别的版本。</figcaption></figure><p>agent 如何取得任务、何时可以绑定，见 <a href="skills-workflow.html#bind">Skills 工作流：取得任务</a>。</p></section>
+<section id="api"><div class="sec-head"><p class="ve-label">API</p><h2>MCP 给 agent 用，CLI 留给审计、保存和维护</h2></div><figure class=""><div class="frame"><svg class="ve-svg" viewBox="0 0 960 120" role="img" aria-label="MCP 工具分组：core 8，intake 5，research 12，novelty 7，合计 32 个标准工具；dossier-write 5 个需显式开启"><g transform="translate(6 0)"><rect x="1" y="6" width="196" height="40" rx="3" style="fill:var(--node-top);stroke:var(--border-bright)"/><text class="ve-el hi" x="99.0" y="31">8</text><text class="ve-el" x="99.0" y="68">core</text><rect x="201" y="6" width="121" height="40" rx="3" style="fill:var(--node-top);stroke:var(--border-bright)"/><text class="ve-el hi" x="261.5" y="31">5</text><text class="ve-el" x="261.5" y="68">intake</text><rect x="326" y="6" width="296" height="40" rx="3" style="fill:var(--node-top);stroke:var(--border-bright)"/><text class="ve-el hi" x="474.0" y="31">12</text><text class="ve-el" x="474.0" y="68">research</text><rect x="626" y="6" width="171" height="40" rx="3" style="fill:var(--node-top);stroke:var(--border-bright)"/><text class="ve-el hi" x="711.5" y="31">7</text><text class="ve-el" x="711.5" y="68">novelty</text><rect x="813" y="6" width="121" height="40" rx="3" style="fill:none;stroke:var(--border-bright);stroke-dasharray:4 4"/><text class="ve-el hi" x="873.5" y="31">5</text><text class="ve-el" x="873.5" y="68">dossier-write</text><g class="ve-dim is-key"><path class="ext" d="M0 84V97M797 84V97"/><path class="ln" d="M0 92H797M-4 96l8-8M793 96l8-8"/><text x="398.5" y="112">默认 full：32 个标准工具</text></g></g></svg></div><figcaption><span class="fig-n">Fig. 17</span>工具分组只控制注册哪些工具，不是数据权限。用 <code>--profile core --profile intake</code> 这样的参数组合分组。</figcaption></figure><figure class=""><div class="groups"><div class="group"><header><h3>core</h3><span class="ve-label">检索与阅读 · 8</span></header><dl><div><dt>search_local</dt><dd>按论文或段落检索馆藏</dd></div><div><dt>find_similar_papers</dt><dd>找题名和摘要最接近的论文</dd></div><div><dt>get_paper</dt><dd>解析编号，看版本与状态</dd></div><div><dt>read_paper</dt><dd>有界读取原文，并自动记录阅读</dd></div><div><dt>search_annotations</dt><dd>搜索模型写的笔记（不是证据）</dd></div><div><dt>list_dossiers · get_dossier</dt><dd>查看领域综述与问题清单</dd></div><div><dt>record_access</dt><dd>补记引用等其他行为</dd></div></dl></div><div class="group"><header><h3>intake</h3><span class="ve-label">提交与进度 · 5</span></header><dl><div><dt>submit_survey</dt><dd>提交文件、元数据或笔记，逐条给凭据</dd></div><div><dt>get_survey_status</dt><dd>找回某次提交的凭据</dd></div><div><dt>get_progress</dt><dd>一个项目的入库快照，不用于轮询</dd></div><div><dt>get_ingestion_status</dt><dd>查单个任务或版本</dd></div><div><dt>retry_index</dt><dd>让失败的索引任务重新入队</dd></div></dl></div><div class="group"><header><h3>research</h3><span class="ve-label">任务与记录 · 12</span></header><dl><div><dt>acquisition</dt><dd>绑定任务、登记、读取、发布</dd></div><div><dt>get_research_policy</dt><dd>模型与审查者的派发提示</dd></div><div><dt>record_search_receipt(s) · get_search_receipts</dt><dd>保存和回看检索收据（3 个）</dd></div><div><dt>save_annotation</dt><dd>保存带依据的笔记</dd></div><div><dt>audit_dossier</dt><dd>核对草稿的引用和引文</dd></div><div><dt>record_research_review · get_research_reviews</dt><dd>记录和查看独立审查</dd></div><div><dt>plan_refresh</dt><dd>列出更新时要重跑的检索</dd></div><div><dt>select_working_pair · plan_working_refresh</dt><dd>选用和更新工作版 dossier</dd></div></dl></div><div class="group"><header><h3>novelty</h3><span class="ve-label">新颖性核查 · 7</span></header><dl><div><dt>get_novelty_state</dt><dd>读取或续做一个提案</dd></div><div><dt>save_claims</dt><dd>冻结提案和逐条声明</dd></div><div><dt>save_evidence</dt><dd>保存原文摘录并机器核对</dd></div><div><dt>save_assessment</dt><dd>保存判定，返回证据不足的警告</dd></div><div><dt>export_review_packet</dt><dd>导出给审查者的材料，不含判定</dd></div><div><dt>save_review</dt><dd>记录跨模型家族的审查</dd></div><div><dt>export_novelty_report</dt><dd>生成判定表和覆盖说明</dd></div></dl></div><div class="group"><header><h3>dossier-write</h3><span class="ve-label">需显式开启 · 5</span></header><dl><div><dt>freeze_working_brief</dt><dd>检索前冻结范围和路线</dd></div><div><dt>stage_dossier</dt><dd>暂存草稿，15 分钟过期</dd></div><div><dt>save_draft_pair</dt><dd>原子保存一对草稿</dd></div><div><dt>draft_receipt</dt><dd>找回已提交的凭据</dd></div><div><dt>validate_working_pair</dt><dd>校验确切版本，不等于确认</dd></div></dl></div></div><figcaption><span class="fig-n">Fig. 18</span>全部 37 个工具。失败统一返回 <code>code: message</code>，内部细节只进日志。</figcaption></figure><h3>常用调用</h3><div class="two"><div><p class="ve-label">检索，然后读确切版本</p><pre tabindex="0"><code>search_local(query=&quot;optimizer states&quot;, level=&quot;paper&quot;)
+get_paper(&quot;arxiv:2110.02861&quot;)
+read_paper(paper_id, version_id=…, outline=true)
+read_paper(paper_id, version_id=…, source=&quot;native&quot;, page=4)</code></pre></div><div><p class="ve-label">提交一份自己取得的原件</p><pre tabindex="0"><code>submit_survey(
+  submission_id=&quot;survey-1&quot;, project=&quot;optimizers&quot;,
+  items=[{&quot;item_id&quot;: &quot;p1&quot;, &quot;source_kind&quot;: &quot;paper&quot;,
+    &quot;source_url&quot;: &quot;https://arxiv.org/abs/2110.02861&quot;,
+    &quot;identifiers&quot;: [&quot;arxiv:2110.02861&quot;],
+    &quot;version_label&quot;: &quot;v2&quot;,
+    &quot;path&quot;: &quot;/allowed/inbox/p1.pdf&quot;,
+    &quot;media_type&quot;: &quot;application/pdf&quot;}])</code></pre></div></div><figure class=""><div class="table-scroll" tabindex="0"><table><thead><tr><th><code>op</code></th><th>作用</th></tr></thead><tbody><tr><td><code>bind</code></td><td>取得任务</td></tr><tr><td><code>holdings</code></td><td>翻页查看馆藏元数据</td></tr><tr><td><code>local</code></td><td>检索馆藏</td></tr><tr><td><code>screen</code></td><td>登记一个版本</td></tr><tr><td><code>adjudicate</code></td><td>合并或撤下条目</td></tr><tr><td><code>progress</code></td><td>各阶段计数</td></tr><tr><td><code>details</code></td><td>逐条明细</td></tr><tr><td><code>retry</code></td><td>重排失败的索引</td></tr><tr><td><code>read</code></td><td>导入前先读已校验的原文</td></tr><tr><td><code>page</code></td><td>取操作者的检索页</td></tr><tr><td><code>publish</code></td><td>登记回答快照</td></tr></tbody></table></div><figcaption><span class="fig-n">Fig. 19</span><code>acquisition(run, command)</code> 用一个工具承载 11 种操作。首次用 <code>run="auto"</code> 绑定，之后使用返回的私有 <code>run</code>。</figcaption></figure><figure class=""><div class="table-scroll" tabindex="0"><table><thead><tr><th>CLI 命令</th><th>用途</th></tr></thead><tbody><tr><td><code>doctor</code> · <code>status</code> · <code>index-progress</code></td><td>检查服务、队列和索引状态</td></tr><tr><td><code>search</code> · <code>similar</code> · <code>get</code> · <code>read</code> · <code>import</code></td><td>不经 agent 直接使用资料库</td></tr><tr><td><code>audit</code> · <code>dossier save-pair</code> · <code>refresh plan</code> · <code>novelty</code> · <code>review</code></td><td>审计草稿，保存研究记录</td></tr><tr><td><code>worker</code> · <code>reindex</code> · <code>retry</code> · <code>search-index sync</code> · <code>native</code></td><td>运行和修复后台处理</td></tr><tr><td><code>backup</code> · <code>restore</code> · <code>relocate</code> · <code>verify-archive</code></td><td>备份、搬迁和完整性检查</td></tr><tr><td><code>acquisition</code> · <code>openreview</code> · <code>withdrawals</code></td><td>采集安装、登录和撤稿检查</td></tr><tr><td><code>deploy</code> · <code>export</code></td><td>部署，导出 BibTeX 与 Material Passport</td></tr><tr><td><code>research-library-host</code></td><td><code>serve</code>、<code>health</code>、<code>start</code>、<code>continue</code>、<code>cancel</code> 等，仅限操作者</td></tr></tbody></table></div><figcaption><span class="fig-n">Fig. 20</span>确认 dossier、备份和搬迁只能走 CLI，没有对应的 MCP 工具。</figcaption></figure></section>
+<section id="identity"><div class="sec-head"><p class="ve-label">身份与配置</p><h2>身份就是 Unix 账号，没有另一套用户系统</h2></div><figure class=""><div class="frame"><svg class="ve-svg" viewBox="0 0 960 210" role="img" aria-label="Alice 和 Bob 用相同的提交编号提交相同文件，得到各自的收据，但归档只有一份"><path class="ve-e " d="M150 60H250"/><text class="ve-el " x="200" y="51">survey-1</text><path class="ve-e " d="M150 160H250"/><text class="ve-el " x="200" y="151">survey-1</text><path class="ve-e " d="M450 60H560V95H640"/><path class="ve-e " d="M450 160H560V125H640"/><text class="ve-el " x="505" y="51">归档</text><text class="ve-el " x="505" y="181">归档</text><g class="ve-n " transform="translate(20 30)"><rect class="sh" width="130" height="60" rx="4"/><text x="65.0" y="19.5">Alice</text><text class="sub" x="65.0" y="40.5">UID 1001</text></g><g class="ve-n " transform="translate(20 130)"><rect class="sh" width="130" height="60" rx="4"/><text x="65.0" y="19.5">Bob</text><text class="sub" x="65.0" y="40.5">UID 1002</text></g><g class="ve-n " transform="translate(250 30)"><rect class="sh" width="200" height="60" rx="4"/><text x="100.0" y="19.5">Alice 的收据</text><text class="sub" x="100.0" y="40.5">自己的 job</text></g><g class="ve-n " transform="translate(250 130)"><rect class="sh" width="200" height="60" rx="4"/><text x="100.0" y="19.5">Bob 的收据</text><text class="sub" x="100.0" y="40.5">自己的 job</text></g><g class="ve-n is-key" transform="translate(640 65)"><path class="sh" d="M0 8V82A140.0 8 0 0 0 280 82V8"/><ellipse class="sh lid" cx="140.0" cy="8" rx="140.0" ry="8"/><text x="140.0" y="38.5">同一份原件</text><text class="sub" x="140.0" y="59.5">论文、版本、索引各一份</text></g></svg></div><figcaption><span class="fig-n">Fig. 21</span>两个人用了同一个提交编号也不会混。归属取自进程的真实 UID，不接受调用参数里自称的身份。它用来标注贡献，不是安全边界：能写资料库文件的人都属于同一个互信团队。</figcaption></figure><figure class=""><div class="table-scroll" tabindex="0"><table><thead><tr><th>文件</th><th>所在位置</th><th>内容</th><th>权限</th></tr></thead><tbody><tr><td>资料库配置</td><td><code>/etc/anrl/config.yaml</code>，或由 <code>RESEARCH_LIBRARY_CONFIG</code> 指定</td><td>库的位置、导入目录、服务地址、抽取上限</td><td>操作者维护，成员只读</td></tr><tr><td>个人设置</td><td><code>~/.config/research-library/user.yaml</code></td><td>下载来源、token 预算、广度目标、Scout 与审查模型</td><td>0600</td></tr><tr><td>密钥</td><td><code>~/.config/research-library/secrets.env</code></td><td>RAGFlow 等服务的 API key</td><td>0600，不写进 YAML</td></tr><tr><td>客户端选择</td><td><code>~/.config/research-library/client.toml</code></td><td>连接哪台资料库主机</td><td>放在 agent 所在的机器</td></tr></tbody></table></div><figcaption><span class="fig-n">Fig. 22</span>没有 <code>user.yaml</code> 时，检索和阅读照常可用，只是没有托管采集。</figcaption></figure></section>
+<section id="deploy"><div class="sec-head"><p class="ve-label">部署</p><h2>一条命令安装，一条命令发布</h2></div><figure class=""><div class="frame"><svg class="ve-svg" viewBox="0 0 960 270" role="img" aria-label="两条部署流程：deploy 在本机安装全套服务；deploy --publish 在共享主机上构建、检查、切换并重启"><text class="ve-el r hi" x="16" y="22">research-library deploy — 在本机装一套</text><path class="ve-e " d="M152 73H174"/><path class="ve-e " d="M310 73H333"/><path class="ve-e " d="M469 73H491"/><path class="ve-e " d="M627 73H650"/><path class="ve-e " d="M786 73H808"/><g class="ve-n " transform="translate(16 38)"><rect class="sh" width="136" height="70" rx="4"/><text x="68.0" y="24.5">合并配置</text><text class="sub" x="68.0" y="45.5">默认+本地覆盖</text></g><g class="ve-n " transform="translate(174 38)"><rect class="sh" width="136" height="70" rx="4"/><text x="68.0" y="24.5">选加速器</text><text class="sub" x="68.0" y="45.5">CUDA→ROCm→CPU</text></g><g class="ve-n " transform="translate(333 38)"><rect class="sh" width="136" height="70" rx="4"/><text x="68.0" y="24.5">起模型服务</text><text class="sub" x="68.0" y="45.5">固定版本</text></g><g class="ve-n " transform="translate(491 38)"><rect class="sh" width="136" height="70" rx="4"/><text x="68.0" y="24.5">写运行配置</text><text class="sub" x="68.0" y="45.5">首次改动留备份</text></g><g class="ve-n " transform="translate(650 38)"><rect class="sh" width="136" height="70" rx="4"/><text x="68.0" y="24.5">装 Worker</text><text class="sub" x="68.0" y="45.5">systemd 用户级</text></g><g class="ve-n " transform="translate(808 38)"><rect class="sh" width="136" height="70" rx="4"/><text x="68.0" y="24.5">注册 MCP</text><text class="sub" x="68.0" y="45.5">已装的客户端</text></g><text class="ve-el r hi" x="16" y="168">deploy --publish — 向共享主机发布一个提交</text><path class="ve-e " d="M152 219H174"/><path class="ve-e " d="M310 219H333"/><path class="ve-e " d="M469 219H491"/><path class="ve-e " d="M627 219H650"/><path class="ve-e " d="M786 219H808"/><g class="ve-n " transform="translate(16 184)"><rect class="sh" width="136" height="70" rx="4"/><text x="68.0" y="24.5">干净的提交</text><text class="sub" x="68.0" y="45.5">否则拒绝</text></g><g class="ve-n " transform="translate(174 184)"><rect class="sh" width="136" height="70" rx="4"/><text x="68.0" y="24.5">构建版本目录</text><text class="sub" x="68.0" y="45.5">按提交号命名</text></g><g class="ve-n is-key" transform="translate(333 184)"><rect class="sh" width="136" height="70" rx="4"/><text x="68.0" y="24.5">守卫检查</text><text class="sub" x="68.0" y="45.5">主机·磁盘·库</text></g><g class="ve-n " transform="translate(491 184)"><rect class="sh" width="136" height="70" rx="4"/><text x="68.0" y="24.5">切换 current</text><text class="sub" x="68.0" y="45.5">符号链接</text></g><g class="ve-n " transform="translate(650 184)"><rect class="sh" width="136" height="70" rx="4"/><text x="68.0" y="24.5">重启服务</text><text class="sub" x="68.0" y="45.5">Worker 与 host</text></g><g class="ve-n " transform="translate(808 184)"><rect class="sh" width="136" height="70" rx="4"/><text x="68.0" y="24.5">更新 skills</text><text class="sub" x="68.0" y="45.5">各客户端自行</text></g></svg></div><figcaption><span class="fig-n">Fig. 23</span>两条命令都先支持 <code>--dry-run</code>。发布后，客户端上的 skill 副本不会自动更新，要各自运行 <code>anrl install-skills</code>。</figcaption></figure><div class="two"><div><p class="ve-label">第一次在本机使用</p><pre tabindex="0"><code>uv run research-library deploy --dry-run
+uv run research-library deploy
+research-library doctor</code></pre></div><div><p class="ve-label">接入已有的共享资料库</p><pre tabindex="0"><code># 让 agent 照着主机上的 SETUP.md 做
+anrl doctor --json
+anrl install-skills --dry-run
+anrl install-skills</code></pre></div></div><p>升级共享库之前要停下写入者并备份 Registry。migration 在新版本打开库时自动执行，所以不要用试验版本去打开生产库。</p></section>
+<section id="code"><div class="sec-head"><p class="ve-label">代码地图</p><h2>从入口往下读：MCP、服务函数、Registry</h2></div><figure class=""><div class="frame"><ul class="tree"><li>src/agent_native_research_library/<ul>
+<li>mcp_server.py · cli.py · service.py <span>两个入口和它们共用的服务函数</span></li>
+<li>library.py · registry.py · storage.py · migrations/ <span>库对象、SQLite、归档、18 个 schema 迁移</span></li>
+<li>survey_intake.py · worker.py · ingest.py · native_text.py <span>入库流水线</span></li>
+<li>retrieval.py · search_index.py · text_index.py · outline.py <span>检索与阅读</span></li>
+<li>acquisition/ <span>账本、绑定、路由、下载、Scout、守护进程</span></li>
+<li>dossiers.py · working.py · refresh.py · audit.py · quotes.py <span>领域知识与引文核对</span></li>
+<li>novelty.py · search_receipts.py · research_reviews.py <span>新颖性、检索收据、审查记录</span></li>
+<li>config.py · settings.py · authority.py <span>配置的读取与使用时复核</span></li>
+<li>deployment*.py · embedding/ · export/ <span>部署、编码服务、导出</span></li></ul></li>
+<li>skills/ <span>写给 agent 的操作说明，见 <a href="skills-workflow.html">Skills 工作流</a></span></li>
+<li>integrations/ · ops/ · compose/ · services/ · config/ <span>客户端接入、systemd 单元、容器与默认配置</span></li>
+<li>tests/ <span>unit、contract、scenarios 离线可跑；live 和 gpu 需显式选择</span></li>
+<li>reports/ · docs/ <span>测量报告与说明；<code>docs/design/old/</code> 是历史设计稿，不一定等于现状</span></li></ul></div><figcaption><span class="fig-n">Fig. 24</span>改动检索先看 <code>retrieval.py</code>，改动下载先看 <code>acquisition/sources.py</code>，加工具先看 <code>mcp_server.py</code>。</figcaption></figure><pre tabindex="0"><code>uv run pytest -q        # 离线测试
+uv run ruff check .     # 代码风格
+uv run mypy src         # 类型检查</code></pre></section>
+<section id="terms"><div class="sec-head"><p class="ve-label">术语</p><h2>八个容易混淆的词</h2></div><dl class="terms"><div><dt>版本（edition）</dt><dd>一篇论文的某个确切文本，如 arXiv v2 或会议版。引用必须落到版本，不能只到论文。</dd></div><div><dt>操作者（operator）</dt><dd>维护资料库主机的人。安装、发布、备份和迁移由操作者执行。</dd></div><div><dt>采集 host</dt><dd>代用户下载原件的本机守护进程，与“资料库主机”不同。</dd></div><div><dt>收据（receipt）</dt><dd>资料库对一次提交或检索的持久记录，可用编号找回。检索收据由 agent 上报，库不验证它是否属实。</dd></div><div><dt>dossier</dt><dd>一个领域的长期知识：综述（survey）加问题清单（problem inventory），合称一对。</dd></div><div><dt>Scout</dt><dd>只做检索或筛选的子 agent。默认并发为 0，即不启用。</dd></div><div><dt>RRF</dt><dd>Reciprocal Rank Fusion，按名次合并多路排名的方法。</dd></div><div><dt>截止日（cutoff）</dt><dd>本次研究只看这一天及以前公开的材料。</dd></div></dl><a class="next" href="skills-workflow.html"><b>下一页：Skills 工作流 →</b><span>四个 skill 如何选、共用哪些规则、各自在哪里停下。</span></a></section>
+<section class="sources" aria-label="依据"><p class="ve-label">依据</p>
+<p>代码：<code>mcp_server.py</code>、<code>worker.py</code>、<code>ingest.py</code>、<code>survey_intake.py</code>、<code>retrieval.py</code>、<code>search_index.py</code>、<code>acquisition/</code>、<code>migrations/</code>。</p>
+<p>文档：<a href="../../README.md">README</a>、<a href="../acquisition.md">采集</a>、<a href="../acquisition-host.md">采集 host</a>、<a href="../autonomy.md">工作知识</a>、<a href="../deployment.md">部署</a>、<a href="../anrl-setup.md">客户端接入</a>、<a href="../../reports/R1.md">检索测量 R1</a>。</p></section>
+</main>
+</div>
+<script>
+const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+// Linked highlighting: elements that share a data-ref light up together.
+const linked = [...document.querySelectorAll('[data-ref]')];
+let hovered = null, focused = null;
+const paint = () => {
+  const keys = (hovered || focused)?.dataset.ref.split(' ') ?? [];
+  for (const t of linked) t.classList.toggle('is-lit', t.dataset.ref.split(' ').some((k) => keys.includes(k)));
+  for (const svg of document.querySelectorAll('svg')) svg.classList.toggle('has-lit', !!svg.querySelector('.is-lit'));
+};
+for (const el of linked) {
+  el.addEventListener('pointerenter', () => { hovered = el; paint(); });
+  el.addEventListener('pointerleave', () => { hovered = null; paint(); });
+  el.addEventListener('focus', () => { focused = el; paint(); });
+  el.addEventListener('blur', () => { focused = null; paint(); });
+}
+
+// Stepper: opens on the full picture; Play replays from step 1.
+for (const root of document.querySelectorAll('.ve-steps')) {
+  const parts = [...root.querySelectorAll('[data-s]')], caps = [...root.querySelectorAll('.ve-cap li')];
+  const range = root.querySelector('input[type=range]'), play = root.querySelector('[data-play]');
+  const n = caps.length; let i = 0, timer = null;
+  range.max = n - 1;
+  const show = (k) => {
+    i = Math.max(0, Math.min(n - 1, k));
+    root.classList.remove('is-still');
+    for (const el of parts) {
+      const s = el.dataset.s.trim().split(' ').map(Number);
+      el.classList.toggle('on', s[0] <= i + 1); el.classList.toggle('now', s.includes(i + 1));
+    }
+    caps.forEach((c, j) => c.hidden = j !== i);
+    root.classList.toggle('is-full', i === n - 1);
+    range.value = i;
+  };
+  const stop = () => { clearInterval(timer); timer = null; play.textContent = '播放'; };
+  root.addEventListener('click', (e) => { const b = e.target.closest('[data-go]'); if (b) { stop(); show(i + +b.dataset.go); } });
+  range.addEventListener('input', () => { stop(); show(+range.value); });
+  play.addEventListener('click', () => {
+    if (timer) return stop();
+    if (i === n - 1) show(0);
+    play.textContent = '暂停';
+    timer = setInterval(() => (i < n - 1 ? show(i + 1) : stop()), 3800);
+  });
+  show(n - 1);
+  root.classList.add('is-still');
+  addEventListener('beforeprint', () => { show(n - 1); root.classList.add('is-still'); });
+}
+
+// Contents: mark the section on screen.
+const links = new Map([...document.querySelectorAll('.toc ol a')].map((a) => [a.hash.slice(1), a]));
+const spy = new IntersectionObserver((entries) => {
+  for (const e of entries) if (e.isIntersecting) {
+    for (const a of links.values()) a.classList.remove('is-here');
+    links.get(e.target.id)?.classList.add('is-here');
+  }
+}, { rootMargin: '-10% 0px -80% 0px' });
+for (const id of links.keys()) { const el = document.getElementById(id); if (el) spy.observe(el); }
+
+if (!still) {
+  document.documentElement.classList.add('js-motion');
+  const io = new IntersectionObserver((entries) => {
+    for (const e of entries) if (e.isIntersecting) { io.unobserve(e.target); e.target.classList.add('in'); }
+  }, { rootMargin: '0px 0px -5% 0px' });
+  for (const el of document.querySelectorAll('main > *')) io.observe(el);
+}
+// Retrieval modes: one table drives the figure and the sentence.
+const MODES = {
+  paper: { name: 'level="paper"', legs: ['dense', 'pv', 'bm', 'text'], text: '四路都参与，每篇论文最多附 3 段匹配。用来回答“馆里有没有这篇”。' },
+  passage: { name: 'level="passage"', legs: ['dense', 'bm', 'text'], text: '只搜馆藏正文，不用题名摘要向量，每篇最多 5 段。用来找具体的一句话或一个数字。' },
+  local: { name: 'local_only=true', legs: ['bm', 'text'], text: '不联系 RAGFlow 和编码服务，只做词面匹配。适合刚入库、服务停机，或查询不能外发的时候。' },
+};
+const modes = document.getElementById('modes'), modeText = document.getElementById('mode-text');
+const setMode = (m) => {
+  for (const b of modes.children) b.setAttribute('aria-pressed', b.dataset.m === m);
+  for (const el of document.querySelectorAll('#legs [data-leg]')) el.classList.toggle('is-off', !MODES[m].legs.includes(el.dataset.leg));
+  modeText.innerHTML = `<b>${MODES[m].name}</b>：${MODES[m].text}`;
+};
+for (const m in MODES) {
+  const b = document.createElement('button');
+  b.dataset.m = m; b.textContent = MODES[m].name; b.onclick = () => setMode(m); modes.append(b);
+}
+setMode('paper');
+</script>
+</body>
+</html>

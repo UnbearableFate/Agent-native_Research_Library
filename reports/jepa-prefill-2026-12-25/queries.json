@@ -1,0 +1,284 @@
+{
+ "date": "2026-12-25",
+ "queries": [
+  {
+   "channel": "arxiv",
+   "query": "all:JEPA",
+   "date": "2026-12-25",
+   "outcome": "completed",
+   "total": 856,
+   "retrieved": 856
+  },
+  {
+   "channel": "arxiv",
+   "query": "all:\"joint embedding predictive\"",
+   "date": "2026-12-25",
+   "outcome": "completed",
+   "total": 493,
+   "retrieved": 493
+  },
+  {
+   "channel": "arxiv",
+   "query": "all:JEPAs",
+   "date": "2026-12-25",
+   "outcome": "completed",
+   "total": 852,
+   "retrieved": 852
+  },
+  {
+   "channel": "arxiv",
+   "query": "all:LeJEPA",
+   "date": "2026-12-25",
+   "outcome": "completed",
+   "total": 56,
+   "retrieved": 56
+  },
+  {
+   "channel": "arxiv",
+   "query": "all:LeWorldModel",
+   "date": "2026-12-25",
+   "outcome": "completed",
+   "total": 51,
+   "retrieved": 51
+  },
+  {
+   "channel": "arxiv",
+   "query": "all:SIGReg",
+   "date": "2026-12-25",
+   "outcome": "completed",
+   "total": 62,
+   "retrieved": 62
+  },
+  {
+   "channel": "arxiv",
+   "query": "all:VJEPA",
+   "date": "2026-12-25",
+   "outcome": "completed",
+   "total": 10,
+   "retrieved": 10
+  },
+  {
+   "channel": "arxiv",
+   "query": "all:\"joint embedding prediction\"",
+   "date": "2026-12-25",
+   "outcome": "completed",
+   "total": 493,
+   "retrieved": 493
+  },
+  {
+   "channel": "arxiv",
+   "query": "all:\"joint embedding\" AND all:\"world model\"",
+   "date": "2026-12-25",
+   "outcome": "completed",
+   "total": 199,
+   "retrieved": 199
+  },
+  {
+   "channel": "arxiv",
+   "query": "ti:*JEPA*",
+   "date": "2026-12-25",
+   "outcome": "failed",
+   "error": "fetch failed ti:*JEPA*",
+   "retrieved": 0
+  },
+  {
+   "channel": "arxiv",
+   "query": "abs:*JEPA*",
+   "date": "2026-12-25",
+   "outcome": "failed",
+   "error": "fetch failed abs:*JEPA*",
+   "retrieved": 0
+  },
+  {
+   "channel": "arxiv",
+   "query": "all:LeVJEPA",
+   "date": "2026-12-25",
+   "outcome": "completed",
+   "total": 3,
+   "retrieved": 3
+  },
+  {
+   "channel": "arxiv",
+   "query": "all:\"joint embedding\" AND all:predictive",
+   "date": "2026-12-25",
+   "outcome": "completed",
+   "total": 596,
+   "retrieved": 596
+  },
+  {
+   "channel": "arxiv",
+   "query": "all:\"joint embedding\" AND all:\"latent prediction\"",
+   "date": "2026-12-25",
+   "outcome": "completed",
+   "total": 68,
+   "retrieved": 68
+  },
+  {
+   "channel": "arxiv",
+   "query": "all:\"latent predictive\" AND all:\"self-supervised\"",
+   "date": "2026-12-25",
+   "outcome": "completed",
+   "total": 58,
+   "retrieved": 58
+  },
+  {
+   "channel": "arxiv",
+   "query": "all:\"latent prediction\" AND all:\"self-supervised\"",
+   "date": "2026-12-25",
+   "outcome": "completed",
+   "total": 58,
+   "retrieved": 58
+  },
+  {
+   "channel": "arxiv",
+   "query": "all:\"predictive architecture\" AND all:embedding",
+   "date": "2026-12-25",
+   "outcome": "completed",
+   "total": 460,
+   "retrieved": 460
+  },
+  {
+   "channel": "arxiv",
+   "query": "all:\"embedding prediction\" AND all:\"self-supervised\" AND all:collapse",
+   "date": "2026-12-25",
+   "outcome": "completed",
+   "total": 30,
+   "retrieved": 30
+  },
+  {
+   "channel": "arxiv",
+   "query": "all:\"latent world model\" AND all:\"joint embedding\"",
+   "date": "2026-12-25",
+   "outcome": "completed",
+   "total": 51,
+   "retrieved": 51
+  },
+  {
+   "channel": "arxiv",
+   "query": "all:\"latent world model\" AND all:collapse",
+   "date": "2026-12-25",
+   "outcome": "completed",
+   "total": 38,
+   "retrieved": 38
+  },
+  {
+   "channel": "arxiv",
+   "query": "all:\"autonomous machine intelligence\"",
+   "date": "2026-12-25",
+   "outcome": "completed",
+   "total": 2,
+   "retrieved": 2
+  },
+  {
+   "channel": "arxiv",
+   "query": "ti:\"joint embedding\"",
+   "date": "2026-12-25",
+   "outcome": "completed",
+   "total": 239,
+   "retrieved": 239
+  },
+  {
+   "channel": "arxiv",
+   "query": "ti:\"Understanding Early Collapse in Predictive World-Model Pretraining\"",
+   "date": "2026-12-25",
+   "outcome": "completed",
+   "total": 0,
+   "retrieved": 0
+  },
+  {
+   "channel": "arxiv",
+   "query": "ti:\"Drive vs. Decay\" AND all:JEPA",
+   "date": "2026-12-25",
+   "outcome": "completed",
+   "total": 1,
+   "retrieved": 1
+  },
+  {
+   "channel": "crossref",
+   "query": "JEPA",
+   "outcome": "completed",
+   "total": 1428,
+   "retrieved": 200
+  },
+  {
+   "channel": "crossref",
+   "query": "joint embedding predictive architecture",
+   "outcome": "completed",
+   "total": 1389108,
+   "retrieved": 200
+  },
+  {
+   "channel": "crossref",
+   "query": "LeJEPA",
+   "outcome": "completed",
+   "total": 9,
+   "retrieved": 9
+  },
+  {
+   "channel": "crossref",
+   "query": "V-JEPA world model",
+   "outcome": "completed",
+   "total": 5010383,
+   "retrieved": 200
+  },
+  {
+   "channel": "crossref",
+   "query": "I-JEPA self-supervised",
+   "outcome": "completed",
+   "total": 1346670,
+   "retrieved": 200
+  },
+  {
+   "channel": "openalex",
+   "query": "title_and_abstract.search:JEPA",
+   "outcome": "failed",
+   "error": "HTTP Error 429: Too Many Requests",
+   "retrieved": 0
+  },
+  {
+   "channel": "openalex",
+   "query": "title_and_abstract.search:\"joint embedding predictive\"",
+   "outcome": "failed",
+   "error": "HTTP Error 429: Too Many Requests",
+   "retrieved": 0
+  },
+  {
+   "channel": "openalex",
+   "query": "title.search:LeJEPA",
+   "outcome": "completed",
+   "total": 22,
+   "retrieved": 22
+  },
+  {
+   "channel": "semantic-scholar",
+   "query": "JEPA | \"joint embedding predictive\"",
+   "outcome": "failed",
+   "error": "HTTP 429"
+  },
+  {
+   "channel": "web",
+   "query": "JEPA joint-embedding predictive architecture paper OpenReview ICLR 2026 critique OR limitations not on arXiv",
+   "outcome": "completed"
+  },
+  {
+   "channel": "web",
+   "query": "\"A Path Towards Autonomous Machine Intelligence\" LeCun openreview BZ5a1r-kVsf",
+   "outcome": "completed"
+  },
+  {
+   "channel": "web",
+   "query": "JEPA joint embedding predictive architecture journal article 2025 2026 IEEE OR Springer OR Nature OR MDPI -arxiv",
+   "outcome": "completed"
+  },
+  {
+   "channel": "web",
+   "query": "OpenReview ICLR 2026 \"JEPA\" submission not on arXiv joint-embedding predictive world model critique collapse",
+   "outcome": "completed"
+  },
+  {
+   "channel": "web",
+   "query": "NeurIPS 2026 OR ICML 2026 OR CVPR 2026 JEPA paper openaccess proceedings \"joint-embedding predictive\"",
+   "outcome": "completed"
+  }
+ ]
+}

@@ -1,0 +1,256 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>同一批论文，四种不同的工作 · 研究工作流 V5 图解</title>
+<meta name="description" content="从一次 JEPA 备料看懂四个研究技能：谁找论文，谁取原件，什么时候能回答，哪些工作不能借用。">
+<style>
+  :root {
+    color-scheme: light dark;
+    --paper: #f6f6f1; --panel: #fff; --ink: #172a34; --muted: #495f68;
+    --line: #c3cfcd; --arrow: #677d83; --a: #006856; --a-bg: #e3f4ed;
+    --b: #2257a4; --b-bg: #eaf1fc; --c: #914109; --c-bg: #fff0dc;
+    --mono: ui-monospace, 'SFMono-Regular', Consolas, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --paper:#111c22; --panel:#182830; --ink:#eff6f5; --muted:#bfcecf; --line:#40575e;
+      --arrow:#92a9af; --a:#86e5c3; --a-bg:#123e37; --b:#a9ceff; --b-bg:#1b3552; --c:#ffc485; --c-bg:#452c19; }
+  }
+  * { box-sizing:border-box }
+  body { margin:0; background:var(--paper); color:var(--ink); font:17px/1.75 system-ui, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif; }
+  main, footer { width:min(67rem, 100% - 3rem); margin:auto }
+  h1,h2,h3,p,ul,ol,figure { margin:0 }
+  h1,h2,h3 { line-height:1.35; text-wrap:balance }
+  h1 { margin:.8rem 0 1rem; font-size:clamp(2rem,5vw,3.55rem); letter-spacing:-.035em }
+  h2 { font-size:clamp(1.45rem,3vw,2.1rem); letter-spacing:-.02em; margin-bottom:.6rem }
+  h3 { font-size:1.12rem }
+  p { max-width:49em }
+  a { color:var(--a); text-underline-offset:.23em }
+  a:hover { text-decoration-thickness:2px }
+  a:focus-visible { outline:3px solid var(--b); outline-offset:4px }
+  code,.tag,.kicker,.num { font-family:var(--mono) }
+  code { font-size:.85em; overflow-wrap:anywhere }
+  header { padding:3rem 0 2.25rem }
+  .mast, nav, footer { display:flex; align-items:center; flex-wrap:wrap; gap:.6rem 1.4rem; font-size:.92rem }
+  .mast, footer { justify-content:space-between; color:var(--muted) }
+  .tag { border:1px solid currentColor; border-radius:3px; color:var(--c); padding:.2rem .6rem; font-size:.84rem; font-weight:650 }
+  .lead { font-size:1.15rem; max-width:42em }
+  nav { margin-top:1.5rem }
+  section { border-top:1px solid var(--line); padding:2.5rem 0 3rem; scroll-margin-top:1rem }
+  .kicker { color:var(--a); font-size:.85rem; font-weight:700; margin-bottom:.45rem; letter-spacing:.05em }
+  .intro, figcaption, .note, .box p, .cell span, .stat p, .step p { color:var(--muted) }
+  figure { margin-top:1.4rem }
+  figcaption { font-size:.94rem; margin-top:1rem }
+  .box,.cell,.stat,.step { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:1rem 1.15rem; min-width:0 }
+  .box b, .cell b, .cell code, .cell span { display:block }
+  .cell code { color:var(--a); font-weight:650; line-height:1.4; margin:.2rem 0 .35rem }
+  .box p, .cell span, .stat p, .step p { font-size:.95rem; margin-top:.25rem }
+  .note { border-left:3px solid var(--arrow); padding-left:1rem; margin-top:1.2rem; font-size:.96rem }
+  .note strong { color:var(--ink) }
+  .green,.blue,.amber { border-color:currentColor }
+  .green { color:var(--a); background:var(--a-bg) }
+  .blue { color:var(--b); background:var(--b-bg) }
+  .amber { color:var(--c); background:var(--c-bg) }
+  .flow { list-style:none; display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:2rem; padding:0 }
+  .flow > li,.choice > *, .step { position:relative }
+  .flow > li + li::before,.choice > * + *::before {
+    content:'→'; position:absolute; left:-2rem; top:50%; width:2rem; transform:translateY(-50%);
+    color:var(--arrow); text-align:center; font:1.35rem/1 system-ui;
+  }
+  .choices { display:grid; gap:.65rem; padding:0; list-style:none }
+  .choice { display:grid; grid-template-columns:1.05fr .8fr 1.38fr; align-items:stretch; gap:2rem }
+  .choice > * { display:flex; flex-direction:column; justify-content:center; line-height:1.55 }
+  .choice .box { padding:.8rem 1rem }
+  .choice code { font-size:.75rem; margin-top:.3rem; line-height:1.3 }
+  .fork,.stats,.pair { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:1rem; }
+  .fork { position:relative; padding-top:2.8rem }
+  .fork::before { content:''; position:absolute; top:0; left:50%; height:1.25rem; border-left:2px solid var(--arrow) }
+  .fork::after { content:''; position:absolute; top:1.25rem; height:1.55rem; left:calc(25% - .25rem); right:calc(25% - .25rem); border:2px solid var(--arrow); border-bottom:0 }
+  .branch { position:relative; padding:1.25rem; border-radius:8px; border:1px solid currentColor }
+  .branch::before { position:absolute; content:''; left:calc(50% - 5px); top:-7px; border:6px solid transparent; border-top:8px solid var(--arrow) }
+  .branch p { margin:.4rem 0 0; color:var(--ink) }
+  .split { font-weight:650; font-size:.93rem; margin:1rem auto 0; text-align:center; width:max-content; max-width:100%; padding:.25rem .9rem; border:1px solid var(--line); border-radius:3px; background:var(--panel) }
+  .pair { margin-top:1.25rem }
+  .pair h3 { margin-bottom:.4rem }
+  .stats { grid-template-columns:repeat(3,minmax(0,1fr)) }
+  .num { display:block; font-size:clamp(2.25rem,5vw,3.65rem); font-variant-numeric:tabular-nums; line-height:1.3; margin:.25rem 0; letter-spacing:-.045em; font-weight:650 }
+  .stat h3 { font-size:1rem }
+  .equation { display:flex; flex-wrap:wrap; align-items:center; gap:.5rem .9rem; margin:1.5rem 0 .8rem }
+  .equation span { border-radius:4px; font-size:1rem; padding:.55rem .85rem; font-variant-numeric:tabular-nums; font-weight:650 }
+  .equation i { font:1.3rem var(--mono); color:var(--muted) }
+  .check { padding:0; margin:1.25rem 0 0; display:grid; gap:.9rem; list-style:none }
+  .check li { padding-left:1.25rem; position:relative }
+  .check li::before { content:''; width:.45rem; height:.45rem; border-radius:50%; position:absolute; top:.72rem; left:0; background:var(--a) }
+  footer { border-top:1px solid var(--line); padding:1.5rem 0 3rem }
+  @media (max-width:52rem) {
+    .flow,.choice { grid-template-columns:1fr; gap:1.6rem }
+    .flow > li + li::before,.choice > * + *::before { content:'↓'; top:-1.6rem; left:50%; width:auto; line-height:1.6rem; transform:translateX(-50%) }
+    .choices { grid-template-columns:repeat(2,minmax(0,1fr)); gap:1.15rem }
+    .choice { grid-template-rows:auto auto 1fr }
+    .choice > * { justify-content:flex-start }
+    .stats,.pair { grid-template-columns:1fr }
+    .stat { display:grid; grid-template-columns:6.7rem 1fr; column-gap:.8rem; align-items:center }
+    .num { grid-column:1; grid-row:1/3; font-size:2.1rem }
+    .stat h3,.stat p { grid-column:2 }
+  }
+  @media (max-width:37rem) {
+    main,footer { width:calc(100% - 2rem) }
+    header,section { padding:1.7rem 0 }
+    .choices,.fork { grid-template-columns:1fr }
+    .choice + .choice { padding-top:1.25rem; border-top:1px dashed var(--line) }
+    .fork { padding:1.2rem 0 0 1.2rem }
+    .fork::after { display:none }
+    .fork::before { top:0; left:.1rem; bottom:0; height:auto; border-left:2px solid var(--arrow) }
+    .branch::before { left:-1.15rem; top:1.6rem; width:1.15rem; border:0; border-top:2px solid var(--arrow) }
+    .split { margin-left:0; text-align:left }
+    .stat { grid-template-columns:5.6rem 1fr; padding:.9rem; gap:.2rem .75rem }
+    .num { font-size:1.8rem }
+    .equation { display:grid; grid-template-columns:1fr; gap:.2rem; text-align:center }
+  }
+  @media print {
+    :root { color-scheme:light; --paper:#fff; --ink:#142a35; --muted:#334851; --panel:#fff; --arrow:#617681; --line:#92a39d; --a:#006856; --b:#2257a4; --c:#914109; --a-bg:#fff; --b-bg:#fff; --c-bg:#fff }
+    html { font-size:13px }
+    body { font-size:10.5pt; line-height:1.55 }
+    main,footer { width:100% }
+    header,section { padding:.8rem 0 }
+    #parallel { break-before:page }
+    #parallel, #example { line-height:1.4 }
+    #example h3 { font-size:.95rem }
+    figure, #evidence { break-inside:avoid }
+    #parallel figure, #example figure, .pair, .equation { margin-top:.5rem }
+    #example figure:last-of-type figcaption { margin-top:.45rem }
+    h1 { font-size:24pt } h2 { font-size:17pt }
+    nav,footer { display:none }
+    .choice, .flow, .branch, .stat, .box, .equation, .check li { break-inside:avoid }
+    .choices { grid-template-columns:1fr }
+    .flow { grid-template-columns:repeat(4,minmax(0,1fr)); gap:2rem }
+    .choice { grid-template-columns:1fr .8fr 1.3fr; gap:2rem; grid-template-rows:auto }
+    .flow > li + li::before,.choice > * + *::before { content:'→'; left:-2rem; top:50%; width:2rem; transform:translateY(-50%) }
+    .stats,.pair,.fork { grid-template-columns:1fr 1fr }
+    .stats { grid-template-columns:repeat(3,1fr) } .stat { display:block }
+    .num { font-size:22pt } .box,.step,.branch,.stat { padding:.6rem }
+    .split, h2, .kicker { break-after:avoid }
+  }
+</style>
+</head>
+<body>
+<main id="top">
+  <header>
+    <div class="mast"><b>Research Library · 工作流图解</b><span class="tag">V5 设计提案 · 尚未上线</span></div>
+    <h1>同一批论文，四种不同的工作</h1>
+    <p class="lead">让助手回答一个问题，不必先把所有论文下载完。让它把论文备好，也不代表它读过论文。<strong>你要的结果，决定助手做到哪一步。</strong></p>
+    <nav aria-label="本页导航"><a href="#choose">01 选任务</a><a href="#parallel">02 分工</a><a href="#example">03 看实例</a><a href="#evidence">04 读原文</a><a href="#resume">05 续做</a></nav>
+  </header>
+  <section id="choose">
+    <div class="kicker">01 / 选任务</div>
+    <h2>先问一句：你最后想拿到什么？</h2>
+    <p class="intro">以一种机器学习方法 JEPA 为例。下面是四种选择，不是依次执行的四步。</p>
+    <figure aria-label="按用户希望得到的结果选择研究技能">
+      <ul class="choices">
+        <li class="choice">
+          <div class="box">“JEPA 和其他方法相比，有什么优势和局限？”</div>
+          <div class="box green"><b>普通调研</b><code>ordinary-research-survey</code></div>
+          <div class="box">一份有出处的回答，说明比较条件、反例和不确定之处。</div>
+        </li>
+        <li class="choice">
+          <div class="box">“梳理这个领域，方便以后继续更新。”</div>
+          <div class="box green"><b>深度研究</b><code>deep-research</code></div>
+          <div class="box">可接着修改的综述和问题清单，两份草稿一起保存。只要求深入分析时，也可以只回答。</div>
+        </li>
+        <li class="choice">
+          <div class="box">“我提出的这个改动，以前有人做过吗？”</div>
+          <div class="box green"><b>新颖性核查</b><code>novelty-check</code></div>
+          <div class="box">快查只给相近工作。正式核查逐条比对必要条件；严格核查还会尝试独立审查。</div>
+        </li>
+        <li class="choice">
+          <div class="box">“先把相关论文备进库里，不用写综述。”</div>
+          <div class="box blue"><b>备料</b><code>research-prefill</code></div>
+          <div class="box">一份带时间的进度和缺口清单。只看题名、摘要等信息，不读正文。只有明确要求才启动。</div>
+        </li>
+      </ul>
+      <figcaption>如果只问一个概念，直接解释即可。已知具体论文和版本时，直接找那篇原文，不必启动整套采集。</figcaption>
+    </figure>
+    <p class="note"><strong>“不外传”优先于上面所有选择。</strong>只用允许访问的本地材料，不查公网、不启动托管采集、不提交入库，也不委派其他助手。</p>
+  </section>
+  <section id="parallel">
+    <div class="kicker">02 / 分工</div>
+    <h2>找到一批就交一批，助手和资料库各做各的事</h2>
+    <p class="intro">助手通过资料库的工具接口（MCP）登记选择。资料库先记住要找的版本，再由后台取件。登记时不等外部网站回复。</p>
+    <figure aria-label="托管任务有四个常用操作；登记后，助手与后台可并行工作">
+      <ol class="flow">
+        <li class="cell"><b>① 确认任务</b><code>bind</code><span>核对主题、截止日、排除项和授权。续做时沿用原任务。</span></li>
+        <li class="cell"><b>② 查相关馆藏</b><code>local</code><span>先查主题词和别名。只翻相关命中，再看相近论文。</span></li>
+        <li class="cell"><b>③ 批量登记</b><code>screen</code><span>助手自己查公开来源，筛选后把相关版本和理由一起交给库。</span></li>
+        <li class="cell"><b>④ 查看现况</b><code>progress</code><span>需要汇报或续做时查看进度和异常，不循环等待。</span></li>
+      </ol>
+      <div class="split">从第 ③ 步登记成功起，两条线就能并行</div>
+      <div class="fork">
+        <div class="branch green">
+          <h3>助手：继续找，按问题选读</h3>
+          <p>手上已有的原文可以立即看。发现别名或反例，就回到第 ②、③ 步。证据足够便可以回答，不用等其他论文。</p>
+          <p><strong>如果只是备料：</strong>继续筛选题名和摘要，不进入阅读和判断。</p>
+        </div>
+        <div class="branch blue">
+          <h3>资料库：核对版本，补资料，收原件</h3>
+          <p>先复用库中完整的同一版本，缺了才按授权下载。取件时顺便保留来源提供的作者、摘要和日期，不要求助手重新抄写。</p>
+          <p>每份原件独立校验、入队、归档和建索引。一次对话结束，已接收的任务不会因此丢失。</p>
+        </div>
+      </div>
+      <figcaption>“助手去哪里查资料”和“资料库能从哪里下载”是两件事。未配置某个下载来源，不表示该网站拒绝了访问。</figcaption>
+    </figure>
+  </section>
+  <section id="example">
+    <div class="kicker">03 / 一次真实的备料</div>
+    <h2>同样 1,025 条记录，登记次数能省多少？</h2>
+    <p class="intro">过去那次 JEPA 备料，助手先用 72 次调用翻了约 6,600 条馆藏，又逐篇登记。新设计只查相关馆藏，登记时允许一次带上多组不同的理由。</p>
+    <figure aria-label="同样的登记清单，单条提交与两种批量方案的调用次数比较">
+      <div class="stats">
+        <div class="stat"><h3>过去实际发生</h3><b class="num">1,025</b><p>一次只能登记一个版本。</p></div>
+        <div class="stat"><h3>一批只能有一种理由</h3><b class="num">21</b><p>保留原有 12 种理由，各组分别凑批。</p></div>
+        <div class="stat green"><h3>新设计：一批可有多种理由</h3><b class="num">11</b><p>按每次最多 100 条，尽量装满时的最少次数。</p></div>
+      </div>
+      <figcaption>例如，80 篇题名命中、20 篇摘要命中，原提案要分两次交，新设计一次就能交完，理由仍然分开。后两个数是按原清单推算的次数，不是实测耗时。重要论文先交，不必等凑满。</figcaption>
+    </figure>
+    <div class="pair">
+      <article class="box"><h3>不翻全库，会不会漏？</h3><p>把能明确匹配的结果和“看起来相近”的推荐分开。前者能翻页，并交代选了哪些、排除了哪些、还有哪些没看完。后者只用来补线索，不保证找全。</p></article>
+      <article class="box"><h3>批量选中，等于逐篇判断吗？</h3><p>不等于。那次有 724 条只靠题名或摘要的文字匹配选中。新报告要列出筛选规则和各自数量，不能把文字命中写成逐篇审阅。</p></article>
+    </div>
+    <figure aria-label="将原来一次备料的最终结果按新口径展示">
+      <div class="equation"><strong>最终 1,025 条</strong><i>=</i><span class="green">1,009 份原件已建索引</span><i>+</i><span class="amber">9 份暂时取不到</span><i>+</i><span class="blue">7 条已撤回</span></div>
+      <figcaption>这是历史结果按新口径展示。当时对话结束时仍有 990 份在等原件。新设计不把那一刻当作最终状态：下次查看会重新统计。这个例子里，只看 16 条例外就能解释差额。</figcaption>
+    </figure>
+  </section>
+  <section id="evidence">
+    <div class="kicker">04 / 证据</div>
+    <h2>资料库有了论文，什么时候才算读过？</h2>
+    <p class="intro">下图是一份新下载原件的路径。左到右说的是文件到了哪里；是否读过，要另看助手实际打开了什么。</p>
+    <figure aria-label="文件从登记到归档的路径，以及阅读与建索引的区别">
+      <ol class="flow">
+        <li class="step"><b>已登记</b><p>记下想要的版本。可能还没有文件。</p></li>
+        <li class="step"><b>已校验</b><p>取得文件，做过完整性和版本检查，保留未核实项。</p></li>
+        <li class="step"><b>已接收入队</b><p>资料库已保管文件，并给出了任务编号。</p></li>
+        <li class="step"><b>已归档</b><p>原件绑定到确切版本，之后可抽取文字、建索引。</p></li>
+      </ol>
+      <div class="pair">
+        <article class="box blue"><h3>已建索引：能更方便地搜</h3><p>后台处理完成。即使已建好全部索引，也可能没有人读过任何一页。索引失败，也不等于原件丢了。</p></article>
+        <article class="box green"><h3>读过：能指出看了哪一段</h3><p>调查时，助手可以先看刚校验的原件，记下版本、文件指纹和页码。正式留存证据时，再用归档版本核对具体段落。</p></article>
+      </div>
+      <figcaption>例如助手只核对了第 4 页的实验条件，就只说核对过这一处。标题、摘要、检索片段和别人的总结，都不能代替这次核对。</figcaption>
+    </figure>
+  </section>
+  <section id="resume">
+    <div class="kicker">05 / 续做</div>
+    <h2>下次接着做，哪些能省，哪些不能省？</h2>
+    <ul class="check">
+      <li><strong>接着备料：</strong>同一任务沿用原范围、截止日和预算。只问进度时不重新搜索。要把新发表的论文也算进去，就明确新的截止日。</li>
+      <li><strong>从备料转到调研：</strong>同一篇论文有预印本、正式版，库里却只有预印本。助手可以读它并注明版本，但不能说正式版也已经拿到，更不能假定两版结论相同。</li>
+      <li><strong>更新领域综述：</strong>确认综述与问题清单属于同一对版本。补新时段，也补查上次失败的检索。只改一个问题时，不宣称整个领域都更新过。</li>
+      <li><strong>换一个想法查新：</strong>即使论文相同，也要按新想法的条件重新找反例。旧判定不能照搬，找不到也不等于首创。无法独立审查就明确标注。</li>
+      <li><strong>遇到限制：</strong>达到篇数目标不必停；预算到线就停止新探索，用手头证据收尾。若托管服务不可用，备料不能假装启动，其他调研仍可在许可范围内给出有限结果。</li>
+    </ul>
+  </section>
+</main>
+<footer><a href="#top">回到开头 ↑</a><a href="research-workflow-v5.md">设计与实现说明（英文 Markdown）</a><a href="prefill-batch-intake.md#why">原始问题记录</a></footer>
+</body>
+</html>
