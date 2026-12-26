@@ -30,6 +30,81 @@ def owned(lib, grant):  # noqa: F811 - imported fixture
     )
 
 
+def test_provider_guards_precede_dispatch(lib, owned):
+    transport = httpx.MockTransport(lambda req: pytest.fail("denial must not dispatch"))
+    with ledger.transaction(lib) as c:
+        c.execute("INSERT INTO pacing VALUES ('arxiv', 9999999999, 10)")
+    for expected in ("local_required", "source_not_configured"):
+        with (
+            pytest.raises(LibraryError) as exc,
+            provider.request(
+                lib,
+                owned.run,
+                "transfer",
+                "https://arxiv.org/pdf/2101.12345",
+                transport,
+                source="doi",
+            ),
+        ):
+            pytest.fail("denied")
+        assert exc.value.code == expected
+        service.local(lib, owned.run, "study")
+    with ledger.transaction(lib) as c:
+        assert not c.execute("SELECT 1 FROM events WHERE kind='dispatch'").fetchone()
+
+
+def test_pending_excludes_ineligible_and_placeholder(lib, owned):
+    service.local(lib, owned.run, "study")
+    group = service.Group(basis="judgment", reason="relevant", items=["arxiv:2101.12345"])
+    service.screen(lib, owned.run, [group])
+    assert su.pending(lib) == [owned.run]
+    for state, error in [
+        ("ineligible", "outside_cutoff"),
+        ("conflict", "metadata_conflict"),
+        ("unavailable", "not_found"),
+    ]:
+        with ledger.transaction(lib) as c:
+            c.execute("UPDATE works SET state=?,error=?", (state, error))
+        su.sync(lib)
+        assert not su.pending(lib)
+    with ledger.transaction(lib) as c:
+        c.execute("UPDATE works SET state='verified',intake='accepted'")
+        ledger.log(
+            c,
+            owned.run,
+            "source_withdrawn",
+            key=c.execute("SELECT id FROM works").fetchone()[0],
+            reason="withdrawn",
+        )
+    assert su.pending(lib) == [owned.run]
+
+
+@pytest.mark.parametrize("state", ["finished", "budget", "estimate", "paused"])
+def test_idle_stopped_substitution_is_not_scheduled(lib, owned, state):
+    run = owned.run
+    assert not su.pending(lib)
+    service.local(lib, run, "study")
+    group = service.Group(
+        basis="judgment",
+        reason="relevant",
+        items=[dict(identifier="doi:10.1234/article", title="Public study")],
+    )
+    assert service.screen(lib, run, [group])["registered"] == 1
+    with ledger.transaction(lib) as c:
+        c.execute("UPDATE works SET state='unavailable',error='not_open'")
+    assert su.pending(lib) == [run]
+    if state == "finished":
+        service.publish(lib, run, service.progress(lib, run)["epoch"], "Done", "No PDF", [])
+    elif state == "budget":
+        ledger.observe(lib, run, "usage", "main", estimate=1001)
+    elif state == "estimate":
+        with ledger.transaction(lib) as c:
+            c.execute("UPDATE accounts SET spent=995,estimated=5")
+    else:
+        ledger.control(lib, run, "pause")
+    assert not su.pending(lib)
+
+
 def test_recovery(lib, owned, monkeypatch):
     assert not su.connected(lib)
     with provider.lock(lib, f"owner-pump:{lib.actor_uid}"):
@@ -92,6 +167,29 @@ def test_paged_discovery(lib, owned, monkeypatch):
         su.attach(lib, owned.run)
 
 
+def test_operator_selection_keeps_valid_siblings(lib, owned, monkeypatch):
+    service.local(lib, owned.run, "study")
+    monkeypatch.setattr(scouts.Child, "start", lambda self: None)
+    monkeypatch.setattr(scouts.Child, "result", lambda child, n: [True] * n)
+    hits = [
+        dict(
+            identifier=f"arxiv:2101.1234{i}v1",
+            title=title,
+            author=None,
+            published=None,
+            abstract="Study",
+        )
+        for i, title in enumerate([None, "Study"])
+    ]
+    su.classify(owned, "route", hits)
+    [item] = service.details(lib, owned.run)["items"]
+    assert item["identifier"] == hits[1]["identifier"] and item["published"] is None
+    with ledger.transaction(lib) as c:
+        raw = c.execute("SELECT payload FROM events WHERE kind='screened_batch'").fetchone()[0]
+        [exc] = json.loads(raw)["exceptions"]
+        assert exc["item"] == 0 and exc["outcome"] == "rejected"
+
+
 def test_shared_editions(lib, owned, monkeypatch):
     def response(req):
         offset = int(req.url.params["start"])
@@ -116,7 +214,15 @@ def test_shared_editions(lib, owned, monkeypatch):
         service.Work(identifier="arxiv:2101.12340v1", title="study ", year=2021),
         service.Work(identifier="arxiv:2101.12341v1", title="Another study", year=2021),
     ]
-    keys = [service.screen(lib, owned.run, w, "agent") for w in agent]
+
+    def submit(*items):
+        group = service.Group(
+            basis="judgment", reason="agent", items=[w.model_dump() for w in items]
+        )
+        return service.screen(lib, owned.run, [group])
+
+    assert submit(*agent)["registered"] == 2
+    keys = [w.key() for w in agent]
     for _ in range(2):
         su.discover(*su.attach(lib, owned.run))
     items = service.details(lib, owned.run)["items"]
@@ -126,21 +232,20 @@ def test_shared_editions(lib, owned, monkeypatch):
     with ledger.transaction(lib) as c:
         conflicts = c.execute("SELECT count(*) FROM events WHERE kind='metadata_conflict'")
         assert conflicts.fetchone()[0] == 1
-    with pytest.raises(LibraryError, match="metadata conflict"):
-        service.screen(lib, owned.run, agent[1].model_copy(update={"year": 2020}), "agent")
-    assert service.screen(lib, owned.run, agent[0], "agent again") == keys[0]
+    result = submit(agent[1].model_copy(update={"year": 2020}), agent[0])
+    assert result["exceptions"][0]["code"] == "metadata_conflict" and result["repeat"] == 1
     named = agent[0].model_copy(
         update={"identifier": "arxiv:2101.99999v1", "author": "Alice Adams"}
     )
-    key = service.screen(lib, owned.run, named, "agent")
+    assert submit(named)["registered"] == 1
     for same in ("Adams, A.", "A. Adams", ""):
-        assert service.screen(lib, owned.run, named.model_copy(update={"author": same}), "x") == key
-    with pytest.raises(LibraryError, match="metadata conflict"):
-        service.screen(lib, owned.run, named.model_copy(update={"author": "Bob Brown"}), "x")
-    with pytest.raises(LibraryError, match="metadata conflict"):
-        service.screen(
-            lib, owned.run, named.model_copy(update={"year": None, "published": "2020-05-01"}), "x"
-        )
+        assert submit(named.model_copy(update={"author": same}))["repeat"] == 1
+    result = submit(
+        named.model_copy(update={"author": "Bob Brown"}),
+        named.model_copy(update={"year": None, "published": "2020-05-01"}),
+    )
+    assert result["rejected"] == 2
+    assert {e["code"] for e in result["exceptions"]} == {"metadata_conflict"}
 
 
 def test_operator_routes_need_arxiv(lib, owned, grant, monkeypatch, capsys):  # noqa: F811

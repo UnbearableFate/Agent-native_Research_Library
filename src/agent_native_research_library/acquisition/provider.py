@@ -252,10 +252,19 @@ def request(
     ``guard``. Each redirect asks again. ``provider`` paces it (None: each host on its own)."""
     activated = False
 
+    def authorized(c: sqlite3.Connection) -> None:
+        r = access(lib, c, run, mode)
+        require(r["local"], "local_required")
+        require(source in r["scope"].providers, "source_not_configured")
+
+    # A pacing delay is not an authorization result. Check before entering the queue,
+    # then again in the transaction that records each actual dispatch.
+    with transaction(lib) as c:
+        authorized(c)
+
     def before(c: sqlite3.Connection) -> None:
         nonlocal activated
-        r = access(lib, c, run, mode)
-        require(source in r["scope"].providers and r["local"], "provider_denied")
+        authorized(c)
         if guard:
             guard(c)
         if route_key and not activated:
@@ -294,7 +303,8 @@ def request(
 def enqueue(lib: Library, run: str, route: Route) -> str:
     with transaction(lib) as c:
         r = access(lib, c, run, "explore")
-        require(r["local"] and "arxiv" in r["scope"].providers, "local_or_provider_missing")
+        require(r["local"], "local_required")
+        require("arxiv" in r["scope"].providers, "source_not_configured")
         key = digest([run, route.model_dump()])
         template(route, r["scope"].cutoff, key)
         if route.retry_of:

@@ -131,7 +131,7 @@ First look at the file it would change, which `--dry-run` prints. Stop if that i
   bash "$tmp/install-policy.sh" FLAG --dry-run
   ```
 
-If the installer reports an existing or outdated policy and the file has exactly one `<!-- research-library:begin -->`…`<!-- research-library:end -->` block, replace only that block, markers included, with the policy file, keeping the file mode. Report an unmarked or duplicated Research Library section instead of editing it.
+If the installer reports an existing or outdated policy, compare the single `<!-- research-library:begin -->`…`<!-- research-library:end -->` block with the release file. Do not overwrite local edits. Require a reviewed merge preserving local restrictions, surrounding text and file mode. Report an unmarked or duplicated Research Library section instead of editing it.
 
 ## 7. Report status and usage
 
@@ -139,7 +139,7 @@ A newly registered MCP server and new skills usually load only after the client 
 
 1. **Library:** the `doctor` status, `library_id`, their uid, paper counts from the `registry` check, and every check that is not ok. A `parser` warning that MinerU is only reachable inside its network is normal.
 2. **MCP:** the registered command and the client's own connection check (`claude mcp list`, `codex mcp list` or `pi mcp list`). If this session already sees the tools, also call `get_research_policy` (your main model, workflow `ordinary-research-survey`) and `search_local(query="transformer", local_only=true, top_k=1)`.
-3. **Skills:** the copied skills, their revision, whether it matches `@ROOT@/current/REVISION`, and any conflict.
+3. **Skills:** all four copied skills, their revision, whether it matches `@ROOT@/current/REVISION`, and any conflict. Verify the Ordinary skill's three shared guides and Deep's `save-pair.md` are present. Check the refreshed MCP schema requires protocol 5 for acquisition binding; never bind just to test setup.
 4. **Policy:** installed, already installed, updated or blocked.
 5. **Restart:** if needed, say **configured, restart required**, and that after restarting they can ask "check the ANRL connection".
 6. **Usage:** the section below.
@@ -162,7 +162,7 @@ Without an agent, on @HOST@: `anrl search "query"`, `anrl get ID`, `anrl status 
 
 - Paths returned by the library are on @HOST@. A remote agent reads papers with `read_paper`, not by opening the path.
 - To add a PDF from another machine, first copy it with `scp` into a shared directory listed under `library.import_dirs` in `@CONFIG@`, then submit that @HOST@ path. Keep the original until the library accepts it.
-- Managed acquisition (automatic downloading under a task budget) is not part of this setup. It needs personal settings and a supervisor; skills still search and report what they could not do.
+- Managed acquisition (automatic downloading under a task budget) is not part of this setup. It needs personal settings and a supervisor. If the bridge is unavailable, ordinary evidence work can still use permitted sources; Prefill reports not started.
 
 ## Disconnect
 

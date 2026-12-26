@@ -107,19 +107,25 @@ def test_distinct_queries_count_once_per_text_across_windows(lib: Library, proj:
 # -- M1: warnings come from recorded facts ------------------------------------------------------------------
 def test_unbounded_label_with_a_window_does_not_satisfy_the_check(lib: Library, proj: str) -> None:
     run(lib, "q", OK, "2026-12-01", purpose="unbounded", year_from=2025)  # label lies
-    r = novelty.save_assessment(lib, project=proj, claim_id="C1", verdict="no_equivalent_found")
+    r = novelty.save_assessment(
+        lib, project=proj, claim_id="C1", expected_claim_revision=1, verdict="no_equivalent_found"
+    )
     assert any("no online search" in w for w in r["warnings"])
 
 
 def test_a_search_where_every_source_failed_counts_for_nothing(lib: Library, proj: str) -> None:
     run(lib, "q", ALL_FAIL, "2026-12-01", purpose="unbounded", year_from=None)
-    r = novelty.save_assessment(lib, project=proj, claim_id="C1", verdict="no_equivalent_found")
+    r = novelty.save_assessment(
+        lib, project=proj, claim_id="C1", expected_claim_revision=1, verdict="no_equivalent_found"
+    )
     assert any("no online search in which at least one source answered" in w for w in r["warnings"])
 
 
 def test_an_answered_historical_search_never_satisfies_the_check(lib: Library, proj: str) -> None:
     run(lib, "q", ARXIV_FAIL, "2026-12-01", purpose="unbounded", year_from=None)
-    r = novelty.save_assessment(lib, project=proj, claim_id="C1", verdict="no_equivalent_found")
+    r = novelty.save_assessment(
+        lib, project=proj, claim_id="C1", expected_claim_revision=1, verdict="no_equivalent_found"
+    )
     assert any("no online search" in w for w in r["warnings"])
 
 
@@ -131,7 +137,12 @@ def test_evidence_for_an_older_claim_revision_does_not_count(
     ev(lib, pid, project="p")
     novelty.save_claims(lib, "p", [claim("C1", text="A different claim now")])  # revision 2
     r = novelty.save_assessment(
-        lib, project="p", claim_id="C1", verdict="prior_art", closest_paper_id=pid
+        lib,
+        project="p",
+        claim_id="C1",
+        expected_claim_revision=2,
+        verdict="prior_art",
+        closest_paper_id=pid,
     )
     assert any("revised and has no evidence" in w for w in r["warnings"])
     assert any("only imported rows or rows of an earlier revision" in w for w in r["warnings"])
@@ -149,7 +160,12 @@ def test_adopted_imported_rows_do_not_silence_the_warnings(lib: Library, tmp_pat
     novelty_import.adopt_imported_evidence(lib, "p", "C1", "C1")
     pid = lib.resolve_paper_id("arxiv:2401.00001")
     r = novelty.save_assessment(
-        lib, project="p", claim_id="C1", verdict="prior_art", closest_paper_id=pid
+        lib,
+        project="p",
+        claim_id="C1",
+        expected_claim_revision=1,
+        verdict="prior_art",
+        closest_paper_id=pid,
     )
     assert any("no recorded evidence for the closest paper" in w for w in r["warnings"])
 
@@ -164,6 +180,7 @@ def test_cutoff_warnings_use_the_first_public_date(
     def warnings(cutoff: str) -> list[str]:
         return novelty.save_assessment(
             lib,
+            expected_claim_revision=1,
             project="p",
             claim_id="C1",
             verdict="prior_art",
@@ -182,7 +199,12 @@ def test_no_verified_excerpt_is_warned(lib: Library, proj: str) -> None:
     pid, _ = make_paper(lib, first_public="2024-01-05")
     ev(lib, pid, project="p", form="paraphrase", basis="abstract", locator={})
     r = novelty.save_assessment(
-        lib, project="p", claim_id="C1", verdict="partial_overlap", closest_paper_id=pid
+        lib,
+        project="p",
+        claim_id="C1",
+        expected_claim_revision=1,
+        verdict="partial_overlap",
+        closest_paper_id=pid,
     )
     assert any(
         "no verbatim excerpt of the closest paper has been verified" in w for w in r["warnings"]
@@ -501,6 +523,7 @@ def test_library_exports_never_contain_novelty_or_annotation_text(
     ev(lib, pid, project="p", basis="abstract", locator={}, form="paraphrase", excerpt=sentinel)
     novelty.save_assessment(
         lib,
+        expected_claim_revision=1,
         project="p",
         claim_id="C1",
         verdict="prior_art",

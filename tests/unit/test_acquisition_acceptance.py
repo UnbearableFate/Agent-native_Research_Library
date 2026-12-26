@@ -212,7 +212,8 @@ def test_ambiguous_pid(lib, run, monkeypatch):
 def test_aliases_and_corrections(lib, run):
     rows = [
         dict(
-            metadata=s.Work(identifier=f"arxiv:2101.12345v{i}", title="同一研究").model_dump_json(),
+            identifier=f"arxiv:2101.12345v{i}",
+            title="同一研究",
             paper=None,
             local=False,
         )
@@ -220,26 +221,33 @@ def test_aliases_and_corrections(lib, run):
     ]
     rows.append(
         dict(
-            metadata=s.Work(identifier="doi:10.1000/rare", title="Minority").model_dump_json(),
+            identifier="doi:10.1000/rare",
+            title="Minority",
             paper=None,
             local=True,
         )
     )
     assert s.breadth(rows)["relevant"] == 2
     key = add(lib, run)
-    alias = s.screen(
-        lib, run, s.Work(identifier="doi:10.1000/alias", title="翻訳"), "alternate title"
-    )
-    s.adjudicate(lib, run, alias, key, False, "verified translation")
-    assert s.owner_view(lib, run)["breadth"]["shortfall"] == 1
-    s.adjudicate(lib, run, alias, None, True, "wrong study")
-    with pytest.raises(LibraryError):
+    alternate = s.Work(identifier="doi:10.1000/alias", title="翻訳")
+    assert (
         s.screen(
             lib,
             run,
-            s.Work(identifier="doi:10.1000/late", title="irrelevant", published="2025-02-01"),
-            "late",
-        )
+            [s.Group(basis="judgment", reason="alternate title", items=[alternate.model_dump()])],
+        )["registered"]
+        == 1
+    )
+    alias = alternate.key()
+    s.adjudicate(lib, run, alias, key, False, "verified translation")
+    assert s.owner_view(lib, run)["breadth"]["shortfall"] == 1
+    s.adjudicate(lib, run, alias, None, True, "wrong study")
+    late = s.Group(
+        basis="judgment",
+        reason="late",
+        items=[dict(identifier="doi:10.1000/late", title="irrelevant", published="2025-02-01")],
+    )
+    assert s.screen(lib, run, [late])["exceptions"][0]["code"] == "outside_cutoff"
     assert s.owner_view(lib, run)["breadth"]["relevant"] == 1
 
 
@@ -288,6 +296,8 @@ async def test_profile(lib, run, tmp_path, monkeypatch):
     async with Client(mcp_server.create_server(["research"])) as client:
         assert "acquisition" in [x.name for x in await client.list_tools()]
         reply = await client.call_tool("acquisition", dict(run=run, command=dict(op="progress")))
-        assert reply.data == json.loads(result.stdout)
+        response = json.loads(result.stdout)
+        assert response.pop("as_of") and reply.data.pop("as_of")
+        assert reply.data == response
     async with Client(mcp_server.create_server()) as client:
         assert "acquisition" in [x.name for x in await client.list_tools()]

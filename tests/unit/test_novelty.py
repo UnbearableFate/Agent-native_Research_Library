@@ -120,6 +120,7 @@ def ev(lib: Library, pid: str, **over: Any) -> dict[str, Any]:
     args: dict[str, Any] = {
         "project": "demo",
         "claim_id": "C1",
+        "expected_claim_revision": 1,
         "paper_id": pid,
         "excerpt": "The decoder halts retrieval when the score exceeds a learned threshold",
         "locator": {"section": "3.2", "page": 1},
@@ -503,6 +504,7 @@ def assess(lib: Library, **over: Any) -> dict[str, Any]:
     args: dict[str, Any] = {
         "project": "demo",
         "claim_id": "C1",
+        "expected_claim_revision": 1,
         "verdict": "insufficient_evidence",
         "unknown": ["whether the gate is learned"],
         "cutoff_date": "2026-12-10",
@@ -528,6 +530,36 @@ def assess(lib: Library, **over: Any) -> dict[str, Any]:
 def test_assessment_validation(lib: Library, project: str, over: dict[str, Any]) -> None:
     with pytest.raises(LibraryError):
         assess(lib, **over)
+
+
+@pytest.mark.parametrize("operation", ["evidence", "duplicate", "assessment"])
+def test_claim_revision_is_fenced_at_write(
+    lib: Library, project: str, monkeypatch: pytest.MonkeyPatch, operation: str
+) -> None:
+    pid, _ = make_paper(lib)
+    if operation == "duplicate":
+        ev(lib, pid, form="paraphrase")
+
+    # A concurrent editor commits after input validation but before the write lock.
+    original = lib.registry.write
+
+    def intervene(**kwargs: Any) -> Any:
+        monkeypatch.setattr(lib.registry, "write", original)
+        novelty.save_claims(lib, project, [claim(conditions=["new condition"])])
+        return original(**kwargs)
+
+    monkeypatch.setattr(lib.registry, "write", intervene)
+    with pytest.raises(LibraryError, match="stale claim revision") as error:
+        if operation == "assessment":
+            assess(lib)
+        else:
+            ev(lib, pid, form="paraphrase")
+    assert code_of(error) == "conflict"
+    state = novelty.get_novelty_state(lib, project)
+    assert len(state["evidence"]) == int(operation == "duplicate")
+    assert not state["assessments"]
+    assert ev(lib, pid, form="paraphrase", expected_claim_revision=2)["claim_revision"] == 2
+    assert assess(lib, expected_claim_revision=2)["claim_revision"] == 2
 
 
 def test_assessment_revisions_and_staleness(lib: Library, project: str) -> None:
@@ -862,6 +894,7 @@ async def test_mcp_roundtrip_and_error_codes(mcp_lib: Library) -> None:
             {
                 "project": "demo",
                 "claim_id": "C1",
+                "expected_claim_revision": r.data["claims"][0]["revision"],
                 "paper_id": pid,
                 "excerpt": "stops retrieval once it is high",
                 "locator": {},
@@ -874,9 +907,26 @@ async def test_mcp_roundtrip_and_error_codes(mcp_lib: Library) -> None:
         assert st.data["claims"][0]["evidence_count"] == 1
         a = await c.call_tool(
             "save_assessment",
-            {"project": "demo", "claim_id": "C1", "verdict": "insufficient_evidence"},
+            {
+                "project": "demo",
+                "claim_id": "C1",
+                "expected_claim_revision": st.data["claims"][0]["revision"],
+                "verdict": "insufficient_evidence",
+            },
         )
         assert a.data["verdict"] == "insufficient_evidence"
+        before_review = await c.call_tool("get_novelty_state", {"project": "demo"})
+        assert before_review.data["reviews"] == []
+        with pytest.raises(ToolError, match="^conflict: stale claim revision"):
+            await c.call_tool(
+                "save_assessment",
+                {
+                    "project": "demo",
+                    "claim_id": "C1",
+                    "expected_claim_revision": 2,
+                    "verdict": "insufficient_evidence",
+                },
+            )
         pk = await c.call_tool("export_review_packet", {"project": "demo"})
         assert "Novelty review packet" in pk.data["text"]
         rv = await c.call_tool(
@@ -899,7 +949,13 @@ async def test_mcp_roundtrip_and_error_codes(mcp_lib: Library) -> None:
             )
         with pytest.raises(ToolError, match="^not_found: "):
             await c.call_tool(
-                "save_assessment", {"project": "demo", "claim_id": "C9", "verdict": "prior_art"}
+                "save_assessment",
+                {
+                    "project": "demo",
+                    "claim_id": "C9",
+                    "expected_claim_revision": 1,
+                    "verdict": "prior_art",
+                },
             )
 
 

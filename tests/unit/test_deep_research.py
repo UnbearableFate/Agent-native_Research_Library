@@ -193,9 +193,14 @@ def test_novelty_replay_and_revision_isolation(lib: Library) -> None:
             lib, "p", search_receipts.SearchReceipt.model_validate(payload | changes)
         )
 
-    def assess():
+    def assess(revision=1):
         return novelty.save_assessment(
-            lib, project="p", claim_id="H1.C1", verdict="no_equivalent_found", cutoff_date=DAY
+            lib,
+            project="p",
+            claim_id="H1.C1",
+            expected_claim_revision=revision,
+            verdict="no_equivalent_found",
+            cutoff_date=DAY,
         )["warnings"]
 
     with pytest.raises(ValidationError, match="start year"):
@@ -211,6 +216,7 @@ def test_novelty_replay_and_revision_isolation(lib: Library) -> None:
         record(count=1)
     assert any("two-year" in w for w in assess())
     record(receipt_id="recent", purpose="window", window_from=2024)
+    record(receipt_id="rephrased", purpose="rephrase", query="alternate trigger")
     assert not assess()
     record(receipt_id="failed", source="archive", status="failed", count=None, detail="timeout")
     record(receipt_id="skipped", source="catalog", status="not_run", count=None, detail="no access")
@@ -249,5 +255,7 @@ def test_novelty_replay_and_revision_isolation(lib: Library) -> None:
     state = novelty.get_novelty_state(lib, "p", "H1")
     assert state["claims"][0]["queries_run"] == 0 and state["reviews"][0]["stale"]
     assert all(q["stale"] for q in state["queries"])
-    assert any("no online search" in w for w in assess())
+    with pytest.raises(LibraryError, match="stale"):
+        assess()
+    assert any("no online search" in w for w in assess(2))
     assert "completed by" not in novelty.export_novelty_report(lib, "p", "H1")["text"]

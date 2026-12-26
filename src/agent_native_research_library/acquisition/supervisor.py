@@ -27,7 +27,7 @@ from .bridge import Bridge, Principal
 ENROLLMENT = 3
 
 
-def checked_library(config: Path) -> Library:
+def checked_library(config: Path, *, upgrading: bool = False) -> Library:
     cfg = load_config(config)
     with closing(sqlite3.connect(cfg.registry_file.as_uri() + "?mode=ro", uri=True)) as c:
         applied, migrations = checked_migrations(c)
@@ -37,8 +37,9 @@ def checked_library(config: Path) -> Library:
             "wrong_library",
         )
     lib = Library(cfg)
-    with ledger.transaction(lib):
-        pass
+    if not upgrading:
+        with ledger.transaction(lib):
+            pass
     return lib
 
 
@@ -93,23 +94,27 @@ def sync(lib: Library) -> None:
     login = openreview.session()
     with ledger.transaction(lib) as c:
         # Read under the writer lock, so two syncs cannot apply settings in reverse order.
-        configured = policy.read(lib)[0].providers
+        settings, _ = policy.read(lib)
+        configured = settings.providers
         runs = c.execute(
-            """SELECT r.id,r.account,r.spec FROM runs r JOIN accounts a ON a.id=r.account
+            """SELECT r.id,r.account,r.spec,r.state FROM runs r JOIN accounts a ON a.id=r.account
             WHERE a.owner_uid=anrl_uid() AND r.state!='cancelled' AND a.closed IS NOT 'cancelled'
             AND EXISTS (SELECT 1 FROM events WHERE run=r.id AND kind='owner_enrolled')"""
         ).fetchall()
-        for run, account, spec in runs:
+        for run, account, spec, state in runs:
             try:
                 _hosted(lib, c, run, account)
             except LibraryError:
                 continue
             scope = ledger.Scope.model_validate_json(spec)
-            if set(scope.providers) != set(configured):
+            if scope.workflow not in settings.workflows:
+                continue
+            if scope.providers != configured:
                 scope = scope.model_copy(update={"providers": configured})
                 c.execute("UPDATE runs SET spec=? WHERE id=?", (scope.model_dump_json(), run))
                 ledger.log(c, run, "delivery", sources=configured)
-            requeue(lib, c, run, scope, login[1] if login else None)
+            if state != "paused":
+                requeue(lib, c, run, scope, login[1] if login else None)
 
 
 def requeue(
@@ -132,13 +137,16 @@ def requeue(
             (run,),
         )
     }
+    revision = c.execute(
+        "SELECT coalesce(max(rowid),0) FROM events WHERE run=? AND kind='delivery'", (run,)
+    ).fetchone()[0]
     for key, stored, failure in rows:
         work = service.Stored.model_validate_json(stored)
         source = sources.source_of(parse_identifier(work.identifier))
         # A holding comes first: it needs no request and no source.
         causes = [f"held:{v['version_id']}" for v in transfer.holdings(lib, work, scope.cutoff)[:1]]
-        if failure == "provider_denied" and source in scope.providers:
-            causes.append(f"source:{source}:{time.time()}")
+        if failure == "source_not_configured" and source in scope.providers:
+            causes.append(f"source:{source}:{revision}")
         elif failure == "edition_required":  # refused by a release that needed a version
             causes.append("resolver")
         elif login and (
@@ -156,32 +164,43 @@ def requeue(
 
 def pending(lib: Library) -> list[str]:
     with ledger.transaction(lib) as c:
+        settings, _ = policy.read(lib)
         c.create_function("namespace", 1, lambda ident: parse_identifier(ident).namespace)
         c.create_function("source", 1, lambda i: sources.source_of(parse_identifier(i)))
         c.create_function("substitutable", 1, lambda code: code in transfer.SUBSTITUTABLE)
         return [
             r[0]
             for r in c.execute(
-                """SELECT DISTINCT r.id FROM runs r JOIN works w ON w.run=r.id
-            WHERE r.account IN (SELECT id FROM accounts WHERE owner_uid=anrl_uid()) AND r.state IN ('running','finished') AND EXISTS
+                f"""SELECT DISTINCT r.id FROM runs r JOIN works w ON w.run=r.id
+            WHERE r.account IN (SELECT id FROM accounts WHERE owner_uid=anrl_uid() AND closed IS NOT 'cancelled')
+            AND json_extract(r.spec,'$.workflow') IN (SELECT value FROM json_each(?))
+            AND NOT EXISTS (SELECT 1 FROM json_each(r.spec,'$.providers')
+                WHERE value NOT IN (SELECT value FROM json_each(?)))
+            AND r.state IN ('running','finished') AND EXISTS
               (SELECT 1 FROM events WHERE run=r.id AND kind='owner_enrolled')
             AND (w.intake='accepted' OR NOT EXISTS (SELECT 1 FROM decisions d
                 WHERE d.run=w.run AND d.id=w.id AND d.withdrawn=1))
-            AND NOT (w.state='unavailable' AND EXISTS (SELECT 1 FROM events x WHERE x.run=w.run
-                AND x.kind='source_withdrawn' AND json_extract(x.payload,'$.key')=w.id))
+            AND (w.intake='accepted' OR {service.STANDING})
             AND (w.state IN ('active','pending','retry_wait') OR
                  (w.state='verified' AND w.intake IN ('pending','accepted')) OR
-                 (w.state='unavailable' AND EXISTS (SELECT 1 FROM json_each(r.spec,'$.providers')
+                 ({transfer.METADATA_ELIGIBLE} AND EXISTS (SELECT 1 FROM json_each(r.spec,'$.providers')
                     WHERE value=source(json_extract(w.metadata,'$.identifier'))) AND NOT EXISTS
                    (SELECT 1 FROM events WHERE run=r.id AND kind='metadata_accepted'
                     AND json_extract(payload,'$.key')=w.id)) OR
                  (w.state='unavailable' AND substitutable(w.error)
+                    AND r.state='running' AND r.account IN (SELECT id FROM accounts
+                        WHERE closed IS NULL AND spent+estimated<?)
                     AND namespace(json_extract(w.metadata,'$.identifier')) NOT IN ('arxiv','local')
                     AND EXISTS (SELECT 1 FROM json_each(r.spec,'$.providers') WHERE value='arxiv')
                     AND NOT EXISTS (SELECT 1 FROM events WHERE run=r.id AND kind='substitute_search'
                     AND json_extract(payload,'$.key')=w.id)))
-            AND w.retry<=? ORDER BY r.rowid""",
-                (time.time(),),
+            AND w.retry<=? ORDER BY r.rowid""",  # noqa: S608 - trusted predicates
+                (
+                    json.dumps(list(settings.workflows)),
+                    json.dumps(settings.providers),
+                    settings.token_budget,
+                    time.time(),
+                ),
             )
         ]
 
@@ -189,9 +208,11 @@ def pending(lib: Library) -> list[str]:
 def cycle(lib: Library) -> None:
     try:
         sync(lib)
+        scheduled = pending(lib)
     except Exception as exc:
         print(json.dumps({"delivery_error": error(exc)}), flush=True)
-    for run in pending(lib):
+        return
+    for run in scheduled:
         try:
             b, _ = attach(lib, run)
             b.tick()
@@ -279,27 +300,42 @@ def classify(b: Bridge, key: str, items: list[dict[str, Any]]) -> None:
                 ledger.log(c, b.run, "scout_result", batch=batch_id, route=key, flags=flags)
         else:
             flags = saved[batch_id]
-        for keep, h in zip(flags, hits, strict=True):
-            if keep:
-                work = service.Work(
-                    identifier=h["identifier"],
-                    title=h["title"],
-                    author=h["author"] or "",
-                    published=h["published"][:10],
-                    year=int(h["published"][:4]),
+        # Raw hints go through exactly the same per-item validation as agent submissions.
+        selected = []
+        for keep, hit in zip(flags, hits, strict=True):
+            if not keep:
+                continue
+            day = (hit.get("published") or "")[:10]
+            selected.append(
+                dict(
+                    identifier=hit["identifier"],
+                    title=hit.get("title"),
+                    author=hit.get("author") or "",
+                    published=day or None,
+                    year=int(day[:4]) if day[:4].isdecimal() else None,
                 )
-                try:
-                    service.screen(b.lib, b.run, work, "Public abstract relevance screen")
-                except LibraryError as exc:
-                    if exc.code == "withdrawn":
-                        continue
-                    if exc.code != "metadata_conflict":
-                        raise
-                    # Another writer described this edition differently; leave it to the owner.
-                    with ledger.transaction(b.lib) as c:
-                        ledger.log(c, b.run, "metadata_conflict", key=work.key(), route=key)
+            )
+        exceptions: list[dict[str, Any]] = []
+        if selected:
+            group = service.Group(
+                basis="judgment", reason="Public abstract relevance screen", items=selected
+            )
+            exceptions = service.screen(b.lib, b.run, [group])["exceptions"]
         with ledger.transaction(b.lib) as c:
-            ledger.log(c, b.run, "screened_batch", batch=batch_id, route=key, offset=i, flags=flags)
+            for exc in exceptions:
+                if exc.get("code") == "metadata_conflict":
+                    work = service.Work.model_validate(selected[exc["item"]])
+                    ledger.log(c, b.run, "metadata_conflict", key=work.key(), route=key)
+            ledger.log(
+                c,
+                b.run,
+                "screened_batch",
+                batch=batch_id,
+                route=key,
+                offset=i,
+                flags=flags,
+                exceptions=exceptions,
+            )
 
     todo = []
     for i in range(0, len(items), 8):
@@ -385,6 +421,17 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     subs = parser.add_subparsers(dest="action", required=True)
     subs.add_parser("serve")
+    upgrade = subs.add_parser("upgrade-ledger", help="Offline acquisition format 3 to 4 upgrade")
+    upgrade.add_argument("--expected-library", required=True)
+    upgrade.add_argument(
+        "--offline",
+        action="store_true",
+        required=True,
+        help="Confirm all writers stopped, transfers reconciled, restore verified",
+    )
+    reopen = subs.add_parser("reopen-prefill", help="Resume an authorized historical Prefill")
+    reopen.add_argument("run", choices=["-"], help="Use - to read the private handle from stdin")
+    reopen.add_argument("--reason", required=True)
     for name in ("health", "list"):
         subs.add_parser(name)
     create = subs.add_parser("start")
@@ -411,7 +458,22 @@ def main() -> None:
         principal("startup")
         config = find_config_file()
         require(not config.is_symlink(), "missing_private_config")
+        if args.action == "upgrade-ledger":
+            from .maintenance import upgrade_ledger
+
+            print(
+                json.dumps(
+                    upgrade_ledger(checked_library(config, upgrading=True), args.expected_library)
+                )
+            )
+            return
         lib = checked_library(config)
+        if args.action == "reopen-prefill":
+            from .maintenance import reopen_prefill
+
+            reopen_prefill(lib, args.run, args.reason)
+            print(json.dumps({"state": "running"}))
+            return
         if args.action == "serve":
             daemon(lib)
             return

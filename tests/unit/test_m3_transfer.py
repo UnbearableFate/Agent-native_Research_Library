@@ -101,7 +101,7 @@ def source(lib: Library, fake_rf: FakeRagflow) -> Library:
         proposal="A proposal.",
     )
     novelty.save_evidence(
-        lib, project="m3-pilot", claim_id="R261210-H01.C1", paper_id=pid,
+        lib, project="m3-pilot", claim_id="R261210-H01.C1", expected_claim_revision=1, paper_id=pid,
         excerpt=SENTENCE, locator={"page": 2}, basis="fulltext", form="verbatim",
         agent="main", model="m",
     )  # fmt: skip
@@ -362,7 +362,8 @@ def test_the_source_is_read_at_one_point_in_time(source: Library, dest: Library)
         proposal_id="R261210-H01",
     )
     novelty.save_evidence(
-        source, project="m3-pilot", claim_id="R261210-H01.C9", paper_id=pid, excerpt=SENTENCE,
+        source, project="m3-pilot", claim_id="R261210-H01.C9", expected_claim_revision=1,
+        paper_id=pid, excerpt=SENTENCE,
         locator={"page": 2}, basis="fulltext", form="verbatim", agent="main", model="m",
     )  # fmt: skip
     run_all(src, dest, source)

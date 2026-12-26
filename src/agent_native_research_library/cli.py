@@ -12,7 +12,7 @@ from typing import Annotated, Any, Literal
 import httpx
 import typer
 
-from . import service
+from . import PROTOCOL, service
 from .acquisition import api as acquisition_api
 from .acquisition import ledger as acquisition_ledger
 from .acquisition import openreview as openreview_api
@@ -1263,15 +1263,17 @@ def review_show(
 
 acquisition_app = typer.Typer(
     no_args_is_help=True,
-    help="Owner-only controls; only schema/apply for a delegated run.",
+    help="Managed research: schema and apply share the MCP contract. Other controls are owner-only.",
 )
 app.add_typer(acquisition_app, name="acquisition")
 
 
 @acquisition_app.command("schema")
 def acquisition_schema() -> None:
+    """Show the protocol, command schema and host-only scope and route schemas."""
     _emit(
         dict(
+            protocol=PROTOCOL,
             scope=acquisition_ledger.Scope.model_json_schema(),
             route=acquisition_provider.Route.model_json_schema(),
             command=acquisition_api.commands.json_schema(),
@@ -1307,12 +1309,9 @@ def acquisition_open(
 @acquisition_app.command("apply")
 @_guard
 def acquisition_apply(run: str, command: Path, json_out: JsonOpt = False) -> None:
-    _emit(
-        acquisition_api.apply(
-            _lib(), run, acquisition_api.commands.validate_json(command.read_bytes())
-        ),
-        json_out,
-    )
+    """Apply a JSON command. Use 'auto' only for bind; never write a run handle into a file."""
+    spec = acquisition_api.commands.validate_json(command.read_bytes())
+    _emit(acquisition_api.apply(_lib(), run, spec), json_out)
 
 
 @acquisition_app.command("route")

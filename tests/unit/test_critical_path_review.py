@@ -229,7 +229,8 @@ def _pending_row(lib: Library) -> str:
     pid, _ = make_paper(lib, abstract=None)
     claims(lib)
     row = novelty.save_evidence(
-        lib, project="demo", claim_id="C1", paper_id=pid, excerpt=F.ABSENT[0],
+        lib, project="demo", claim_id="C1", expected_claim_revision=1,
+        paper_id=pid, excerpt=F.ABSENT[0],
         locator={"page": 1}, basis="fulltext", evidence_mode="local_only",
     )  # fmt: skip
     assert row["quote_state"] == "pending"

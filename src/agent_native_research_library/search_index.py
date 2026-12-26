@@ -874,6 +874,33 @@ def terms_of(query: str) -> list[str]:
     return ([t for t in terms if t not in STOPWORDS] or terms)[:64]
 
 
+def metadata_overlap(wanted: set[str], title: str, abstract: str) -> int:
+    """Lexical fallback for unindexed registry metadata, favoring title matches."""
+    return 2 * len(wanted.intersection(_terms(title))) + len(wanted.intersection(_terms(abstract)))
+
+
+def paper_matches(
+    lib: Library, terms: list[str], *, exact: bool, vectors: bool = False
+) -> tuple[list[str], dict[str, str], dict[str, str]]:
+    """Search paper units only. Return their stamps in the *same* index snapshot so
+    a caller can check freshness against its registry snapshot before trusting misses.
+    Phrase tokens include repetitions and stopwords; punctuation is never FTS syntax.
+    """
+    escaped = [t.replace('"', '""') for t in terms]
+    match = '"' + (" " if exact else '" OR "').join(escaped) + '"'
+    with _reader(lib) as conn:
+        rows = conn.execute(
+            "SELECT s.key FROM units_fts JOIN units u ON u.id=units_fts.rowid "
+            "JOIN sources s ON s.id=u.source WHERE s.kind='paper' AND units_fts MATCH ? "
+            "ORDER BY CASE WHEN ? THEN 0 ELSE bm25(units_fts,2,1,1) END,s.key",
+            (match, exact),
+        )
+        hits = [pid for (pid,) in rows]
+        stamps = _stamps(conn, "paper")
+        embedded = dict(conn.execute("SELECT paper_id,stamp FROM vectors")) if vectors else {}
+    return hits, stamps, embedded
+
+
 def lexical(
     lib: Library,
     terms: list[str],

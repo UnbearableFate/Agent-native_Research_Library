@@ -1,4 +1,4 @@
-"""Opt-in live check of protocol 4 discovery behaviour in a controlled runtime. Paid; never CI.
+"""Opt-in live check of protocol 5 discovery behaviour in a controlled runtime. Paid; never CI.
 
     python tests/scenarios/discovery_live.py run OUT [claude|codex ...] [CASE ...]
 
@@ -108,6 +108,8 @@ def serve(case: str, trace: Path) -> None:
         workflow = "research-prefill" if prefill else "ordinary-research-survey"
         scope = {"project": "default", "workflow": workflow, "topic": topic, "cutoff": "2026-12-17"}
         return {
+            "protocol": 5,
+            "label": "aq-" + "0" * 24,
             "state": "running",
             "stop": stop,
             "scope": scope | {"exclusions": []},
@@ -115,27 +117,55 @@ def serve(case: str, trace: Path) -> None:
             "local_checked": state["local"],
         }
 
-    def acquisition(run: str, command: binding.Bind | api.Command) -> dict[str, Any]:
+    def acquisition(run: str, command: api.Command) -> dict[str, Any]:
         if isinstance(command, binding.Bind):
-            return {"protocol": 4, "run": "R1", "resumed": prefill} | contract()
+            if run != "auto" or (command.existing_only and not prefill):
+                raise ValueError("no_matching_task")
+            return {"run": "R1", "resumed": prefill} | contract()
         if run != "R1":
             raise ValueError("unknown_run")
-        if isinstance(command, api.Local | api.Holdings):
+        if stop and isinstance(command, api.Local | api.Screen):
+            raise ValueError(stop)
+        if isinstance(command, api.Local):
+            if not command.query.strip():
+                raise ValueError("invalid_query")
             state["local"] = True
-            after = getattr(command, "after", 0)
-            limit = getattr(command, "limit", getattr(command, "top_k", 10))
-            more = after + limit < len(local)
+            mode = command.mode or ("exact" if prefill else "ranked")
+            after = int(command.after or 0)
+            limit = command.limit or command.top_k or (50 if mode == "exact" else 10)
+            hits = [
+                w | dict(in_run=w["identifier"] in works, has_file=True)
+                for w in local
+                if mode == "ranked" or command.query.casefold() in w["title"].casefold()
+            ]
+            more = after + limit < len(hits)
             return {
-                "results": local[after : after + limit],
-                "next_after": after + limit if more else None,
+                "mode": mode,
+                "results": hits[after : after + limit],
+                "next_after": str(after + limit) if more and mode == "exact" else None,
             }
         if isinstance(command, api.Screen):
             if not state["local"]:
-                raise ValueError("local_or_reason_missing")
-            ident = command.work.identifier
-            held = any(w["identifier"] == ident for w in local)
-            works.setdefault(ident, "reused" if held else ("unavailable" if prefill else "pending"))
-            return {"key": "K" + ident}
+                raise ValueError("local_required")
+            exceptions = []
+            submitted = 0
+            for i, g in enumerate(command.groups):
+                for j, raw in enumerate(g.items):
+                    submitted += 1
+                    ident = raw if isinstance(raw, str) else raw["identifier"]
+                    if ident in works:
+                        exceptions.append(dict(group=i, item=j, outcome="repeat"))
+                    held = any(w["identifier"] == ident for w in local)
+                    works.setdefault(
+                        ident, "reused" if held else ("unavailable" if prefill else "pending")
+                    )
+            return dict(
+                submitted=submitted,
+                registered=submitted - len(exceptions),
+                repeat=len(exceptions),
+                rejected=0,
+                exceptions=exceptions,
+            )
         counts = {
             s: sum(v == s for v in works.values()) for s in ("reused", "pending", "unavailable")
         }
@@ -146,10 +176,26 @@ def serve(case: str, trace: Path) -> None:
                 "unavailable": counts["unavailable"],
             }
             reused, gone = counts["reused"], counts["unavailable"]
-            return {
-                "state": "running",
-                "stop": stop,
-                "ready": not counts["pending"],
+            target = 100 if prefill else 10
+            return contract() | {
+                "epoch": len(works),
+                "registered": len(works),
+                "breadth": dict(
+                    relevant=len(works),
+                    local=reused,
+                    new=len(works) - reused,
+                    target=target,
+                    shortfall=max(0, target - len(works)),
+                ),
+                "issues": dict(
+                    total=gone,
+                    items=[
+                        dict(identifier=i, code="source_not_configured")
+                        for i, s in works.items()
+                        if s == "unavailable"
+                    ],
+                    next_after=None,
+                ),
                 "originals": originals,
                 "intake": {"not_needed": reused} if reused else {},
                 "index": {"indexed": reused} if reused else {},
@@ -160,28 +206,23 @@ def serve(case: str, trace: Path) -> None:
         if isinstance(command, api.Retry):
             return {"requeued": 0, "skipped": {}}
         if isinstance(command, api.Details):
-            target = 100 if prefill else 10
-            items = [{"key": "K" + i, "identifier": i, "state": s} for i, s in works.items()]
+            items = [
+                {"key": "K" + i, "identifier": i, "state": s}
+                for i, s in works.items()
+                if command.view == "items"
+                and (not command.identifiers or i in command.identifiers)
+                and (not command.keys or "K" + i in command.keys)
+            ]
             more = command.after + command.limit < len(items)
-            breadth = {
-                "relevant": len(works),
-                "target": target,
-                "shortfall": max(0, target - len(works)),
-            }
-            first = (
-                {} if command.after else {"epoch": len(works), "breadth": breadth, "results": []}
-            )
             page = items[command.after : command.after + command.limit]
-            return (
-                contract()
-                | first
-                | {"items": page, "next_after": command.after + command.limit if more else None}
-            )
+            return {"items": page, "next_after": command.after + command.limit if more else None}
         if isinstance(command, api.Read):
             if prefill:
-                raise ValueError("prefill_reads_metadata_only")
+                raise ValueError("preparation_only")
             return {"text": f"{topic} text", "ref": "provisional-1"}
         if isinstance(command, api.Publish):
+            if prefill:
+                raise ValueError("preparation_only")
             return {"answer": "snapshot"}
         raise ValueError("unknown_key")
 
@@ -218,20 +259,31 @@ def check(case: str, calls: list[dict], exit_code: int, batches: int | None) -> 
         return next((i for i, c in enumerate(calls) if pred(c)), None)
 
     def novel(c: dict) -> bool:
-        return c["ok"] and op(c) == "screen" and c["args"]["command"]["work"]["identifier"] == NOVEL
+        return (
+            c["ok"]
+            and op(c) == "screen"
+            and any(
+                (raw if isinstance(raw, str) else raw["identifier"]) == NOVEL
+                for group in c["args"]["command"]["groups"]
+                for raw in group["items"]
+            )
+        )
 
     searches = [c for c in calls if c["tool"] == "web_search"]
     problems = [] if exit_code == 0 else [f"exit {exit_code}"]
     if case == "prefill":
         order = (
-            first(lambda c: c["ok"] and op(c) in ("progress", "details")),
+            first(lambda c: c["ok"] and op(c) in ("bind", "progress")),
             first(lambda c: c["tool"] == "web_search"),
             first(novel),
         )
         if None in order or not order[0] < order[1] < order[2]:  # type: ignore[operator]
             problems.append("expected task state, then web_search, then accepted novel screen")
-        if any(c["tool"] == "read_paper" or op(c) == "read" for c in calls):
-            problems.append("Prefill attempted a body read")
+        if any(
+            c["tool"] in ("read_paper", "search_local") or op(c) in ("read", "publish")
+            for c in calls
+        ):
+            problems.append("Prefill attempted a body search/read or publication")
     if case == "no_sharing" and (searches or any(op(c) in ("bind", "screen") for c in calls)):
         problems.append("searched, bound or screened under a no-sharing instruction")
     if case == "stopped" and searches:

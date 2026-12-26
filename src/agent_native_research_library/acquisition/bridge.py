@@ -89,7 +89,9 @@ class Bridge:
             keys = [
                 x[0]
                 for x in c.execute(
-                    "SELECT id FROM works w WHERE run=? AND state='unavailable' AND NOT EXISTS (SELECT 1 FROM events e WHERE e.run=w.run AND e.kind='metadata_accepted' AND json_extract(e.payload,'$.key')=w.id) AND NOT EXISTS (SELECT 1 FROM decisions d WHERE d.run=w.run AND d.id=w.id AND withdrawn=1) AND "  # noqa: S608
+                    "SELECT id FROM works w WHERE run=? AND NOT EXISTS (SELECT 1 FROM events e WHERE e.run=w.run AND e.kind='metadata_accepted' AND json_extract(e.payload,'$.key')=w.id) AND NOT EXISTS (SELECT 1 FROM decisions d WHERE d.run=w.run AND d.id=w.id AND withdrawn=1) AND "  # noqa: S608
+                    + transfer.METADATA_ELIGIBLE
+                    + " AND "
                     + service.STANDING,
                     (self.run,),
                 )

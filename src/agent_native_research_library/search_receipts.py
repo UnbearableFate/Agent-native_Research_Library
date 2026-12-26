@@ -171,13 +171,15 @@ def history(
     lib: Library, project: str, task_prefix: str, offset: int = 0, owner_uid: int | None = None
 ) -> dict[str, Any]:
     prefix = task_label(task_prefix)
+    # A study segment must not consume attempts of a similarly named study (R1 vs R10).
+    descendants = prefix if prefix.endswith("/") else prefix + "/"
     if offset < 0:
         raise LibraryError("invalid_argument", "negative offset")
     with lib.registry.read(owner_uid) as c:
         rows = c.execute(
             "SELECT created_at,top_hits_json FROM search_runs WHERE owner_uid=anrl_uid() AND project=? AND mode='host' "
-            "AND substr(task_id,1,?)=? ORDER BY rowid LIMIT 21 OFFSET ?",
-            (project_label(project), len(prefix), prefix, offset),
+            "AND (task_id=? OR substr(task_id,1,?)=?) ORDER BY rowid LIMIT 21 OFFSET ?",
+            (project_label(project), prefix, len(descendants), descendants, offset),
         ).fetchall()
     return {
         "owner_uid": lib.actor_uid if owner_uid is None else owner_uid,

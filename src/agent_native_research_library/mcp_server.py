@@ -33,7 +33,6 @@ from . import (
     working,
 )
 from .acquisition import api as acquisition_api
-from .acquisition import binding as skill_binding
 from .acquisition import policy as acquisition_policy
 from .config import load_config
 from .library import Library, LibraryError, unix_uid
@@ -171,17 +170,17 @@ def plan_refresh(
 def record_search_receipt(
     receipt: search_receipts.SearchReceipt, project: str = "default"
 ) -> dict[str, Any]:
-    """Record one host-reported public search attempt. Retry the same payload with the same ID.
-    Supply claim_id and claim_revision together for novelty, neither for domain research."""
+    """Record one host-reported public search attempt. Prefer record_search_receipts; never
+    write both. Use claim_id and claim_revision together for novelty, neither for a survey."""
     return search_receipts.record(lib(), project, receipt)
 
 
 @_tool("research")
 def record_search_receipts(receipts: list[Any], project: str = "default") -> dict[str, Any]:
-    """Record a batch of host-reported search attempts (at most 100; e.g. all attempts of one
-    completed task). Each item is validated and stored on its own and gets its own result (ok, or
-    error_code and error), so fix and resend only the failed ones. After a lost acknowledgement
-    resend the same batch: stored items return duplicate=true.
+    """Record public search attempts incrementally (1–100). Use a public task_id, never the
+    acquisition handle. Each item gets its own result; fix only rejected items. For a lost reply
+    check get_search_receipts and replay identical payloads (duplicate=true); a real retry gets
+    a new receipt_id.
 
     Each receipt has the fields of record_search_receipt, e.g. {"receipt_id": "R1-Q1",
     "task_id": "R1/RQ1/main", "query": "Muon optimizer", "source": "arxiv", "purpose":
@@ -237,8 +236,8 @@ def search_local_tool(
 ) -> dict[str, Any]:
     """Search the local library. Returns excerpts with provenance.
 
-    level="paper" finds holdings: every paper is searched by its title and abstract as well as
-    by its full text, so it is the check for what the library already has; a result without
+    For unmanaged discovery level="paper" searches title, abstract and full text. For a
+    managed task use acquisition local instead (Prefill must not search bodies). A result without
     matches was found by title and abstract (full_text_held says whether there is a file to
     read). level="passage" searches only text the library holds (parsed PDFs, text snapshots,
     the native text of PDFs not parsed yet). A hit is a lead, not a read: open it with
@@ -270,7 +269,7 @@ def find_similar_papers(
 def submit_survey(
     submission_id: str, items: list[dict[str, Any]], project: str = "default"
 ) -> dict[str, Any]:
-    """Durably accept survey materials for background ingestion. Use stable submission/item IDs.
+    """Direct authorized intake only; never resubmit managed transfers. Use stable submission/item IDs.
 
     Each item has item_id and source_kind (paper, blog, repo_doc, web_doc). For a new source
     supply source_url and optionally identifiers (array of DOI/arXiv IDs), version_label, title
@@ -311,9 +310,10 @@ def get_dossier(
     cut-off and whether it was declared confirmed, the citation/quote audit at save time and now,
     the label's search ledger summary and staleness facts (days since the cut-off, newer papers
     seen under the label, cited papers with a newer archived version). Agent-written: the library
-    checked citations and quotes, not conclusions. Saving is CLI only (research-library dossier
-    save). A problem_inventory carries base_survey (the exact survey revision and digest it
-    pins) and pair_state: only "confirmed_pair" links two confirmed rows. audit_now is a fresh
+    checked citations and quotes, not conclusions. Save drafts via trusted dossier-write
+    (save_draft_pair) or trusted CLI (dossier save-pair), never both. A problem_inventory
+    carries base_survey (the exact survey revision and digest it pins) and pair_state: only
+    "confirmed_pair" links two confirmed rows. audit_now is a fresh
     check (evidence_mode "local_only" never contacts RAGFlow); audit_at_save is what the save
     checked. reviews tells whether a completed review saw these exact bytes."""
     return dossiers.get_dossier(
@@ -474,8 +474,8 @@ def get_novelty_state(
     """Start or resume a formal novelty check: the claims, evidence (with stale/abstract-only/unverified
     flags), queries already run with their last date, judgements and reviews
     of one proposal of the project (proposal_id; default ""), plus an index
-    of all its proposals. It saves re-reading papers; it does not replace searching. Pending quote
-    checks are retried first.
+    of all its proposals. These are leads, not evidence for this task: reopen the relevant pinned
+    originals and check coverage for each current revision. Pending quote checks are retried first.
     evidence_mode = "local_only" checks quotes against the native PDF text and text snapshots
     without contacting RAGFlow (use it while reading and drafting); "available_index" (default)
     also reads the parsed index of indexed versions, within a bounded deadline."""
@@ -498,8 +498,8 @@ def save_claims(
     work), hypothesis (bool). A changed claim becomes a new revision; old evidence is flagged stale.
     Several proposals of one project (the hypotheses of one run) each take a proposal_id (at most
     20 characters, e.g. "H03"); their claim ids must be unique in the project, so name them
-    "<proposal_id>.C<n>". Stored in the local registry only. (export_review_packet is the one call
-    that produces text meant to leave the machine, for a reviewer from another provider.)"""
+    "<proposal_id>.C<n>". Use only with trusted storage. Verify revisions in get_novelty_state
+    before recording searches, evidence or assessments."""
     return novelty.save_claims(
         lib(),
         project,
@@ -514,6 +514,7 @@ def save_claims(
 @_tool("novelty")
 def save_evidence(
     claim_id: str,
+    expected_claim_revision: StrictInt,
     paper_id: str,
     excerpt: str,
     locator: dict[str, Any],
@@ -538,8 +539,9 @@ def save_evidence(
     (the pinned version you read) so the quote is checked against that version's text; without it
     the version is chosen by index state (version_unpinned). A verified check is never redone; a
     pending one is retried automatically (native text published, version indexed, state reads).
-    Saving the same excerpt again returns the stored row (duplicate: true). Do not store
-    model-written notes as evidence.
+    Pass expected_claim_revision from get_novelty_state; the same excerpt returns the stored
+    row only while that revision is current. On conflict redo the affected work, never just
+    relabel the evidence. Do not store model-written notes as evidence.
     evidence_mode = "local_only" checks quotes against the native PDF text and text snapshots
     without contacting RAGFlow (use it while reading and drafting); "available_index" (default)
     also reads the parsed index of indexed versions, within a bounded deadline."""
@@ -547,6 +549,7 @@ def save_evidence(
         lib(),
         project=project,
         claim_id=claim_id,
+        expected_claim_revision=expected_claim_revision,
         paper_id=paper_id,
         excerpt=excerpt,
         locator=locator,
@@ -570,9 +573,8 @@ def export_review_packet(
 ) -> dict[str, Any]:
     """The text to give an independent reviewer for one proposal (proposal_id; default ""):
     proposal, claims with necessary conditions, candidate links and evidence. Contains no verdicts
-    and no model-written notes. If the review is run by another provider's model, this text is
-    sent to that provider; with include_proposal=false the proposal text is left out (claims and
-    excerpts stay).
+    and no model-written notes. Verify sharing permission before export; even with
+    include_proposal=false the claims and excerpts remain. Export does not send the packet.
     evidence_mode = "local_only" checks quotes against the native PDF text and text snapshots
     without contacting RAGFlow (use it while reading and drafting); "available_index" (default)
     also reads the parsed index of indexed versions, within a bounded deadline."""
@@ -626,6 +628,7 @@ def save_review(
 @_tool("novelty")
 def save_assessment(
     claim_id: str,
+    expected_claim_revision: StrictInt,
     verdict: str,
     project: str = "default",
     closest_paper_id: str | None = None,
@@ -642,7 +645,9 @@ def save_assessment(
     """Store your conclusion for one claim: verdict = prior_art | partial_overlap |
     no_equivalent_found | insufficient_evidence, the closest paper and place, the conditions it
     covers, what remains, what is unknown. The library does not decide; it returns warnings when
-    the recorded evidence or searches do not support the verdict.
+    the recorded evidence or searches do not support the verdict. Use expected_claim_revision
+    from get_novelty_state. On conflict redo the affected work; after a lost reply check state
+    before appending another assessment.
     evidence_mode = "local_only" checks quotes against the native PDF text and text snapshots
     without contacting RAGFlow (use it while reading and drafting); "available_index" (default)
     also reads the parsed index of indexed versions, within a bounded deadline."""
@@ -650,6 +655,7 @@ def save_assessment(
         lib(),
         project=project,
         claim_id=claim_id,
+        expected_claim_revision=expected_claim_revision,
         verdict=verdict,
         closest_paper_id=closest_paper_id,
         locator=locator,
@@ -711,7 +717,7 @@ def record_research_review(
     session_model; otherwise it is stored as not_completed with the reasons. Record capability
     gaps and the search channels tried and unavailable; scouts_used > 0 needs allow_scout and the
     host's actual permission. dispositions: [{finding, disposition: accepted | partially_accepted
-    | rejected | deferred, note}]. Link the resulting revision with `dossier save --review-id`."""
+    | rejected | deferred, note}]. Only the reviewed bytes are covered."""
     return research_reviews.record_review(
         lib(),
         project=project,
@@ -825,19 +831,18 @@ def validate_working_pair(request: working.Validation) -> dict[str, Any]:
 
 
 @_tool("research")
-def acquisition(run: str, command: skill_binding.Bind | acquisition_api.Command) -> dict[str, Any]:
-    """Managed research. Under a no-sharing request do not use it. Otherwise use an
-    operator-supplied run handle directly, also after reconnect, else bind with run='auto',
-    command={op:'bind',workflow,topic}. Public topics only; Prefill only on explicit request.
-    Use the private run for local, screen, progress, details, retry and reads. progress counts
-    originals, intake and index stages with their error codes; {"op":"retry"} requeues the
-    task's failed index jobs once (known_failures only after the cause is fixed). You discover
-    with your own runtime tools; this tool issues no public search or Scout. Binding is not
-    proof of delivery."""
-    if isinstance(command, skill_binding.Bind):
-        if run != "auto":
-            raise ToolError("bind_requires_auto")
-        return skill_binding.request(lib(), command)
+def acquisition(run: str, command: acquisition_api.Command) -> dict[str, Any]:
+    """Managed research only; not for no-sharing, no-storage, Quick or a known-paper lookup.
+    Use a supplied private run directly (progress), including on resume. Otherwise run="auto"
+    with op="bind", protocol=5, workflow, project and public topic (existing_only=true for
+    status). Verify scope, protocol and stop before exploration. Use the
+    public label, not run, in receipts. Discover with your own tools; delivery is not discovery.
+    local checks holdings (exact phrase pages or ranked leads); screen registers groups with
+    basis, public reason and items (up to 100 total; IDs or objects with identifier and title).
+    progress reports live counts, rules and issues. Use details for pages and keys by identifier.
+    retry requeues failed index jobs once (known_failures only after a confirmed fix). Prefill
+    requires an explicit request and permits neither body reads nor publish. Other tasks may
+    read provisional originals; publish freezes an answer, never a research artifact."""
     return acquisition_api.apply(lib(), run, command)
 
 
@@ -854,15 +859,15 @@ def create_server(profiles: Iterable[str] = ("full",)) -> FastMCP:
     )
     if "core" in selected:
         instructions += (
-            "Resolve known IDs directly; check local holdings (search_local level=paper) before "
-            "public literature discovery. "
+            "Resolve known IDs directly. Before public discovery check holdings once per useful "
+            "query: acquisition local in managed tasks, otherwise search_local level=paper. "
             "read_paper logs text reads; use record_access for other actual events, not duplicates. "
         )
     if "intake" in selected:
         instructions += (
             "Discover with your own runtime tools. In a managed task screen editions with "
-            "acquisition and the host downloads them; otherwise submit originals you download "
-            "with submit_survey."
+            "acquisition and the host handles delivery. Use submit_survey directly only with "
+            "separate permission outside managed work."
         )
     server: FastMCP = FastMCP("research-library", instructions=instructions.strip())
     vars(server)["research_profiles"] = frozenset(selected)

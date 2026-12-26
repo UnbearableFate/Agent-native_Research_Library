@@ -17,6 +17,7 @@ reorders the vector candidates and adds none, so the lexical ranking is the loca
 
 from __future__ import annotations
 
+import json
 import threading
 import time
 import uuid
@@ -122,6 +123,8 @@ def search_local(
         text_in_scope = primary and text_index.in_scope(c, filters)
     if primary:
         text_hits, method = text_index.matches(lib, query, filters, cand)
+        if filters.get("cutoff"):
+            text_hits = [hit for hit in text_hits if hit["paper_id"] in papers]
         legs["text"] = {"status": "ok", "method": method, "count": len(text_hits)}
 
     # -- remote vector legs
@@ -185,6 +188,24 @@ def search_local(
         per_source=max(1, per_paper_cap),
         legs=legs,
     )
+    if filters.get("cutoff") and level == "paper" and local_only:
+        # A managed check can precede the first index build. Check missing paper
+        # units in the registry before reporting a successful local zero.
+        missing_papers = papers.difference(held.get("paper", {}))
+        if missing_papers:
+            wanted = set(terms)
+            with reg.read() as c:
+                fallback = {
+                    pid: score
+                    for pid, title, abstract in c.execute(
+                        "SELECT paper_id,title,abstract FROM papers WHERE paper_id IN "
+                        "(SELECT value FROM json_each(?)) ORDER BY paper_id",
+                        (json.dumps(sorted(missing_papers)),),
+                    )
+                    if (score := search_index.metadata_overlap(wanted, title or "", abstract or ""))
+                }
+            lexical_papers.extend(sorted(fallback, key=lambda p: -fallback[p]))
+            legs["registry"] = dict(status="ok", method="registry_terms", count=len(fallback))
     if remote_error is not None and not (text_in_scope or search_index.searchable(lib, held)):
         # degrade only when a local corpus in scope exists; ownership and drift errors never do
         if isinstance(remote_error, RagflowError):
@@ -268,6 +289,9 @@ def _paper_filter(filters: dict[str, Any]) -> tuple[str, list[Any]]:
     """The scope a search filter selects, as a predicate over ``papers p`` (the same for every
     leg: a project means papers observed under it). Withdrawn papers are in no scope."""
     sql, args = f" AND p.paper_id NOT IN ({WITHDRAWN_PAPERS})", []
+    if filters.get("cutoff"):
+        sql += " AND coalesce(p.first_public_date,cast(p.year AS TEXT),'')<=?"
+        args.append(filters["cutoff"])
     if filters.get("project"):
         sql += (
             " AND EXISTS (SELECT 1 FROM observations o WHERE o.paper_id=p.paper_id AND o.project=?)"

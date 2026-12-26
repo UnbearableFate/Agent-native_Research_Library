@@ -18,7 +18,10 @@ from tests.unit.test_acquisition import run as managed_run  # noqa: F401
 
 
 def add(lib, run, ident="2101.12345v2"):
-    return s.screen(lib, run, s.Work(identifier=f"arxiv:{ident}", title="Study"), "replication")
+    work = s.Work(identifier=f"arxiv:{ident}", title="Study")
+    group = s.Group(basis="judgment", reason="replication", items=[work.model_dump()])
+    assert s.screen(lib, run, [group])["registered"] == 1
+    return work.key()
 
 
 def arxiv_record(base, sizes=(100,) * 9, note=""):
@@ -171,7 +174,7 @@ def test_stages_and_retry(lib, run, fake_rf):
     Worker(lib).run_until([item["job"]], 60, poll_s=0.01)  # import, native text, failed index
     t.pump(lib, run)
     report = s.progress(lib, run)
-    assert report["ready"] and report["originals"] == dict(ready=1, waiting=0, unavailable=1)
+    assert "ready" not in report and report["originals"] == dict(ready=1, waiting=0, unavailable=1)
     assert report["intake"] == {"archived": 1} and report["index"] == {"failed": 1}
     assert report["errors"] == dict(originals={"not_found": 1}, index={"parse_failed": 1})
     assert report["retryable"] == 1 and '{"op":"retry"} requeues 1' in report["next_action"]
@@ -265,7 +268,11 @@ def test_a_failed_import_is_named_as_beyond_a_retry(lib, run):
         )
     t.pump(lib, run)
     report = s.progress(lib, run)
-    assert report["ready"] and report["intake"] == {"failed": 1} and report["retryable"] == 0
+    assert (
+        report["originals"]["ready"] == 1
+        and report["intake"] == {"failed": 1}
+        and report["retryable"] == 0
+    )
     assert report["errors"] == dict(intake={"artifact_missing": 1})
     assert "1 failed intake for good" in report["next_action"]
     assert s.retry(lib, run) == dict(requeued=0, skipped={})
@@ -286,33 +293,25 @@ def test_editions_sharing_one_archived_version_count_one_retry(lib, run, fake_rf
 def test_500(lib, run, monkeypatch):
     keys = [add(lib, run, f"2101.{10000 + i}v1") for i in range(500)]
     s.adjudicate(lib, run, keys[0], None, True, "duplicate")
-    assert s.progress(lib, run) == dict(
-        state="running",
-        stop=None,
-        ready=False,
-        originals=dict(ready=0, waiting=499, unavailable=0),
-        intake={},
-        index={},
-        errors={},
-        retryable=0,
-        next_action=None,
-    )
+    report = s.progress(lib, run)
+    assert report["state"] == "running" and report["stop"] is None and "ready" not in report
+    assert report["originals"] == dict(ready=0, waiting=499, unavailable=0)
+    assert report["intake"] == report["index"] == report["errors"] == {}
+    assert report["retryable"] == 0 and report["next_action"] is None
+    assert report["scope"]["topic"] == "topic" and report["delivery"] == ["arxiv"]
+    assert report["live_scouts"] == 0 and report["breadth"]["relevant"] == 499
     seen, after = [], 0
     resolved = []
     real = s.resolve
     monkeypatch.setattr(s, "resolve", lambda lib, w: resolved.append(w) or real(lib, w))
     while after is not None:
         resolved.clear()
-        page = s.details(lib, run, after=after, limit=250)
-        assert ("results" in page) == (after == 0) and "events" not in page
+        page = s.details(lib, run, after=after, limit=100)
+        assert set(page) == {"items", "next_after", "as_of"}
         assert not {"run", "seq", "retry", "attempt", "metadata"} & set(page["items"][0])
-        assert page["scope"]["topic"] == "topic" and page["delivery"] == ["arxiv"]
+        assert not resolved  # bulk lookup, even on the first page
         if after == 0:
-            assert page["live_scouts"] == 0 and page["breadth"]["relevant"] == 499
-            assert len(resolved) == 500
             add(lib, run, "2101.99999v1")  # screened between pages
-        else:  # later pages cost one page of lookups, not the whole task
-            assert len(resolved) == len(page["items"]) <= 250
         seen += [x["key"] for x in page["items"]]
         after = page["next_after"]
     assert len(seen) == len(set(seen)) == 501 and seen[:500] == keys
@@ -332,7 +331,7 @@ def test_ranked(lib, run):
     page = p.execute(lib, run, key, httpx.MockTransport(send))
     assert page["next_cursor"] == 1 and page["receipt"]["count"] == 1
     assert p.execute(lib, run, key) == page
-    [result] = s.details(lib, run)["results"]
+    [result] = s.details(lib, run, view="routes")["items"]
     assert result["key"] == key and result["count"] == 1 and "query" not in result
     assert s.owner_view(lib, run)["breadth"]["relevant"] == 0
     with lib.registry.read() as c:

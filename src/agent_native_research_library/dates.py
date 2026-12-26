@@ -84,6 +84,12 @@ def normalise_date(value: Any) -> tuple[str, str] | None:
     return (dt.date().isoformat(), "day") if _MIN_YEAR <= dt.year <= limit else None
 
 
+def reported_year(value: Any) -> int | None:
+    """Year of a public date, including partial dates, never of an update or retrieval."""
+    normal = normalise_date(value)
+    return int(normal[0][:4]) if normal else None
+
+
 def _parse_datetime(text: str) -> datetime | None:
     try:
         dt = datetime.fromisoformat(text.replace("Z", "+00:00"))

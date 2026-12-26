@@ -169,31 +169,49 @@ def note_of(response: httpx.Response) -> dict[str, Any] | None:
     check_session(response)
     try:
         notes = json.loads(response.read())["notes"]
-        return dict(notes[0]) if notes else None
+        if not notes:
+            return None
+        note = dict(notes[0])
+        require(isinstance(note.get("content", {}), dict), "invalid_page")
+        return note
     except (ValueError, KeyError, TypeError) as exc:
         raise LibraryError("invalid_page", "Malformed OpenReview answer") from exc
 
 
-def field(note: dict[str, Any], name: str) -> Any:
-    value = (note.get("content") or {}).get(name)
-    return value.get("value") if isinstance(value, dict) else value
-
-
 def visible(note: dict[str, Any]) -> bool:
     """Whether everyone may read the note, not just this account."""
-    return "everyone" in (note.get("readers") or [])
+    readers = note.get("readers")
+    return isinstance(readers, list) and "everyone" in readers and not note.get("nonreaders")
+
+
+def _public_value(value: Any) -> bool:
+    # A v1 field and a v2 field with no readers both inherit note access.
+    return not isinstance(value, dict) or (
+        not value.get("nonreaders") and ("readers" not in value or visible(value))
+    )
+
+
+def field(note: dict[str, Any], name: str) -> Any:
+    """Read only public bibliographic fields, including the note-level publication date."""
+    if not visible(note):
+        return None
+    value = note.get(name) if name == "pdate" else (note.get("content") or {}).get(name)
+    if not _public_value(value):
+        return None
+    return value.get("value") if isinstance(value, dict) else value
 
 
 def public(note: dict[str, Any]) -> bool:
     """Whether everyone may read the note and its PDF."""
-    pdf = (note.get("content") or {}).get("pdf")
-    restricted = isinstance(pdf, dict) and "readers" in pdf and "everyone" not in pdf["readers"]
-    return visible(note) and not restricted
+    return visible(note) and _public_value((note.get("content") or {}).get("pdf"))
 
 
 def withdrawn(note: dict[str, Any]) -> bool:
     """Whether the submission is marked withdrawn. The marks may be restricted fields, so their
     text is never passed on."""
-    marks = [field(note, "venueid"), field(note, "venue"), note.get("invitation")]
-    marks += note.get("invitations") or []
+    content = note.get("content") or {}
+    marks = [note.get("invitation")] + (note.get("invitations") or [])
+    for name in ("venueid", "venue"):
+        value = content.get(name)
+        marks.append(value.get("value") if isinstance(value, dict) else value)
     return any("withdraw" in str(m).lower() for m in marks if m)

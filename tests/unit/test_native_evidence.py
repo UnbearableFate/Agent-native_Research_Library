@@ -109,6 +109,7 @@ def evidence(lib: Library, pid: str, vid: str | None, excerpt: str, **kw: Any) -
     args: dict[str, Any] = {
         "project": "demo",
         "claim_id": "C1",
+        "expected_claim_revision": 1,
         "paper_id": pid,
         "excerpt": excerpt,
         "locator": {"page": 1},
@@ -149,7 +150,12 @@ async def test_every_local_only_entry_point_makes_zero_remote_calls(
     miss = evidence(lib, pid, vid, absent, **mode)
     assert miss["quote_state"] == "pending" and miss["quote_detail"]["reason"] == "native_miss"
     novelty.save_assessment(
-        lib, project="demo", claim_id="C1", verdict="insufficient_evidence", **mode
+        lib,
+        project="demo",
+        claim_id="C1",
+        expected_claim_revision=1,
+        verdict="insufficient_evidence",
+        **mode,
     )
     st = novelty.get_novelty_state(lib, "demo", **mode)
     assert st["evidence_mode"] == "local_only"
@@ -203,7 +209,8 @@ async def test_every_local_only_entry_point_makes_zero_remote_calls(
         read = await call("read_paper", paper_id=pid, version_id=vid, source="native", page=1)
         assert read["text_source"] == "native"
         e = await call(
-            "save_evidence", project="demo", claim_id="C1", paper_id=pid, version_id=vid,
+            "save_evidence", project="demo", claim_id="C1", expected_claim_revision=1,
+            paper_id=pid, version_id=vid,
             excerpt=F.PRESENT[2][0], locator={"page": 1}, basis="fulltext", **mode,
         )  # fmt: skip
         assert e["quote_state"] == "verified"

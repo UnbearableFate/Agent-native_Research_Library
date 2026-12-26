@@ -16,6 +16,7 @@ import httpx
 
 from .. import native_text, survey_intake
 from ..autonomy import digest, require
+from ..dates import normalise_date
 from ..errors import LibraryError
 from ..identifiers import parse_identifier
 from ..library import Library
@@ -24,7 +25,7 @@ from ..storage import _fsync_path, hash_file
 from . import provider, sources
 from .ledger import access, log, transaction
 from .policy import root
-from .service import STANDING, Stored, decide, dropped, exclude, resolve, settle
+from .service import STANDING, Stored, decide, dropped, exclude, resolve, settle, stop
 
 # Outcomes that waiting does not fix: the work stays unavailable.
 PERMANENT = frozenset(
@@ -43,13 +44,22 @@ PERMANENT = frozenset(
         "corrupt",
         "too_large",
         "title_mismatch",
-        "provider_denied",
+        "source_not_configured",
+        "local_required",
         "redirect_denied",
         "redirect_deferred",
     }
 )
 # Of those, the ones an arXiv preprint of the same work may answer.
-SUBSTITUTABLE = PERMANENT - {"withdrawn", "version_withdrawn", "outside_cutoff"}
+SUBSTITUTABLE = PERMANENT - {"withdrawn", "version_withdrawn", "outside_cutoff", "local_required"}
+
+# An unresolvable ID or a login error is not evidence that the record exists. The
+# metadata outbox and the supervisor use the same predicate (works alias w).
+METADATA_ELIGIBLE = """w.state='unavailable' AND json_type(w.metadata,'$.facts')='object'
+    AND (json_extract(w.metadata,'$.facts.title') IS NOT NULL
+      OR json_extract(w.metadata,'$.facts.published') IS NOT NULL
+      OR json_extract(w.metadata,'$.facts.abstract') IS NOT NULL
+      OR json_array_length(w.metadata,'$.facts.authors')>0)"""
 
 
 def lookup(
@@ -75,17 +85,17 @@ def update(lib: Library, run: str, key: str, *, reconcile: bool = False, **field
 def _set(c: sqlite3.Connection, run: str, key: str, **fields: Any) -> None:
     names = ",".join(f"{k}=?" for k in fields)
     c.execute(f"UPDATE works SET {names} WHERE run=? AND id=?", (*fields.values(), run, key))  # noqa: S608 - internal field names
-    if fields.get("state") == "conflict":
+    if fields.get("state") in ("conflict", "ineligible"):
         c.execute("UPDATE runs SET epoch=epoch+1 WHERE id=?", (run,))
+    fields.pop("metadata", None)  # facts live in works, never copy the abstract into audit events
     log(c, run, "changed", key=key, **fields)
 
 
 def holdings(lib: Library, w: Stored, cutoff: str) -> list[dict[str, Any]]:
-    """The library's intact-looking PDF versions of the asked-for edition, newest first: from the
-    same source, and for an arXiv request without a version none dated after the cutoff."""
+    """Same-source PDF candidates. Missing dates remain unknown, never proof of timeliness."""
     pid = resolve(lib, w)
     paper = lib.registry.get_paper(pid) if pid else None
-    if not paper:
+    if not paper or paper["withdrawn"]:
         return []
     ident = parse_identifier(w.edition or w.identifier)
     found = []
@@ -97,7 +107,11 @@ def holdings(lib: Library, w: Stored, cutoff: str) -> list[dict[str, Any]]:
         ):
             continue
         dated = (v.get("version_date") or {}).get("date")
-        if not ident.version and ident.namespace == Namespace.ARXIV and dated and dated > cutoff:
+        if ident.namespace == Namespace.LOCAL and v["digest"] != ident.value:
+            continue
+        public = (v.get("metadata") or {}).get("published_at") or paper.get("first_public_date")
+        public_date = normalise_date(public)
+        if (dated and dated > cutoff) or (public_date and public_date[0] > cutoff):
             continue
         found.append(v)
     return found
@@ -164,7 +178,7 @@ def verify(lib: Library, path: Path, work: Stored, *, titled: bool) -> tuple[str
         require(not stamps or ident.value + str(ident.version) in stamps, "edition_conflict")
         gap = None if stamps else "no_edition_stamp"
     if titled:
-        found = sources.title_on(pages, work.title)
+        found = sources.title_on(pages, _title(work))
         require(found is not False, "title_mismatch")
         gap = "title_unchecked" if found is None else gap
     return str(summary["digest"]), gap
@@ -197,6 +211,43 @@ def check_pressure(lib: Library) -> None:
     require(not blocked, "pressure")
 
 
+def _title(w: Stored) -> str:
+    return (w.facts.title if w.facts else None) or w.title or (w.known.title if w.known else "")
+
+
+def _eligible(w: Stored, cutoff: str) -> None:
+    """Check the selected version, not only the paper's first public date."""
+    ident = parse_identifier(w.identifier)
+    resolved = parse_identifier(w.edition or w.identifier)
+    require(
+        (ident.namespace, ident.value) == (resolved.namespace, resolved.value)
+        and (not ident.version or ident.version == resolved.version),
+        "edition_conflict",
+    )
+    facts = w.facts
+    for value in (w.edition_date, facts.published if facts else None):
+        require(not value or value <= cutoff, "outside_cutoff")
+    if not facts or facts.edition != w.edition:
+        return  # the current arXiv header may describe a later title
+    # An unpinned arXiv hint can describe a different revision. A publisher's
+    # preprint substitute likewise has its own identity and source metadata.
+    if w.substitute_for or (
+        ident.namespace == Namespace.ARXIV and not ident.version and resolved.version != "v1"
+    ):
+        return
+    expected = w.title or (w.known.title if w.known and ident.namespace != Namespace.ARXIV else "")
+    if facts.title and expected:
+        require(sources._plain(facts.title) == sources._plain(expected), "metadata_conflict")
+    # Dates are checked against the cutoff, not each other. Online-first, issue,
+    # preprint and revision dates can all legitimately differ for a single work.
+    if facts.authors and w.author:
+        require(
+            sources._words(facts.authors[0]) & sources._words(w.author)
+            or sources._plain(facts.authors[0]) == sources._plain(w.author),
+            "metadata_conflict",
+        )
+
+
 def fetch(
     lib: Library,
     run: str,
@@ -208,10 +259,17 @@ def fetch(
 ) -> tuple[Stored, str, str | None]:
     """Resolve the edition and try its addresses until one delivers a file that checks out."""
     requests = sources.Requests(lib, run, key, transport, authorize(lib, run, key, attempt=True))
-    plan = sources.plan(requests, parse_identifier(w.identifier), cutoff)
-    w = w.model_copy(update={"edition": plan.edition, "edition_date": plan.date})
-    # Recorded before any byte is staged, so a resumed attempt checks the same edition.
+    plan = sources.plan(requests, parse_identifier(w.edition or w.identifier), cutoff)
+    w = w.model_copy(
+        update={
+            "edition": plan.edition,
+            "edition_date": plan.date or w.edition_date,
+            "facts": plan.facts.supplement(w.facts) if plan.facts else w.facts,
+        }
+    )
+    # Keep the observation even if a mismatch or a closed publisher ends the attempt.
     update(lib, run, key, metadata=w.model_dump_json())
+    _eligible(w, cutoff)
     first: LibraryError | None = None
     for attempt in plan.attempts:
         temp.unlink(missing_ok=True)
@@ -223,7 +281,7 @@ def fetch(
             if exc.code not in PERMANENT or exc.code == "challenge":
                 raise  # a bot check ends the attempt
             first = first or exc
-    raise first or LibraryError("not_open", "No address to fetch this edition from")
+    raise first or LibraryError(plan.unavailable, "No address to fetch this edition from")
 
 
 def authorize(
@@ -265,7 +323,7 @@ def acquire(lib: Library, run: str, key: str, transport: httpx.BaseTransport | N
     with provider.lock(lib, "edition:" + key):
         with transaction(lib) as c:
             access(lib, c, run, "transfer")
-            if key in settle(lib, c, run):  # withdrawn since it was screened
+            if key in settle(lib, c, run) or dropped(c, run, key):
                 return
         r, w, row = lookup(lib, run, key, "transfer")
         if row["state"] not in ("pending", "active", "retry_wait") or row["retry"] > time.time():
@@ -275,13 +333,21 @@ def acquire(lib: Library, run: str, key: str, transport: httpx.BaseTransport | N
         temp.unlink(missing_ok=True)
         source = sources.source_of(parse_identifier(w.identifier))
         try:
+            _eligible(w, r["scope"].cutoff)
             if v := archived(lib, w, r["scope"].cutoff):
                 ident = parse_identifier(w.identifier)
+                edition = str(ident)
                 if ident.namespace == Namespace.ARXIV and re.fullmatch(
                     r"v[1-9]\d*", v["version_label"]
                 ):
                     edition = f"arxiv:{ident.value}{v['version_label']}"
-                    w = w.model_copy(update={"edition": edition})
+                w = w.model_copy(
+                    update={
+                        "edition": edition,
+                        "edition_date": (v.get("version_date") or {}).get("date") or w.edition_date,
+                    }
+                )
+                _eligible(w, r["scope"].cutoff)
                 update(
                     lib,
                     run,
@@ -297,7 +363,8 @@ def acquire(lib: Library, run: str, key: str, transport: httpx.BaseTransport | N
                 path.unlink(missing_ok=True)
                 return
             require(source, "no_route")
-            require(source in r["scope"].providers, "provider_denied")
+            require(r["local"], "local_required")
+            require(source in r["scope"].providers, "source_not_configured")
             require(
                 any(
                     path.is_relative_to(d.expanduser().resolve())
@@ -323,10 +390,16 @@ def acquire(lib: Library, run: str, key: str, transport: httpx.BaseTransport | N
                     os.link(stage(lib, joined[0], key), temp)
                     require(hash_file(temp) == joined[1], "archive_conflict")
                     theirs = Stored.model_validate_json(joined[2])
+                    require(not w.edition or w.edition == theirs.edition, "edition_conflict")
                     w = w.model_copy(
-                        update={"edition": theirs.edition, "edition_date": theirs.edition_date}
+                        update={
+                            "edition": theirs.edition,
+                            "edition_date": theirs.edition_date or w.edition_date,
+                            "facts": theirs.facts.supplement(w.facts) if theirs.facts else w.facts,
+                        }
                     )
                     update(lib, run, key, metadata=w.model_dump_json())
+                    _eligible(w, r["scope"].cutoff)
                     h, gap = verify(lib, temp, w, titled=titled(w))
                 else:
                     check_pressure(lib)
@@ -334,10 +407,19 @@ def acquire(lib: Library, run: str, key: str, transport: httpx.BaseTransport | N
                 quota(lib, temp, h)
                 temp.chmod(0o400)
                 _fsync_path(temp)
-                lookup(lib, run, key, "transfer")
+                # Pin the verified hash before the rename. A crash must never make an
+                # unrelated PDF already at the final path eligible for handoff.
+                update(lib, run, key, hash=h)
                 temp.replace(path)
                 _fsync_path(path.parent)
             else:
+                require(
+                    w.edition
+                    and row["hash"]
+                    and not path.is_symlink()
+                    and hash_file(path) == row["hash"],
+                    "archive_conflict",
+                )
                 h, gap = verify(lib, path, w, titled=titled(w))
                 quota(lib, path, h)
             update(
@@ -355,13 +437,15 @@ def acquire(lib: Library, run: str, key: str, transport: httpx.BaseTransport | N
             if code == "incomplete" and row["attempt"] >= 5:
                 code = "corrupt"  # the same bytes keep arriving
             state = "conflict" if code.endswith("conflict") else "retry_wait"
-            if code in PERMANENT:
+            if isinstance(e, sources.Ineligible) or code == "outside_cutoff":
+                state = "ineligible"
+            elif code in PERMANENT:
                 state = "unavailable"
             # One transaction: a delivery source added since this attempt read the scope keeps
             # the edition retryable instead of persisting a stale denial.
             with transaction(lib) as c:
                 current = access(lib, c, run, "transfer")["scope"].providers
-                if code == "provider_denied" and source in current:
+                if code == "source_not_configured" and source in current:
                     state = "retry_wait"
                 after = (
                     e.until
@@ -375,7 +459,7 @@ def acquire(lib: Library, run: str, key: str, transport: httpx.BaseTransport | N
                     key,
                     state=state,
                     error=code,
-                    retry=after if state != "unavailable" else 0,
+                    retry=after if state == "retry_wait" else 0,
                 )
         finally:
             temp.unlink(missing_ok=True)
@@ -388,16 +472,24 @@ def substitute(
     with the request, which stays listed as missing. True when the search was put off."""
     with provider.lock(lib, "edition:" + key):
         r, w, row = lookup(lib, run, key, "transfer")
-        if row["state"] != "unavailable" or row["error"] not in SUBSTITUTABLE:
+        if (
+            r["state"] != "running"
+            or stop(r)
+            or "arxiv" not in r["scope"].providers
+            or row["state"] != "unavailable"
+            or row["error"] not in SUBSTITUTABLE
+        ):
             return False
         ident = parse_identifier(w.identifier)
+        if ident.namespace in (Namespace.ARXIV, Namespace.LOCAL):
+            return False
         requests = sources.Requests(
             lib, run, key, transport, authorize(lib, run, key, attempt=False)
         )
         base = stopped = None
         try:
             base, stopped = sources.preprint(
-                requests, ident, w.title, w.author, r["scope"].providers
+                requests, ident, _title(w), w.author, r["scope"].providers
             )
         except sources.Withdrawn as e:
             withdraw(lib, run, key, w, e.message, paper=e.paper)
@@ -406,6 +498,9 @@ def substitute(
             code = e.code if isinstance(e, LibraryError) else "storage"
             if code in ("cancelled", "revoked", "absent", "not_running", "invalid_policy"):
                 raise
+            if code == "metadata_conflict":
+                update(lib, run, key, state="conflict", error=code)
+                return False
             if code == "dropped":  # searched if the task takes the work back
                 return False
             # A refusal or a bot check is the search's answer; an outage is tried again.
@@ -415,26 +510,27 @@ def substitute(
                 return True
             stopped = code
         with transaction(lib) as c:
-            access(lib, c, run, "transfer")
-            found = _add_preprint(lib, c, run, key, w, base) if base else None
+            current = access(lib, c, run, "transfer")
+            if current["state"] != "running" or stop(current):
+                base, stopped = None, "exploration_ended"
+            found = _add_preprint(lib, c, run, key, base) if base else None
             log(c, run, "substitute_search", key=key, found=found, stopped=stopped)
         return False
 
 
-def _add_preprint(
-    lib: Library, c: sqlite3.Connection, run: str, key: str, w: Stored, base: str
-) -> str | None:
+def _add_preprint(lib: Library, c: sqlite3.Connection, run: str, key: str, base: str) -> str | None:
     """The preprint as a work counted with the request. None when the request has been withdrawn
     or delivered while it was searched for, or the preprint itself is withdrawn."""
     gone = settle(lib, c, run)
-    state, error = c.execute(
-        "SELECT state,error FROM works WHERE run=? AND id=?", (run, key)
+    state, error, requested = c.execute(
+        "SELECT state,error,json_extract(metadata,'$.identifier') FROM works WHERE run=? AND id=?",
+        (run, key),
     ).fetchone()
     if key in gone or state != "unavailable" or dropped(c, run, key):
         return None
     if lib.registry.withdrawn_identifier("arxiv", base):
         return None
-    copy = Stored(identifier=f"arxiv:{base}", title=w.title, author=w.author, substitute_for=key)
+    copy = Stored(identifier=f"arxiv:{base}", substitute_for=key)
     pid = resolve(lib, copy)
     found = copy.key()
     for other, metadata in c.execute(
@@ -451,7 +547,7 @@ def _add_preprint(
                 run,
                 found,
                 copy.model_dump_json(),
-                f"Preprint of {w.identifier}, not deliverable: {error}",
+                f"Preprint of {requested}, not deliverable: {error}",
                 int(bool(pid)),
                 pid,
             ),
@@ -471,29 +567,141 @@ def admission(lib: Library, run: str, key: str) -> Iterator[None]:
         yield
 
 
-def metadata(lib: Library, run: str, key: str) -> dict[str, Any]:
-    r, w, row = lookup(lib, run, key, "transfer")
-    require(row["state"] == "unavailable", "not_unavailable")
-    ident = parse_identifier(w.identifier)
-    require(sources.source_of(ident) in r["scope"].providers, "provider_denied")
-    with transaction(lib) as c:
-        require(key not in settle(lib, c, run), "withdrawn")
-    item = survey_intake.SurveyItem(
+def _item(key: str, w: Stored, path: Path | None = None) -> survey_intake.SurveyItem:
+    """One mapping for the PDF and metadata outboxes. Never turn an author hint into a list."""
+    ident = parse_identifier(w.edition or w.identifier)
+    observed = w.facts
+    preprint = ident.namespace == Namespace.ARXIV
+    published = observed.published if observed else None
+    source = observed.source if observed else None
+    if not source and w.edition_date and preprint:
+        source = sources.history_url(ident.value)
+    if not source and (hint := normalise_date(w.published or str(w.year or ""))):
+        published, source = hint[0], "submitted_hint"
+    return survey_intake.SurveyItem(
         item_id=key,
         source_kind="paper",
         source_url=sources.landing(ident),
         identifiers=[str(ident)],
         version_label=ident.version,
-        title=w.title,
-        published_at=w.published,
+        title=_title(w) or None,
+        authors=observed.authors if observed else [],
+        abstract=observed.abstract if observed else None,
+        published_at=published,
+        public_date_kind=observed.date_kind if observed else ("preprint_v1" if preprint else None),
+        updated_at=w.edition_date,
+        date_source=source,
+        evidence_origins=[
+            dict(kind="public_metadata", source=observed.source, edition=observed.edition)
+        ]
+        if observed
+        else [],
+        path=str(path) if path else None,
+        media_type="application/pdf" if path else None,
     )
-    submission = "meta-" + digest([run, key])[:48]
-    ack = survey_intake._accept(
-        lib, submission, r["scope"].project, item, admission=admission(lib, run, key)
-    )
+
+
+def _late_fill(lib: Library, run: str, key: str, w: Stored, job: dict[str, Any]) -> None:
+    """Enrich an old receipt independently; the original job and fingerprint are immutable."""
+    if not w.facts:
+        return
+    prior = job["payload"]
+    item = _item(key, w)
+    if not any(
+        getattr(item, name) and not prior.get(name)
+        for name in ("title", "authors", "abstract", "published_at", "updated_at")
+    ):
+        return
+    # An earlier accepted job remains binding even after a stop. Any supplemental
+    # operation, unlike that reconciliation, still needs the current transfer grant.
+    try:
+        with transaction(lib) as c:
+            scope = access(lib, c, run, "transfer")["scope"]
+        _eligible(w, scope.cutoff)
+        require(
+            sources.source_of(parse_identifier(w.identifier)) in scope.providers,
+            "source_not_configured",
+        )
+        submission = "fill-" + digest([job["job_id"], item.model_dump(mode="json")])[:48]
+        ack = survey_intake._accept(
+            lib, submission, scope.project, item, admission=admission(lib, run, key)
+        )
+    except (OSError, LibraryError) as exc:
+        with transaction(lib) as c:
+            log(
+                c,
+                run,
+                "metadata_fill_failed",
+                key=key,
+                code=exc.code if isinstance(exc, LibraryError) else "storage",
+            )
+        return
+    _metadata_ack(lib, run, key, submission, ack["job_id"])
+
+
+def _metadata_ack(lib: Library, run: str, key: str, submission: str, job: str) -> None:
     with transaction(lib) as c:
-        log(c, run, "metadata_accepted", key=key, job=ack["job_id"], submission=submission)
-    return dict(ack, submission_id=submission)
+        if not c.execute(
+            "SELECT 1 FROM events WHERE run=? AND kind='metadata_accepted' AND json_extract(payload,'$.submission')=?",
+            (run, submission),
+        ).fetchone():
+            log(c, run, "metadata_accepted", key=key, job=job, submission=submission)
+
+
+def metadata(lib: Library, run: str, key: str) -> dict[str, Any]:
+    """Recover an existing receipt first: enrichment must never change its fingerprint."""
+    with provider.lock(lib, "edition:" + key):
+        r, w, row = lookup(lib, run, key, "transfer")
+        require(row["state"] == "unavailable", "not_unavailable")
+        with transaction(lib) as c:
+            require(key not in settle(lib, c, run), "withdrawn")
+            require(not dropped(c, run, key), "dropped")
+        submission = "meta-" + digest([run, key])[:48]
+        previous = survey_intake.get_survey_status(lib, submission)["items"]
+        job = None
+        if previous:
+            require(
+                len(previous) == 1
+                and previous[0]["item_id"] == key
+                and not previous[0].get("media_type"),
+                "receipt_conflict",
+            )
+            ack = dict(item_id=key, job_id=previous[0]["job_id"], status="accepted", duplicate=True)
+            job = lib.registry.get_job(ack["job_id"])
+            require(
+                job
+                and job["payload"].get("identifiers")
+                in (
+                    [str(parse_identifier(w.identifier))],
+                    [str(parse_identifier(w.edition or w.identifier))],
+                ),
+                "receipt_conflict",
+            )
+        else:
+            require(
+                sources.source_of(parse_identifier(w.identifier)) in r["scope"].providers,
+                "source_not_configured",
+            )
+            with transaction(lib) as c:
+                require(
+                    c.execute(
+                        "SELECT 1 FROM works w WHERE run=? AND id=? AND " + METADATA_ELIGIBLE,  # noqa: S608
+                        (run, key),
+                    ).fetchone(),
+                    "metadata_unverified",
+                )
+            _eligible(w, r["scope"].cutoff)
+            ack = survey_intake._accept(
+                lib,
+                submission,
+                r["scope"].project,
+                _item(key, w),
+                admission=admission(lib, run, key),
+            )
+        _metadata_ack(lib, run, key, submission, ack["job_id"])
+        if job:
+            _late_fill(lib, run, key, w, job)
+        return dict(ack, submission_id=submission)
 
 
 def handoff(lib: Library, run: str, key: str, *, existing_only: bool = False) -> None:
@@ -518,30 +726,21 @@ def handoff(lib: Library, run: str, key: str, *, existing_only: bool = False) ->
                 update(lib, run, key, state="unavailable", error="withdrawn", retry=0)
                 path.unlink(missing_ok=True)
                 return
-            item = survey_intake.SurveyItem(
-                item_id=key,
-                source_kind="paper",
-                source_url=sources.landing(ident),
-                title=w.title,
-                identifiers=[str(ident)],
-                version_label=ident.version,
-                updated_at=w.edition_date,  # the version's day, so later cutoffs can tell
-                date_source=sources.history_url(ident.value) if w.edition_date else None,
-                path=str(path),
-                media_type="application/pdf",
-            )
             try:
+                _eligible(w, r["scope"].cutoff)
                 ack = survey_intake._accept(
                     lib,
                     submission,
                     r["scope"].project,
-                    item,
+                    _item(key, w, path),
                     expected_digest=row["hash"],
                     admission=admission(lib, run, key),
                 )
             except LibraryError as e:
-                if e.code == "changed_file":
+                if e.code in ("changed_file", "metadata_conflict", "edition_conflict"):
                     update(lib, run, key, state="conflict", intake="failed", error=e.code)
+                elif e.code == "outside_cutoff":
+                    update(lib, run, key, state="ineligible", error=e.code)
                 else:
                     update(lib, run, key, error=e.code, retry=time.time() + 60)
                 return
@@ -550,7 +749,11 @@ def handoff(lib: Library, run: str, key: str, *, existing_only: bool = False) ->
         item = items[0]
         job = lib.registry.get_job(item["job_id"])
         require(
-            job and job["payload"]["digest"] == row["hash"] and item["item_id"] == key,
+            len(items) == 1
+            and job
+            and job["payload"]["digest"] == row["hash"]
+            and item["item_id"] == key
+            and job["payload"].get("identifiers") == [str(ident)],
             "receipt_conflict",
         )
         if item["import_state"] == "permanent_failure":
@@ -584,6 +787,8 @@ def handoff(lib: Library, run: str, key: str, *, existing_only: bool = False) ->
                 )
                 path.unlink(missing_ok=True)
                 return
+            if not existing_only and job:
+                _late_fill(lib, run, key, w, job)
             update(
                 lib,
                 run,
@@ -748,8 +953,8 @@ def pump(lib: Library, run: str, transport: httpx.BaseTransport | None = None) -
 def unsearched(lib: Library, run: str) -> list[str]:
     """Undeliverable works whose preprint has not been looked for."""
     with transaction(lib) as c:
-        r = access(lib, c, run, "transfer")
-        if "arxiv" not in r["scope"].providers:
+        r = access(lib, c, run)
+        if r["state"] != "running" or stop(r) or "arxiv" not in r["scope"].providers:
             return []
         settle(lib, c, run)
         rows = c.execute(

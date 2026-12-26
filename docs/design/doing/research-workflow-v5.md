@@ -1,8 +1,8 @@
 # Four research skills, one acquisition workflow
 
-**Status: design and implementation plan, not deployed.** Baseline: `develop` at `016932d`, acquisition protocol 4. Target: protocol 5. [Illustrated walkthrough in Chinese](research-workflow-v5.html) · [Observed Prefill failures](prefill-batch-intake.md#why) · [Current architecture](../project-overview.html) · [Current skill flows](../skills-workflow.html).
+**Status: protocol 5 release candidate, not deployed.** The implementation branch starts at `fbf21e8` (protocol 4). See the [isolated rehearsal and remaining gates](../../../reports/DOING/acquisition/workflow-v5.md). [Illustrated walkthrough in Chinese](research-workflow-v5.html) · [Observed Prefill failures](prefill-batch-intake.md#why) · [Current architecture](../project-overview.html) · [Current skill flows](../skills-workflow.html).
 
-This is the proposed successor to the **solution** in `prefill-batch-intake.md`, not a second implementation. Keep that document as the incident record. If adopted, this document governs all four skills. It does not authorize changing a running library, enabling a provider, spending a review budget or starting a Prefill.
+This supersedes the **solution** in `prefill-batch-intake.md`, not a second implementation. Keep that document as the incident record. This document governs all four skills. It does not authorize changing a running library, enabling a provider, spending a review budget or starting a Prefill.
 
 ## 1. Decision
 
@@ -95,7 +95,7 @@ Keep the existing thin MCP/CLI wrappers and the five registration groups. The de
 | `novelty` (7) | Formal claims, evidence, assessments, review packet, review and report | Quick verdicts or storage of private text without authorization |
 | `dossier-write` (5) | Trusted working brief, staging, draft pair, operation receipt, validation | Owner confirmation or a default requirement to answer |
 
-Use `acquisition(run, command)` for managed work. In split setups load `core` and add `research`, `intake`, `novelty` or the trusted write profile only as needed. The normal acquisition operations are **bind → local → screen → progress**. Search receipts and research-specific tools remain separate; this is not a four-call limit. `details`, `read`, `adjudicate`, `retry`, `page` and `publish` have specific purposes below. Remove `holdings` from the wire, not the internal intact-edition check in `transfer.holdings`. Examples are proposed payloads, not commands to run against protocol 4.
+Use `acquisition(run, command)` for managed work. In split setups load `core` and add `research`, `intake`, `novelty` or the trusted write profile only as needed. The normal acquisition operations are **bind → local → screen → progress**. Search receipts and research-specific tools remain separate; this is not a four-call limit. `details`, `read`, `adjudicate`, `retry`, `page` and `publish` have specific purposes below. Remove `holdings` from the wire, not the internal intact-edition check in `transfer.holdings`. Examples target protocol 5, not protocol 4.
 
 ### 4.1 `bind`: identity is not evidence or a grant
 

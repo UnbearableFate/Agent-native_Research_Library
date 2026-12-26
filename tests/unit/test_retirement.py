@@ -146,11 +146,18 @@ def publisher(doi, body):
 
     def send(req):
         if req.url.host == "api.openalex.org":
-            if not req.url.path.endswith(doi):
-                return httpx.Response(404)
+            opened = req.url.path.endswith(doi)
             pdf = "https://link.springer.com/content/pdf/open.pdf"
             where = dict(version="publishedVersion", pdf_url=pdf)
-            return httpx.Response(200, json=dict(locations=[where]))
+            return httpx.Response(
+                200,
+                json=dict(
+                    doi=req.url.path.split("/works/")[1],
+                    is_retracted=False,
+                    title="Study" if opened else "Study " * 160,
+                    locations=[where] if opened else [],
+                ),
+            )
         return httpx.Response(200, content=body, headers={"content-type": "application/pdf"})
 
     return httpx.MockTransport(send)
@@ -184,27 +191,39 @@ def test_bridge(lib, grant, tmp_path, monkeypatch):
             "INSERT INTO papers(paper_id,title,created_at,updated_at) VALUES(?,?,'a','a')",
             [(str(i), "topic " + str(i)) for i in range(65)],
         )
-    first = service.holdings(lib, b.run, "topic", limit=50)
-    assert len(service.holdings(lib, b.run, "topic", first["next_after"])["results"]) == 15
+    first = service.local(lib, b.run, "topic", mode="exact", limit=50)
+    assert (
+        len(service.local(lib, b.run, "topic", mode="exact", after=first["next_after"])["results"])
+        == 15
+    )
     doi, published = "doi:10.1234/example", "doi:10.1234/open"
     body = pdf_of("Study: a controlled minority result overturned the previous conclusion.")
     real, transport = transfer.pump, publisher("10.1234/open", body)
     monkeypatch.setattr(transfer, "pump", lambda lib, run: real(lib, run, transport))
+
+    def register(run, reason, item):
+        return service.screen(
+            lib, run, [service.Group(basis="judgment", reason=reason, items=[item])]
+        )
+
     for when in ("", "spring 2024"):
-        with pytest.raises(ValueError):
-            service.screen(
-                lib, b.run, service.Work(identifier=doi, title="Study", published=when), "bad date"
-            )
-    missing = service.screen(
-        lib, b.run, service.Work(identifier=doi, title="Study " * 160), "minority evidence"
+        receipt = register(b.run, "bad date", dict(identifier=doi, title="Study", published=when))
+        assert receipt["exceptions"][0]["code"] == "invalid_item"
+    assert (
+        register(b.run, "minority evidence", dict(identifier=doi, title="Study " * 160))[
+            "registered"
+        ]
+        == 1
     )
+    missing = service.Work(identifier=doi).key()
     b.tick()
     job = transfer.metadata(lib, b.run, missing)["job_id"]
     [item] = service.details(lib, b.run)["items"]
     assert item["metadata_job"] == job and item["job"] is None and item["state"] == "unavailable"
     assert item["error"] == "not_open" and item["link"] == "https://doi.org/10.1234/example"
     assert Worker(lib).run_once([job])
-    key = service.screen(lib, b.run, service.Work(identifier=published, title="Study"), "open")
+    assert register(b.run, "open", dict(identifier=published, title="Study"))["registered"] == 1
+    key = service.Work(identifier=published).key()
     with ledger.transaction(lib) as c:
         c.execute("DELETE FROM pacing")
     b.tick()
@@ -215,15 +234,15 @@ def test_bridge(lib, grant, tmp_path, monkeypatch):
     assert transfer.read(lib, b.run, key)["version_id"]
     pf = bridge.Bridge(lib, auth, "p", scope.model_copy(update={"workflow": "research-prefill"}))
     assert service.local(lib, pf.run, "Study")["scope"] == "metadata_only"
-    second = service.screen(lib, pf.run, service.Work(identifier=published, title="Study"), "local")
+    assert register(pf.run, "local", published)["registered"] == 1
     pf.tick()
     assert service.owner_view(lib, pf.run)["items"][0]["state"] == "reused"
     with pytest.raises(LibraryError):
-        transfer.read(lib, pf.run, second)
+        transfer.read(lib, pf.run, key)
     b.usage("x", "main", None)
     b.usage("y", "main", None, 1234)
     with pytest.raises(LibraryError):
-        service.holdings(lib, pf.run)
+        service.local(lib, pf.run, "Study")
     principal = bridge.Principal("trusted", "different", PROTOCOL)
     with pytest.raises(LibraryError):
         b.tick()

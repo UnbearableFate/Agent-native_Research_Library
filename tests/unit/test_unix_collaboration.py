@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from agent_native_research_library import dossiers, novelty, registry, survey_intake
-from agent_native_research_library.acquisition import ledger, supervisor
+from agent_native_research_library.acquisition import ledger, maintenance, supervisor
 from agent_native_research_library.config import Config
 from agent_native_research_library.errors import LibraryError
 from agent_native_research_library.library import Library
@@ -121,14 +121,20 @@ def test_existing_store_upgrade(tmp_path, monkeypatch):
     root.mkdir(mode=0o700)
     (root / "staging").mkdir(mode=0o700)
     with closing(sqlite3.connect(root / "ledger.sqlite")) as c:
-        c.executescript(ledger.SCHEMA.replace("owner_uid INTEGER NOT NULL,", ""))
+        c.executescript(
+            ledger.SCHEMA.replace("owner_uid INTEGER NOT NULL,", "").replace("basis TEXT,", "")
+        )
         c.execute("INSERT INTO installation VALUES(?,2)", (lid,))
         c.execute("INSERT INTO accounts(id,spent) VALUES('old',38)")
         c.commit()
     with pytest.raises(ValueError):
         upgrade(cfg, "wrong", 101)
     upgrade(cfg, lid, 101)
-    with ledger.transaction(Library(cfg)) as c:
+    lib = Library(cfg)
+    with pytest.raises(LibraryError, match="wrong installation"), ledger.transaction(lib):
+        pytest.fail("the Unix upgrade must not enable protocol 5 by itself")
+    maintenance.upgrade_ledger(lib, lid)
+    with ledger.transaction(lib) as c:
         assert tuple(c.execute("SELECT id,owner_uid,spent FROM accounts").fetchone()) == (
             "old",
             101,

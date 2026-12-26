@@ -100,6 +100,7 @@ class IdentityOutcome:
     paper_id: str
     created: bool
     conflicts: list[tuple[str, str]]  # (namespace, value) claims that disagreed
+    metadata_conflicts: tuple[str, ...] = ()
 
 
 class IdempotencyConflict(Exception):
@@ -330,7 +331,12 @@ class Registry:
             )
 
     def upsert_paper(
-        self, record: PaperRecord, provenance: str, *, source_kind: str | None = None
+        self,
+        record: PaperRecord,
+        provenance: str,
+        *,
+        source_kind: str | None = None,
+        fill_only_dates: bool = False,
     ) -> IdentityOutcome:
         """Find or create the paper for ``record``.
 
@@ -415,11 +421,17 @@ class Registry:
                     " VALUES (?,?,?,?,?)",
                     (paper_id, *key, provenance, now),
                 )
-            if not created:
-                self._fill_paper(c, paper_id, record, now)
-            self._store_dates(c, paper_id, record.source, dates_of_record(record), now)
+            differences = [] if created else self._fill_paper(c, paper_id, record, now)
+            self._store_dates(
+                c,
+                paper_id,
+                record.source,
+                dates_of_record(record),
+                now,
+                fill_only_conflicts=differences if fill_only_dates else None,
+            )
             self._link_orphan_observations(c, paper_id)
-        return IdentityOutcome(paper_id, created, conflicts)
+        return IdentityOutcome(paper_id, created, conflicts, tuple(differences))
 
     @staticmethod
     def _link_orphan_observations(c: sqlite3.Connection, paper_id: str) -> None:
@@ -431,26 +443,35 @@ class Registry:
         c.execute(_LINK_ORPHANS_SQL, (paper_id, paper_id))
 
     @staticmethod
-    def _fill_paper(c: sqlite3.Connection, paper_id: str, record: PaperRecord, now: str) -> None:
-        """Fill *unknown* fields only; never overwrite metadata that is already set."""
+    def _fill_paper(
+        c: sqlite3.Connection, paper_id: str, record: PaperRecord, now: str
+    ) -> list[str]:
+        """Fill unknown fields only. The survey job retains the received values; return
+        disagreements by name so a receipt can flag them without duplicating abstracts."""
         row = c.execute("SELECT * FROM papers WHERE paper_id=?", (paper_id,)).fetchone()
         updates: dict[str, Any] = {}
-        if not row["title"] and record.title:
-            updates["title"] = record.title
-        if row["authors_json"] in (None, "[]") and record.authors:
-            updates["authors_json"] = json.dumps(record.authors)
-        if not row["abstract"] and record.abstract:
-            updates["abstract"] = record.abstract
-        if row["year"] is None and record.year:
-            updates["year"] = record.year
-        if not row["venue"] and record.venue:
-            updates["venue"] = record.venue
+        differences = []
+        for field in ("title", "authors", "abstract", "year", "venue"):
+            value = getattr(record, field)
+            if not value:
+                continue
+            if field == "authors":
+                known = json.loads(row["authors_json"] or "[]")
+                if not known:
+                    updates["authors_json"] = json.dumps(value)
+            else:
+                known = row[field]
+                if known is None or known == "":
+                    updates[field] = value
+            if known and known != value:
+                differences.append(field)
         if updates:
             sets = ",".join(f"{k}=?" for k in updates)
             c.execute(
                 f"UPDATE papers SET {sets}, updated_at=? WHERE paper_id=?",  # noqa: S608
                 (*updates.values(), now, paper_id),
             )
+        return differences
 
     def get_paper(self, paper_id: str) -> dict[str, Any] | None:
         with self.read() as c:
@@ -534,7 +555,13 @@ class Registry:
 
     @staticmethod
     def _store_dates(
-        c: sqlite3.Connection, paper_id: str, source: str, dates: list[PaperDate], now: str
+        c: sqlite3.Connection,
+        paper_id: str,
+        source: str,
+        dates: list[PaperDate],
+        now: str,
+        *,
+        fill_only_conflicts: list[str] | None = None,
     ) -> int:
         stored = 0
         changed = False
@@ -545,6 +572,15 @@ class Registry:
             stored += 1
             if Registry._date_known(c, paper_id, source, d, norm):
                 continue  # nothing new: no row is rewritten
+            if (
+                fill_only_conflicts is not None
+                and c.execute(
+                    "SELECT 1 FROM paper_dates WHERE paper_id=? AND source=? AND kind=? AND detail=?",
+                    (paper_id, source, d.kind, d.detail or ""),
+                ).fetchone()
+            ):
+                fill_only_conflicts.append(d.kind)
+                continue
             changed = True
             c.execute(
                 "INSERT INTO paper_dates (paper_id,source,kind,detail,date,precision,observed_at)"

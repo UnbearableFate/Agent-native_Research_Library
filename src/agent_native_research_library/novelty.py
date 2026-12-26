@@ -300,6 +300,24 @@ def _latest_claims(
     return out
 
 
+def _check_claim_revision(c: Any, project: str, claim_id: str, expected: int) -> None:
+    """Fail fast before quote checks, then fence the write (including duplicate lookup)."""
+    if type(expected) is not int or expected < 1:
+        raise LibraryError("invalid_argument", "expected_claim_revision must be a positive integer")
+    current = c.execute(
+        "SELECT MAX(revision) FROM novelty_claims WHERE owner_uid=anrl_uid() AND project=? AND claim_id=?",
+        (project, claim_id),
+    ).fetchone()[0]
+    if current is None:
+        raise LibraryError(
+            "not_found", f"project {project} has no claim {claim_id}; save_claims first"
+        )
+    if expected != current:
+        raise LibraryError(
+            "conflict", "stale claim revision; reread get_novelty_state and redo the affected work"
+        )
+
+
 # -- evidence ---------------------------------------------------------------------------------------
 def _locator(value: Any, basis: str) -> dict[str, Any]:
     if value is None:
@@ -370,6 +388,7 @@ def save_evidence(
     *,
     project: str,
     claim_id: str,
+    expected_claim_revision: int,
     paper_id: str,
     excerpt: str,
     locator: dict[str, Any] | None,
@@ -409,9 +428,7 @@ def save_evidence(
     if paper is None:
         raise LibraryError("not_found", f"unknown paper {paper_id}")
     with reg.read() as c:
-        claim = _latest_claims(c, proj).get(cid)
-    if claim is None:
-        raise LibraryError("not_found", f"project {proj} has no claim {cid}; save_claims first")
+        _check_claim_revision(c, proj, cid, expected_claim_revision)
     if version_id is not None and version_id not in {v["version_id"] for v in paper["versions"]}:
         raise LibraryError("not_found", f"version {version_id} does not belong to paper {pid}")
     vid, selection = (
@@ -420,11 +437,12 @@ def save_evidence(
 
     state = "not_applicable" if form == "paraphrase" else "pending"
     with reg.write() as c:  # find-or-insert in one transaction: a retry never duplicates the row
+        _check_claim_revision(c, proj, cid, expected_claim_revision)
         dup = c.execute(
             "SELECT evidence_id FROM novelty_evidence WHERE owner_uid=anrl_uid() AND project=? AND claim_id=? AND "
             "claim_revision=? AND paper_id=? AND version_id IS ? AND basis=? AND form=? AND "
             "excerpt=? AND locator_json=? AND legacy_key IS NULL",
-            (proj, cid, claim["revision"], pid, vid, basis, form, text, _dumps(loc)),
+            (proj, cid, expected_claim_revision, pid, vid, basis, form, text, _dumps(loc)),
         ).fetchone()
         duplicate = dup is not None
         evidence_id = dup["evidence_id"] if dup else new_id()
@@ -437,7 +455,7 @@ def save_evidence(
                     evidence_id,
                     proj,
                     cid,
-                    claim["revision"],
+                    expected_claim_revision,
                     pid,
                     vid,
                     basis,
@@ -462,7 +480,7 @@ def save_evidence(
         "duplicate": duplicate,
         "project": proj,
         "claim_id": cid,
-        "claim_revision": claim["revision"],
+        "claim_revision": expected_claim_revision,
         "paper_id": pid,
         "version_id": row["version_id"],
         "basis": basis,
@@ -759,7 +777,7 @@ def _assessment_warnings(
     lib: Library,
     proj: str,
     cid: str,
-    claim: dict[str, Any],
+    claim_revision: int,
     verdict: str,
     closest: str | None,
     cutoff: str,
@@ -779,7 +797,7 @@ def _assessment_warnings(
                 for q in query_ledger(c, proj, claim_id=cid)
                 if (
                     q["mode"] == "host"
-                    and q["claim_revision"] == claim["revision"]
+                    and q["claim_revision"] == claim_revision
                     and q["cutoff_date"] == cutoff
                 )
             ]
@@ -788,9 +806,7 @@ def _assessment_warnings(
         )
     # imported rows are unverified paraphrases and rows of an older revision describe another claim
     mine_all = [e for e in ev if e["paper_id"] == closest] if closest else []
-    current = [
-        e for e in ev if e["legacy_key"] is None and e["claim_revision"] == claim["revision"]
-    ]
+    current = [e for e in ev if e["legacy_key"] is None and e["claim_revision"] == claim_revision]
     warnings: list[str] = []
     if verdict in ("prior_art", "partial_overlap") and closest:
         mine = [e for e in current if e["paper_id"] == closest]
@@ -869,7 +885,7 @@ def _assessment_warnings(
                 "no unbounded search (no start-year filter, reaching the cut-off year) that a "
                 "source answered is recorded for this claim"
             )
-    if claim["revision"] > 1 and not [e for e in current]:
+    if claim_revision > 1 and not current:
         warnings.append("the claim was revised and has no evidence recorded for its current text")
     return warnings
 
@@ -879,6 +895,7 @@ def save_assessment(
     *,
     project: str,
     claim_id: str,
+    expected_claim_revision: int,
     verdict: str,
     closest_paper_id: str | None = None,
     locator: dict[str, Any] | None = None,
@@ -901,9 +918,7 @@ def save_assessment(
         raise LibraryError("invalid_argument", f"verdict must be one of {list(VERDICTS)}")
     reg = lib.registry
     with reg.read() as c:
-        claim = _latest_claims(c, proj).get(cid)
-    if claim is None:
-        raise LibraryError("not_found", f"project {proj} has no claim {cid}")
+        _check_claim_revision(c, proj, cid, expected_claim_revision)
     closest = lib.resolve_paper_id(closest_paper_id) if closest_paper_id else None
     if closest and reg.get_paper(closest) is None:
         raise LibraryError("not_found", f"unknown paper {closest_paper_id}")
@@ -919,10 +934,13 @@ def save_assessment(
     gaps = _text("coverage_gaps", coverage_gaps, max_len=2000, required=False)
 
     _recheck(lib, proj, [cid], mode)  # quotes that were waiting for text are checked first
-    warnings = _assessment_warnings(lib, proj, cid, claim, verdict, closest, cutoff)
+    warnings = _assessment_warnings(
+        lib, proj, cid, expected_claim_revision, verdict, closest, cutoff
+    )
 
     aid = new_id()
     with reg.write() as c:
+        _check_claim_revision(c, proj, cid, expected_claim_revision)
         rev = (
             (
                 c.execute(
@@ -941,7 +959,7 @@ def save_assessment(
                 aid,
                 proj,
                 cid,
-                claim["revision"],
+                expected_claim_revision,
                 rev,
                 verdict,
                 closest,
@@ -962,7 +980,7 @@ def save_assessment(
         "project": proj,
         "claim_id": cid,
         "revision": rev,
-        "claim_revision": claim["revision"],
+        "claim_revision": expected_claim_revision,
         "verdict": verdict,
         "warnings": warnings,
     }
@@ -1333,7 +1351,7 @@ def get_novelty_state(
                     lib,
                     proj,
                     a["claim_id"],
-                    {**claims[a["claim_id"]], "revision": a["claim_revision"]},
+                    a["claim_revision"],
                     a["verdict"],
                     a["closest_paper_id"],
                     a["cutoff_date"],

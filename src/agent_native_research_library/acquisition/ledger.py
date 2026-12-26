@@ -19,6 +19,8 @@ from ..library import Library
 from ..storage import data_dir, data_file, shared
 from . import policy
 
+FORMAT = 4
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS installation(library TEXT PRIMARY KEY, format INTEGER);
 CREATE TABLE IF NOT EXISTS accounts(id TEXT PRIMARY KEY,owner_uid INTEGER NOT NULL,closed TEXT,spent INTEGER DEFAULT 0,estimated INTEGER DEFAULT 0);
@@ -34,7 +36,7 @@ CREATE TABLE IF NOT EXISTS grants(id TEXT PRIMARY KEY,account TEXT,run TEXT,role
 CREATE TABLE IF NOT EXISTS works(run TEXT,id TEXT,metadata TEXT,reason TEXT,local INTEGER,
     state TEXT DEFAULT 'pending',intake TEXT DEFAULT 'pending',error TEXT,hash TEXT,
     paper TEXT,version TEXT,job TEXT,representation_gap TEXT,retry REAL DEFAULT 0,attempt INTEGER DEFAULT 0,
-    PRIMARY KEY(run,id));
+    basis TEXT,PRIMARY KEY(run,id));
 CREATE TABLE IF NOT EXISTS decisions(run TEXT,id TEXT,group_id TEXT,withdrawn INTEGER,reason TEXT,PRIMARY KEY(run,id));
 CREATE TABLE IF NOT EXISTS events(run TEXT,kind TEXT,payload TEXT,at TEXT DEFAULT CURRENT_TIMESTAMP);
 CREATE INDEX IF NOT EXISTS events_run_kind ON events(run,kind);
@@ -65,12 +67,13 @@ def install(lib: Library, expected: str) -> None:
         data_dir(d, lib.cfg.home)
         _check_dir(d, lib.cfg.home)
     with transaction(lib, init=True) as c:
-        c.executescript(SCHEMA)
+        # Never turn an install into an implicit upgrade or mutate a stale ledger.
         c.execute("BEGIN IMMEDIATE")
-        c.execute(
-            "INSERT INTO installation SELECT ?,3 WHERE NOT EXISTS(SELECT 1 FROM installation)",
-            (expected,),
-        )
+        if not c.execute("SELECT 1 FROM sqlite_master WHERE type='table'").fetchone():
+            for statement in SCHEMA.split(";"):
+                if statement.strip():
+                    c.execute(statement)
+            c.execute("INSERT INTO installation VALUES(?,?)", (expected, FORMAT))
         _check(c, lib)
 
 
@@ -87,7 +90,7 @@ def _check_dir(path: Path, home: Path) -> None:
 def _check(c: sqlite3.Connection, lib: Library) -> None:
     require(
         [tuple(r) for r in c.execute("SELECT * FROM installation")]
-        == [(lib.registry.library_id(), 3)],
+        == [(lib.registry.library_id(), FORMAT)],
         "wrong_installation",
     )
 
@@ -107,8 +110,8 @@ def transaction(lib: Library, *, init: bool = False) -> Iterator[sqlite3.Connect
     try:
         c.execute("PRAGMA synchronous=FULL")
         if not init:
-            _check(c, lib)
             c.execute("BEGIN IMMEDIATE")
+            _check(c, lib)
         yield c
         c.commit()
     except sqlite3.OperationalError as exc:
@@ -121,6 +124,11 @@ def transaction(lib: Library, *, init: bool = False) -> Iterator[sqlite3.Connect
 
 def log(c: sqlite3.Connection, run: str, kind: str, **facts: Any) -> None:
     c.execute("INSERT INTO events(run,kind,payload) VALUES(?,?,?)", (run, kind, json.dumps(facts)))
+
+
+def label(lib: Library, run: str) -> str:
+    """Stable public receipt namespace; never a lookup key or a capability."""
+    return "aq-" + digest(["acquisition-label", lib.registry.library_id(), lib.actor_uid, run])[:24]
 
 
 def account_id(lib: Library, c: sqlite3.Connection, issuer: str, task: str) -> str:

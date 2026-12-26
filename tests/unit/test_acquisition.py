@@ -144,15 +144,15 @@ def test_race(lib, run):
 
 
 def test_breadth(lib, run):
-    for i, year in enumerate([2021, 2022, 2022]):
-        s.screen(
-            lib,
-            run,
-            s.Work(
-                identifier=f"arxiv:2101.1234{i // 2}v{1 + i}", title="証明", year=year, author="A"
-            ),
-            "topic",
-        )
+    group = s.Group(
+        basis="judgment",
+        reason="topic",
+        items=[
+            dict(identifier=f"arxiv:2101.1234{i // 2}v{1 + i}", title="証明", year=year, author="A")
+            for i, year in enumerate([2021, 2022, 2022])
+        ],
+    )
+    assert s.screen(lib, run, [group])["registered"] == 3
     assert s.owner_view(lib, run)["breadth"]["relevant"] == 1
     with pytest.raises(LibraryError):
         s.publish(lib, run, 1, "partial", "", [])

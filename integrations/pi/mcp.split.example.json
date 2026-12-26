@@ -8,17 +8,17 @@
     "research-library-intake": {
       "command": "/absolute/path/to/checkout/.venv/bin/research-library-mcp",
       "args": ["--profile", "intake"],
-      "description": "Submit research materials and inspect ingestion progress."
+      "description": "Direct authorized intake, receipt recovery, project progress and index retry."
     },
     "research-library-research": {
       "command": "/absolute/path/to/checkout/.venv/bin/research-library-mcp",
       "args": ["--profile", "research"],
-      "description": "Research policy, search receipts, annotations and independent reviews."
+      "description": "Managed acquisition (protocol 5), dispatch policy, search receipts, notes, reviews, audit and planning."
     },
     "research-library-novelty": {
       "command": "/absolute/path/to/checkout/.venv/bin/research-library-mcp",
       "args": ["--profile", "novelty"],
-      "description": "Proposal claims, evidence checks, novelty assessments and reports."
+      "description": "Formal proposal claims, revision-pinned evidence and assessments, review and reports."
     }
   }
 }

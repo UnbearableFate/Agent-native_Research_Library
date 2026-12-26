@@ -8,7 +8,7 @@ from contextlib import suppress
 from datetime import date
 from typing import Any, Literal
 
-from pydantic import Field
+from pydantic import Field, field_validator
 
 from .. import PROTOCOL
 from ..autonomy import Strict, digest, require
@@ -19,11 +19,20 @@ from . import ledger, policy, service
 
 class Bind(Strict):
     op: Literal["bind"]
+    protocol: Literal[5]
+    existing_only: bool = False
     workflow: policy.Profile
     topic: str = Field(min_length=1, max_length=4000)
     project: policy.Name = "default"
     cutoff: str | None = None
     exclusions: list[str] = Field(default_factory=list, max_length=100)
+
+    @field_validator("protocol", mode="before")
+    @classmethod
+    def integer_protocol(cls, value: Any) -> int:
+        if type(value) is not int:
+            raise ValueError("integer protocol required")
+        return value
 
 
 # A reply echoes the request (at most 32 KiB, unescaped) plus a few short fields.
@@ -77,19 +86,23 @@ def request(lib: Library, spec: Bind) -> dict[str, Any]:
 
 
 def bind(lib: Library, spec: Bind) -> dict[str, Any]:
-    from .supervisor import attach, enroll, sync
+    from .supervisor import _hosted, enroll, sync
 
+    require(spec.protocol == PROTOCOL, "protocol_mismatch")
+    settings, _ = policy.read(lib)
+    require(spec.workflow in settings.workflows, "not_authorized")
     require(policy.capabilities(lib).get("staging_approved"), "staging_not_approved")
-    sync(lib)
     scope = ledger.Scope(
         project=spec.project,
         workflow=spec.workflow,
         question=spec.topic.strip(),
         cutoff=spec.cutoff if spec.cutoff is not None else date.today().isoformat(),
         exclusions=spec.exclusions,
-        providers=policy.read(lib)[0].providers,
+        providers=settings.providers,
         cohort="skills-v1",
     )
+    if not spec.existing_only:
+        sync(lib)
     # The single owner listener serializes all binds. A lost response can be retried;
     # never replace a stopped task or mint another budget for the same scope. Delivery
     # sources come from the settings, so they never split a scope.
@@ -102,10 +115,16 @@ def bind(lib: Library, spec: Bind) -> dict[str, Any]:
                 ORDER BY rowid DESC LIMIT 1""",
             (scope.model_dump_json(), spec.cutoff, scope.model_dump_json()),
         ).fetchone()
-    b = attach(lib, row[0])[0] if row else enroll(lib, scope, [])
+        if row:
+            # In particular, status-only lookup must not pass through open_run or sync.
+            task = ledger.access(lib, c, row[0], "read")
+            _hosted(lib, c, row[0], task["account"])
+            return dict(run=row[0], resumed=True) | service.contract(lib, task)
+        require(not spec.existing_only, "no_matching_task")
+    b = enroll(lib, scope, [])
     with ledger.transaction(lib) as c:
         task = ledger.access(lib, c, b.run, "read")
-    return dict(protocol=PROTOCOL, run=b.run, resumed=bool(row)) | service.contract(task)
+    return dict(run=b.run, resumed=False) | service.contract(lib, task)
 
 
 def listen(lib: Library) -> None:

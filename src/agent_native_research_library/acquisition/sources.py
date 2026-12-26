@@ -27,7 +27,8 @@ from ..errors import LibraryError
 from ..identifiers import parse_identifier
 from ..library import Library
 from ..schemas import Namespace, PaperIdentifier
-from . import openreview, provider
+from . import facts, openreview, provider
+from .facts import SourceFacts
 from .ledger import access, log, transaction
 
 # Open-access publishers whose PDF or landing page the host may ask for.
@@ -100,6 +101,10 @@ VENUES = (
     ("openaccess.thecvf.com", r"(/content(?:[_/]\w+)*/html/[\w.\-]+\.html)", "{}"),
     ("openaccess.thecvf.com", r"(/content(?:[_/]\w+)*/papers/[\w.\-]+\.pdf)", "{}"),
 )
+
+
+class Ineligible(LibraryError):
+    """A source disproved this request (not merely a missing file or failed lookup)."""
 
 
 class Withdrawn(LibraryError):
@@ -283,6 +288,8 @@ class Plan:
     edition: str
     attempts: list[Callable[[Path], None]]
     date: str | None = None  # the day of that version, when the source dates it
+    facts: SourceFacts | None = None
+    unavailable: str = "not_open"  # why an otherwise valid record has no legal attempts
 
 
 def plan(requests: Requests, ident: PaperIdentifier, cutoff: str) -> Plan:
@@ -304,6 +311,7 @@ def plan(requests: Requests, ident: PaperIdentifier, cutoff: str) -> Plan:
 class History:
     versions: tuple[tuple[str, str, int], ...]  # (label, day submitted, size in kB), oldest first
     note: str  # the comment on the latest version
+    facts: SourceFacts
 
     def withdrawal(self) -> str | None:
         note = self.note[:300]
@@ -315,8 +323,11 @@ class History:
         """The asked-for version, else the newest one submitted by the cutoff."""
         if wanted:
             found = [size for label, _, size in self.versions if label == wanted]
-            require(found, "not_found")
-            require(found[0], "version_withdrawn")
+            if not found:
+                raise Ineligible("not_found", "No such version in the submission history")
+            if not found[0]:
+                raise Ineligible("version_withdrawn", "Version was withdrawn")
+            require(self.day(wanted) <= cutoff, "outside_cutoff")
             return wanted
         usable = [label for label, day, size in self.versions if size and day <= cutoff]
         require(usable, "outside_cutoff")
@@ -340,25 +351,62 @@ def history(requests: Requests, base: str) -> History:
         hosts=provider.ARXIV_HOSTS,
         follow=False,
     )
-    return parse_history(data)
+    record = parse_history(data)
+    require(record.facts.edition == f"arxiv:{base}{record.versions[-1][0]}", "metadata_conflict")
+    return record
+
+
+def _arxiv_authors(raw: str) -> list[str]:
+    # Raw OAI names are free text, often followed by numbered affiliations.
+    # Remove balanced annotations before splitting, never split commas in an affiliation.
+    names = []
+    depth = 0
+    for char in raw:
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+            if depth < 0:
+                return []
+        elif depth == 0:
+            names.append(char)
+    line = "".join(names).strip()
+    if depth or re.search(r"\bet al\b", line, re.I):
+        return []
+    return facts.authors(re.split(r"\s*[,;]\s*(?:and\s+)?|\s+and\s+", line))
 
 
 def parse_history(data: bytes) -> History:
     try:
         root = ElementTree.fromstring(data)
         if (error := root.find("{*}error")) is not None:
-            require(error.get("code") != "idDoesNotExist", "not_found")
+            if error.get("code") == "idDoesNotExist":
+                raise Ineligible("not_found", "Identifier is absent from arXiv")
             raise ValueError(error.get("code"))
         raw = root.find(".//{*}arXivRaw")
         if raw is None:
             raise ValueError("no record")
-        versions = []
+        versions: list[tuple[str, str, int]] = []
         for v in raw.findall("{*}version"):
             submitted = parsedate_to_datetime(str(v.findtext("{*}date"))).astimezone(UTC)
             size = int(str(v.findtext("{*}size")).strip().removesuffix("kb"))
-            versions.append((str(v.get("version")), submitted.date().isoformat(), size))
+            label = str(v.get("version"))
+            require(label == f"v{len(versions) + 1}" and size >= 0, "invalid_page")
+            versions.append((label, submitted.date().isoformat(), size))
         require(versions, "invalid_page")
-        return History(tuple(versions), " ".join((raw.findtext("{*}comments") or "").split()))
+        base = parse_identifier("arxiv:" + (raw.findtext("{*}id") or "").strip()).value
+        observed = SourceFacts(
+            source=history_url(base),
+            edition=f"arxiv:{base}{versions[-1][0]}",
+            title=facts.text(raw.findtext("{*}title"), 1000),
+            authors=_arxiv_authors(raw.findtext("{*}authors") or ""),
+            abstract=facts.text(raw.findtext("{*}abstract"), 32000),
+            published=versions[0][1],
+            date_kind="preprint_v1",
+        )
+        return History(
+            tuple(versions), " ".join((raw.findtext("{*}comments") or "").split()), observed
+        )
     except (ValueError, TypeError, ElementTree.ParseError) as exc:
         raise LibraryError("invalid_page", "Malformed arXiv record") from exc
 
@@ -380,20 +428,28 @@ def _arxiv(requests: Requests, ident: PaperIdentifier, cutoff: str) -> Plan:
             follow=False,
         )
 
-    return Plan(f"arxiv:{ident.value}{label}", [pdf], record.day(label))
+    return Plan(f"arxiv:{ident.value}{label}", [pdf], record.day(label), record.facts)
 
 
 # -- DOI and publisher pages ----------------------------------------------------------------
 
 
-def openalex(requests: Requests, ident: PaperIdentifier) -> dict[str, Any] | None:
+def openalex(
+    requests: Requests, ident: PaperIdentifier, *, mode: str = "transfer"
+) -> dict[str, Any] | None:
     """OpenAlex's record of a DOI or OpenAlex work (a free lookup); None when it has none."""
     name = (
         "doi:" + quote(ident.value, safe="/():;,.-_") if ident.namespace == "doi" else ident.value
     )
-    url = f"https://api.openalex.org/works/{name}?select=id,doi,is_retracted,locations"
+    fields = (
+        "id,doi,is_retracted,locations,title,authorships,publication_date,publication_year,"
+        "abstract_inverted_index"
+    )
+    url = f"https://api.openalex.org/works/{name}?select={fields}"
     try:
-        data = requests.read(url, limit=4 * 1024**2, source="doi", pace="openalex", hosts=OPENALEX)
+        data = requests.read(
+            url, limit=4 * 1024**2, source="doi", pace="openalex", hosts=OPENALEX, mode=mode
+        )
     except LibraryError as exc:
         if exc.code == "challenge":
             requests.note("openalex_challenged")  # not asked again for this work
@@ -404,9 +460,58 @@ def openalex(requests: Requests, ident: PaperIdentifier) -> dict[str, Any] | Non
         record = dict(json.loads(data))
     except (ValueError, TypeError) as exc:
         raise LibraryError("invalid_page", "Malformed OpenAlex record") from exc
-    if record.get("is_retracted"):
+    key = "doi" if ident.namespace == Namespace.DOI else "id"
+    try:
+        observed = parse_identifier(record.get(key) or "")
+    except ValueError as exc:
+        raise LibraryError("metadata_conflict", "Unidentified OpenAlex result") from exc
+    require(observed == ident, "metadata_conflict")
+    if record.get("is_retracted") is True:
         raise Withdrawn("OpenAlex marks the work as retracted")
+    require(record.get("is_retracted") is False, "invalid_page")
     return record
+
+
+def _abstract(index: Any) -> str | None:
+    """Decode the public inverted index only when the complete sequence is present."""
+    if not isinstance(index, dict) or not index:
+        return None
+    words: dict[int, str] = {}
+    for word, positions in index.items():
+        if not isinstance(positions, list) or not facts.text(word, 32000):
+            return None
+        for pos in positions:
+            if type(pos) is not int or not 0 <= pos < 32000 or pos in words:
+                return None
+            words[pos] = word
+    if not words or max(words) != len(words) - 1 or sum(map(len, words.values())) > 32000:
+        return None
+    return facts.text(" ".join(words[i] for i in range(len(words))), 32000)
+
+
+def openalex_facts(record: dict[str, Any], ident: PaperIdentifier) -> SourceFacts:
+    authorships = record.get("authorships")
+    names: list[Any] = []
+    if isinstance(authorships, list) and not record.get("is_authors_truncated"):
+        for entry in authorships:
+            if not isinstance(entry, dict) or not isinstance(entry.get("author"), dict):
+                names.clear()
+                break
+            names.append(entry["author"].get("display_name") or entry.get("raw_author_name"))
+    date = record.get("publication_date")
+    published = facts.day(date) if isinstance(date, str) else None
+    year = str(record.get("publication_year"))
+    if not published and re.fullmatch(r"\d{4}", year):
+        published = facts.day(year)
+    return SourceFacts(
+        source="https://api.openalex.org/works/"
+        + quote(str(ident).removeprefix("openalex:"), safe="/:"),
+        edition=str(ident),
+        title=facts.text(record.get("title"), 1000),
+        authors=facts.authors(names),
+        abstract=_abstract(record.get("abstract_inverted_index")),
+        published=published,
+    )
 
 
 def venue_urls(doi: str) -> list[str]:
@@ -439,8 +544,7 @@ def _doi(requests: Requests, ident: PaperIdentifier) -> Plan:
             pages.append(url)
     attempts += [_pdf(requests, url) for url in dict.fromkeys(direct)]
     attempts += [_publisher(requests, url) for url in dict.fromkeys(pages)]
-    require(attempts, "not_open")
-    return Plan(str(ident), attempts[:3])
+    return Plan(str(ident), attempts[:3], facts=openalex_facts(record, ident) if record else None)
 
 
 def _pdf(requests: Requests, url: str) -> Callable[[Path], None]:
@@ -517,20 +621,39 @@ def _openreview(requests: Requests, ident: PaperIdentifier) -> Plan:
             note = openreview.note_of(response)
         if note:
             break
-    if not note or note.get("id") != ident.value:
+    if not note:
         raise LibraryError("not_found", "OpenReview has no such submission")
+    require(note.get("id") == ident.value, "metadata_conflict")
     require(openreview.visible(note), "not_public")
     if openreview.withdrawn(note):
         # one submission, not the paper: an arXiv or published edition stands on its own
         raise Withdrawn("OpenReview: the submission is withdrawn", paper=False)
-    require(openreview.field(note, "pdf"), "not_open")
-    require(openreview.public(note), "not_public")
+    observed = openreview_facts(note, ident)
+    if not openreview.public(note):
+        return Plan(str(ident), [], facts=observed, unavailable="not_public")
+    if not openreview.field(note, "pdf"):
+        return Plan(str(ident), [], facts=observed)
     url = f"{api}/pdf?id={quote(ident.value)}"
 
     def pdf(target: Path) -> None:
         requests.save(url, target, check=openreview.check_session, **how)
 
-    return Plan(str(ident), [pdf])
+    return Plan(str(ident), [pdf], facts=observed)
+
+
+def openreview_facts(note: dict[str, Any], ident: PaperIdentifier) -> SourceFacts:
+    require(note.get("id") == ident.value, "metadata_conflict")
+    require(openreview.visible(note), "not_public")
+    # A public reply may contain a review rather than the submitted paper.
+    require(not note.get("replyto") and note.get("forum", ident.value) == ident.value, "not_public")
+    return SourceFacts(
+        source=f"https://openreview.net/forum?id={ident.value}",
+        edition=str(ident),
+        title=facts.text(openreview.field(note, "title"), 1000),
+        authors=facts.authors(openreview.field(note, "authors")),
+        abstract=facts.text(openreview.field(note, "abstract"), 32000),
+        published=facts.day(openreview.field(note, "pdate")),
+    )
 
 
 # -- preprints and titles -------------------------------------------------------------------
@@ -569,11 +692,13 @@ def preprint(
         and not requests.noted("openalex_challenged")
     ):
         try:
-            record = openalex(requests, ident) or {}
+            record = openalex(requests, ident, mode="explore") or {}
         except LibraryError as exc:
             if exc.code != "challenge":
                 raise
             record = {}  # the title search is a route of its own
+        observed = facts.text(record.get("title"), 1000)
+        require(not observed or not title or _plain(observed) == _plain(title), "metadata_conflict")
         for where in record.get("locations") or []:
             for url in (where.get("landing_page_url"), where.get("pdf_url")):
                 if url and "arxiv.org/" in url and (base := _arxiv_id(url)):

@@ -99,6 +99,7 @@ def test_state_reads_one_proposal_and_indexes_all(lib: Library, fake_rf: FakeRag
         lib,
         project="repo",
         claim_id=f"{H1}.C1",
+        expected_claim_revision=1,
         verdict="partial_overlap",
         closest_paper_id=pid,
         cutoff_date="2026-12-10",

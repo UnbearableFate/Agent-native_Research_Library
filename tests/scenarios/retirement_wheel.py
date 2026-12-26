@@ -57,7 +57,7 @@ async def probe(home, body):
         )
 
     assert cli("prefill", "schema").returncode == 2
-    assert json.loads(cli("acquisition", "status", "--json").stdout)["protocol"] == PROTOCOL == 4
+    assert json.loads(cli("acquisition", "status", "--json").stdout)["protocol"] == PROTOCOL == 5
     assert policy.capabilities(lib)["installed"]
     full = None
     for label, profiles in [
@@ -108,23 +108,27 @@ async def probe(home, body):
                         "get_research_policy",
                         dict(main_model="fixture", workflow="research-prefill"),
                     )
-                    assert hints.data["acquisition"]["protocol"] == 4
+                    assert hints.data["acquisition"]["protocol"] == 5
 
                     async def call(**command):
                         return await client.call_tool(
                             "acquisition", dict(run=b.run, command=command), raise_on_error=False
                         )
 
-                    assert (await call(op="holdings")).data["scope"] == "metadata_only"
+                    assert (await call(op="holdings")).is_error
+                    assert (await call(op="local", query="topic")).data["scope"] == "metadata_only"
                     doi = "doi:10.1234/wheel"
-                    key = (
-                        await call(
-                            op="screen",
-                            work={"identifier": doi, "title": "Offline example"},
-                            reason="minority",
-                        )
-                    ).data["key"]
-                    item = (await call(op="details")).data["items"][0]
+                    group = dict(
+                        basis="judgment",
+                        reason="minority",
+                        items=[{"identifier": doi, "title": "Offline example"}],
+                    )
+                    assert (await call(op="screen", groups=[group])).data["registered"] == 1
+                    item = (await call(op="details", identifiers=[doi])).data["items"][0]
+                    key = item["key"]
+                    assert (
+                        await call(op="publish", epoch=1, summary="no", limitations="", refs=[])
+                    ).is_error
                     assert not item["job"] and item["intake"] == "pending"
                     if label == "Claude":
                         # the original a person fetched in a browser and submitted
@@ -160,8 +164,8 @@ async def probe(home, body):
                         ledger.reconcile(lib, hold, confirmed_unlaunched=True)
                     b.usage("main", "main", None)
                     b.usage("later", "main", None, 1001)
-                    assert (await call(op="holdings")).is_error
-                    assert not (await call(op="progress")).is_error
+                    assert (await call(op="local", query="topic")).is_error
+                    assert (await call(op="progress")).data["stop"] == "budget_reached"
         if full is None:
             full = names
         assert names == full

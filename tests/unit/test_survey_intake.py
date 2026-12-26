@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
@@ -291,3 +292,80 @@ def test_exact_snapshot_provenance_survives_promotion_and_conflicting_bytes(
     }
     assert b["version_date"] == {"date": "2025-11-05", "precision": "day", "source": "recheck"}
     assert "metadata" not in a and "metadata" not in b
+
+
+@pytest.mark.parametrize(
+    ("published", "year", "precision"),
+    [
+        ("2023-01-01", 2023, "day"),
+        ("2022-04", 2022, "month"),
+        ("2021", 2021, "year"),
+        ("2021-01-01T01:00:00+03:00", 2020, "day"),
+        (None, None, None),
+    ],
+)
+def test_public_year_and_original_fingerprint(
+    lib: Library, published: str | None, year: int | None, precision: str | None
+) -> None:
+    item = {
+        "item_id": "original",
+        "source_url": "https://example.org/tag",
+        "source_kind": "paper",
+        "published_at": published,
+        "updated_at": "2024-11-04",
+        "date_source": "catalog",
+    }
+    [receipt] = survey_intake.submit_survey(lib, "legacy", "test", [item])["items"]
+    payload = survey_intake.SurveyItem.model_validate(item).model_dump(
+        mode="json", exclude_none=True, exclude={"path", "public_date_kind"}
+    )
+    payload.update(digest=None, size_bytes=0)
+    legacy = hashlib.blake2b(
+        survey_intake._json(["test", payload]).encode(), digest_size=32
+    ).hexdigest()
+    with lib.registry.read() as c:
+        assert c.execute("SELECT fingerprint FROM survey_items").fetchone()[0] == legacy
+    assert Worker(lib).run_once([receipt["job_id"]])
+    paper = service.get_paper(lib, item["source_url"])
+    assert paper["year"] == year and paper["first_public_precision"] == precision
+    assert paper["first_public_source"] == ("catalog:publication" if published else None)
+    assert paper["versions"][0]["version_date"]["date"] == "2024-11-04"
+
+
+def test_metadata_and_file_share_preprint_dates_and_flag_disagreements(lib: Library) -> None:
+    data = {
+        "item_id": "paper",
+        "source_kind": "paper",
+        "source_url": "https://arxiv.org/abs/2302.12345v2",
+        "title": "Neural example",
+        "authors": ["A. First", "B. Second"],
+        "published_at": "2023-02-17",
+        "public_date_kind": "preprint_v1",
+        "updated_at": "2024-01-11",
+        "date_source": "arXivRaw",
+    }
+    [meta] = survey_intake.submit_survey(lib, "meta", "test", [data])["items"]
+    assert Worker(lib).run_once([meta["job_id"]])
+    original = service.get_paper(lib, "arxiv:2302.12345")
+    assert original["year"] == 2023 and original["authors"] == data["authors"]
+    assert [(d["kind"], d["date"], d["source"], d["detail"]) for d in original["dates"]] == [
+        ("preprint_v1", "2023-02-17", "arXivRaw", ""),
+        ("arxiv_version", "2024-01-11", "arXivRaw", "v2"),
+    ]
+    path = lib.cfg.library.import_dirs[0] / "paper.pdf"
+    path.parent.mkdir(exist_ok=True)
+    path.write_bytes(make_pdf())
+    data.update(media_type="application/pdf", path=str(path), abstract="More information")
+    [pdf] = survey_intake.submit_survey(lib, "pdf", "test", [data])["items"]
+    assert Worker(lib).run_once([pdf["job_id"]])
+    changed = dict(data, title="Other name", published_at="2022-02-02")
+    [late] = survey_intake.submit_survey(lib, "late", "test", [changed])["items"]
+    assert Worker(lib).run_once([late["job_id"]])
+    [status] = survey_intake.get_survey_status(lib, "late")["items"]
+    assert status["metadata_conflicts"] == ["title", "year", "preprint_v1"]
+    assert lib.registry.get_job(late["job_id"])["payload"]["title"] == "Other name"
+    paper = service.get_paper(lib, "arxiv:2302.12345")
+    assert paper["dates"] == original["dates"] and paper["abstract"] == data["abstract"]
+    assert paper["title"] == data["title"] and paper["year"] == 2023
+    [version] = paper["versions"]
+    assert version["version_date"]["date"] == "2024-01-11" and version["digest"]

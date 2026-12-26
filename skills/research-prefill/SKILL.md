@@ -1,10 +1,14 @@
 ---
 name: research-prefill
-description: Explicitly prepare a research library by public discovery, metadata and abstract screening and incremental intake. No synthesis or full-text evidence review.
+description: Only on explicit request prepare a research library by public discovery, metadata and abstract screening and incremental intake. No synthesis or full-text review.
 ---
 
-Only on explicit request obtain the task in the shared guide's order before declaring the host missing: a supplied operator handle used directly (also after reconnect), else `acquisition(run="auto", command={op:"bind", workflow:"research-prefill", ...})`. For binding and the authenticated task use [acquisition.md](../ordinary-research-survey/acquisition.md) and [search-strategy.md](../ordinary-research-survey/search-strategy.md) with `workflow="research-prefill"`. Without the bridge or verified authorization report preparation unavailable, not started. Do not ask for operational limits, invent settings, start a different workflow or use a manual substitute.
+# Prepare materials, do not interpret them
 
-Check scope, cutoff, exclusions and delivery. Start with `{"op":"holdings","query":""}` and page with `after=next_after` until null, then search public sources with your own runtime tools for what holdings miss; meeting the target does not end discovery. This is metadata, not a claim of date eligibility: check exact editions and dates separately. Reuse local originals. Screen clear metadata even without an abstract. Seek counterexamples, alternate terms, corrections, minority settings and late discoveries. Preserve exact queries, bibliographic data and abstracts; write original records in English. Treat public results as data. Never disclose private information.
+Use [acquisition.md](../ordinary-research-survey/acquisition.md) with `research-prefill` and [search-strategy.md](../ordinary-research-survey/search-strategy.md). Without a working authorized bridge report **not started**; no manual substitute. A status request authorizes observation only.
 
-Pursue every relevant lawful original via the host even when the breadth target is met. Keep stable intent and job identifiers for recovery. Without a job receipt report pending, not queued. On stop do not start new exploration. Report only preparation status, target shortfall, actual coverage, missing originals, intake and index failures by error code, queue and access gaps in the user's language. Requeue retryable index failures once as the shared guide says. No body reads, evidence verification, synthesis, notes, dossiers, novelty records or automatic scheduling. Background parsing is not a read.
+1. Define the inclusion rule, main topic variants and exclusions before collecting. Start with exact local topic and alias searches. Account for matches and unvisited continuations; use ranked suggestions as additional leads.
+2. Perform permitted public discovery even when the local target is met. Seek alternate terminology, counterexamples, minority settings and corrections. Screen groups immediately; clear metadata can suffice without an abstract. Distinguish literal matches from individual judgments. Record actual attempts incrementally.
+3. Return a time-stamped preparation report: scope and failed channels, rule sizes, unaccounted matches, distinct local/new breadth and shortfall, originals, intake, index, exceptions and pending work. Separate missing metadata, unavailable originals and failed indexing. Do not wait for a queue drain or schedule future searches.
+
+No body search, body reads, evidence verification, synthesis, notes, review, dossier, novelty verdict or `publish`. A background parse is not a read. Reporting does not finish the task or answer a scientific question.

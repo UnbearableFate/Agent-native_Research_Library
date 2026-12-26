@@ -2,7 +2,7 @@
 
 A shared local research library for agents. Answer concepts and supplied-text questions directly when no outside evidence is needed. Resolve known identifiers directly and check holdings before public discovery. Queue permitted originals incrementally; answer from actual reads without waiting for indexing. Report consequential gaps, including failed intake. A worker handles archival and indexing in the background.
 
-[Host-managed acquisition](docs/acquisition.md) shares a soft token signal and hard Scout slots per authenticated host task. `min_papers` measures breadth, not reading. Prefer local originals and pursue every relevant lawful edition, including unread ones. No automatic Prefill or unattended activation.
+[Host-managed acquisition](docs/acquisition.md) uses protocol 5. After binding, a scoped `local` search covers local-first, `screen` registers groups of up to 100 editions in total per call, and `progress` reports live breadth, delivery and exceptions without publishing an answer. The authenticated task shares a soft token signal and hard Scout slots. `min_papers` measures breadth, not reading. Prefer local originals and pursue every relevant lawful edition, including unread ones. No automatic Prefill or unattended activation.
 
 ## License and acknowledgments
 
@@ -32,7 +32,7 @@ The installer selects an NVIDIA, AMD or CPU profile and configures RAGFlow, SPEC
 
 Infer the workflow and depth. Ask only if a consequential choice has no safe default. Work directly without a policy lookup when no dispatch is needed. Honor stronger host rules; updating this checkout does not replace installed instructions.
 
-Install all four together: with `integrations/install.sh` for a library run from this checkout, or with `anrl install-skills`, which [copies them from the library host](docs/deployment.md#install-the-skills). Put optional private [personal settings](docs/design/doing/agents.example.yaml) in `~/.config/research-library/user.yaml` (0600), never in the library configuration. `get_research_policy` returns ordered host dispatch hints, not a process launcher. Review targets use `model@CLI`; prefer a verified different model family. The main agent synthesizes. Pass the exact skill name as `workflow`. Main and reviewer share `agents.scout.max_parallel` per authenticated task. No explicit pool or no verified admission means zero Scouts. See the [shared search guide](skills/ordinary-research-survey/search-strategy.md). `record_search_receipt` and `get_search_receipts` preserve host-reported attempts, not independently verified coverage. Use the CLI against the same library to audit and save dossiers; drafts are not confirmed knowledge.
+Install all four together: with `integrations/install.sh` for a library run from this checkout, or with `anrl install-skills`, which [copies them from the library host](docs/deployment.md#install-the-skills). Put optional private [personal settings](docs/design/doing/agents.example.yaml) in `~/.config/research-library/user.yaml` (0600), never in the library configuration. `get_research_policy` returns ordered host dispatch hints, not a process launcher. Review targets use `model@CLI`; prefer a verified different model family. The main agent synthesizes. Pass the exact skill name as `workflow`. Main and reviewer share `agents.scout.max_parallel` per authenticated task. No explicit pool or no verified admission means zero Scouts. See the [shared search guide](skills/ordinary-research-survey/search-strategy.md). `record_search_receipts` and `get_search_receipts` preserve host-reported attempts, not independently verified coverage. Save a draft pair using one [trusted transport](skills/deep-research/save-pair.md): stateful opt-in MCP or the same-library CLI. Drafts are not confirmed knowledge.
 
 ## Run an ordinary survey
 
@@ -51,15 +51,15 @@ Quick lookups do not require a skill. After registering `research-library`, prev
 `integrations/install-policy.sh --pi --dry-run` and drop `--dry-run` to append the
 [short discovery policy](integrations/research-library.md) to global instructions.
 `--claude` and `--codex` are also supported. This opt-in step does not register servers,
-replace existing policies or install skills. For legacy or edited policies, merge the
-linked text manually. To update, replace only the marked block; delete it to uninstall.
+replace existing policies or install skills. For legacy or edited policies, review and merge the
+linked text manually, preserving local restrictions. Update only the marked block; delete it to uninstall.
 For Pi, register a single server with `pi mcp add research-library -- "$PWD/.venv/bin/research-library-mcp"`
 from the checkout if not already configured. For a config other than `/etc/anrl/config.yaml`, pass
 `--env "RESEARCH_LIBRARY_CONFIG=$RESEARCH_LIBRARY_CONFIG"` before `--` with the variable
 set to an absolute path, or set `env.RESEARCH_LIBRARY_CONFIG` on every split entry.
 Reload or restart the host after changes.
 
-The default `research-library-mcp` exposes 32 standard tools, including `acquisition` but not `dossier-write`. Restart all clients and verify protocol 4 after switching. Prefer a single lazy
+The default `research-library-mcp` exposes 32 standard tools, including `acquisition` but not `dossier-write`. Restart all clients and verify protocol 5 after the [offline ledger upgrade](docs/acquisition.md#operator-setup). Prefer a single lazy
 or deferred registration if the host already defers individual schemas (including
 Pi built-in MCP with codemode, which starts all enabled servers). For hosts
 that load every schema on connection, use the [split example](integrations/pi/mcp.split.example.json):
@@ -79,18 +79,19 @@ if the host exposes all four directly, splitting saves no context.
 Groups are disjoint, not standalone workflows. Repeat `--profile` to combine groups
 in one process, e.g. `--profile core --profile intake --profile research` for surveys.
 `full` excludes `dossier-write`. See [autonomy controls](docs/autonomy.md) for draft handling, recovery and host-only APIs. Profiles limit tool registration, not data permissions;
-`core` is not read-only. Keep audit, publication and maintenance on the CLI; the one exception is `retry_index`, which only requeues failed index jobs.
+`core` is not read-only. `audit_dossier` is local, not a full checkpoint. Confirmation and owner maintenance stay on the CLI.
 
 ## MCP workflow
 
 | Operation | Result |
 | --- | --- |
-| `search_local`, `search_annotations` | `level="paper"` finds holdings by title, abstract and text, with or without full text; `level="passage"` finds PDF passages and searchable UTF-8 snapshots; `search_annotations` finds prior model-written notes. Filter original material by project or source category. |
+| `acquisition(run, command)` | [Shared procedure](skills/ordinary-research-survey/acquisition.md) for scoped exact or ranked search, grouped registration, progress, targeted details and verified early access. Prefill uses metadata only and never reads or publishes. |
+| `search_local`, `search_annotations` | Outside Prefill, `level="paper"` finds holdings by title, abstract and text, with or without full text; `level="passage"` finds PDF passages and searchable UTF-8 snapshots; `search_annotations` finds prior model-written notes. Filter original material by project or source category. |
 | `find_similar_papers` | Papers in the library closest to one paper by title and abstract. |
 | `get_paper`, `read_paper` | Resolve an identifier and inspect archived versions. Read the relevant PDF passage or text line range. |
 | `submit_survey(submission_id, project, items)` | Accept individual files, metadata or new notes on an existing version. Each accepted item has a durable job ID. Check all items for rejection before discarding your drafts. |
 | `get_survey_status`, `get_ingestion_status` | Recover a receipt or inspect import and indexing outcomes later. A worker can resume a queued import after restart. A job's status carries its version as it is now; `index_job` names the failed index job, its error code and the `next_action`. |
-| `retry_index(version_ids)` | Requeue the failed index job of each version: at once after a dependency outage or a first parse failure, and with `known_failures=true` once the cause of a repeated failure is fixed. It never forces a waiting job. In a managed task `acquisition` `{"op":"retry"}` takes every failed index job of the task. |
+| `retry_index(version_ids)` | Requeue the failed index job of each version: at once after a dependency outage or a first parse failure, and with `known_failures=true` once the cause of a repeated failure is fixed. It never forces a waiting job. In managed work `acquisition` `{"op":"retry"}` requeues eligible failed versions only. |
 | `record_access`, `save_annotation` | Record a citation or read observation and store an attributed note with its evidence basis. Dossier and novelty records remain accessible. |
 
 Classify sources as `paper`, `blog`, `repo_doc` or `web_doc`. Archive a PDF as `application/pdf` or readable text as `text/markdown` or `text/plain`. PDF jobs use RAGFlow, MinerU and SPECTER3. Text snapshots retain the archived wording and use a local searchable index. A full-text note identifies the exact archived version. Distinguish material read directly from results it quotes. See the [shared evidence protocol](skills/ordinary-research-survey/evidence.md).
@@ -118,7 +119,7 @@ the moment the move starts every process still using the old home can read but n
 
 ## Retrieval
 
-Every query is ranked several ways and only the ranks are fused: SPECTER3 vectors (parsed PDF chunks in RAGFlow and, for papers, a title-and-abstract vector of every paper) and BM25 over a local index of titles, abstracts, chunks and the native text of PDFs RAGFlow does not hold. That index (`<home>/search/index.sqlite3`) is derived data: the worker keeps it current while idle, `research-library search-index sync` builds it in one go and `search-index status` or `doctor` show how far it is. [Design](docs/design/doing/retrieval.md), [measurements](reports/R1.md).
+Managed exact search matches a contiguous phrase in the title or abstract; Prefill never searches bodies. General `search_local` queries use rank fusion: SPECTER3 vectors (parsed PDF chunks in RAGFlow and, for papers, a title-and-abstract vector of every paper) and BM25 over a local index of titles, abstracts, chunks and the native text of PDFs RAGFlow does not hold. That index (`<home>/search/index.sqlite3`) is derived data: the worker keeps it current while idle, `research-library search-index sync` builds it in one go and `search-index status` or `doctor` show how far it is. [Design](docs/design/doing/retrieval.md), [measurements](reports/R1.md).
 
 ## Local operations
 

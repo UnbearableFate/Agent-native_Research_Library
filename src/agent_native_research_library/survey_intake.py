@@ -20,7 +20,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 
 from . import annotations as notes
 from . import native_text
-from .dates import normalise_date
+from .dates import normalise_date, reported_year
 from .errors import LibraryError, LibraryMoved
 from .identifiers import canonical_url, parse_identifier
 from .ingest import LeaseLost, Permanent
@@ -63,6 +63,7 @@ class SurveyItem(BaseModel):
     authors: list[Short] = Field(default_factory=list, max_length=300)
     abstract: str | None = Field(default=None, max_length=32000)
     published_at: str | None = None
+    public_date_kind: Literal["publication", "preprint_v1"] | None = None
     updated_at: str | None = None
     retrieved_at: str | None = None
     date_source: Short | None = None
@@ -493,15 +494,20 @@ def _record(item: dict[str, Any]) -> tuple[PaperRecord, str, str]:
             else "unversioned"
         )
     dates = []
-    if item.get("published_at"):
-        dates.append(PaperDate(kind="publication", value=item["published_at"]))
-    if item.get("updated_at"):
-        dates.append(PaperDate(kind="latest_version", value=item["updated_at"], detail=label))
+    kind = item.get("public_date_kind") or "publication"
+    if public := normalise_date(item.get("published_at")):
+        dates.append(PaperDate(kind=kind, value=public[0]))
+    if updated := normalise_date(item.get("updated_at")):
+        edition_kind = (
+            "arxiv_version" if ns == Namespace.ARXIV and kind == "preprint_v1" else "latest_version"
+        )
+        dates.append(PaperDate(kind=edition_kind, value=updated[0], detail=label))
     record = PaperRecord(
         identifiers=list(dict.fromkeys(identifiers)),
         title=item.get("title"),
         authors=item.get("authors", []),
         abstract=item.get("abstract"),
+        year=reported_year(item.get("published_at")),
         dates=dates,
         version=label,
         source=item.get("date_source") or url,
@@ -510,7 +516,9 @@ def _record(item: dict[str, Any]) -> tuple[PaperRecord, str, str]:
     return record, ns.value, label
 
 
-def _bind_version(lib: Library, item: dict[str, Any], job: dict[str, Any]) -> tuple[str, str, str]:
+def _bind_version(
+    lib: Library, item: dict[str, Any], job: dict[str, Any]
+) -> tuple[str, str, str, tuple[str, ...]]:
     reg = lib.registry
     record, source, label = _record(item)
     # Survey workers serialize the identity+version operation, including digest-less placeholder
@@ -518,7 +526,13 @@ def _bind_version(lib: Library, item: dict[str, Any], job: dict[str, Any]) -> tu
     with _inbox(lib) as inbox:
         job["_lease"].check()
         try:
-            pid = reg.upsert_paper(record, "survey", source_kind=item["source_kind"]).paper_id
+            identity = reg.upsert_paper(
+                record,
+                "survey",
+                source_kind=item["source_kind"],
+                fill_only_dates=item.get("public_date_kind") is not None,
+            )
+            pid = identity.paper_id
         except LibraryMoved:
             raise
         except LibraryError as exc:
@@ -532,6 +546,7 @@ def _bind_version(lib: Library, item: dict[str, Any], job: dict[str, Any]) -> tu
                 "source_urls",
                 "version_label",
                 "published_at",
+                "public_date_kind",
                 "updated_at",
                 "date_source",
                 "retrieved_at",
@@ -546,9 +561,9 @@ def _bind_version(lib: Library, item: dict[str, Any], job: dict[str, Any]) -> tu
         if not digest:
             if exact:
                 # A metadata-only observation cannot revise an already archived snapshot.
-                return pid, exact["version_id"], exact["integrity"]
+                return pid, exact["version_id"], exact["integrity"], identity.metadata_conflicts
             vid = reg.ensure_pending_version(pid, source, label, record.source_url, meta)
-            return pid, vid, "ok"
+            return pid, vid, "ok", identity.metadata_conflicts
         media = item["media_type"]
         staged = inbox / digest
         path = lib.archive.artifact_path(digest, media)
@@ -614,7 +629,7 @@ def _bind_version(lib: Library, item: dict[str, Any], job: dict[str, Any]) -> tu
                     "integrity": integrity,
                 },
             )
-        return pid, vid, integrity
+        return pid, vid, integrity, identity.metadata_conflicts
 
 
 def handle_survey_import(lib: Library, job: dict[str, Any]) -> dict[str, Any]:
@@ -625,10 +640,11 @@ def handle_survey_import(lib: Library, job: dict[str, Any]) -> dict[str, Any]:
     lib.actor_uid = lib.registry.actor_uid = job["owner_uid"]
     item = job["payload"]
     reg = lib.registry
+    differences: tuple[str, ...] = ()
     if item.get("paper_id"):
         pid, vid, integrity = item["paper_id"], item.get("version_id"), None
     else:
-        pid, vid, integrity = _bind_version(lib, item, job)
+        pid, vid, integrity, differences = _bind_version(lib, item, job)
     job["_lease"].check()
     # Preserve each submitting project's attribution even when its bytes and index job dedupe.
     obs = {
@@ -657,6 +673,8 @@ def handle_survey_import(lib: Library, job: dict[str, Any]) -> dict[str, Any]:
         "note_state": "not_requested",
         "index_state": "not_requested",
     }
+    if differences:
+        result["metadata_conflicts"] = list(differences)
     if note := item.get("note"):
         saved = notes.save_annotation(
             lib,

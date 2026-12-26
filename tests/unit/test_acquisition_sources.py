@@ -71,7 +71,10 @@ class Web:
         self.seen.append(str(req.url))
         for prefix, answer in self.routes.items():
             if where.startswith(prefix):
-                return respond(answer(req) if callable(answer) else answer)
+                result = answer(req) if callable(answer) else answer
+                if req.url.host == "api.openalex.org" and isinstance(result, dict):
+                    result = {"doi": req.url.path.removeprefix("/works/doi:")} | result
+                return respond(result)
         return httpx.Response(404)
 
     def asked(self, host):
@@ -104,7 +107,13 @@ def published(url):
 
 def screen(lib, run, identifier, title=TITLE, author="Ada Lovelace", **kw):
     work = s.Work(identifier=identifier, title=title, author=author, **kw)
-    return s.screen(lib, run, work, "relevant")
+    result = s.screen(
+        lib, run, [s.Group(basis="judgment", reason="relevant", items=[work.model_dump()])]
+    )
+    if result["rejected"]:
+        code = result["exceptions"][0]["code"]
+        raise LibraryError(code, code)
+    return work.key()
 
 
 def pump(lib, run, web):
@@ -205,13 +214,14 @@ def test_withdrawn_paper_is_left_out_everywhere(lib, world):
     assert (got["state"], got["error"], got["withdrawn"]) == ("unavailable", "withdrawn", 1)
     assert got["correction"].startswith("arXiv: the latest version is withdrawn")
     assert not web.asked("arxiv.org") and not web.asked("export.arxiv.org")
-    assert s.details(lib, run)["breadth"]["relevant"] == 0
+    assert s.progress(lib, run)["breadth"]["relevant"] == 0
     # The library keeps the record, marked: out of search and holdings, refused at screening.
     assert lib.registry.get_paper(pid)["withdrawn"] and lib.registry.get_paper(pid)["versions"]
     assert pid not in found(lib, level="paper") and pid not in found(lib)
     assert pid not in found(lib, local_only=True)
     assert pid not in [x["paper_id"] for x in similar_papers(lib, near)["results"]]
-    assert [x["paper_id"] for x in s.holdings(lib, run, "")["results"]] == [near]
+    page = s.local(lib, run, "gradient", mode="exact")
+    assert [x["paper_id"] for x in page["results"]] == [near]
     with pytest.raises(LibraryError, match="withdrawn"):
         screen(lib, new_run(lib, "third"), "arxiv:2102.00021v1")
     by_hand = submit(lib, "arxiv:2102.00021v2", pdf_of(f"{TITLE}. Second version."))
@@ -232,6 +242,7 @@ def test_withdrawn_paper_is_left_out_everywhere(lib, world):
         ),
         ((100, 0, 100), "", "arxiv:2102.00002v2", "2025-01-01", "version_withdrawn"),
         ((100, 100), "", "arxiv:2102.00002", "2020-01-01", "outside_cutoff"),
+        ((100, 100), "", "arxiv:2102.00002v2", "2021-02-01", "outside_cutoff"),
         ((100, 100), "", "arxiv:2102.00002v9", "2025-01-01", "not_found"),
     ],
 )
@@ -240,7 +251,10 @@ def test_arxiv_refusals(lib, world, sizes, note, identifier, cutoff, error):
     run = new_run(lib, "r", cutoff=cutoff)
     key = screen(lib, run, identifier)
     pump(lib, run, web)
-    assert (item(lib, run, key)["state"], item(lib, run, key)["error"]) == ("unavailable", error)
+    state = "unavailable" if error == "withdrawn" else "ineligible"
+    assert (item(lib, run, key)["state"], item(lib, run, key)["error"]) == (state, error)
+    assert s.progress(lib, run)["breadth"]["relevant"] == 0
+    assert not t.unsearched(lib, run)
     assert not web.asked("arxiv.org")
 
 
@@ -305,11 +319,12 @@ def test_withdrawal_reaches_the_task_s_ready_editions(lib, world, archived):
     s.adjudicate(lib, world, first, None, False, "relevant after all")  # cannot undo it
     view = s.details(lib, world)
     assert [x["withdrawn"] for x in view["items"]] == [1, 1]
-    assert view["breadth"]["relevant"] == 0
-    assert s.progress(lib, world)["originals"] == {"ready": 0, "waiting": 0, "unavailable": 0}
+    progress = s.progress(lib, world)
+    assert progress["breadth"]["relevant"] == 0
+    assert progress["originals"] == {"ready": 0, "waiting": 0, "unavailable": 0}
     refused(lambda: t.read(lib, world, first), "withdrawn")
     refused(
-        lambda: s.publish(lib, world, view["epoch"], "summary", "limits", [ref]),
+        lambda: s.publish(lib, world, progress["epoch"], "summary", "limits", [ref]),
         "invalid_evidence",
     )
 
@@ -320,12 +335,12 @@ def test_a_library_mark_reaches_running_tasks(lib, world):
     archive(lib, world, key)
     pump(lib, world, web)
     ref = t.read(lib, world, key)["ref"]
-    epoch = s.details(lib, world)["epoch"]
+    epoch = s.progress(lib, world)["epoch"]
     lib.registry.mark_withdrawn("arxiv", "2102.00031", "arXiv: the latest version is withdrawn")
     refused(lambda: s.publish(lib, world, epoch, "summary", "limits", [ref]), "stale_or_incomplete")
     got = shown(lib, world, key)
     assert got["withdrawn"] and got["correction"].startswith("arXiv:")
-    assert s.details(lib, world)["breadth"]["relevant"] == 0
+    assert s.progress(lib, world)["breadth"]["relevant"] == 0
     refused(lambda: t.read(lib, world, key), "withdrawn")
 
 
@@ -335,7 +350,7 @@ def test_a_decision_cannot_undo_a_retraction(lib, world):
     s.adjudicate(lib, world, key, None, False, "relevant")
     got = shown(lib, world, key)
     assert got["withdrawn"] and got["error"] == "withdrawn"
-    assert s.details(lib, world)["breadth"]["relevant"] == 0
+    assert s.progress(lib, world)["breadth"]["relevant"] == 0
     refused(lambda: t.metadata(lib, world, key), "withdrawn")
 
 
@@ -514,11 +529,9 @@ def test_no_title_search_after_the_budget(lib, world):
     pump(lib, world, web)
     pump(lib, world, web)
     assert shown(lib, world, key)["error"] == "no_route" and not web.seen
+    assert not t.unsearched(lib, world)
     with l.transaction(lib) as c:
-        [(stopped,)] = c.execute(
-            "SELECT json_extract(payload,'$.stopped') FROM events WHERE kind='substitute_search'"
-        ).fetchall()
-    assert stopped == "exploration_ended"
+        assert not c.execute("SELECT 1 FROM events WHERE kind='substitute_search'").fetchone()
 
 
 @pytest.mark.parametrize(
@@ -727,7 +740,7 @@ def test_preprint_stands_in_for_the_published_edition(lib, world):
     pump(lib, world, web)
     assert shown(lib, world, copy["key"])["edition"] == "arxiv:2102.00005v1"
     pump(lib, world, web)  # searched once
-    assert s.details(lib, world)["breadth"]["relevant"] == 1
+    assert s.progress(lib, world)["breadth"]["relevant"] == 1
     assert len(s.details(lib, world)["items"]) == 2
     s.adjudicate(lib, world, key, None, True, "off topic")
     assert all(x["withdrawn"] for x in s.details(lib, world)["items"])
@@ -787,9 +800,9 @@ def test_preprint_found_by_its_title(lib, world):
 
 def test_private_files_are_never_searched_for(lib, world):
     web = Web({"export.arxiv.org/api/query": feed()})
-    screen(lib, world, "local:" + "b" * 64)
+    refused(lambda: screen(lib, world, "local:" + "b" * 64), "invalid_identifier")
     pump(lib, world, web)
-    assert s.details(lib, world)["items"][0]["error"] == "no_route" and not web.seen
+    assert not s.details(lib, world)["items"] and not web.seen
 
 
 def test_search_outage_is_retried(lib, world):
@@ -835,7 +848,7 @@ def test_published_request_is_not_met_by_a_held_preprint(lib, world):
     assert (requested["state"], requested["error"]) == ("unavailable", "not_open")
     assert shown(lib, world, key)["paper"] == pid
     assert first["group"] == key  # the preprint already screened is counted with the request
-    assert s.details(lib, world)["breadth"]["relevant"] == 1
+    assert s.progress(lib, world)["breadth"]["relevant"] == 1
 
 
 def test_manual_download_is_picked_up(lib, world, tmp_path):
@@ -878,7 +891,7 @@ def test_old_refusals_are_queued_again(lib, world):
     s.local(lib, run, "topic")
     key = screen(lib, run, "arxiv:2102.00010")
     t.update(lib, run, key, state="unavailable", error="edition_required")
-    assert su.pending(lib) == [run]  # its metadata intake is still due
+    assert not su.pending(lib)  # a historic refusal alone cannot establish the record exists
     su.sync(lib)
     assert item(lib, run, key)["state"] == "pending"
 
@@ -928,6 +941,7 @@ def test_openreview_download_with_the_token(lib, world):
     [
         ({"notes": [{"id": "Xy12", "readers": ["ICLR/Reviewers"], "content": {}}]}, "not_public"),
         (note(pdf={"value": "/pdf/a.pdf", "readers": ["ICLR/Authors"]}), "not_public"),
+        ({"notes": [note()["notes"][0] | {"forum": "Other", "replyto": "Other"}]}, "not_public"),
         (note(venueid={"value": "ICLR.cc/2025/Conference/Withdrawn_Submission"}), "withdrawn"),
         (httpx.Response(403, json={"name": "ForbiddenError"}), "not_public"),
         (httpx.Response(403, json={"name": "ChallengeRequiredError"}), "challenge"),
@@ -1149,7 +1163,10 @@ def test_a_retraction_reaches_the_preprint_taken_for_it(lib, world, downloaded):
     lib.registry.mark_withdrawn("doi", doi, "OpenAlex marks the work as retracted")
     pump(lib, world, web)
     view = s.details(lib, world)
-    assert all(x["withdrawn"] for x in view["items"]) and view["breadth"]["relevant"] == 0
+    assert (
+        all(x["withdrawn"] for x in view["items"])
+        and s.progress(lib, world)["breadth"]["relevant"] == 0
+    )
     if downloaded:
         refused(lambda: t.read(lib, world, copy), "withdrawn")
     else:
@@ -1191,7 +1208,7 @@ def test_a_withdrawn_submission_keeps_the_preprint(lib, world):
     withdrawn = note(venue={"value": "ICLR 2025 Conference Withdrawn Submission"})
     pump(lib, run, Web({"api2.openreview.net/": withdrawn}))
     assert shown(lib, run, key)["error"] == "withdrawn"
-    assert t.read(lib, run, copy)["ref"] and s.details(lib, run)["breadth"]["relevant"] == 1
+    assert t.read(lib, run, copy)["ref"] and s.progress(lib, run)["breadth"]["relevant"] == 1
 
 
 def test_a_listing_during_a_redirect_stops_the_next_hop(lib, world):
@@ -1355,3 +1372,214 @@ def test_retry_after_without_quota_is_a_pause(lib, world):
     key = screened_and_fetched(lib, world, web, "doi:10.5281/zenodo.8")
     row = item(lib, world, key)
     assert row["state"] == "retry_wait" and row["retry"] > time.time() + 30
+
+
+def enriched(req):
+    base = req.url.params["identifier"].rsplit(":", 1)[1]
+    return arxiv_record(base, (100, 110)).replace(
+        "<comments>",
+        f"<title>{TITLE}</title><authors>Ada Lovelace (1), Charles Babbage (2)"
+        " and Grace Hopper (3) ((1) Institute, (2) Lab)</authors>"
+        "<abstract>Differentiable orthoblocks.</abstract><comments>",
+    )
+
+
+def test_source_facts_survive_shared_staging_and_archive(lib, world):
+    web = Web({"oaipmh.arxiv.org/oai": enriched, "arxiv.org/pdf/": PDF})
+    identifier = "arxiv:2102.00421v2"
+    key = s.Work(identifier=identifier).key()
+    group = s.Group(basis="title_match", reason="Gradient", items=[identifier])
+    assert s.screen(lib, world, [group])["registered"] == 1
+    t.acquire(lib, world, key, httpx.MockTransport(web))
+    assert s.screen(lib, world, [group])["repeat"] == 1
+    second = new_run(lib, "other")
+    assert s.screen(lib, second, [group])["registered"] == 1
+    pump(lib, second, web)
+    assert len(web.seen) == 2
+    assert shown(lib, second, key)["resolved_title"] == TITLE
+    assert json.loads(item(lib, second, key)["metadata"])["title"] == ""
+    with l.transaction(lib) as c:
+        assert not c.execute("SELECT 1 FROM events WHERE payload LIKE '%orthoblocks%'").fetchone()
+    pid = archive(lib, second, key)
+    record = lib.registry.get_paper(pid)
+    assert record["title"] == TITLE and record["year"] == 2021
+    assert record["authors"] == ["Ada Lovelace", "Charles Babbage", "Grace Hopper"]
+    assert record["abstract"] == "Differentiable orthoblocks."
+    assert {(d["kind"], d["date"], d["source"]) for d in record["dates"]} == {
+        ("preprint_v1", "2021-02-01", sources.history_url("2102.00421")),
+        ("arxiv_version", "2021-02-02", sources.history_url("2102.00421")),
+    }
+    assert s.local(lib, world, "orthoblocks", mode="exact")["results"][0]["paper_id"] == pid
+
+
+def test_later_title_is_not_an_older_edition_conflict(lib, world):
+    web = Web({"oaipmh.arxiv.org/oai": enriched, "arxiv.org/pdf/": PDF})
+    key = screen(lib, world, "arxiv:2102.00423v1", title="Previous heading")
+    pump(lib, world, web)
+    older = shown(lib, world, key)
+    assert older["state"] == "verified" and older["edition"] == "arxiv:2102.00423v1"
+    assert older["metadata_edition"] == "arxiv:2102.00423v2"
+    payload = lib.registry.get_job(older["job"])["payload"]
+    assert payload["evidence_origins"][0]["edition"] == "arxiv:2102.00423v2"
+    assert payload["version_label"] == "v1" and payload["updated_at"] == "2021-02-01"
+    assert older["submitted_title"] == "Previous heading" and older["resolved_title"] == TITLE
+
+
+def test_preprint_public_date_and_edition_hint_are_not_competing_facts(lib, world):
+    web = Web({"oaipmh.arxiv.org/oai": enriched, "arxiv.org/pdf/": PDF})
+    work = s.Work(identifier="arxiv:2102.00427v2", title=TITLE, published="2021-02-02")
+    group = s.Group(basis="judgment", reason="Updated version", items=[work.model_dump()])
+    assert s.screen(lib, world, [group])["registered"] == 1
+    pump(lib, world, web)
+    got = shown(lib, world, work.key())
+    assert got["state"] == "verified" and got["date_kind"] == "preprint_v1"
+    assert got["published"] == "2021-02-01"
+    assert got["submitted_published"] == got["edition_date"] == "2021-02-02"
+    assert lib.registry.get_job(got["job"])["payload"]["published_at"] == got["published"]
+
+
+def test_unpinned_preprint_title_change_is_visible(lib, world):
+    web = Web({"oaipmh.arxiv.org/oai": enriched, "arxiv.org/pdf/": PDF})
+    key = screen(lib, world, "arxiv:2102.00428", title="Earlier heading", year=2022)
+    pump(lib, world, web)
+    item = shown(lib, world, key)
+    assert item["edition"] == "arxiv:2102.00428v2" and item["state"] == "verified"
+    assert item["hint_mismatch"] == ["title", "year"]
+    assert item["submitted_year"] == 2022 and item["year"] == 2021
+    assert lib.registry.get_job(item["job"])["payload"]["title"] == TITLE
+
+
+def test_doi_issue_date_and_preprint_title_are_independent(lib, world):
+    record = openalex(
+        {"version": "submittedVersion", "landing_page_url": "https://arxiv.org/abs/2102.00429"}
+    ) | dict(title="Publisher heading", publication_date="2022-01-01")
+    web = Web(
+        {"api.openalex.org/works/": record, "oaipmh.arxiv.org/oai": enriched, "arxiv.org/pdf/": PDF}
+    )
+    key = screen(lib, world, "doi:10.1234/issue", title="Publisher heading", published="2021-12-27")
+    pump(lib, world, web)
+    original, copy = s.details(lib, world)["items"]
+    assert original["hint_mismatch"] == ["published"] and original["error"] == "not_open"
+    job = t.metadata(lib, world, key)["job_id"]
+    assert lib.registry.get_job(job)["payload"]["published_at"] == "2022-01-01"
+    pump(lib, world, web)
+    preprint = shown(lib, world, copy["key"])
+    assert preprint["substitute_for"] == key and preprint["state"] == "verified"
+    assert preprint["resolved_title"] == TITLE and not preprint["submitted_title"]
+
+
+def test_conflicting_title_blocks_download_and_metadata(lib, world):
+    web = Web({"oaipmh.arxiv.org/oai": enriched, "arxiv.org/pdf/": PDF})
+    key = screen(lib, world, "arxiv:2102.00422v2", title="Unrelated research")
+    pump(lib, world, web)
+    got = shown(lib, world, key)
+    assert (got["state"], got["error"]) == ("conflict", "metadata_conflict")
+    assert got["resolved_title"] == TITLE and got["submitted_title"] == "Unrelated research"
+    assert not web.asked("arxiv.org") and not got["job"] and not t.unsearched(lib, world)
+    refused(lambda: t.metadata(lib, world, key), "not_unavailable")
+
+
+def test_unopen_doi_keeps_public_facts_across_lost_ack(lib, world, monkeypatch):
+    record = openalex() | dict(
+        title=TITLE,
+        publication_year=2023,
+        authorships=[
+            {"author": {"display_name": name}} for name in ("Ada Lovelace", "Grace Hopper")
+        ],
+        abstract_inverted_index={"orthoblocks": [1], "New": [0]},
+    )
+    web = Web({"api.openalex.org/works/": record})
+    key = screened_and_fetched(lib, world, web, "doi:10.1234/closed")
+    assert shown(lib, world, key)["error"] == "not_open"
+    original = survey_intake._accept
+
+    def lost(*args, **kwargs):
+        original(*args, **kwargs)
+        raise TimeoutError
+
+    monkeypatch.setattr(survey_intake, "_accept", lost)
+    with pytest.raises(TimeoutError):
+        t.metadata(lib, world, key)
+    ack = t.metadata(lib, world, key)  # must not enter _accept again
+    assert ack["duplicate"] and not item(lib, world, key)["job"]
+    assert Worker(lib).run_once([ack["job_id"]])
+    paper = lib.registry.get_paper(lib.registry.resolve_paper("doi", "10.1234/closed"))
+    assert paper["year"] == 2023 and paper["title"] == TITLE
+    assert paper["authors"] == ["Ada Lovelace", "Grace Hopper"]
+    assert paper["abstract"] == "New orthoblocks"
+    assert paper["dates"][0]["kind"] == "publication" and paper["dates"][0]["precision"] == "year"
+    assert s.progress(lib, world)["intake"] == {}
+
+
+def test_old_pdf_receipt_is_frozen_and_new_fields_have_their_own_job(lib, world):
+    web = Web({"oaipmh.arxiv.org/oai": history(100, 110), "arxiv.org/pdf/": PDF})
+    key = screened_and_fetched(lib, world, web, "arxiv:2102.00425v2")
+    job = item(lib, world, key)["job"]
+    original = lib.registry.get_job(job)["payload"]
+    assert original["authors"] == []
+    assert Worker(lib).run_once([job])
+    _, work, _ = t.lookup(lib, world, key, "transfer")
+    facts = sources.parse_history(
+        enriched(httpx.Request("GET", sources.history_url("2102.00425"))).encode()
+    ).facts
+    later = work.model_copy(update={"facts": facts})
+    t.update(lib, world, key, metadata=later.model_dump_json())
+    t.handoff(lib, world, key, existing_only=True)  # operator-only recovery cannot start a new job
+    assert not shown(lib, world, key)["metadata_job"]
+    t.update(lib, world, key, intake="accepted", version=None)  # lost ledger acknowledgement
+    t.handoff(lib, world, key)
+    result = shown(lib, world, key)
+    assert result["job"] == job and result["intake"] == "archived"
+    assert lib.registry.get_job(job)["payload"] == original
+    fill = result["metadata_job"]
+    assert fill and fill != job and not lib.registry.get_job(fill)["payload"]["digest"]
+    assert Worker(lib).run_once([fill])
+    paper = lib.registry.get_paper(result["paper"])
+    assert paper["authors"] == facts.authors and paper["abstract"] == facts.abstract
+    assert len(paper["versions"]) == 1
+
+
+def test_note_fields_are_independently_public(lib, world):
+    signed_in()
+    hidden = {"value": "Restricted", "readers": ["ICLR/Chairs"]}
+    answer = note(authors=hidden, abstract=hidden, pdf=hidden)
+    answer["notes"][0].update(cdate=1464782400000, pdate=1672531200000)
+    web = Web({"api2.openreview.net/notes": answer})
+    key = screened_and_fetched(lib, world, web, "openreview:Xy12")
+    assert shown(lib, world, key)["error"] == "not_public"
+    assert not any("/pdf" in url for url in web.seen)
+    assert "Restricted" not in item(lib, world, key)["metadata"]
+    ack = t.metadata(lib, world, key)
+    payload = lib.registry.get_job(ack["job_id"])["payload"]
+    assert payload["title"] == TITLE and payload["published_at"] == "2023-01-01"
+    assert payload["authors"] == [] and "abstract" not in payload
+    assert not any(secret in json.dumps(payload) for secret in ("Restricted", "secret-token"))
+
+
+def test_missing_record_never_creates_a_placeholder_or_keeps_the_supervisor_active(lib, world):
+    run = hosted(lib, ["arxiv"])
+    web = Web({"oaipmh.arxiv.org/oai": '<OAI-PMH><error code="idDoesNotExist"/></OAI-PMH>'})
+    key = screened_and_fetched(lib, run, web, "arxiv:2102.00426v1")
+    assert shown(lib, run, key)["availability"] == "ineligible"
+    assert not su.pending(lib)
+    refused(lambda: t.metadata(lib, run, key), "not_unavailable")
+    su.sync(lib)
+    assert not su.pending(lib) and not lib.registry.resolve_paper("arxiv", "2102.00426")
+
+
+def test_mismatched_openalex_record_is_not_a_retraction_or_a_substitute(lib, world):
+    record = openalex(retracted=True) | {"doi": "https://doi.org/10.1234/other"}
+    web = Web({"api.openalex.org/works/": record})
+    key = screened_and_fetched(lib, world, web, "doi:10.1234/asked")
+    got = shown(lib, world, key)
+    assert (got["state"], got["error"]) == ("conflict", "metadata_conflict")
+    assert not lib.registry.withdrawn_identifier("doi", "10.1234/asked")
+    assert len(web.seen) == 1 and not t.unsearched(lib, world)
+
+
+def test_stale_staging_cannot_bypass_resolution(lib, world):
+    key = screen(lib, world, "arxiv:2102.00424v1")
+    t.stage(lib, world, key).write_bytes(PDF)
+    pump(lib, world, Web({}))
+    result = item(lib, world, key)
+    assert result["state"] == "conflict" and not result["job"]

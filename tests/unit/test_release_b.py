@@ -81,6 +81,8 @@ def test_a_batch_records_each_item_on_its_own(lib: Library) -> None:
     assert changed["results"][0]["error_code"] == "conflict"  # same id, other content
     hist = search_receipts.history(lib, LABEL, "R1/")["receipts"]
     assert [h["receipt"]["status"] for h in hist] == ["ok", "failed", "not_run"]
+    search_receipts.record_many(lib, LABEL, [receipt("other", task_id="R10/RQ1/main")])
+    assert search_receipts.history(lib, LABEL, "R1")["receipts"] == hist
     with pytest.raises(LibraryError):
         search_receipts.record_many(lib, LABEL, [])
     with pytest.raises(LibraryError):
@@ -122,7 +124,8 @@ def test_progress_is_a_read_only_snapshot(lib: Library, monkeypatch: pytest.Monk
         lib, LABEL, [{"claim_id": "C1", "kind": "mechanism", "text": "x", "conditions": ["c"]}]
     )
     novelty.save_evidence(
-        lib, project=LABEL, claim_id="C1", paper_id=item["paper_id"], version_id=item["version_id"],
+        lib, project=LABEL, claim_id="C1", expected_claim_revision=1,
+        paper_id=item["paper_id"], version_id=item["version_id"],
         excerpt=F.ABSENT[0], locator={"page": 1}, basis="fulltext", evidence_mode="local_only",
     )  # fmt: skip
     before = table_state(lib)
