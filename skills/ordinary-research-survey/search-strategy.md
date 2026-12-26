@@ -30,7 +30,7 @@ Preserve `source`, exact `query`, `cutoff_date`, actual year filters `window_fro
 4. Runtime denial **before execution**: `not_run`, identify the denial in `detail`.
 5. Execution failed, including provider refusal or challenge: `status="failed"`, give `detail`.
 6. Completed with zero hits: `status="ok"`, `count=0`.
-7. Completed with hits: `status="ok"` plus observed `count`.
+7. Completed with hits: `status="ok"` plus observed `count`. Optional `hits` is an array of **strings**, not search-result objects. Extract public identifiers or URLs, e.g. `"count": 2, "hits": ["arxiv:2401.12345v1"]`. Count all observed results even if only one is shown. Keep title-bearing objects for `screen`, not `hits`.
 
 Omit count and hits on both `not_run` and `failed`. A provider estimate is not a count; missing counts are reporting gaps, not zeros.
 

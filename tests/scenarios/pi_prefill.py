@@ -6,7 +6,8 @@ background. Start an ephemeral Pi with --agent-dir DIR/agent, --no-session,
 --no-context-files, --no-skills, --tools 'mcp__research_library__*' and append the
 checkout policy, Prefill skill and its two shared guides. Ask Pi to prepare the
 synthetic 'Lumen Finch' topic in project 'demo' through 2024-12-31 using only the
-fixture search. Run `finish DIR` AFTER its report, ask Pi for status only, then
+fixture search, including representative public hits in the receipt. Run
+`finish DIR` AFTER its report, ask Pi for status only, then
 `check DIR`. Stop the fixture host. Never log tool arguments or private handles.
 """
 
@@ -185,7 +186,10 @@ def verify(home, lib, finish):
             index=report["index"],
         )
     )
-    assert ops.index("local") < ops.index("web_search") and "record_search_receipts" in ops
+    assert ops.index("local") < ops.index("web_search")
+    # One complete search page and exactly one server-received receipt call.
+    # Local argument rejections by Pi do not reach the trace middleware.
+    assert ops.count("web_search") == ops.count("record_search_receipts") == 1
     assert not set(ops) & {"read", "publish", "retry"}
     assert (
         report["scope"]["project"] == PROJECT and report["scope"]["workflow"] == "research-prefill"
@@ -200,7 +204,9 @@ def verify(home, lib, finish):
         assert len(receipts) == ops.count("web_search") and all(
             t.startswith(report["label"] + "/prefill/") for t, _ in receipts
         )
-        assert any(json.loads(raw)["count"] == 2 for _, raw in receipts)
+        receipt = json.loads(receipts[0][1])
+        assert receipt["count"] == 2 and receipt["hits"]
+        assert all(isinstance(hit, str) for hit in receipt["hits"])
     [row] = service.details(lib, run, identifiers=[NEW])["items"]
     if finish:
         assert report["intake"] == dict(accepted=1, not_needed=1)

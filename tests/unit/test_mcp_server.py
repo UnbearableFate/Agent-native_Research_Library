@@ -71,6 +71,39 @@ async def test_tool_discovery_matches_contract(server) -> None:
     }
 
 
+async def test_receipts_advertise_string_hits_but_validate_each_item_independently(server):
+    async with Client(server) as client:
+        tools = {t.name: t.input_schema["properties"] for t in await client.list_tools()}
+        batch = tools["record_search_receipts"]["receipts"]
+        assert (batch["minItems"], batch["maxItems"]) == (1, 100)
+        assert batch["items"] == tools["record_search_receipt"]["receipt"]
+        hits = batch["items"]["properties"]["hits"]
+        assert hits["items"]["type"] == "string" and hits["maxItems"] == 50
+        good = dict(
+            receipt_id="A",
+            task_id="study/prefill/topic",
+            source="fixture",
+            query="Lumen Finch",
+            purpose="survey",
+            cutoff_date="2024-12-31",
+            status="ok",
+            count=2,
+            hits=["arxiv:2102.09991v1"],
+        )
+        bad = dict(good, receipt_id="B", hits=[{"identifier": good["hits"][0]}])
+        result = (await client.call_tool("record_search_receipts", {"receipts": [bad, good]})).data
+        assert result["recorded"] == result["errors"] == 1
+        error, success = result["results"]
+        assert "hits.0" in error["error"] and "strings" in error["error"] and success["ok"]
+        fixed = dict(bad, hits=good["hits"])
+        replay = (
+            await client.call_tool("record_search_receipts", {"receipts": [fixed, good]})
+        ).data
+        assert replay["recorded"] == replay["duplicates"] == 1 and not replay["errors"]
+        history = (await client.call_tool("get_search_receipts", {"task_prefix": "study"})).data
+        assert [r["receipt"]["hits"] for r in history["receipts"]] == [good["hits"]] * 2
+
+
 async def test_acquisition_cli_and_mcp_share_the_same_protocol(server, lib, monkeypatch, tmp_path):
     runner = CliRunner()
     schema = json.loads(runner.invoke(cli.app, ["acquisition", "schema"]).stdout)

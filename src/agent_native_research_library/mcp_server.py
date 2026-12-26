@@ -11,12 +11,12 @@ import argparse
 import logging
 import socket
 from collections.abc import Callable, Iterable
-from typing import Any
+from typing import Annotated, Any
 
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
 from fastmcp.server.dependencies import get_context
-from pydantic import StrictBool, StrictInt  # attestations: no "yes" -> True coercion
+from pydantic import Field, SkipValidation, StrictBool, StrictInt
 
 from . import annotations as notes
 from . import (
@@ -175,8 +175,16 @@ def record_search_receipt(
     return search_receipts.record(lib(), project, receipt)
 
 
+# Advertise the same item schema as the single-receipt tool. Defer validation to
+# record_many so one malformed receipt cannot prevent valid siblings from committing.
+ReceiptBatch = Annotated[
+    list[SkipValidation[search_receipts.SearchReceipt]],
+    Field(min_length=1, max_length=search_receipts.MAX_BATCH),
+]
+
+
 @_tool("research")
-def record_search_receipts(receipts: list[Any], project: str = "default") -> dict[str, Any]:
+def record_search_receipts(receipts: ReceiptBatch, project: str = "default") -> dict[str, Any]:
     """Record public search attempts incrementally (1–100). Use a public task_id, never the
     acquisition handle. Each item gets its own result; fix only rejected items. For a lost reply
     check get_search_receipts and replay identical payloads (duplicate=true); a real retry gets
@@ -185,11 +193,12 @@ def record_search_receipts(receipts: list[Any], project: str = "default") -> dic
     Each receipt has the fields of record_search_receipt, e.g. {"receipt_id": "R1-Q1",
     "task_id": "R1/RQ1/main", "query": "Muon optimizer", "source": "arxiv", "purpose":
     "survey", "cutoff_date": "2025-12-31", "window_from": 2024, "window_to": 2025, "status":
-    "ok", "count": 0, "hits": []}. status ok needs count (zero included; up to 50 hits);
-    failed or not_run needs detail and no count or hits. Novelty adds claim_id and
-    claim_revision with purpose window (start year required), unbounded (no start year),
-    rephrase or citation. Items are validated one by one by the library (a malformed item is
-    its own error, never a failed batch)."""
+    "ok", "count": 2, "hits": ["arxiv:2401.12345v1"]}. For ok, count all observed results
+    (including zero). Optional hits are up to 50 public strings, never result objects; extract
+    identifiers or URLs from the search results. For failed or not_run supply detail and omit
+    count and hits. Novelty adds claim_id and claim_revision with purpose window (start year
+    required), unbounded (no start year), rephrase or citation. A client may reject malformed
+    arguments before sending. The library validates received receipts independently."""
     return search_receipts.record_many(lib(), project, receipts)
 
 

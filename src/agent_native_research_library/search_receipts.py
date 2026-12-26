@@ -30,7 +30,10 @@ class SearchReceipt(BaseModel):
     count: int | None = Field(default=None, ge=0)
     detail: str = Field(default="", max_length=1000)
     hits: list[Annotated[str, Field(min_length=1, max_length=500)]] = Field(
-        default_factory=list, max_length=50
+        default_factory=list,
+        max_length=50,
+        description="Representative public identifiers or URLs as strings, not search-result objects.",
+        examples=[["arxiv:2401.12345v1"]],
     )
     claim_id: str | None = None
     claim_revision: int | None = Field(default=None, ge=1)
@@ -145,6 +148,8 @@ def record_many(lib: Library, project: str, receipts: list[Any]) -> dict[str, An
             errors = e.errors()
             where = ".".join(map(str, errors[0]["loc"])) if errors else ""
             msg = errors[0]["msg"] if errors else "invalid receipt"
+            if errors and errors[0]["loc"][:1] == ("hits",) and errors[0]["type"] == "string_type":
+                msg = 'Use strings, e.g. "hits": ["arxiv:2401.12345v1"], not result objects'
             results.append(
                 {
                     **base,
