@@ -31,6 +31,7 @@ from typing import Any
 
 # A page with fewer word characters than this is a gap (image-only or sparse), as for quotes.
 GAP_MIN_CHARS = 15
+MAX_LISTED = 50_000  # pages of a file that the manifest lists, whatever the file claims
 NORMALIZATION = "crlf-lf;fffe-hyphen-newline;c0-fffd;regions-up-gutter;cut-at-space;v3"
 REGION_RISE = 1.5  # a line that starts this many line heights above the previous one: new region
 # A horizontal gap inside a line (or between two lines on one baseline) wider than GUTTER_EM font
@@ -271,8 +272,9 @@ def main(argv: list[str]) -> int:
         _emit({"ok": False, "error": "resource_limit", "detail": "MemoryError", "digest": digest})
         return 3
     except (ImportError, OSError) as exc:  # the engine itself could not be loaded
-        low = str(exc).lower()
-        kind = "resource_limit" if "memory" in low or "allocate" in low else "engine_unavailable"
+        # the loader names the memory limit in one of these ways
+        limit = any(x in str(exc).lower() for x in ("memory", "allocate", "failed to map segment"))
+        kind = "resource_limit" if limit else "engine_unavailable"
         _emit({"ok": False, "error": kind, "detail": type(exc).__name__, "digest": digest})
         return 3
     try:
@@ -288,7 +290,9 @@ def main(argv: list[str]) -> int:
     budget = int(settings["max_output_bytes"])
     used = 0
     pages: list[dict[str, Any]] = []
-    count = len(pdf)
+    count = min(len(pdf), MAX_LISTED)  # a tiny damaged file can claim a million
+    if count < len(pdf):
+        max_pages = min(max_pages, count - 1)  # the last one listed stands for the rest
     ocr: subprocess.Popen[bytes] | None = None
     for i in range(count):
         n = i + 1

@@ -1,4 +1,5 @@
 import json
+from contextlib import nullcontext
 
 import pytest
 from fastmcp import Client
@@ -6,6 +7,7 @@ from fastmcp.exceptions import ToolError
 
 from agent_native_research_library import draft_ops as d
 from agent_native_research_library import mcp_server as mcp
+from agent_native_research_library.errors import LibraryError
 from agent_native_research_library.registry import Registry
 from tests.unit.test_save_pair import LABEL, SURVEY, inventory_of
 
@@ -29,19 +31,9 @@ def operator(lib, tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("existing", [False, True])
-def test_upgrade_working_receipts(tmp_path, existing, monkeypatch):
-    from pathlib import Path
-
-    from agent_native_research_library import registry as module
-
-    previous = tmp_path / "previous/migrations"
-    previous.mkdir(parents=True)
-    for sql in Path(module.__file__).with_name("migrations").glob("*.sql"):
-        if int(sql.name[:4]) < 16:
-            (previous / sql.name).symlink_to(sql)
+def test_upgrade_working_receipts(tmp_path, existing, older_release):
     path = tmp_path / "registry.sqlite3"
-    with monkeypatch.context() as patch:
-        patch.setattr(module.resources, "files", lambda _: previous.parent)
+    with older_release(15):
         old = Registry(path)
     target = d.Target(library_id=old.library_id())
     with old.write() as c:
@@ -53,9 +45,9 @@ def test_upgrade_working_receipts(tmp_path, existing, monkeypatch):
                 "INSERT INTO autonomy_v1 VALUES(?,?,?,?,?,?)",
                 (target.library_id, target.project, "draft", "one", "digest", '{"revision":4}'),
             )
-    with pytest.raises(module.LibraryError, match="previous_uid"):
-        Registry(path)
-    registry = Registry(path, previous_uid=old.actor_uid)
+    with pytest.raises(LibraryError, match="previous_uid"):
+        Registry(path, upgrade=nullcontext)
+    registry = Registry(path, upgrade=nullcontext, previous_uid=old.actor_uid)
     with registry.read() as c:
         assert d.lookup(c, target, "draft", "one", "digest") == (
             {"revision": 4} if existing else None

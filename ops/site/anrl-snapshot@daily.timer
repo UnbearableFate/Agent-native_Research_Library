@@ -1,6 +1,7 @@
 [Unit]
 Description=Daily @HOST@ archive and imports to secondary XFS
-ConditionHost=@HOST@
+ConditionHost=|@HOST@
+ConditionHost=|@HOST@.*
 
 [Timer]
 OnCalendar=*-*-* 01:20:00 UTC

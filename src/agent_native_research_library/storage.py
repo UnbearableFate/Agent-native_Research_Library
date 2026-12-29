@@ -13,12 +13,14 @@ same filesystem plus an atomic ``os.replace``/``os.link``; directories are 0700 
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
 import re
 import stat
 import tempfile
+from contextlib import suppress
 from pathlib import Path
 from typing import Any, BinaryIO
 
@@ -39,15 +41,15 @@ def hash_file(path: Path, chunk: int = 1024 * 1024) -> str:
 
 
 def _fsync_path(path: Path) -> None:
-    """Flush a file or directory to stable storage (best effort on exotic filesystems)."""
-    try:
-        fd = os.open(path, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) * path.is_dir())
-    except OSError:
-        return
+    """Flush a file or directory to stable storage. An error means that it may not be there, but
+    for a directory on a file system that cannot flush one."""
+    folder = path.is_dir()
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) * folder)
     try:
         os.fsync(fd)
-    except OSError:
-        pass
+    except OSError as exc:
+        if not folder or exc.errno not in (errno.EINVAL, errno.EBADF, errno.ENOTSUP):
+            raise
     finally:
         os.close(fd)
 
@@ -65,18 +67,55 @@ def data_dir(path: Path, home: Path) -> None:
         raise PermissionError(f"Check group inheritance and default ACL: {path}")
 
 
-def data_file(path: Path, mode: int) -> None:
+def _mode_in(folder: Path, mode: int) -> int:
+    """The mode of a data file in this folder: a team's folder gives its group the owner's rights."""
+    return mode | mode >> 3 if shared(folder) else mode
+
+
+def _mode_of(path: Path, mode: int) -> int:
+    """The mode that a data file has to have. Refuses one that this user cannot give it."""
     info = path.lstat()
     if not stat.S_ISREG(info.st_mode):
         raise PermissionError(path)
-    if shared(path.parent):
-        mode |= mode >> 3
-        if info.st_gid != path.parent.stat().st_gid:
-            raise PermissionError(path)
-    if stat.S_IMODE(info.st_mode) != mode:
-        if info.st_uid != os.getuid():
-            raise PermissionError(path)
-        path.chmod(mode)
+    if shared(path.parent) and info.st_gid != path.parent.stat().st_gid:
+        raise PermissionError(path)
+    wanted = _mode_in(path.parent, mode)
+    if stat.S_IMODE(info.st_mode) != wanted and info.st_uid != os.getuid():
+        raise PermissionError(path)
+    return wanted
+
+
+def data_file(path: Path, mode: int) -> None:
+    """Give a data file the mode that it has to have, ``mode`` in a private library."""
+    wanted = _mode_of(path, mode)
+    if stat.S_IMODE(path.lstat().st_mode) != wanted:
+        path.chmod(wanted)
+
+
+def new_data_file(path: Path, mode: int) -> None:
+    """Create an empty data file unless there is one, with its mode from the start: until it got
+    it, a file made under the umask could be open to a group."""
+    with suppress(FileExistsError):
+        os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, _mode_in(path.parent, mode)))
+
+
+def check_registry(path: Path) -> None:
+    """Refuse a registry, or the place for a new one, whose folder leaves open whether it is a
+    team's, and change nothing: a team's must not be made private, nor a private one be opened to a
+    group. The folder may lie outside the library home."""
+    folder = path.parent
+    if shared(folder):
+        check_home(folder)
+    if not path.exists():
+        return
+    open_to_group = folder.stat().st_mode & stat.S_IRWXG
+    if not shared(folder) and open_to_group and path.stat().st_mode & stat.S_IWGRP:
+        raise PermissionError(
+            f"{path} is writable for its group, but {folder} is no team home: name the "
+            "directory itself (no link) with mode 2770 and a default ACL, or chmod the file to "
+            "600 for a private library"
+        )
+    _mode_of(path, 0o600)
 
 
 class Archive:
@@ -162,14 +201,27 @@ class Archive:
         return dest
 
 
+def check_home(home: Path) -> None:
+    """Refuse a directory that a team was given but that is no team home. Made private, or replaced
+    by a private one, the other members would lose it."""
+    try:
+        inherits = bool(os.getxattr(home, "system.posix_acl_default"))
+    except OSError:  # none, or no such thing on this file system
+        inherits = False
+    if shared(home):
+        if not inherits:
+            raise PermissionError(f"Missing team default ACL: {home}")
+    elif (mode := home.stat().st_mode) & stat.S_IRWXG and (mode & stat.S_ISGID or inherits):
+        raise PermissionError(
+            f"{home} is open to a group but is no team home: name the directory itself (no link) "
+            "with mode 2770 and a default ACL, or chmod it to 700 for a private library"
+        )
+
+
 def ensure_dirs(home: Path) -> None:
     home.mkdir(parents=True, exist_ok=True, mode=0o700)
-    if shared(home):
-        try:
-            os.getxattr(home, "system.posix_acl_default")
-        except OSError as exc:
-            raise PermissionError(f"Missing team default ACL: {home}") from exc
-    else:
+    check_home(home)
+    if not shared(home):
         home.chmod(0o700)
     for sub in ("archive", "metadata", "exports", "logs", "tmp"):
         data_dir(home / sub, home)

@@ -122,6 +122,21 @@ def _check(work: Work, ident: PaperIdentifier, known: dict[str, Any], cutoff: st
     return Stored(**work.model_dump(), known=hints)
 
 
+def excluded(c: Any, run: str) -> dict[str, str]:
+    """The works a source's withdrawal keeps out of this task, each with its reason. The last word
+    on a work counts."""
+    last = {
+        key: reason if kind == "source_withdrawn" else None
+        for kind, key, reason in c.execute(
+            "SELECT kind,json_extract(payload,'$.key'),json_extract(payload,'$.reason') "
+            "FROM events WHERE run=? AND kind IN ('source_withdrawn','source_restored') "
+            "ORDER BY rowid",
+            (run,),
+        )
+    }
+    return {key: reason for key, reason in last.items() if reason is not None}
+
+
 def screen(lib: Library, run: str, groups: list[Group]) -> dict[str, Any]:
     """First compatible selection wins. Only validation errors are recoverable per item."""
     submitted = sum(len(g.items) for g in groups)
@@ -143,13 +158,7 @@ def screen(lib: Library, run: str, groups: list[Group]) -> dict[str, Any]:
         papers, marks = lib.registry.withdrawn_marks()
         # A withdrawn submission may still stand under another identifier. In this
         # case the source event is authoritative for this task, not a registry ban.
-        withdrawn = {
-            r[0]
-            for r in c.execute(
-                "SELECT json_extract(payload,'$.key') FROM events WHERE run=? AND kind='source_withdrawn'",
-                (run,),
-            )
-        }
+        withdrawn = excluded(c, run)
         previous = {
             row[0]: Stored.model_validate_json(row[1])
             for row in c.execute(

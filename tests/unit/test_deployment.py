@@ -1,6 +1,7 @@
 import json
 import os
 import runpy
+import shutil
 import subprocess
 import sys
 import tomllib
@@ -13,6 +14,8 @@ from typer.testing import CliRunner
 from agent_native_research_library import cli, deployment, deployment_config, deployment_stack
 from agent_native_research_library.deployment_config import plan
 from scripts import site_guard
+
+ROOT = Path(__file__).resolve().parents[2]
 
 
 @pytest.fixture
@@ -249,3 +252,85 @@ def test_no_credential_replacement_on_existing_project(site, monkeypatch):
     with pytest.raises(ValueError, match="Existing Compose volumes"):
         deployment_stack.configure_stack(cfg, False)
     assert all("init" not in call for call in calls)
+
+
+def test_a_deployment_drops_no_approved_import_directory(site, tmp_path):
+    source = site()
+    apply(source)
+    host = tmp_path / ".config/research-library/config.yaml"
+    raw = yaml.safe_load(host.read_text())
+    raw["library"]["import_dirs"].append(str(tmp_path / "approved by hand"))
+    host.write_text(yaml.safe_dump(raw))
+    with pytest.raises(ValueError, match="approved by hand.*paths.imports"):
+        apply(source)
+    assert yaml.safe_load(host.read_text()) == raw
+
+
+def test_the_installer_registers_claude_code(tmp_path):
+    """`claude mcp add` takes every word after --env as another variable."""
+    checkout, calls = tmp_path / "checkout", tmp_path / "calls"
+    for name in ("integrations", "skills"):
+        shutil.copytree(ROOT / name, checkout / name)
+    server = checkout / ".venv/bin/research-library-mcp"
+    fake = tmp_path / "bin/claude"
+    stub = f'[ "$2" = get ] && exit 1\nprintf "%s\\n" "$@" > {calls}\n'
+    for path, body in ((server, ""), (fake, stub)):
+        path.parent.mkdir(parents=True)
+        path.write_text("#!/bin/sh\n" + body)
+        path.chmod(0o755)
+    config = tmp_path / "config.yaml"
+    config.write_text("{}")
+    subprocess.run(  # noqa: S603 -- the shipped installer with a stub on PATH
+        [checkout / "integrations/install.sh", "--claude"],
+        env={
+            "HOME": str(tmp_path),
+            "PATH": f"{fake.parent}:/usr/bin:/bin",
+            "RESEARCH_LIBRARY_CONFIG": str(config),
+        },
+        check=True,
+        capture_output=True,
+    )
+    args = calls.read_text().splitlines()
+    assert args[:3] == ["mcp", "add", "research-library"]
+    assert args[args.index("--env") + 1 :] == [
+        f"RESEARCH_LIBRARY_CONFIG={config}",
+        "--",
+        str(server),
+    ]
+
+
+@pytest.mark.parametrize("unit", sorted((ROOT / "ops/site").glob("*.*")), ids=lambda p: p.name)
+def test_units_accept_the_short_and_the_full_host_name(unit):
+    lines = [x for x in unit.read_text().splitlines() if x.startswith("ConditionHost=")]
+    assert sorted(lines) == ["ConditionHost=|@HOST@", "ConditionHost=|@HOST@.*"]
+
+
+def test_service_keys_are_no_process_arguments(tmp_path):
+    """Any local account can read the arguments of a process, but not its environment."""
+
+    class Compose(yaml.SafeLoader):
+        pass
+
+    Compose.add_constructor("!override", lambda loader, node: loader.construct_sequence(node))
+    overlay = (ROOT / "compose/docker-compose.override.yml").read_text()
+    services = yaml.load(overlay, Compose)["services"]  # noqa: S506 - a safe loader
+    for name in ("embedding", "mineru"):
+        assert "KEY" not in " ".join(services[name]["command"][3:])
+        assert any("API_KEY=${" in line for line in services[name]["environment"])
+    server = tmp_path / "mineru/kit/commands/api_server.py"  # shows how MinerU is started
+    server.parent.mkdir(parents=True)
+    server.write_text(
+        "import os, pathlib, sys\n"
+        "def main():\n"
+        "    raw = pathlib.Path('/proc/self/cmdline').read_text()\n"
+        "    print(sys.argv[1:], 'secret' in raw, 'MINERU_API_KEY' in os.environ)\n"
+    )
+    _, *command = services["mineru"]["command"]
+    result = subprocess.run(  # noqa: S603
+        [sys.executable, *command[:4]],
+        env={"PYTHONPATH": str(tmp_path), "MINERU_API_KEY": "secret"},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert result.stdout.strip() == "['--host', '0.0.0.0', '--api-key', 'secret'] False False"

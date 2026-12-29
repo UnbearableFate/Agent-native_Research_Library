@@ -233,7 +233,7 @@ def _transaction(conn: sqlite3.Connection) -> Iterator[None]:
     try:
         yield
     except BaseException:
-        conn.execute("ROLLBACK")
+        conn.rollback()  # nothing to do after a full disk: SQLite rolled back itself
         raise
     conn.execute("COMMIT")
 

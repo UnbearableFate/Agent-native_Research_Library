@@ -86,7 +86,8 @@ class RagflowClient:
     def __init__(
         self, base_url: str, api_key: str, timeout: float = 60.0, client: httpx.Client | None = None
     ) -> None:
-        self._client = client or httpx.Client(base_url=base_url, timeout=timeout)
+        # never through a proxy of the environment: it would see the key and the text
+        self._client = client or httpx.Client(base_url=base_url, timeout=timeout, trust_env=False)
         self._headers = {"Authorization": f"Bearer {api_key}"}
         self._activity_memo: tuple[float, frozenset[str], float | None] | None = None
 

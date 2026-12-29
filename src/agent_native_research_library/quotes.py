@@ -31,9 +31,9 @@ MAX_MEMO_BYTES = 64 * 1024 * 1024  # token index kept per run across documents (
 
 
 def _memo_bytes(memo: dict[Any, Any]) -> int:
-    """Approximate size of one document's token streams (text plus three offset arrays)."""
+    """Approximate size of one document's token streams (text plus the arrays)."""
     return sum(
-        len(h.s) + 24 * len(h.offs)
+        len(h.s) + 25 * len(h.offs)
         for v in memo.values()
         if isinstance(v, list)
         for h in v
@@ -43,18 +43,64 @@ def _memo_bytes(memo: dict[Any, Any]) -> int:
 
 # A quote is compared with the parsed text as a sequence of word tokens, so it must start and end
 # on token boundaries ("by 3" is not found in "by 37%"). Whitespace, case, ligatures, quote marks
-# and layout line breaks do not matter; signs and comparison symbols do ("p < 0.05" is not "p > 0.05"). A hyphen at the end of a line is tried both ways, joined
+# and layout line breaks do not matter; signs and comparison symbols do ("p < 0.05" is not
+# "p > 0.05"). A hyphen at the end of a line that may split a word is tried both ways, joined
 # ("optimi-\nzation") and kept ("state-of-the-\nart"), for the text and for the quote.
-_FOLD = {0x2010: "-", 0x2011: "-", 0x2212: "-", 0x00AD: None}  # hyphens, minus sign; soft hyphen
-_CJK = "぀-ヿ㐀-䶿一-鿿豈-﫿"
-# Word runs, decimal numbers and CJK characters are tokens; so are the signs and comparison
-# symbols that change what a number says (a leading + or -, < > = ≤ ≥ ≠ ± × % ...).
-_TOKEN = re.compile(rf"\d+(?:[.,]\d+)+|(?<!\w)[+\-](?=\d)|[<>=≤≥≠≈±×÷%]|[{_CJK}]|[^\W_{_CJK}]+")
+# Hyphens; the two lengths of dash (neither breaks a word); the slanted ≤ and ≥; soft hyphens
+# vanish.
+_FOLD = {0x2010: "-", 0x2011: "-", 0x2012: "–", 0x2015: "—", 0x2A7D: "≤", 0x2A7E: "≥", 0x00AD: None}
+_CROSSABLE = "=<>≤≥≈≡∼∈∃⊂⊃⊆⊇"
+# PDFium writes a crossed-out relation as the stroke before the sign it crosses out: "\u0338=".
+_CROSSED = re.compile(f"(?<![{_CROSSABLE}])\u0338\\s*([{_CROSSABLE}])")
+_CJK = "\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff"
+# What may stand between a minus and the token that it belongs to, as in "−(a + b)", "−∇f".
+_LEAD = r"[\s\\$|‖(\[{⟨⌊⌈√∑∏∫∂∇∆]"
+# Word runs, decimal numbers and CJK characters are tokens; so are the signs that change what a
+# formula says: relations and their negations, + ± × ∞, set and logic symbols. A dash belongs to
+# the token that it stands before.
+_TOKEN = re.compile(
+    rf"[^\W\d_{_CJK}][^\W_{_CJK}]*|\d+(?:[.,]\d+)+|(?<![\w.])\.\d+|[^\W_{_CJK}]+|[{_CJK}]|"
+    rf"(?P<dash>[\u2212—–-]\s*+(?={_LEAD}*+(?:\.\d|[^\W_]|∞)))|"
+    rf"[+±×÷%<>=≤≥≠≮≯≰≱≈≉≢≁≲≳≪≫≺≻∈∉∃∄∀⊂⊃⊄⊅⊆⊇⊈⊉∩∪∧∨¬∞]"
+)
+# How sure it is that the dash before a number is a minus, by its shape and what stands around it:
+# PAUSE     "all — 3 of 5", "all – 3 of 5", "all--3 of 5"
+# HYPHEN    "COVID-19", "T5-3B", the bullet "- 3 layers", "5–10", but perhaps "n-1" or "n–1"
+# OPERATOR  "n - 1", "f(x)–1", but perhaps "5%-10%": it stands between two operands
+# MINUS     "n − 1", "10−4", "10^{-4}", "f(x)-1"
+# NEGATIVE  "by -0.3", "(−1)", "x = - 3", "n −1": it belongs to the number
+# DOUBLE    "1 − (−0.3)": it is the second one
+# PERHAPS   "all – (−0.3)": it is negative, and may be the second one
+NONE, PAUSE, HYPHEN, OPERATOR, MINUS, NEGATIVE, DOUBLE, PERHAPS = (1 << i for i in range(8))
+Sign = tuple[int, int]  # what it is in a text; if it is in a quotation, what the text may have
+
+
+def _span(low: int, high: int = NEGATIVE) -> int:
+    return 2 * high - low
+
+
+_PLAIN: Sign = (NONE, _span(NONE, HYPHEN))  # what may be a minus may not be left out
+_EXPONENT = re.compile(r"(?:[\^_]\s*[{(]?|\de)\Z")
+# A letter, or a word that ends in a digit.
+_NAME = re.compile(r"(?<![^\W\d_])[^\W\d_](?:[\w.]*\d)?\Z")
+_FORMULA = "([{⟨⌊⌈=<>≤≥≈≡∼∈→$,;:."  # nothing to subtract from after one of these
+_BREAK = re.compile(r"(?:\A|[;:.]|(?<![\d\s])\s*,)\Z")  # but a list or a pause may start here
+_TUPLE = re.compile(r"[(\[{⟨](?:(?![^\W\d_]{2})[^()\[\]{}⟨⟩])*,\Z")  # though not in "(x, "
+# An operand behind a dash, perhaps with a sign of its own: a number, a LaTeX command, or a letter
+# that is no article ("- a gate") or label ("(a)").
+_OPERAND = re.compile(
+    rf"(?!\(\w\)|[ai]\s+[^\W\d_]{{2}}){_LEAD}*+(?:[\u2212–-]{_LEAD}*+)?"
+    r"(?:(?P<number>\.?\d)|∞|(?<=\\)[^\W\d_]|[^\W\d_](?![^\W\d_]))"
+)
+_OPERATORS = "=≤≥≈≡∼∈→([{⟨⌊⌈^+±×÷·"  # a dash behind one of these is a minus before a word as well
+_OUTER = re.compile(rf"(?P<dash>[\u2212—–-]\s*+){_LEAD}*+\Z")  # the first of two
 _LINE_HYPHEN = re.compile(r"-[ \t]*\r?\n[ \t]*")
+_SPLIT = re.compile(r"[^\W\d_]{4}")  # the letters around the hyphen of a split word
 _ELLIPSIS = re.compile(r"\s*(?:\[\s*(?:\.{3}|…)\s*\]|\(\s*(?:\.{3}|…)\s*\)|\.(?:\s*\.){2,}|…)\s*")
 
 
 def _fold_text(text: str) -> str:
+    text = _CROSSED.sub("\\1\u0338", text)  # NFKC then makes one sign of the two
     return unicodedata.normalize("NFKC", text).translate(_FOLD).casefold()
 
 
@@ -69,54 +115,133 @@ def _prepare(texts: list[str]) -> tuple[str, list[int]]:
     return "\n".join(folded), starts
 
 
-def _tokens(text: str, starts: list[int]) -> Iterator[tuple[str, int, int, int]]:
-    """``(token, chunk, start, end)`` of every token of the joined text, in order."""
-    c = 0
+def _sign(text: str, at: int, end: int) -> Sign:
+    """What the dash at ``at`` is, whose number starts at ``end``. A quotation may write any dash as
+    a hyphen, but what it shows as a minus must be able to be one, and a number that it shows as
+    negative must be negative."""
+    before = text[max(0, at - 32) : at]
+    head = before.rstrip()
+    dash, last, loose = text[at], head[-1:], end - at > 1
+    if dash == "—":
+        return PAUSE, _span(NONE, OPERATOR)
+    if _EXPONENT.search(head):
+        return MINUS, _span(HYPHEN)
+    if loose and dash != "\u2212" and _BREAK.search(head) and not _TUPLE.search(head):
+        return HYPHEN if dash == "-" else PAUSE, _span(PAUSE)
+    if not last or last in _FORMULA or (not loose and len(head) < len(before)):
+        return NEGATIVE, _span(MINUS)
+    if dash == "\u2212":
+        return MINUS, _span(HYPHEN)
+    if last in "—–-" or (loose and dash == "–"):  # "--"
+        return PAUSE, _span(PAUSE, MINUS)
+    name = _NAME.search(head)
+    if loose:  # a pause behind a word, or a bullet
+        word = last.isalpha() and not name
+        return HYPHEN if word or "\n" in before[len(head) :] else OPERATOR, _span(PAUSE)
+    if not last.isalnum():
+        return MINUS if dash == "-" and last not in "%°" else OPERATOR, _span(PAUSE)
+    # The hyphen of "COVID-19" or "T5-3B" may be left out or put in.
+    return HYPHEN, _span(NONE if last.isalpha() or name else PAUSE)
+
+
+def _minus(text: str, at: int, end: int) -> Sign:
+    """The same for a dash that no number follows directly. Most of these are hyphens and pauses:
+    one is as good as another, or as none. What is plainly a minus may be neither left out nor put
+    in, before a letter ("x = −y"), a word ("the loss −log p") or a bracket ("−(0.15)")."""
+    dash, close = text[at], text[at - 1 : at]
+    if dash == "-" and (close == "-" or (close.isalnum() and text[at + 1].isalpha())):
+        return HYPHEN, _span(NONE)  # as nearly always, and "--" is a pause
+    before = text[max(0, at - 32) : at]
+    head = before.rstrip()
+    last = head[-1:]
+    word = last.isalpha() and not _NAME.search(head)
+    if dash == "\u2212":  # "state−of−the−art" has it for a hyphen
+        plain = not word or len(head) < len(before)
+    elif last and last in _OPERATORS:
+        plain = dash != "—"
+    else:  # "f(x) - g(x)", "n-(k)", but not "k-means", "Table 2 - Results" or "the option -v"
+        operand = _OPERAND.match(text, end)
+        plain = (
+            operand is not None
+            and (operand["number"] is not None or not word)
+            and (_sign(text, at, end)[0] > HYPHEN or (not word and text[end] in "([{|‖"))
+        )
+    return (MINUS, _span(PAUSE)) if plain else (HYPHEN, _span(NONE))
+
+
+def _dash(text: str, at: int, end: int) -> Sign:
+    """What the dash at ``at`` is, for the token behind it."""
+    number = text[end].isdigit() or text[end] == "."
+    is_, may_be = (_sign if number else _minus)(text, at, end)
+    outer = None if text[at - 1 : at].isalnum() else _OUTER.search(text, max(0, at - 32), at)
+    if not outer:
+        return is_, may_be
+    if is_ < MINUS:  # "all -- 3 of 5", but a quotation may type "1 − (−3)" so
+        return is_, may_be | DOUBLE
+    if _minus(text, outer.start(), outer.end("dash"))[0] == MINUS:
+        return DOUBLE, DOUBLE | PERHAPS
+    return is_ | PERHAPS, may_be | DOUBLE  # the first may be a pause
+
+
+def _tokens(text: str, starts: list[int]) -> Iterator[tuple[str, int, int, int, Sign]]:
+    """``(token, chunk, start, end, sign)`` of every token of the joined text, in order."""
+    c, sign = 0, _PLAIN
     nxt = starts[1] if len(starts) > 1 else len(text) + 1
     for m in _TOKEN.finditer(text):
         at = m.start()
+        if m.lastgroup:
+            sign = _dash(text, at, m.end())
+            continue
         while at >= nxt:
             c += 1
             nxt = starts[c + 1] if c + 1 < len(starts) else len(text) + 1
-        yield m.group(), c, at, m.end()
+        yield m.group(), c, at, m.end(), sign
+        sign = _PLAIN
 
 
 def _joined(
-    text: str, toks: Iterator[tuple[str, int, int, int]], hard: bool
-) -> Iterator[tuple[str, int, int]]:
+    text: str, toks: Iterator[tuple[str, int, int, int, Sign]], hard: bool
+) -> Iterator[tuple[str, int, int, Sign]]:
     """Tokens with line-end hyphens joined (``optimi-\nzation`` -> ``optimization``), as
-    ``(token, first_chunk, last_chunk)``; with ``hard`` chunk borders, never across a border."""
-    cur: tuple[str, int, int, int] | None = None
-    for tok, c, at, end in toks:
+    ``(token, first_chunk, last_chunk, sign)``; with ``hard`` chunk borders, never across one.
+    Only between two letters on either side: ``1e-\n4`` is no word, nor is ``x-\ny``."""
+    cur: tuple[str, int, int, int, Sign] | None = None
+    for tok, c, at, end, sign in toks:
         if (
             cur is not None
             and _LINE_HYPHEN.fullmatch(text, cur[3], at)
+            and _SPLIT.fullmatch(cur[0][-2:] + tok[:2])
             and (not hard or c == cur[2])
         ):
-            cur = (cur[0] + tok, cur[1], c, end)
+            cur = (cur[0] + tok, cur[1], c, end, cur[4])
             continue
         if cur is not None:
-            yield cur[0], cur[1], cur[2]
-        cur = (tok, c, c, end)
+            yield cur[0], cur[1], cur[2], cur[4]
+        cur = (tok, c, c, end, sign)
     if cur is not None:
-        yield cur[0], cur[1], cur[2]
+        yield cur[0], cur[1], cur[2], cur[4]
+
+
+Needle = tuple[list[str], list[int]]  # tokens, and the signs that may stand before each
 
 
 class Hay:
     """A token stream searchable for a token sequence (matches start and end on token borders),
-    held compactly: one string of the tokens and per token its offset and first/last chunk.
+    held compactly: one string of the tokens and per token its offset, first/last chunk and sign.
 
     With ``hard`` borders a match must lie inside one chunk: chunks are separate passages (the
     layout regions of native PDF text), never one stream."""
 
-    __slots__ = ("first", "hard", "last", "offs", "s")
+    __slots__ = ("first", "hard", "last", "offs", "s", "signs")
 
-    def __init__(self, toks: Iterable[tuple[str, int, int]], hard: bool = False) -> None:
+    def __init__(self, toks: Iterable[tuple[str, int, int, Sign]], hard: bool = False) -> None:
         buf = io.StringIO()
         buf.write(" ")
         offs, first, last = array("q"), array("q"), array("q")
+        self.signs = bytearray()
         p = 1
-        for tok, a, b in toks:
+        for tok, a, b, sign in toks:
+            self.signs.append(sign[0])
             buf.write(tok)
             buf.write(" ")
             offs.append(p)
@@ -129,11 +254,12 @@ class Hay:
     def __len__(self) -> int:
         return len(self.offs)
 
-    def find(self, needle: list[str], from_tok: int = 0, to_tok: int | None = None) -> int | None:
+    def find(self, needle: Needle, from_tok: int = 0, to_tok: int | None = None) -> int | None:
         """The first token index ``i`` with ``from_tok <= i (<= to_tok)`` where ``needle``
         starts; the search never reads past what such a match could cover."""
-        n = len(needle)
-        pat = " " + " ".join(needle) + " "
+        toks, signs = needle
+        n = len(toks)
+        pat = " " + " ".join(toks) + " "
         stop = len(self.s)
         if to_tok is not None and to_tok + n < len(self.offs):
             stop = self.offs[to_tok + n]
@@ -143,9 +269,10 @@ class Hay:
             if at < 0:
                 return None
             i = bisect.bisect_left(self.offs, at + 1)
-            if not self.hard or self.first[i] == self.last[i + n - 1]:
+            crosses = self.hard and self.first[i] != self.last[i + n - 1]
+            if not crosses and all(a & b for a, b in zip(signs, self.signs[i : i + n])):  # noqa: B905
                 return i
-            k = i + 1  # it crosses a hard border: look further
+            k = i + 1  # it crosses a hard border or has another sign: look further
         return None
 
     def chunks(self, i: int, n: int) -> range:
@@ -157,7 +284,7 @@ def hays(texts: list[str], hard: bool = False) -> list[Hay]:
     """The searchable streams of ``texts`` (one per chunk, in the given order): line-end
     hyphens kept, and joined."""
     text, starts = _prepare(texts)
-    kept = Hay(((t, c, c) for t, c, _, _ in _tokens(text, starts)), hard)
+    kept = Hay(((t, c, c, sign) for t, c, _, _, sign in _tokens(text, starts)), hard)
     joined = Hay(_joined(text, _tokens(text, starts), hard), hard)
     return [kept, joined]
 
@@ -167,16 +294,31 @@ def _pieces(excerpt: str) -> list[str]:
     return [p for p in _ELLIPSIS.split(excerpt) if p.strip()]
 
 
-def _needle_pieces(excerpt: str) -> tuple[list[list[str]], list[list[str]]] | None:
+def checkable(excerpt: str) -> bool:
+    """Long enough that finding it in a text is no coincidence."""
+    return sum(len(t) for t, *_ in _tokens(_fold_text(excerpt), [0])) >= MIN_VERIFIABLE
+
+
+def _needle(toks: Iterable[tuple[str, Sign]]) -> Needle:
+    toks = list(toks)
+    signs = [sign[1] for _, sign in toks]
+    if toks:  # a quotation may start after a sign, or after the first of two
+        signs[0] = _span(NONE, DOUBLE) if toks[0][1] == _PLAIN else signs[0] | DOUBLE
+    return [t for t, _ in toks], signs
+
+
+def _needle_pieces(excerpt: str) -> tuple[list[Needle], list[Needle]] | None:
     """``(pieces_kept, pieces_joined)``, or None when the excerpt is too short to verify."""
     parts = _pieces(excerpt)
-    kept: list[list[str]] = []
-    joined: list[list[str]] = []
+    kept: list[Needle] = []
+    joined: list[Needle] = []
     for part in parts:
         text, starts = _prepare([part])
-        kept.append([t for t, _, _, _ in _tokens(text, starts)])
-        joined.append([t for t, _, _ in _joined(text, _tokens(text, starts), False)])
-    sizes = [sum(len(t) for t in toks) for toks in kept]
+        kept.append(_needle((t, sign) for t, _, _, _, sign in _tokens(text, starts)))
+        joined.append(
+            _needle((t, sign) for t, _, _, sign in _joined(text, _tokens(text, starts), False))
+        )
+    sizes = [sum(len(t) for t in toks) for toks, _ in kept]
     if not sizes or sum(sizes) < MIN_VERIFIABLE or (len(parts) > 1 and min(sizes) < MIN_PIECE):
         return None
     return kept, joined
@@ -197,13 +339,13 @@ def _match(haystacks: list[Hay], excerpt: str) -> tuple[bool, set[int], int, int
     ):
         chunks: set[int] = set()
         if len(needles) == 1:  # every occurrence counts, so every page it is on is reported
-            toks = needles[0]
-            i = hay.find(toks)
+            needle = needles[0]
+            i = hay.find(needle)
             hits = 0
             while i is not None:
                 hits += 1
-                chunks.update(hay.chunks(i, len(toks)))
-                i = hay.find(toks, i + 1)
+                chunks.update(hay.chunks(i, len(needle[0])))
+                i = hay.find(needle, i + 1)
             if hits:
                 return True, chunks, hits, 1
             continue
@@ -215,22 +357,22 @@ def _match(haystacks: list[Hay], excerpt: str) -> tuple[bool, set[int], int, int
     return False, set(), 0, len(kept)
 
 
-def _chain(hay: Hay, needles: list[list[str]]) -> list[tuple[int, int]] | None:
+def _chain(hay: Hay, needles: list[Needle]) -> list[tuple[int, int]] | None:
     """``(start, length)`` of each part of an elided quote, or None. Each part must start within
     ``MAX_ELISION_TOKENS`` tokens after the end of the previous one (an ellipsis hides a few
     words, not a distance of pages) and, with hard borders, in the same chunk as the first."""
     first = needles[0]
     i = hay.find(first)
     while i is not None:
-        spans = [(i, len(first))]
-        end = i + len(first)
+        spans = [(i, len(first[0]))]
+        end = i + len(first[0])
         region = hay.first[i]
-        for toks in needles[1:]:
-            j = hay.find(toks, end, end + MAX_ELISION_TOKENS)  # only within the legal window
+        for needle in needles[1:]:
+            j = hay.find(needle, end, end + MAX_ELISION_TOKENS)  # only within the legal window
             if j is None or (hay.hard and hay.first[j] != region):
                 break
-            spans.append((j, len(toks)))
-            end = j + len(toks)
+            spans.append((j, len(needle[0])))
+            end = j + len(needle[0])
         else:
             return spans
         i = hay.find(first, i + 1)

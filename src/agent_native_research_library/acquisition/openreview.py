@@ -1,4 +1,4 @@
-"""OpenReview with the owner's own account (docs/design/doing/acquisition-resolver.md).
+"""OpenReview with the owner's own account (docs/design/old/acquisition-resolver.md).
 
 Anonymous reads get a bot check, so the owner signs in once and only the token is kept. The
 account serves only to get past that check: nothing the public cannot read is ever fetched."""

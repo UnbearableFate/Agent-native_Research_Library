@@ -83,6 +83,8 @@ def _copy_verified(src: Path, dest: Path, target: Path, digest: str) -> None:
 
 
 def export_pdfs(lib: Library, sel: Selection, dest: Path, *, prune: bool = False) -> dict[str, Any]:
+    if prune and not sel.candidates:
+        raise ExportError("empty_selection", "no paper is selected: pruning would remove every PDF")
     dest = dest.expanduser()
     if dest.exists() and not dest.is_dir():
         raise ExportError("invalid_destination", f"{dest} is not a directory")
@@ -188,4 +190,5 @@ def export_pdfs(lib: Library, sel: Selection, dest: Path, *, prune: bool = False
         "pruned": pruned,
         "skipped": skipped,
         "omitted_by_selection": [o.as_manifest() for o in sel.omissions],
+        "warnings": sel.warnings,
     }

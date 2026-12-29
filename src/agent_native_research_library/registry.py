@@ -15,8 +15,8 @@ import re
 import sqlite3
 import time
 import uuid
-from collections.abc import Iterator
-from contextlib import contextmanager
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
+from contextlib import AbstractContextManager, closing, contextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from importlib import resources
@@ -35,7 +35,7 @@ from .schemas import (
     VersionState,
     utcnow,
 )
-from .storage import data_file
+from .storage import check_registry, data_file, new_data_file
 
 log = logging.getLogger(__name__)
 
@@ -45,6 +45,10 @@ NETWORK_FS = {"nfs", "nfs4", "cifs", "smb3", "smbfs", "fuse.sshfs", "9p", "afs",
 # source has withdrawn
 LISTED = "withdrawals x CROSS JOIN identifiers i USING(namespace,value)"
 WITHDRAWN_PAPERS = f"SELECT i.paper_id FROM {LISTED}"  # noqa: S608 - constant
+# library_meta, by identifier: the notices an operator has cleared, a JSON list, latest last
+CLEARED = "withdrawal_cleared:"
+
+Names = Collection[tuple[str, str]]  # identifiers as (namespace, value)
 
 
 def new_id() -> str:
@@ -107,8 +111,23 @@ class IdempotencyConflict(Exception):
     """An idempotency key was already used for different content."""
 
 
-def checked_migrations(conn: sqlite3.Connection) -> tuple[set[int], dict[int, Traversable]]:
-    applied = {r[0] for r in conn.execute("SELECT version FROM schema_migrations")}
+OWNERS = 17  # the migration that must be told who owned the records: scripts/upgrade_unix.py
+
+
+def pending_migrations(conn: sqlite3.Connection) -> dict[int, Traversable]:
+    """The migrations of this release that a registry lacks, in order: all of them for a new one,
+    which is empty. Refuses a database of something else."""
+    applied = (
+        {r[0] for r in conn.execute("SELECT version FROM schema_migrations")}
+        if _has_table(conn, "schema_migrations")
+        else set()
+    )
+    if not applied and conn.execute("SELECT 1 FROM sqlite_master").fetchone():
+        file = conn.execute("PRAGMA database_list").fetchone()[2]
+        raise LibraryError(
+            "not_a_registry",
+            f"{file} is a database of something else and was left as it is: check the path",
+        )
     migrations = {
         int(entry.name.split("_", 1)[0]): entry
         for entry in resources.files(__package__).joinpath("migrations").iterdir()
@@ -116,33 +135,97 @@ def checked_migrations(conn: sqlite3.Connection) -> tuple[set[int], dict[int, Tr
     }
     if applied - migrations.keys():
         raise LibraryError("schema_mismatch", "Registry has migrations unknown to this release")
-    return applied, migrations
+    return {version: migrations[version] for version in sorted(migrations.keys() - applied)}
+
+
+def how_to_upgrade(missing: Iterable[int]) -> str:
+    """What gives a registry the migrations that it lacks."""
+    return "docs/unix-upgrade.md" if OWNERS in missing else "research-library upgrade-registry"
+
+
+def require_current(conn: sqlite3.Connection) -> None:
+    """Refuse an existing registry that lacks migrations. No release changes one by opening it."""
+    if missing := pending_migrations(conn):
+        raise LibraryError(
+            "migration_required",
+            f"The registry lacks schema changes of this release ({', '.join(map(str, missing))}) "
+            "and was left as it is. Only the library's operator upgrades it, with every program "
+            f"that uses it stopped: {how_to_upgrade(missing)}",
+        )
+
+
+def copy_registry(src: sqlite3.Connection, dest: Path) -> None:
+    """A consistent copy of the registry that ``src`` has open, made through ``src``: its name may
+    lead to another file by now. ``src`` must not be writing, SQLite would wait for that without
+    end. ``dest`` is a new file, private from the start."""
+    dest.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    os.close(os.open(dest, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+    with closing(sqlite3.connect(dest)) as dst:
+        src.backup(dst)
+
+
+def _changes(conn: sqlite3.Connection) -> int:
+    """A number that differs once another connection has written to this database."""
+    return int(conn.execute("PRAGMA data_version").fetchone()[0])
+
+
+def _has_open(file: os.stat_result) -> bool:
+    """Whether this process has this very file open, wherever a name leads by now."""
+    for fd in os.listdir("/dev/fd"):
+        with suppress(OSError):  # the one that listed them
+            if os.path.samestat(os.fstat(int(fd)), file):
+                return True
+    return False
 
 
 class Registry:
     def __init__(
-        self, path: Path, journal_mode: str = "auto", *, previous_uid: int | None = None
+        self,
+        path: Path,
+        journal_mode: str = "auto",
+        *,
+        upgrade: Callable[[sqlite3.Connection], AbstractContextManager[Any]] | None = None,
+        previous_uid: int | None = None,
     ) -> None:
+        """A new registry gets the schema of this release. An existing one that lacks some of it is
+        refused and left as it is, unless ``upgrade`` is given (``maintenance.upgrade_registry``).
+        That is entered with the registry before anything changes, checks it, raises to refuse it,
+        and copies it. It is left once nobody else can write, and with an error if somebody has
+        written since: what was checked and copied is what changes."""
         self.actor_uid = os.getuid()
         self.path = path
-        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if upgrade is None:
+            path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            check_registry(path)
+            new_data_file(path, 0o600)
         if journal_mode == "auto":
             journal_mode = "DELETE" if filesystem_type(path.parent) in NETWORK_FS else "WAL"
         self.journal_mode = journal_mode.upper()
-        self._migrate(previous_uid)
+        self._migrate(upgrade, previous_uid)
 
     # -- connections ---------------------------------------------------------
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.path, timeout=BUSY_TIMEOUT_MS / 1000, isolation_level=None)
+        check_registry(self.path)
         data_file(self.path, 0o600)
-        conn.create_function("anrl_uid", 0, lambda: self.actor_uid)
-        conn.row_factory = sqlite3.Row
-        conn.execute(f"PRAGMA busy_timeout={BUSY_TIMEOUT_MS}")
-        conn.execute("PRAGMA foreign_keys=ON")
+        conn = self._open()
         self._set_journal_mode(conn)
         conn.execute(
             "PRAGMA synchronous=FULL" if self.journal_mode != "WAL" else "PRAGMA synchronous=NORMAL"
         )
+        return conn
+
+    def _open(self) -> sqlite3.Connection:
+        """A connection to the registry as it is, which creates and changes nothing."""
+        conn = sqlite3.connect(
+            f"{self.path.absolute().as_uri()}?mode=rw",
+            uri=True,
+            timeout=BUSY_TIMEOUT_MS / 1000,
+            isolation_level=None,
+        )
+        conn.create_function("anrl_uid", 0, lambda: self.actor_uid)
+        conn.row_factory = sqlite3.Row
+        conn.execute(f"PRAGMA busy_timeout={BUSY_TIMEOUT_MS}")
+        conn.execute("PRAGMA foreign_keys=ON")
         return conn
 
     def _set_journal_mode(self, conn: sqlite3.Connection) -> None:
@@ -204,30 +287,57 @@ class Registry:
                     _refuse_if_moved(conn)
                 yield conn
             except BaseException:
-                conn.execute("ROLLBACK")
+                conn.rollback()  # nothing to do after a full disk: SQLite rolled back itself
                 raise
             else:
                 conn.execute("COMMIT")
         finally:
             conn.close()
 
-    def _migrate(self, previous_uid: int | None) -> None:
-        conn = self._connect()
+    def _migrate(
+        self,
+        upgrade: Callable[[sqlite3.Connection], AbstractContextManager[Any]] | None,
+        previous_uid: int | None,
+    ) -> None:
+        # A registry that is refused, or whose upgrade fails, keeps even its mode and its journal
+        # mode: ``_connect`` sets both.
+        check_registry(self.path)
+        file = self.path.stat()
+        conn = self._open()
+
+        def require_same() -> None:
+            """The name leads to the file that is open here, as it did before it was opened."""
+            if not (_has_open(file) and os.path.samestat(file, self.path.stat())):
+                raise LibraryError("registry_moved", f"{self.path} led to another file meanwhile")
+
         try:
             # Rebuild referenced tables together; validate the final graph before commit.
             conn.execute("PRAGMA foreign_keys=OFF")
-            conn.execute("BEGIN IMMEDIATE")
-            conn.execute(
-                "CREATE TABLE IF NOT EXISTS schema_migrations "
-                "(version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)"
-            )
-            applied, migrations = checked_migrations(conn)
-            self._schema_version = max(migrations)
-            for version, entry in sorted(migrations.items()):
-                if version in applied:
-                    continue
-                if version == 17:
-                    if applied and (previous_uid is None or not 0 <= previous_uid < 2**32 - 1):
+            if upgrade:
+                require_same()
+                before = _changes(conn)
+                with upgrade(conn):
+                    conn.execute("BEGIN IMMEDIATE")
+                    if _changes(conn) != before:
+                        raise LibraryError(
+                            "registry_in_use",
+                            "Something wrote to the registry while it was copied. Stop every "
+                            "program that uses it, then start again",
+                        )
+            else:
+                conn.execute("BEGIN IMMEDIATE")
+            existing = conn.execute("SELECT 1 FROM sqlite_master").fetchone()
+            pending = pending_migrations(conn)
+            if existing and not upgrade:
+                require_current(conn)
+            if not existing:
+                conn.execute(
+                    "CREATE TABLE schema_migrations "
+                    "(version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)"
+                )
+            for version, entry in pending.items():
+                if version == OWNERS:
+                    if existing and (previous_uid is None or not 0 <= previous_uid < 2**32 - 1):
                         raise LibraryError(
                             "migration_required", "Offline upgrade requires previous_uid"
                         )
@@ -253,12 +363,17 @@ class Registry:
                         "INSERT OR IGNORE INTO library_meta (key,value,updated_at) VALUES (?,?,?)",
                         ("library_id", _initial_library_id(conn), utcnow()),
                     )
-                if version == 17 and conn.execute("PRAGMA foreign_key_check").fetchone():
-                    raise LibraryError("migration_failed", "Broken reference after UID migration")
                 conn.execute("INSERT INTO schema_migrations VALUES (?, ?)", (version, utcnow()))
+            if pending and (broken := conn.execute("PRAGMA foreign_key_check").fetchone()):
+                raise LibraryError("migration_failed", f"Broken reference in {broken[0]}")
+            self._schema_version = conn.execute(
+                "SELECT MAX(version) FROM schema_migrations"
+            ).fetchone()[0]
+            if upgrade:
+                require_same()
             conn.execute("COMMIT")
         except BaseException:
-            conn.execute("ROLLBACK")
+            conn.rollback()
             raise
         finally:
             conn.close()
@@ -271,12 +386,24 @@ class Registry:
             ).fetchone()
         return r["paper_id"] if r else None
 
+    def with_pdf(self, identifiers: list[tuple[str, str]]) -> set[tuple[str, str]]:
+        """Those of these ``(namespace, value)`` pairs whose paper has an archived PDF."""
+        with self.read() as c:
+            rows = c.execute(
+                "SELECT i.namespace,i.value FROM json_each(?) j JOIN identifiers i "
+                "ON i.namespace=json_extract(j.value,'$[0]') AND i.value=json_extract(j.value,'$[1]') "
+                "WHERE EXISTS (SELECT 1 FROM versions v WHERE v.paper_id=i.paper_id "
+                "AND v.digest IS NOT NULL AND v.media_type='application/pdf')",
+                (json.dumps(identifiers),),
+            ).fetchall()
+        return {(r["namespace"], r["value"]) for r in rows}
+
     def withdrawn(self, paper_id: str) -> str | None:
         """Why a source says this paper is withdrawn; None while it stands."""
         with self.read() as c:
             r = c.execute(
                 "SELECT x.reason FROM identifiers i JOIN withdrawals x USING(namespace,value) "
-                "WHERE i.paper_id=? ORDER BY x.observed_at",
+                "WHERE i.paper_id=? ORDER BY x.observed_at,x.namespace,x.value",
                 (paper_id,),
             ).fetchone()
         return str(r[0]) if r else None
@@ -288,7 +415,8 @@ class Registry:
         r = c.execute(
             "SELECT reason FROM withdrawals WHERE (namespace,value) IN (SELECT ?,? UNION ALL "
             "SELECT namespace,value FROM identifiers WHERE paper_id="
-            "(SELECT paper_id FROM identifiers WHERE namespace=? AND value=?))",
+            "(SELECT paper_id FROM identifiers WHERE namespace=? AND value=?)) "
+            "ORDER BY observed_at,namespace,value",
             (namespace, value, namespace, value),
         ).fetchone()
         return str(r[0]) if r else None
@@ -299,36 +427,165 @@ class Registry:
 
     def withdrawn_marks(self) -> tuple[dict[str, str], dict[tuple[str, str], str]]:
         """The reasons of the withdrawn papers, by paper ID and by identifier: the listed ones
-        and every identifier of the papers that hold one."""
+        and every identifier of the papers that hold one. Of several notices the first counts."""
         with self.read() as c:
             rows = c.execute(
-                "SELECT NULL AS paper_id,namespace,value,reason FROM withdrawals UNION ALL "  # noqa: S608
-                f"SELECT i.paper_id,j.namespace,j.value,x.reason FROM {LISTED} "
-                "JOIN identifiers j ON j.paper_id=i.paper_id"
+                "SELECT NULL AS paper_id,namespace,value,reason,observed_at,namespace AS n,value AS v "  # noqa: S608
+                "FROM withdrawals UNION ALL "
+                "SELECT i.paper_id,j.namespace,j.value,x.reason,x.observed_at,x.namespace,x.value "
+                f"FROM {LISTED} JOIN identifiers j ON j.paper_id=i.paper_id "
+                "ORDER BY observed_at DESC,n DESC,v DESC"  # the last one written below stays
             ).fetchall()
         return (
             {r["paper_id"]: r["reason"] for r in rows if r["paper_id"]},
             {(r["namespace"], r["value"]): r["reason"] for r in rows},
         )
 
-    def mark_withdrawn(self, namespace: str, value: str, reason: str) -> bool:
-        """List an identifier a source reports as withdrawn; False if it was listed already."""
-        with self.write() as c:
-            return bool(
-                c.execute(
-                    "INSERT OR IGNORE INTO withdrawals VALUES(?,?,?,?)",
-                    (namespace, value, reason, utcnow()),
-                ).rowcount
-            )
+    # What a source says about a paper is kept before the next request to that source, so that its
+    # answers count in the order in which it gave them. Only an operator changes the list otherwise.
+    # ``names``: the identifiers that the source's record gives to the paper it was asked about.
 
-    def clear_withdrawn(self, namespace: str, value: str) -> bool:
-        """Take an identifier off the list; False if it was not on it."""
+    def mark_withdrawn(
+        self, namespace: str, value: str, reason: str, names: Names = ()
+    ) -> bool | None:
+        """List an identifier that its source reports as withdrawn, in the words that it uses now.
+        None if an operator has cleared this very notice, else whether the identifier is new on
+        the list."""
         with self.write() as c:
-            return bool(
-                c.execute(
-                    "DELETE FROM withdrawals WHERE namespace=? AND value=?", (namespace, value)
-                ).rowcount
+            if self._cleared(c, (namespace, value), names, reason, {}):
+                return None
+            listed = c.execute(
+                "SELECT 1 FROM withdrawals WHERE namespace=? AND value=?", (namespace, value)
+            ).fetchone()
+            c.execute(
+                "INSERT INTO withdrawals VALUES(?,?,?,?) ON CONFLICT(namespace,value) DO UPDATE "
+                "SET reason=excluded.reason,observed_at=excluded.observed_at "
+                "WHERE reason<>excluded.reason",
+                (namespace, value, reason, utcnow()),
             )
+            return not listed
+
+    def mark_sound(
+        self, namespace: str, value: str, names: Names, before: Mapping[str, int]
+    ) -> bool:
+        """The source of this identifier, asked when ``before`` were the ``clearances``, says
+        nothing against the paper. The identifier leaves the list (True if it was on it), and what
+        an operator had cleared by then under a name in the record is over: the same words would
+        be news."""
+        asked = (namespace, value)
+        on_list = "FROM withdrawals WHERE namespace=? AND value=?"
+        ended = sorted(before.keys() & {f"{n}:{v}" for n, v in (asked, *names)})
+        with self.read() as c:
+            if not (ended or c.execute("SELECT 1 " + on_list, asked).fetchone()):
+                return False  # as nearly always: nothing to write
+        now = utcnow()
+        with self.write() as c:
+            for name in ended:
+                [kept] = c.execute(
+                    "SELECT value FROM library_meta WHERE key=?", (CLEARED + name,)
+                ).fetchone()
+                entries = json.loads(kept)
+                for entry in entries[: before[name]]:
+                    entry.setdefault("ended_at", now)
+                c.execute(
+                    "UPDATE library_meta SET value=?,updated_at=? WHERE key=?",
+                    (json.dumps(entries), now, CLEARED + name),
+                )
+            return bool(c.execute("DELETE " + on_list, asked).rowcount)
+
+    def overrule_withdrawal(self, namespace: str, value: str, reason: str) -> dict[str, Any] | None:
+        """Take a notice off the list that the operator knows to be wrong, and keep why. The source
+        does not list the paper again by repeating itself. None if there is no such notice."""
+        with self.write(durable=True) as c:
+            row = c.execute(
+                "DELETE FROM withdrawals WHERE namespace=? AND value=? "
+                "RETURNING reason AS notice,observed_at",
+                (namespace, value),
+            ).fetchone()
+            if not row:
+                return None
+            entry = dict(row) | dict(reason=reason, cleared_at=utcnow(), cleared_by=self.actor_uid)
+            c.execute(
+                "INSERT INTO library_meta(key,value,updated_at) VALUES(?1,json_array(json(?2)),?3) "
+                "ON CONFLICT(key) DO UPDATE SET value=json_insert(value,'$[#]',json(?2)),"
+                "updated_at=?3",
+                (f"{CLEARED}{namespace}:{value}", json.dumps(entry), entry["cleared_at"]),
+            )
+            return entry
+
+    def clearances(self) -> dict[str, int]:
+        """How many notices an operator has cleared so far, by identifier."""
+        with self.read() as c:
+            rows = c.execute(
+                "SELECT key,json_array_length(value) FROM library_meta WHERE key GLOB ?",
+                (CLEARED + "*",),
+            ).fetchall()
+        return {key.removeprefix(CLEARED): n for key, n in rows}
+
+    @staticmethod
+    def _standing(c: sqlite3.Connection, identifiers: Iterable[str]) -> list[dict[str, Any]]:
+        """The cleared notices against these identifiers that their sources have not taken back
+        since. ``at``: the place among all that were ever cleared for the identifier."""
+        rows = c.execute(
+            "SELECT m.key,e.key,e.value FROM library_meta m,json_each(m.value) e WHERE m.key IN "
+            "(SELECT ?1||value FROM json_each(?2)) AND e.value->>'ended_at' IS NULL "
+            "ORDER BY m.key,e.key",
+            (CLEARED, json.dumps(list(identifiers))),
+        )
+        return [
+            {"identifier": k.removeprefix(CLEARED), "at": at} | json.loads(entry)
+            for k, at, entry in rows
+        ]
+
+    def _cleared(
+        self,
+        c: sqlite3.Connection,
+        asked: tuple[str, str],
+        names: Names,
+        claim: str,
+        ended: Mapping[str, int],
+    ) -> bool:
+        # A name that the library gives to another paper does not count: the source, or the
+        # library, has mixed up two papers, and only one of them is cleared.
+        paper = c.execute(
+            "WITH own AS (SELECT paper_id FROM identifiers WHERE namespace=?1 AND value=?2) "
+            "SELECT namespace||':'||value FROM identifiers JOIN own USING(paper_id) "
+            "UNION SELECT (n.value->>0)||':'||(n.value->>1) FROM json_each(?3) n "
+            "LEFT JOIN identifiers i ON i.namespace=n.value->>0 AND i.value=n.value->>1 "
+            "WHERE i.paper_id IS NULL",
+            (*asked, json.dumps([asked, *names])),
+        )
+        return any(
+            x["notice"] == claim and x["at"] >= ended.get(x["identifier"], 0)
+            for x in self._standing(c, [identifier for (identifier,) in paper])
+        )
+
+    def cleared(
+        self, asked: tuple[str, str], names: Names, claim: str, ended: Mapping[str, int]
+    ) -> bool:
+        """Whether an operator has cleared this very notice, under any identifier of the paper.
+        ``ended``: how many of the ``clearances`` its source has made void since."""
+        with self.read() as c:
+            return self._cleared(c, asked, names, claim, ended)
+
+    def withdrawals(self) -> dict[str, list[dict[str, Any]]]:
+        """The identifiers that sources have withdrawn, and every notice an operator has cleared."""
+        with self.read() as c:
+            listed = c.execute(
+                "SELECT namespace||':'||value AS identifier,reason AS notice,observed_at "
+                "FROM withdrawals ORDER BY observed_at,identifier"
+            ).fetchall()
+            cleared = c.execute(
+                "SELECT key,value FROM library_meta WHERE key GLOB ? ORDER BY key", (CLEARED + "*",)
+            ).fetchall()
+        return dict(
+            listed=[dict(r) for r in listed],
+            cleared=[
+                {"identifier": key.removeprefix(CLEARED)} | entry
+                for key, entries in cleared
+                for entry in json.loads(entries)
+            ],
+        )
 
     def upsert_paper(
         self,
@@ -490,6 +747,7 @@ class Registry:
                 "WHERE paper_id=? ORDER BY date,source,kind,detail",
                 (paper_id,),
             ).fetchall()
+            cleared = self._standing(c, (f"{r['namespace']}:{r['value']}" for r in idents))
         d = dict(p)
         d["dates"] = [dict(r) for r in date_rows]
         d["authors"] = json.loads(d.pop("authors_json") or "[]")
@@ -500,6 +758,9 @@ class Registry:
         for v in d["versions"]:
             v["version_date"] = _version_date(v, d["dates"])
         d["withdrawn"] = self.withdrawn(paper_id)
+        if cleared:  # a source may still speak against the paper: whoever uses it should know
+            shown = ("identifier", "notice", "reason", "cleared_at")
+            d["withdrawals_cleared"] = [{k: x[k] for k in shown} for x in cleared]
         return d
 
     # -- dates -------------------------------------------------------------------------------
@@ -685,8 +946,8 @@ class Registry:
         * same source version archived with *different* bytes -> a new row flagged
           ``byte_conflict``; the older artifact is never overwritten.
         """
-        now = utcnow()
         with self.write() as c:
+            now = utcnow()  # in the order of the writers, whenever each began to wait
             v = c.execute(
                 "SELECT * FROM versions WHERE version_id=?", (pending_version_id,)
             ).fetchone()
@@ -710,10 +971,12 @@ class Registry:
                     (v["paper_id"], v["source"], v["version_label"]),
                 ).fetchone()
                 integrity = "byte_conflict" if other else "ok"
+                # Archived last, whenever it was registered: ``edition_order`` goes by this.
                 c.execute(
                     "UPDATE versions SET state=?, access_state=?, digest=?, path=?, size_bytes=?,"
                     " final_url=?, retrieved_at=?, integrity=?, warnings_json=?, license=?,"
-                    " updated_at=? WHERE version_id=?",
+                    " updated_at=?, created_at=?, rowid=(SELECT max(rowid)+1 FROM versions)"
+                    " WHERE version_id=?",
                     (
                         VersionState.ARCHIVED.value,
                         AccessState.FULLTEXT_AVAILABLE.value,
@@ -725,6 +988,7 @@ class Registry:
                         integrity,
                         json.dumps(warnings),
                         license_,
+                        now,
                         now,
                         pending_version_id,
                     ),
@@ -1349,18 +1613,8 @@ class Registry:
                 )
 
     def backup_to(self, dest: Path) -> None:
-        """Consistent online backup via the SQLite backup API."""
-        dest.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        src = self._connect()
-        try:
-            dst = sqlite3.connect(dest)
-            try:
-                src.backup(dst)
-            finally:
-                dst.close()
-        finally:
-            src.close()
-        os.chmod(dest, 0o600)
+        with closing(self._open()) as conn:
+            copy_registry(conn, dest)
 
 
 # INDEXED BY: without ANALYZE statistics the planner prefers observations_paper and scans every

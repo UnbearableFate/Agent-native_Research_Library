@@ -1,6 +1,7 @@
 [Unit]
 Description=Research Library verified @HOST@ worker
-ConditionHost=@HOST@
+ConditionHost=|@HOST@
+ConditionHost=|@HOST@.*
 StartLimitIntervalSec=0
 
 [Service]

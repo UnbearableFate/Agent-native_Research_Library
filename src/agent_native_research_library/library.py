@@ -9,11 +9,12 @@ import json
 import os
 import pwd
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
 import httpx
+import numpy as np
 
 from .config import Config
 from .embedding.model import DOCUMENT_FORMAT_VERSION, INSTRUCTION_VERSION, Role
@@ -22,7 +23,7 @@ from .errors import LibraryError as LibraryError  # re-exported: callers import 
 from .identifiers import InvalidIdentifier, parse_identifier
 from .ragflow import PINNED_RAGFLOW_VERSION, RagflowClient, RagflowError
 from .registry import Registry
-from .storage import Archive, data_dir, ensure_dirs, shared
+from .storage import Archive, check_registry, data_dir, ensure_dirs, shared
 
 
 class FingerprintMismatch(LibraryError):
@@ -76,6 +77,8 @@ class Library:
         tomb = cfg.home.expanduser() / MOVED_TO_FILE
         if tomb.is_file() and not cfg.registry_file.exists():
             raise LibraryMoved(tomb.read_text(encoding="utf-8").strip() or "?", done=True)
+        if cfg.registry_file.exists():
+            check_registry(cfg.registry_file)  # while its folder still shows whose it is
         ensure_dirs(cfg.home)
         self.registry = Registry(cfg.registry_file, cfg.library.journal_mode)
         self.archive = Archive(cfg.home)
@@ -112,6 +115,7 @@ class Library:
                 self.cfg.embedding.base_url.rstrip("/") + "/healthz",
                 params={"deep": "1"} if deep else None,
                 timeout=self.cfg.embedding.timeout_s,
+                trust_env=False,
             )
             if r.status_code == 503:
                 body = r.json()  # drift: the adapter refuses to serve and says why
@@ -124,20 +128,44 @@ class Library:
                 "embedding_unavailable", f"embedding service not reachable: {type(e).__name__}"
             ) from e
 
+    def _embedding(
+        self, ask: Callable[..., httpx.Response], path: str, **kw: Any
+    ) -> httpx.Response:
+        """The embedding service's answer. The key goes along if one is set; a local service may
+        need none."""
+        c = self.cfg.embedding
+        key = self.cfg.secret(c.api_key_env)
+        r = ask(
+            c.base_url.rstrip("/") + path,
+            headers={"Authorization": f"Bearer {key}"} if key else {},
+            timeout=c.timeout_s,
+            trust_env=False,  # a proxy would see the key and the text
+            **kw,
+        )
+        if r.status_code == 401:
+            how = "refuses" if key else "needs"
+            raise LibraryError(
+                "missing_secret", f"the embedding service {how} the key in {c.api_key_env}"
+            )
+        return r
+
+    def check_embedding_key(self) -> None:
+        """Raise ``missing_secret`` if the embedding service refuses this client. Sends no text."""
+        try:
+            self._embedding(httpx.get, "/v1/models").raise_for_status()
+        except httpx.HTTPError as e:
+            raise LibraryError(
+                "embedding_unavailable", f"embedding service failed: {type(e).__name__}"
+            ) from e
+
     def encode(self, texts: list[str], role: Role) -> tuple[list[list[float]], str]:
         """Unit vectors of ``texts`` from the pinned runtime, which adds the instruction of
         ``role``, and that runtime's fingerprint id. A drifted or other model raises an error
         that is no outage, so that no vector of another space is compared or stored."""
         runtime = str(self.pinned_runtime().get("fingerprint_id"))
-        c = self.cfg.embedding
-        key = self.cfg.secret(c.api_key_env)
         try:
-            r = httpx.post(
-                c.base_url.rstrip("/") + "/internal/encode",
-                json={"role": role.value, "texts": texts},
-                headers={"Authorization": f"Bearer {key}"} if key else {},
-                timeout=c.timeout_s,
-            )
+            asked = {"role": role.value, "texts": texts}
+            r = self._embedding(httpx.post, "/internal/encode", json=asked)
             if r.status_code == 413:
                 raise LibraryError("embedding_input_too_long", "an input exceeds the token limit")
             if r.status_code == 503 and _error_code(r) == "embedding_drift":
@@ -145,12 +173,15 @@ class Library:
             r.raise_for_status()
             body = r.json()
             vectors, made_by = body["vectors"], str(body["fingerprint_id"])
+            finite = bool(np.isfinite(np.asarray(vectors, dtype=np.float32)).all())
         except (httpx.HTTPError, ValueError, KeyError) as e:
             raise LibraryError(
                 "embedding_unavailable", f"embedding service failed: {type(e).__name__}"
             ) from e
         if made_by != runtime:
             raise LibraryError("embedding_drift", "the embedding runtime changed during a request")
+        if not finite:
+            raise LibraryError("embedding_drift", "the embedding runtime returns no usable vectors")
         return vectors, made_by
 
     def pinned_runtime(self) -> dict[str, Any]:
@@ -226,20 +257,11 @@ class Library:
         }
 
     @contextlib.contextmanager
-    def _dataset_creation_lock(self, name: str) -> Iterator[None]:
-        """Cross-process exclusion for creating one dataset.
-
-        RAGFlow's duplicate-name check is not atomic: several workers bootstrapping the same
-        dataset at once each created their own copy (found by the load/kill test). The
-        registry is the source of truth, so creation is serialised here and the registry row is
-        re-read inside the lock.
-        """
+    def exclusive(self, name: str) -> Iterator[None]:
+        """Wait for a lock of this library that one process holds at a time."""
         d = self.cfg.home / "locks"
         data_dir(d, self.cfg.home)
-        key = hashlib.blake2b(name.encode(), digest_size=8).hexdigest()
-        fd = os.open(
-            d / f"dataset-{key}.lock", os.O_CREAT | os.O_RDWR, 0o660 if shared(d) else 0o600
-        )
+        fd = os.open(d / f"{name}.lock", os.O_CREAT | os.O_RDWR, 0o660 if shared(d) else 0o600)
         try:
             fcntl.flock(fd, fcntl.LOCK_EX)
             yield
@@ -254,7 +276,10 @@ class Library:
         fid = fingerprint_digest(fp)
         row = self.registry.get_dataset(name)
         if row is None:
-            with self._dataset_creation_lock(name):
+            # RAGFlow's duplicate-name check is not atomic: several workers bootstrapping the same
+            # dataset at once each created their own copy (found by the load/kill test).
+            key = hashlib.blake2b(name.encode(), digest_size=8).hexdigest()
+            with self.exclusive(f"dataset-{key}"):
                 row = self.registry.get_dataset(name)  # another process may have created it
                 if row is None:
                     return self._create_dataset(name, fp, fid)

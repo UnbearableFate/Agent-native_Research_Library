@@ -327,7 +327,9 @@ def _poll(
                 "parse_never_started",
                 f"waited {int(waited)}s without the parser taking the document",
                 f"{remote.ingestion_status}: never started within {cfg.max_queue_wait_seconds}s "
-                "(RAGFlow may have lost the task; see docs/operations.md, retry --force)",
+                "(a retry waits again, starts the parse if RAGFlow has dropped it and takes the "
+                "result if it has finished since; delete the document in RAGFlow only if it still "
+                "waits there after that)",
             )
         elif waited > cfg.max_queue_stall_seconds and _parser_idle(lib, reg, row, cfg, age):
             fail_queue(

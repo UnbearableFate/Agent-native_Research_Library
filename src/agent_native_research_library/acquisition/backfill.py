@@ -10,7 +10,8 @@ import json
 import os
 import re
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -20,7 +21,7 @@ from .. import search_index
 from ..autonomy import digest, require
 from ..dates import PUBLIC_KINDS, normalise_date, reported_year
 from ..errors import LibraryError
-from ..identifiers import parse_identifier
+from ..identifiers import identity_key, parse_identifier
 from ..library import Library
 from ..registry import WITHDRAWN_PAPERS, Registry, dates_of_record
 from ..schemas import PaperDate, PaperIdentifier, PaperRecord, utcnow
@@ -38,9 +39,13 @@ def _summary(value: Any) -> Any:
 
 
 class Repair:
-    """Proposed additions for exactly one existing paper, identical in dry and apply modes."""
+    """Proposed additions for exactly one existing paper, identical in dry and apply modes.
+    ``ended``: the clearances that sources have made void in this pass, for whichever paper."""
 
-    def __init__(self, lib: Library, paper: dict[str, Any]) -> None:
+    def __init__(
+        self, lib: Library, paper: dict[str, Any], *, apply: bool, ended: dict[str, int]
+    ) -> None:
+        self.apply, self.ended = apply, ended
         self.paper = paper
         self.pid = paper["paper_id"]
         self.values: dict[str, Any] = {}
@@ -126,6 +131,24 @@ class Repair:
                 self.offer(origin, key, date[0])
                 self.dates.append((record.source, claim))
 
+    def heed(
+        self,
+        lib: Library,
+        asked: tuple[str, str],
+        names: list[tuple[str, str]],
+        claim: str | None,
+        before: Mapping[str, int],
+    ) -> None:
+        """``sources.heed`` for a repair: a source that withdraws the paper ends it, but the paper
+        is not listed here. That it says nothing counts for the rest of the pass, also a dry one."""
+        if claim is not None:
+            require(lib.registry.cleared(asked, names, claim, self.ended), "withdrawn")
+            return
+        if self.apply:
+            lib.registry.mark_sound(*asked, names, before)
+        for name in before.keys() & {f"{space}:{value}" for space, value in (asked, *names)}:
+            self.ended[name] = before[name]
+
     def observe(self, source: str, facts: SourceFacts, versions: list[PaperDate]) -> None:
         dates = list(versions)
         if facts.published:
@@ -170,15 +193,20 @@ class Repair:
             require(not differences, "stale_record")
 
 
-def _read(
+@contextmanager
+def _answer(
     lib: Library,
     transport: httpx.BaseTransport | None,
     identifiers: list[PaperIdentifier],
     url: str,
     pace: str,
     hosts: provider.Hosts,
+    *,
     headers: dict[str, str] | None = None,
-) -> Any:
+    about: str | None = None,
+) -> Iterator[Any]:
+    """The answer about these papers. The source is sent nothing else until the block ends."""
+
     def check(_: Any) -> None:
         allowed = policy.read(lib)[0].providers
         for ident in identifiers:
@@ -197,27 +225,30 @@ def _read(
         follow=False,
         wait=True,
         before=check,
+        about=about,
     ) as response:
         if pace == "openreview":
-            return openreview.note_of(response)
+            yield openreview.note_of(response)
+            return
         provider.check(response)
         body = bytearray()
         for chunk in response.iter_bytes(65536):
             body.extend(chunk)
             require(len(body) <= 16 * 1024**2, "too_large")
-        return bytes(body)
+        yield bytes(body)
 
 
 def _lookup(
     lib: Library, transport: httpx.BaseTransport | None, ident: PaperIdentifier, row: Repair
 ) -> None:
     if ident.namespace == "arxiv":
-        data = _read(
-            lib, transport, [ident], sources.history_url(ident.value), "arxiv", provider.ARXIV_HOSTS
-        )
-        history = sources.parse_history(data)
-        require(history.facts.edition == str(ident) + history.versions[-1][0], "metadata_conflict")
-        require(not history.withdrawal(), "withdrawn")
+        url, name = sources.history_url(ident.value), identity_key(ident)
+        before = lib.registry.clearances()
+        with _answer(
+            lib, transport, [ident], url, "arxiv", provider.ARXIV_HOSTS, about=name
+        ) as data:
+            history = sources.parse_history(data, ident.value)
+            row.heed(lib, ("arxiv", ident.value), [], history.withdrawal(), before)
         row.observe(
             "arxiv",
             history.facts,
@@ -232,15 +263,11 @@ def _lookup(
     if not session:
         raise LibraryError("login_required", "No OpenReview session")
     for api in (openreview.API, openreview.API_V1):
-        note = _read(
-            lib,
-            transport,
-            [ident],
-            f"{api}/notes?id={ident.value}",
-            "openreview",
-            openreview.HOSTS,
-            openreview.headers(session[0]),
-        )
+        url, auth = f"{api}/notes?id={ident.value}", openreview.headers(session[0])
+        with _answer(
+            lib, transport, [ident], url, "openreview", openreview.HOSTS, headers=auth
+        ) as note:
+            pass
         if note:
             facts = sources.openreview_facts(note, ident)
             require(not openreview.withdrawn(note), "withdrawn")
@@ -259,25 +286,33 @@ def _openalex(
         "select": "id,doi,is_retracted,title,authorships,abstract_inverted_index,publication_date,publication_year",
     }
     url = str(httpx.URL("https://api.openalex.org/works", params=params))
-    raw = _read(lib, transport, list(batch), url, "openalex", {"api.openalex.org": "/works"})
     matches: dict[PaperIdentifier, dict[str, Any]] = {}
-    try:
-        for record in json.loads(raw)["results"]:
-            ident = parse_identifier(record[field])
-            require(ident in batch and ident not in matches, "metadata_conflict")
-            matches[ident] = record
-    except (TypeError, KeyError, ValueError) as exc:
-        raise LibraryError("invalid_page", "Invalid OpenAlex batch") from exc
-    for ident, row in batch.items():
-        found = matches.get(ident)
-        if not found:
-            row.errors["openalex"] = "not_found"
-        elif found.get("is_retracted") is not False:
-            row.errors["openalex"] = (
-                "withdrawn" if found.get("is_retracted") is True else "invalid_page"
-            )
-        else:
-            row.observe("openalex", sources.openalex_facts(found, ident), [])
+    before = lib.registry.clearances()
+    with _answer(
+        lib, transport, list(batch), url, "openalex", {"api.openalex.org": "/works"}
+    ) as raw:
+        try:
+            for record in json.loads(raw)["results"]:
+                ident = parse_identifier(record[field])
+                require(ident in batch and ident not in matches, "metadata_conflict")
+                matches[ident] = record
+        except (TypeError, KeyError, ValueError) as exc:
+            raise LibraryError("invalid_page", "Invalid OpenAlex batch") from exc
+        for ident, row in batch.items():
+            found = matches.get(ident)
+            if not found:
+                row.errors["openalex"] = "not_found"
+            elif not isinstance(found.get("is_retracted"), bool):
+                row.errors["openalex"] = "invalid_page"
+            else:
+                asked = (ident.namespace.value, ident.value)
+                claim = sources.RETRACTED if found["is_retracted"] else None
+                try:
+                    row.heed(lib, asked, sources.openalex_names(found), claim, before)
+                except LibraryError as exc:
+                    row.errors["openalex"] = exc.code
+                else:
+                    row.observe("openalex", sources.openalex_facts(found, ident), [])
 
 
 def _providers(
@@ -307,11 +342,15 @@ def _providers(
                     _lookup(lib, transport, ident, row)
             except ValueError:
                 row.errors[namespace] = "invalid_identifier"
+            except provider.Refused:
+                raise  # it would refuse every other row as well
             except LibraryError as exc:
                 row.errors[namespace] = exc.code
         if batch:
             try:
                 _openalex(lib, transport, batch)
+            except provider.Refused:
+                raise
             except LibraryError as exc:
                 for row in batch.values():
                     row.errors[namespace] = exc.code
@@ -340,6 +379,7 @@ def backfill(
     fields: Counter[str] = Counter()
     origins: Counter[str] = Counter()
     gaps: Counter[str] = Counter()
+    ended: dict[str, int] = {}
     while not limit or counts["checked"] < limit:
         with lib.registry.read() as c:
             ids = c.execute(
@@ -359,7 +399,7 @@ def backfill(
         for (pid,) in ids:
             paper = lib.registry.get_paper(pid)
             if paper and not paper["withdrawn"]:
-                rows.append(Repair(lib, paper))
+                rows.append(Repair(lib, paper, apply=apply, ended=ended))
         _providers(lib, rows, enabled, transport)
         for row in rows:
             counts["checked"] += 1

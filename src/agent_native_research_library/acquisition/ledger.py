@@ -207,6 +207,7 @@ def open_run(
         if enrollment is not None:
             protocol, queries = enrollment
             log(c, run, "owner_enrolled", task=task, queries=queries, protocol=protocol)
+            log(c, run, "refusals_reviewed")  # nothing of an earlier release to look at
         return run
 
 

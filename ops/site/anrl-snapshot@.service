@@ -1,6 +1,7 @@
 [Unit]
 Description=Verified Research Library snapshot (%i)
-ConditionHost=@HOST@
+ConditionHost=|@HOST@
+ConditionHost=|@HOST@.*
 
 [Service]
 Environment=ANRL_HOST=@HOST@ RESEARCH_LIBRARY_CONFIG=@CONFIG@

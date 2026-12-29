@@ -80,10 +80,14 @@ services:
     profiles: [cpu]
     user: "${LIB_UID:?}:${LIB_GID:?}"
     working_dir: /work
-    command: ["python", "-c", "from mineru.kit.commands.api_server import main; main()",
+    # MinerU takes its key as an argument only, and any local account can read the arguments of a
+    # process: the key is added inside. It leaves the environment, where MinerU looks for the key
+    # of its online service.
+    command: ["python", "-c", "import os, sys; sys.argv += ['--api-key', os.environ.pop('MINERU_API_KEY')]; from mineru.kit.commands.api_server import main; main()",
               "--host", "0.0.0.0", "--port", "8000", "--tier", "${LIB_MINERU_TIER:-basic}",
-              "--upload-dir", "/work/uploads", "--api-key", "${MINERU_API_KEY:?set MINERU_API_KEY}"]
+              "--upload-dir", "/work/uploads"]
     environment:
+      - MINERU_API_KEY=${MINERU_API_KEY:?set MINERU_API_KEY}
       - NVIDIA_VISIBLE_DEVICES=${LIB_GPU_ID:-0}
       - NVIDIA_DRIVER_CAPABILITIES=compute,utility
       - PYTHONPATH=/opt/site

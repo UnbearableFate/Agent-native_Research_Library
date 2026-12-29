@@ -84,6 +84,12 @@ def runtime(cfg: Plan) -> tuple[dict, bool]:
             raise ValueError(
                 "Existing primary dataset differs. Select the matching dataset or migrate first"
             )
+        approved = {str(d.expanduser()) for d in prior.library.import_dirs}
+        if dropped := sorted(approved.difference(p.imports)):
+            raise ValueError(
+                f"{path} approves import directories that paths.imports lacks: "
+                f"{', '.join(dropped)}. List them in paths.imports or remove them there first"
+            )
     native: dict[str, Any] = {}
     if cfg.gpu.directml:
         helper = Path(p.windows_helper)

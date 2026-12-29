@@ -4,13 +4,15 @@ import hashlib
 import itertools
 import math
 import time
+from collections.abc import Callable, Iterator
+from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Any, BinaryIO
 
 import pytest
 
-from agent_native_research_library import config, survey_intake
+from agent_native_research_library import config, registry, survey_intake
 from agent_native_research_library.config import Config
 from agent_native_research_library.identifiers import parse_identifier
 from agent_native_research_library.library import Library
@@ -216,6 +218,7 @@ def lib(tmp_path: Path, fake_rf: FakeRagflow, monkeypatch: pytest.MonkeyPatch) -
         lambda self, **kw: {"status": "ok", "fingerprint": dict(PINNED), "fingerprint_id": "fake"},
     )
     monkeypatch.setattr(Library, "encode", fake_encode)
+    monkeypatch.setattr(Library, "check_embedding_key", lambda self: None)
     return library
 
 
@@ -230,6 +233,26 @@ def fake_encode(self: Library, texts: list[str], role: object) -> tuple[list[lis
         norm = math.sqrt(sum(x * x for x in v)) or 1.0
         out.append([x / norm for x in v])
     return out, str(self.embedding_health()["fingerprint_id"])
+
+
+@pytest.fixture
+def older_release(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Callable[[int], AbstractContextManager[None]]:
+    """What is opened within ``older_release(17)`` is opened by a release with migrations 1 to 17."""
+
+    @contextmanager
+    def release(schema: int) -> Iterator[None]:
+        package = tmp_path / f"release-{schema}"
+        (package / "migrations").mkdir(parents=True)
+        for sql in Path(registry.__file__).with_name("migrations").glob("*.sql"):
+            if int(sql.name[:4]) <= schema:
+                (package / "migrations" / sql.name).symlink_to(sql)
+        with monkeypatch.context() as patch:
+            patch.setattr(registry.resources, "files", lambda _: package)
+            yield
+
+    return release
 
 
 @pytest.fixture(autouse=True)

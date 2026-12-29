@@ -365,7 +365,8 @@ def test_an_elided_part_is_searched_only_within_its_window() -> None:
     state, _ = quotes.find_in_text("the model is trained on the data ... absent words never", text)
     assert state == "not_found" and time.monotonic() - started < 2.5
     hay = quotes.hays(["a b c d e f g h"])[0]
-    assert hay.find(["g"], 0, 3) is None and hay.find(["g"], 0, 6) == 6
+    g = (["g"], [quotes.NONE])
+    assert hay.find(g, 0, 3) is None and hay.find(g, 0, 6) == 6
 
 
 # -- R2-8: a source without usable text checks nothing ---------------------------------------------------

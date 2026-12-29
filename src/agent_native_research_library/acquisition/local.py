@@ -298,7 +298,11 @@ def local(
             _cursor(run, terms, rows[-1]["paper_id"]) if len(rows) < len(items) else None
         )
     else:
-        report["truncated"] = len(rows) < len(items) or any(row.get("compact") for row in rows)
+        report["truncated"] = (
+            report.get("truncated", False)
+            or len(rows) < len(items)
+            or any(row.get("compact") for row in rows)
+        )
     with transaction(lib) as c:
         access(lib, c, run, "explore")
         c.execute("UPDATE runs SET local=1 WHERE id=?", (run,))

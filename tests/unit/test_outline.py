@@ -285,7 +285,7 @@ def test_the_examination_stops_after_too_many_lines(monkeypatch: pytest.MonkeyPa
 def test_a_sparse_snapshot_costs_bounded_time_and_memory() -> None:
     texts = ["# A\n" + "\n" * 4_000_000 + "# B", "# A\n" + "  \n" * 1_000_000 + "# B"]
     for text in texts:
-        started = time.perf_counter()
+        started = time.process_time()  # tracing makes it about five times slower
         tracemalloc.start()
         try:
             found = outline.lines(text, markdown=True)
@@ -294,7 +294,7 @@ def test_a_sparse_snapshot_costs_bounded_time_and_memory() -> None:
             tracemalloc.stop()
         assert [e["line"] for e in found.entries] == [1] and found.limit == "lines"
         # no list of millions of lines; a suffix beyond the limit is never even sliced
-        assert peak < 1_000_000 and time.perf_counter() - started < 2.0
+        assert peak < 1_000_000 and time.process_time() - started < 10
 
 
 def test_a_unicode_lookalike_is_no_caption_and_breaks_nothing() -> None:

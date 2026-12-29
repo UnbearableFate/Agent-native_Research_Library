@@ -22,7 +22,7 @@ The installer detects the Windows profile, probes the GPU helper and writes a WS
 
 Restart Windows Codex after changing its registration. The default user service is `anrl-wsl-worker`. Use `loginctl enable-linger "$USER"` to start the user manager on distro startup. WSL must be running for background processing. Managed acquisition requires [separate setup](acquisition.md).
 
-Put files for explicit submission under `%USERPROFILE%\ANRL-Inbox`. Give the MCP tool their WSL paths (use `wslpath -u` on the Windows path). Copying a file there does not submit it. Other approved directories can be listed in `library.import_dirs`. Restart the worker and clients after changing the host configuration.
+Put files for explicit submission under `%USERPROFILE%\ANRL-Inbox`. Give the MCP tool their WSL paths (use `wslpath -u` on the Windows path). Copying a file there does not submit it. List other approved directories in `paths.imports` of the deployment file: a deployment that would drop one from `library.import_dirs` is refused. Restart the worker and clients after changing the host configuration.
 
 ## GPU and text quality
 

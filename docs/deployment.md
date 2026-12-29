@@ -35,7 +35,7 @@ clients: {codex: true, claude: false}
 | `deployment.mode`, `distribution`, `hostname`, `username` | Auto-detect WSL or Linux, the distribution and the real user and machine. Explicit local account and hostname values act as identity checks. |
 | `deployment.docker` | Default `user` uses the caller's Docker access. Select `sudo` or `wsl-root` explicitly for a privileged local daemon. This elevates Docker operations only. Use trusted configuration, images, mounts and scripts. |
 | `deployment.worker`, `unit`, `paths.units` | Install and enable the named systemd user worker. Set worker to false for manual supervision. Use a unique unit for each library. |
-| `paths.library`, `registry`, `imports`, `backup` | Choose the data home, optional separate SQLite path, allowed import directories and default for `research-library backup`. Explicit backup arguments still work. This does not schedule snapshots. |
+| `paths.library`, `registry`, `imports`, `backup` | Choose the data home, optional separate SQLite path, allowed import directories and default for `research-library backup`. Explicit backup arguments still work. This does not schedule snapshots. `imports` must name every directory that `library.import_dirs` of the installed config approves, also those added by hand such as `acquisition-v2/staging`: a deployment that would drop one is refused. |
 | `paths.stack`, `models`, `mineru`, `model_env`, `compose_env` | Keep the vendor checkout, SPECTER3 files, MinerU model cache, service Python environments and administrator settings outside the code checkout. Host Python package locations are discovered at deployment. |
 | `paths.config`, `secrets`, `personal` | Select the generated runtime YAML, private service credentials and optional per-user research settings. Protect private files with mode 0600. Additional host options from [config.example.yaml](../config.example.yaml) are preserved. |
 | `gpu.vendor`, `device`, `directml`, `directml_device` | Select auto, nvidia, amd or cpu. Auto prefers CUDA, then ROCm, then CPU. The backend device defaults to the first visible GPU. DirectML uses a separate DXGI index and defaults to the largest supported dedicated video memory on WSL GPU installations. |
@@ -49,6 +49,27 @@ The first deployment prepares pinned services and models, generates service secr
 Rerun after moving a checkout or changing configuration. Recognized WSL registrations are updated in place. Restart long-running MCP clients. Existing runtime and Codex files have a first-change sibling backup ending in `.before-deploy`. Unmanaged launchers, conflicting client commands and mismatched library identities need operator reconciliation. Settings for disabled clients or workers skip installation and leave existing registrations and services alone.
 
 Existing healthy services are checked without replacing containers. Use `deploy --refresh-stack` during a maintenance window after changing stack paths, model settings or ports. Preserve the vendor checkout's private environment, service secrets, Docker volumes and golden vectors. An existing project must retain matching credentials. A new independent stack needs a distinct project, ports, data locations, configuration, secrets and dataset. Protect and migrate the data separately. Deployment never restores a snapshot, resets a dataset, requeues all PDFs or replaces a frozen adapter automatically. For restored holdings check archive integrity and ownership before starting workers. Choose a fresh dataset when rebuilding independently, then use `research-library reindex` once.
+
+## Upgrade an existing library
+
+A release may change the schema of the registry. No program does so by opening it: every command, worker and server refuses an older registry with `migration_required` and leaves its schema as it was. A new library starts with the current schema. A database of something else under the path of the registry is refused with `not_a_registry`. The library owner upgrades an existing registry:
+
+1. Stop every program that uses it: the worker, snapshot timers, the acquisition host of each user and the MCP servers of running agents. Programs of the previous release that still run cannot write afterwards (`schema_mismatch`).
+2. Run the command of the **new** release:
+
+   ```sh
+   research-library upgrade-registry LIBRARY_ID --backup DIRECTORY
+   ```
+
+   The ID comes from your own records, not from the file. The command checks the registry, copies it as it was to `DIRECTORY/<UTC time>/`, checks the copy, waits until it is on the disk and changes the registry in one transaction. A failure, also one of that disk, changes nothing. If anything writes to the registry while it is copied, the command stops with `registry_in_use`: find that program, then start again. If the path leads to another file meanwhile, such as over a link that is switched, it stops with `registry_moved`. `--backup` defaults to `library.backup_dir`. Routine backups never rotate this copy away.
+3. If the release also needs a newer acquisition ledger, upgrade it now ([operator setup](acquisition.md#operator-setup), step 4).
+4. Start the new release and check `research-library doctor`.
+
+A registry from before Unix accounts (schema 16 or older) takes the [offline Unix upgrade](unix-upgrade.md) instead.
+
+A registry outside the library home (`library.registry_path`) follows the directory that holds it: private (0600), or shared if that directory is a [team home](unix-upgrade.md#provision-and-verify) itself (mode 2770 with the default ACL). One that its group can write to, in a directory that is open to a group but is no team home, is refused and left as it is. Name the directory itself, not a link to it.
+
+To go back before the new release has written anything: stop everything again, move `registry.sqlite3` with its `-wal` and `-shm` files aside, copy the saved file to its place with the same owner, group and mode, and start the previous release. The copy holds the registry only. After new writes do not put it back over them; reconcile first.
 
 ## Search index
 
@@ -70,7 +91,7 @@ remote:
 ```
 
 1. On the designated host prepare the shared runtime YAML and a root-owned `storage.json` beside it using [the storage template](../ops/storage.example.json). Supply actual disk identities, mount targets, network source, library ID and dataset. There is no bundled site fallback. Apply the [offline upgrade procedure](unix-upgrade.md) first. Never guess storage identities.
-2. From the clean committed checkout run `uv run research-library deploy --publish` as the operator on that host. The release script uses sudo to publish, validates the guarded registry before switching and renders the [service templates](../ops/site). A newly installed example config must be filled in before switching. Configure backup destinations and timers separately. Before the switch the script installs the shared launchers `anrl` and `research-library-mcp` for the group in `/usr/local/bin` (`ANRL_BIN` selects another directory) and, when absent, their default settings `/etc/anrl/client.toml`. The release publishes [the agent setup guide](anrl-setup.md) as `SETUP.md` with this site's host, root, config and group filled in.
+2. From the clean committed checkout run `uv run research-library deploy --publish` as the operator on that host. The release script uses sudo to publish, validates the guarded registry before switching and renders the [service templates](../ops/site). If the registry or the ledger is of an older release, it builds the new one but does not switch: [upgrade the library](#upgrade-an-existing-library) with `ROOT/REVISION/venv/bin/research-library`, as the script prints it, and run it again. A newly installed example config must be filled in before switching. Configure backup destinations and timers separately. Before the switch the script installs the shared launchers `anrl` and `research-library-mcp` for the group in `/usr/local/bin` (`ANRL_BIN` selects another directory) and, when absent, their default settings `/etc/anrl/client.toml`. The release publishes [the agent setup guide](anrl-setup.md) as `SETUP.md` with this site's host, root, config and group filled in.
 3. Run `uv run research-library deploy` on the client. Remote mode installs guarded stdio launchers and, when absent, the user's `client.toml` from the `remote` values, without starting local model services or a local worker. A client without a checkout follows `SETUP.md` instead. Use verified SSH host keys and noninteractive login. Check `anrl doctor --json` against the authorized library ID and account. The guard refuses a missing profile or unexpected host, disk, dataset or registry. Then run `anrl install-skills`.
 
 ### Choose the library host on a client

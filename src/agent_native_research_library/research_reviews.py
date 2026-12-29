@@ -281,10 +281,23 @@ def review_inputs(c: Any, review_id: str) -> list[dict[str, Any]]:
 
 def link_in(c: Any, review_id: str, dossier_id: str, digest: str, now: str) -> str:
     """Link a dossier revision to a review in the caller's write transaction (idempotent):
-    ``reviewed_input`` when its bytes were among the reviewed inputs, else ``author_resolved``.
-    Returns the stored relation (an earlier link keeps its own)."""
-    reviewed = {i["digest"] for i in review_inputs(c, review_id)}
-    relation = "reviewed_input" if digest in reviewed else "author_resolved"
+    ``reviewed_input`` when the review read its bytes, as this document or as a draft without a
+    label, else ``author_resolved``. Returns the stored relation (an earlier link keeps its own).
+    A review is recorded under the project or the label of what it reviewed; one of another
+    project is refused, unless it read these bytes as such a draft."""
+    inputs = review_inputs(c, review_id)
+    project, label, kind, own = c.execute(
+        "SELECT r.project, d.label, d.kind, d.project FROM research_reviews r, dossiers d "
+        "WHERE r.review_id=? AND d.dossier_id=?",
+        (review_id, dossier_id),
+    ).fetchone()
+    names = ((None, None), (label, kind))
+    reviewed = digest in {i["digest"] for i in inputs if (i.get("label"), i.get("kind")) in names}
+    if not reviewed and project not in (label, own):
+        raise LibraryError(
+            "conflict", f"review {review_id} belongs to project {project}, not to {label}"
+        )
+    relation = "reviewed_input" if reviewed else "author_resolved"
     c.execute(
         "INSERT OR IGNORE INTO research_review_links (review_id,dossier_id,relation,created_at) "
         "VALUES (?,?,?,?)",

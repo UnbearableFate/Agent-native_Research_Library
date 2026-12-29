@@ -13,6 +13,7 @@ import pytest
 import yaml
 from typer.testing import CliRunner
 
+from agent_native_research_library import cli
 from agent_native_research_library.export import cli as export_cli
 from agent_native_research_library.export import passport as passport_mod
 from agent_native_research_library.export.bibtex import (
@@ -754,3 +755,29 @@ def test_cli_passport_and_bibtex(
 
     r = _cli(lib, monkeypatch, ["passport", "--paper", papers["A"], "--out", str(out)])
     assert r.exit_code == 1 and "validator_required" in r.output
+
+
+def test_the_export_commands_use_the_config_of_the_main_command(
+    lib: Library, papers: dict[str, str], tmp_path: Path
+) -> None:
+    config = tmp_path / "library.yaml"
+    config.write_text(
+        yaml.safe_dump({"library": lib.cfg.library.model_dump(mode="json")}), encoding="utf-8"
+    )
+    bib = tmp_path / "refs.bib"
+    args = ["--config", str(config), "export", "bibtex", "--paper", papers["A"], "--out", str(bib)]
+    r = CliRunner().invoke(cli.app, args)
+    assert r.exit_code == 0, r.output
+    assert "@misc{vaswani2017attention," in bib.read_text()
+    missing = [args[0], str(tmp_path / "absent.yaml"), *args[2:]]
+    assert CliRunner().invoke(cli.app, missing).exit_code != 0
+
+
+def test_the_commands_print_what_the_selection_warns_about(
+    lib: Library, papers: dict[str, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lib.registry.mark_withdrawn("arxiv", "2402.12345", "retracted: fabricated results")
+    for args in (["bibtex", "--out", str(tmp_path / "refs.bib")], ["pdfs", str(tmp_path / "pdfs")]):
+        r = _cli(lib, monkeypatch, [*args, "--paper", papers["A"]])
+        assert r.exit_code == 0, r.output
+        assert "fabricated results" in r.stderr

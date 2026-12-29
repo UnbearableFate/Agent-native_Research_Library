@@ -8,6 +8,7 @@ from agent_native_research_library.library import Library, LibraryError
 from agent_native_research_library.ragflow import RagflowError
 from agent_native_research_library.retrieval import dense_question, read_paper, rrf, search_local
 from tests.conftest import FakeRagflow, submit_pdf
+from tests.unit.test_search_index import add_paper
 
 
 def test_rrf_fuses_ranks_not_scores() -> None:
@@ -147,7 +148,7 @@ def test_unindexed_paper_returns_pdf_path_and_no_fake_text(
     r = submit_pdf(lib, "arxiv:2402.12345", wait=True, timeout=30)
     out = read_paper(lib, r["paper_id"])
     assert out["text"] is None and out["pdf_path"] and out["read_scope"] == "unknown"
-    assert "pending or unavailable" in out["note"]
+    assert "read the archived PDF" in out["note"] and out["readiness"]["index"] == "parse_failed"
     assert not [
         o for o in service.get_paper(lib, r["paper_id"])["observations"] if o["action"] == "read"
     ]  # nothing was read
@@ -223,3 +224,42 @@ def test_default_caps_passage_level_five_per_paper_paper_level_three_matches(
     assert len(search_local(lib, "q", top_k=10)["results"]) == 5
     paper = search_local(lib, "q", top_k=10, level="paper")["results"]
     assert len(paper) == 1 and len(paper[0]["matches"]) == 3
+
+
+@pytest.mark.parametrize("code", ["missing_secret", "ragflow_unavailable", "schema_mismatch"])
+def test_an_indexed_paper_is_read_from_its_pdf_when_the_parser_is_out_of_reach(
+    lib: Library, fake_rf: FakeRagflow, monkeypatch: pytest.MonkeyPatch, code: str
+) -> None:
+    pid, _ = _indexed_paper(lib, fake_rf)
+
+    def refused(self: Library) -> None:
+        raise LibraryError(code, "RAGFLOW_API_KEY is not set")
+
+    monkeypatch.setattr(Library, "ragflow", property(refused))
+    if code == "schema_mismatch":
+        with pytest.raises(LibraryError):
+            read_paper(lib, pid)
+        return
+    out = read_paper(lib, pid)
+    assert out["text"] is None and out["pdf_path"]
+    assert "RAGFLOW_API_KEY is not set" in out["note"]
+
+
+def test_paper_level_says_when_more_papers_matched(lib: Library) -> None:
+    for n in range(4):
+        add_paper(lib, n, f"Gated retrieval {n}", "A gate decides when retrieval stops.")
+    search_index.sync(lib)
+    for top_k, truncated in ((3, True), (4, False)):
+        out = search_local(lib, "gated retrieval", level="paper", top_k=top_k, local_only=True)
+        assert (len(out["results"]), out["truncated"]) == (top_k, truncated)
+
+
+def test_record_access_files_the_event_under_the_paper(lib: Library, fake_rf: FakeRagflow) -> None:
+    pid, _ = _indexed_paper(lib, fake_rf)
+    for given in (pid, "arxiv:2402.12345", "https://arxiv.org/abs/2402.12345v2"):
+        out = service.record_access(lib, event_id=given, identifier=given, action="cited")
+        assert out["resolved"], given
+    cited = [o for o in service.get_paper(lib, pid)["observations"] if o["action"] == "cited"]
+    assert len(cited) == 3
+    with pytest.raises(LibraryError, match="actions: .*cited"):
+        service.record_access(lib, event_id="x", identifier=pid, action="stared at")

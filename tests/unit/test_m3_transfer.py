@@ -15,6 +15,7 @@ import pytest
 from agent_native_research_library import annotations, dossiers, novelty
 from agent_native_research_library.config import Config
 from agent_native_research_library.library import Library
+from agent_native_research_library.retrieval import read_paper
 from agent_native_research_library.schemas import (
     Namespace,
     PaperDate,
@@ -334,22 +335,16 @@ def test_quotes_are_checked_against_the_destination_s_own_text(
     assert report["dossiers"][0]["now_in_destination"]["quotes"] == {"not_found": 1}
 
 
-def import_v3(dest: Library) -> None:
-    submit_pdf(dest, "arxiv:2402.12345v3", wait=True, timeout=30)
-
-
-def test_a_newer_version_in_the_destination_stops_the_import(
+def test_an_older_edition_moves_and_the_newest_is_still_the_default(
     source: Library, dest: Library
 ) -> None:
-    src = src_conn(source)
-    import_v3(dest)  # production already reads v3; the pilot read v2
-    T.transfer_papers(src, dest, "transfer:test")
-    behind = [{"identifier": "arxiv:2402.12345v2", "destination_has": ["v3"]}]
-    assert T.plan(src, dest.cfg.registry_file)["versions_behind_the_destination"] == behind
-    with pytest.raises(T.TransferError, match="newer arXiv version"):
-        T.transfer_versions(src, dest, 0, source_home=source.cfg.home)
+    src = src_conn(source)  # the pilot read v2; production already reads v3
+    submit_pdf(dest, "arxiv:2402.12345v3", wait=True, timeout=30)
+    report = run_all(src, dest, source)
+    assert report["versions_mapped"] == 1
     pid = dest.registry.resolve_paper("arxiv", "2402.12345")
-    assert [v["version_label"] for v in dest.registry.versions_of(pid)] == ["v3"]
+    assert [v["version_label"] for v in dest.registry.versions_of(pid)] == ["v3", "v2"]
+    assert read_paper(dest, pid, record=False)["version_label"] == "v3"
 
 
 def test_the_source_is_read_at_one_point_in_time(source: Library, dest: Library) -> None:
@@ -449,27 +444,16 @@ def test_two_source_papers_that_are_one_destination_paper(source: Library, dest:
     assert report["rows"]["search_run_papers"]["merged"] == 1
 
 
-def test_a_paper_read_in_two_versions_moves_with_its_highest_label_as_the_default(
-    source: Library, dest: Library
-) -> None:
-    # The pilot read v2 first, then v1; its own default is v1.
-    submit_pdf(source, "arxiv:2402.12345v1", wait=True, timeout=30)
+def test_a_paper_read_in_two_versions_moves_with_both(source: Library, dest: Library) -> None:
+    submit_pdf(source, "arxiv:2402.12345v1", wait=True, timeout=30)  # v1 after v2
     src = src_conn(source)
     T.transfer_papers(src, dest, "transfer:test")
     first = T.transfer_versions(src, dest, 0, source_home=source.cfg.home)
     drain(dest)
-    again = T.transfer_versions(
-        src, dest, 0, source_home=source.cfg.home
-    )  # nothing left to ask, and no false "behind"
+    again = T.transfer_versions(src, dest, 0, source_home=source.cfg.home)  # nothing left to ask
     assert first["asked"] == 2 and again["asked"] == 0
-    assert again["default_version_not_newest"] == []
-    assert T.plan(src, dest.cfg.registry_file)["versions_behind_the_destination"] == []
     pid = dest.registry.resolve_paper("arxiv", "2402.12345")
-    assert [v["version_label"] for v in dest.registry.get_paper(pid)["versions"]] == ["v1", "v2"]
-    with dest.registry.write() as c:  # had v1 been handled last (a retry), it would be the default
-        c.execute("UPDATE versions SET created_at='2099-01-01T00:00:00Z' WHERE version_label='v1'")
-    [wrong] = T.copy_rows(src, dest)["default_version_not_newest"]
-    assert (wrong["default"], wrong["indexed"]) == ("v1", ["v2", "v1"])
+    assert read_paper(dest, pid, record=False)["version_label"] == "v2"
 
 
 def test_a_note_production_revised_does_not_stop_a_later_copy(

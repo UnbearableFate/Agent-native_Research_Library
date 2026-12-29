@@ -184,10 +184,10 @@ def test_a_pin_belongs_to_the_identifier_it_follows() -> None:
     text = "[arxiv:2401.00001, version_id=" + "a" * 32 + "; doi:10.5555/example.2024.1]"
     ids = audit._ids_in(text)
     pins = audit._pins_by_position(text, ids)
-    assert [pins[a] for _, a, _ in ids] == [["a" * 32], []]
+    assert pins == [["a" * 32], []]
     prose = "arxiv:2401.00001 is fast. Later: version_id=" + "b" * 32
     ids = audit._ids_in(prose)
-    assert audit._pins_by_position(prose, ids)[ids[0][1]] == []  # not adjacent: not its pin
+    assert audit._pins_by_position(prose, ids) == [[]]  # not adjacent: not its pin
 
 
 def test_the_skill_citation_example_parses() -> None:

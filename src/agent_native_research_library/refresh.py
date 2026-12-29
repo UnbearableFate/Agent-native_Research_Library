@@ -18,11 +18,11 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 from typing import Any
 
 from .dossiers import _cutoff, _label, _latest_confirmed_pair
 from .errors import LibraryError
+from .identifiers import arxiv_number
 from .labels import task_label
 from .library import Library
 from .novelty import project_label
@@ -32,7 +32,6 @@ LEFT_TO_THE_MODEL = [
     "checking cited papers for versions newer than the newest archived one",
     "screening, synthesis and ranking",
 ]
-_ARXIV_LABEL = re.compile(r"^v(\d+)$")
 MAX_ATTEMPT = 99  # the receipt id must fit for attempt numbers up to this one
 
 
@@ -394,11 +393,6 @@ def _status(
         item["conflicts"] = conflicts
 
 
-def _arxiv_number(label: str | None) -> int | None:
-    m = _ARXIV_LABEL.match(label or "")
-    return int(m.group(1)) if m else None
-
-
 def _cited_versions(c: Any, pair: dict[str, Any]) -> list[dict[str, Any]]:
     """Per cited paper with an arXiv identity (a registered arXiv identifier, archived arXiv
     bytes or an arXiv citation): each selector's written pin and its resolution, fallback
@@ -472,7 +466,7 @@ def _cited_versions(c: Any, pair: dict[str, Any]) -> list[dict[str, Any]]:
         by_label: dict[str, set[str]] = {}
         for version in arxiv:
             by_label.setdefault(version["version_label"], set()).add(version["digest"])
-        numbered = sorted((n, lbl) for lbl in by_label if (n := _arxiv_number(lbl)) is not None)
+        numbered = sorted((n, lbl) for lbl in by_label if (n := arxiv_number(lbl)) is not None)
         pins = []
         written: list[int] = []
         for key in sorted(p["pins"]):
@@ -481,9 +475,9 @@ def _cited_versions(c: Any, pair: dict[str, Any]) -> list[dict[str, Any]]:
             pin["source"] = v["source"] if v else None
             pin["resolved_label"] = v["version_label"] if v else None
             # the arXiv revision the author chose: a written vN, else an id pin to an arXiv copy
-            n = _arxiv_number(pin["label"])
+            n = arxiv_number(pin["label"])
             if n is None and v is not None and v["source"] == "arxiv":
-                n = _arxiv_number(v["version_label"])
+                n = arxiv_number(v["version_label"])
             if n is not None:
                 written.append(n)
             pins.append(pin)

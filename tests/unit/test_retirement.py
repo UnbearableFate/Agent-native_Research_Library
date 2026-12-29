@@ -1,4 +1,5 @@
 import json
+import traceback
 
 import httpx
 import pytest
@@ -40,8 +41,11 @@ def test_unknown(tmp_path, field):
     path = tmp_path / "config.yaml"
     group, _, key = field.partition(".")
     path.write_text(json.dumps({group: {key: 1}}))
-    with pytest.raises(ValueError, match="extra_forbidden|Misplaced settings"):
+    with pytest.raises(
+        LibraryError, match="Extra inputs are not permitted|Misplaced settings"
+    ) as e:
         load_config(path)
+    assert e.value.code == "invalid_config"
 
 
 def test_no_aliases(lib, grant, tmp_path):
@@ -71,8 +75,9 @@ def test_domains(lib, grant):
         {"research": data["research"] | {"library_id": "x"}},
     ]:
         grant.write_text(yaml.safe_dump(data | bad))
-        with pytest.raises(ValueError):
+        with pytest.raises(LibraryError) as e:
             load_config(lib.cfg.config_file)
+        assert e.value.code == "invalid_config"
         assert policy.capabilities(lib)["state"] == "invalid_policy"
     data["research"]["token_budget"] = 1234
     grant.write_text(yaml.safe_dump(data))
@@ -247,3 +252,50 @@ def test_bridge(lib, grant, tmp_path, monkeypatch):
     with pytest.raises(LibraryError):
         b.tick()
     assert drill(lib.cfg.home, tmp_path / "backup")["databases"] >= 2
+
+
+def test_a_settings_mistake_names_the_file_and_the_key_but_not_the_value(tmp_path, monkeypatch):
+    config, personal = tmp_path / "config.yaml", tmp_path / "user.yaml"
+    config.write_text(f"library:\n  home: {tmp_path / 'home'}\n")
+    monkeypatch.setenv("RESEARCH_LIBRARY_PERSONAL", str(personal))
+    for text, key in (
+        ("agents:\n  scout:\n    max_parallel: sk-secret\n", "agents.scout.max_parallel"),
+        ("agents:\n  sk-secret: [\n", "line"),
+        ("agents: sk-secret\n", "agents"),
+    ):
+        personal.write_text(text)
+        personal.chmod(0o600)
+        with pytest.raises(LibraryError) as e:
+            load_config(config)
+        assert e.value.code == "invalid_config"
+        assert str(personal) in str(e.value) and key in str(e.value)
+        assert "sk-secret" not in str(e.value)
+    monkeypatch.setenv("RESEARCH_LIBRARY_CONFIG", str(tmp_path / "absent.yaml"))
+    with pytest.raises(LibraryError) as e:
+        load_config()
+    assert e.value.code == "config_missing"
+
+
+@pytest.mark.parametrize(
+    "text, key",
+    [
+        ("ragflow: {base_url: http://example.org/sk-secret}", "ragflow.base_url is not loopback"),
+        ("embedding: {base_url: http://sk-secret\u2100.org}", "embedding.base_url is not loopback"),
+        ("embedding: {base_url: [sk-secret]}", "embedding.base_url"),
+        ("ragflow: {primary_dataset: !sk-secret x}", "line 1"),
+        ("ragflow: {primary_dataset: *sk-secret}", "invalid configuration"),
+        ("library: {max_attempts: !!int sk-secret}", "line 1"),
+        ("library: {max_attempts: !!bool sk-secret}", "line 1"),
+        ("library: {max_attempts: !!timestamp sk-secret}", "line 1"),
+        ("library: {max_attempts: sk-secret}", "library.max_attempts"),
+    ],
+)
+def test_no_settings_error_of_the_command_line_shows_a_value(tmp_path, text, key):
+    config = tmp_path / "config.yaml"
+    config.write_text(text)
+    with pytest.raises(LibraryError) as e:
+        load_config(config)
+    assert "sk-secret" not in "".join(traceback.format_exception(e.value))
+    result = CliRunner().invoke(cli.app, ["--config", str(config), "status", "x", "--json"])
+    assert result.exit_code == 1 and str(config) in result.output and key in result.output
+    assert "sk-secret" not in result.output and ": : " not in result.output

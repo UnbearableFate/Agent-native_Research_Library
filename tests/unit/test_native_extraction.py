@@ -533,3 +533,43 @@ def test_the_native_job_never_contacts_ragflow(
 
 def test_signal_names_are_reported(lib: Library) -> None:
     assert signal.SIGKILL.name == "SIGKILL"  # used in the stored error message
+
+
+def test_the_pages_a_damaged_file_claims_are_bounded(lib: Library) -> None:
+    data = F.pdf_of("An ordinary sentence.").replace(b"/Count 1", b"/Count 1000000")
+    assert b"/Count 1000000" in data
+    r = ingest(lib, data)
+    text = native_text.load(lib, version(lib, r["version_id"])["digest"])
+    assert text is not None and text.manifest["page_count"] == 50_000
+    assert "An ordinary sentence." in (text.page_text(1) or "")
+
+
+def test_a_small_page_limit_cuts_a_long_paper_and_refuses_none(lib: Library) -> None:
+    lib.cfg.native.max_pages = 1
+    r = ingest(lib, F.lines_pdf([[f"Page number {n} of the paper."] for n in range(11)]))
+    text = native_text.load(lib, version(lib, r["version_id"])["digest"])
+    assert text is not None and text.manifest["truncated"]
+    assert [p["gap"] for p in text.pages] == [None] + ["truncated"] * 10
+
+
+def test_a_file_with_more_pages_than_are_listed_is_not_all_read(
+    lib: Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    small = "from agent_native_research_library import native_child as n; n.MAX_LISTED = 2; "
+    boot = native_text._BOOT.replace("from agent_native", small + "from agent_native", 1)
+    monkeypatch.setattr(native_text, "_BOOT", boot)
+    r = ingest(lib, F.lines_pdf([[f"Page number {n} of the paper."] for n in range(3)]))
+    text = native_text.load(lib, version(lib, r["version_id"])["digest"])
+    assert text is not None and [p["gap"] for p in text.pages] == [None, "truncated"]
+    out = retrieval.read_paper(lib, r["paper_id"], version_id=r["version_id"], source="native")
+    assert out["read_scope"] == "sections"
+
+
+def test_a_long_list_of_gaps_is_cut_and_counted(
+    lib: Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    r = ingest(lib, F.lines_pdf([["7"], ["8"], ["9"]]))
+    monkeypatch.setattr(native_text, "MAX_GAPS", 1)
+    out = retrieval.read_paper(lib, r["paper_id"], version_id=r["version_id"], source="native")
+    assert [g["page"] for g in out["coverage"]["gaps"]] == [1]
+    assert out["coverage"]["gaps_more"] == 2

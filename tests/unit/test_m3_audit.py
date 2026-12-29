@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 from typing import Any
 
@@ -80,6 +81,53 @@ def test_a_quote_of_a_paper_without_full_text_is_checked_against_its_abstract(
     out = audit.audit_text(lib, text)
     assert [q["state"] for q in out["quotes"]] == ["verified", "not_in_abstract"]
     assert out["summary"]["strict_problems"] == 0  # "fetch it", not "the quote is wrong"
+
+
+@pytest.mark.parametrize("form", ["copied", "one line", "sign left out"])
+@pytest.mark.parametrize(
+    "said",
+    [
+        "After the last step we obtain x =\n- 3 units for the whole budget",
+        "The initial values of all runs were (1 ,\n- 2, 3) in the end",
+        "The log odds were (A)-0.2 and\n(B)-0.8 in the last of the runs",
+        "The learning rate was 1e-\n4 in every one of the runs",
+        "The final value is x =\n-y for every one of the runs",
+        "The final value is x =\n-(0.15) for every one of the runs",
+    ],
+)
+def test_a_sign_at_a_line_break_of_the_paper(
+    lib: Library, fake_rf: FakeRagflow, said: str, form: str
+) -> None:
+    """The audit joins the lines of a quotation, but not those of the paper."""
+    _, vid = make_paper(lib, "2401.00001")
+    index_version(lib, fake_rf, vid, [(1, said)])
+    if form != "copied":
+        said = said.replace("\n", " ")
+    if form == "sign left out":
+        said = said.replace("- ", "").replace("-", " ")
+    out = audit.audit_text(lib, f'It says "{said}" [arxiv:2401.00001, p. 1].', checkpoint=True)
+    [quote] = out["quotes"]
+    assert (quote["state"], out["summary"]["strict_problems"]) == (
+        ("not_found", 1) if form == "sign left out" else ("verified", 0)
+    )
+
+
+@pytest.mark.parametrize("written", ['"{}". [{}]', '"{}", [{}]', '"{}," [{}]'])
+def test_the_title_in_a_reference_is_no_quotation(
+    lib: Library, fake_rf: FakeRagflow, written: str
+) -> None:
+    """The parsed text of a paper may lack its title."""
+    _, vid = make_paper(lib, "2401.00001", title="A method for robust recognition")
+    index_version(lib, fake_rf, vid, [(1, "The abstract starts on this page.")])
+
+    def problems(quoted: str, version: str = vid) -> set[str]:
+        entry = written.format(quoted, f"arxiv:2401.00001, version_id={version}")
+        out = audit.audit_text(lib, f"## References\n- A. Author, {entry}\n", checkpoint=True)
+        return {p["kind"] for p in out["problems"] if p["strict"]}
+
+    assert problems("A method for robust recognition") == set()
+    assert problems("A method for robust recognition", "0" * 32) == {"citation_pin_invalid"}
+    assert problems("The method never fails in practice") == {"title_different", "quote_not_found"}
 
 
 def test_the_listing_says_when_a_quote_was_checked_only_against_the_abstract(
@@ -226,3 +274,170 @@ def test_cli_strict_exit_code(
     res = runner.invoke(cli.app, ["audit", "--strict", str(bad)])
     assert res.exit_code == 1 and "reference_without_identifier" in res.output
     assert runner.invoke(cli.app, ["audit", "--strict", str(good)]).exit_code == 0
+
+
+@pytest.mark.parametrize(
+    "written, state",
+    [
+        ('"{q}" [{a}, p. 1]', "not_found"),
+        ('"{q}". [{a}, p. 1]', "not_found"),
+        ('"{q}", [{a}, p. 1] and more', "not_found"),
+        ("（“{q}”，[{a}, p. 1]）", "not_found"),
+        ("“{q}”。[{a}, p. 1]", "not_found"),
+        ('"{q}" ({a}, p. 1)', None),
+        ('"{q}" [Author 2024](https://arxiv.org/abs/2401.00001)', None),
+        ('{a} says: "{q}"', None),
+        ("> {q}\n> [{a}, p. 1]", None),
+        ("> {q}\n\n[{a}, p. 1]", None),
+        ('> "{q}"\n\n[{a}, p. 1]', None),
+        ('> "{w}" ({a})', None),
+        ('| Gate | "{q}" | {a} |', None),
+    ],
+)
+def test_no_quotation_beside_an_identifier_is_passed_over(
+    lib: Library, paper: str, written: str, state: str | None
+) -> None:
+    wrong = "The decoder never halts retrieval under any circumstance"
+    lines = "\n".join(wrong.rsplit(" ", 2))
+    out = audit.audit_text(lib, written.format(q=wrong, w=lines, a="arxiv:2401.00001"))
+    if state:
+        assert [q["state"] for q in out["quotes"]] == [state]
+    else:
+        [found] = by_kind(out)["quote_not_checked"]
+        assert found["excerpt"] == wrong and not found["strict"]
+        assert out["summary"]["quotes_not_checked"] == 1
+
+
+@pytest.mark.parametrize(
+    "written, unchecked",
+    [
+        ("> The gate never fails on any of the datasets.\n\n[{a}, p. 1]", 1),
+        ('> The "gate" never fails on any of the datasets.\n\n[{a}, p. 1]', 1),
+        ('> "The gate never fails" on any of the datasets, or in any run.\n\n[{a}, p. 1]', 1),
+        ('> "The gate never fails in training" and "the score is fixed", they say.\n> {a}', 2),
+        ('> "The gate never fails in training" [{a}, p. 1]\n> — Author, Section 3.2', 0),
+    ],
+)
+def test_a_marked_term_does_not_make_a_block_quotation_checked(
+    lib: Library, paper: str, written: str, unchecked: int
+) -> None:
+    out = audit.audit_text(lib, written.format(a="arxiv:2401.00001"))
+    assert out["summary"]["quotes_not_checked"] == unchecked
+    assert len(out["quotes"]) == (not unchecked)
+
+
+@pytest.mark.parametrize(
+    "claim", ["This intervention reduced mortality", "该方法在全部数据集上都明显优于基线方法"]
+)
+def test_a_short_claim_is_a_quotation_in_any_script(lib: Library, paper: str, claim: str) -> None:
+    for written, checked in (
+        (f'"{claim}" [arxiv:2401.00001].', True),
+        (f'"{claim}". [arxiv:2401.00001]', True),
+        (f'"{claim}" (arXiv:2401.00001).', False),
+    ):
+        out = audit.audit_text(lib, written)
+        assert [q["state"] for q in out["quotes"]] == ["not_found"] * checked
+        assert out["summary"]["quotes_not_checked"] == (not checked)
+
+
+@pytest.mark.parametrize(
+    "written",
+    [
+        'As in "a numbered reference of the list below" [3] and arXiv:2401.00001.',
+        'They call it a "gate", [arxiv:2401.00001] and so do we.',
+        "他们称之为“门控”，[arxiv:2401.00001] 并沿用此名。",
+        '"Confidence-gated retrieval for decoders" (arXiv:2401.00001)',
+        'We asked "is this really about five words or more" without a source.',
+        '- A. Author, "Confidence-gated retrieval," 2024. arXiv:2401.00001',
+    ],
+)
+def test_what_is_no_quotation_of_an_identified_paper(
+    lib: Library, fake_rf: FakeRagflow, written: str
+) -> None:
+    make_paper(lib, "2401.00001", title="Confidence-gated retrieval for decoders")
+    text = written if written[0] != "-" else f"## References\n{written}\n"
+    assert "quote_not_checked" not in by_kind(audit.audit_text(lib, text))
+
+
+@pytest.mark.parametrize(
+    "ident, written",
+    [
+        ("doi:10.1016/0893-6080(89)90020-8", "(https://doi.org/10.1016/0893-6080(89)90020-8)"),
+        ("doi:10.1016/s0004-3702(98)00023-x", "[doi:10.1016/S0004-3702(98)00023-X, p. 1]"),
+        ("doi:10.1145/3292500.3330701", "([link](https://doi.org/10.1145/3292500.3330701))"),
+        ("arxiv:physics/0004057", "[arxiv:physics/0004057v2, p. 2]"),
+        ("openreview:B1ckMDqlg_", "https://openreview.net/forum?id=B1ckMDqlg_."),
+        (
+            "doi:10.1101/2023.01.01.522405",
+            "https://www.biorxiv.org/content/10.1101/2023.01.01.522405v2.full.pdf",
+        ),
+    ],
+)
+def test_identifiers_are_read_whole(ident: str, written: str) -> None:
+    assert [audit._key(i) for i, _, _ in audit._ids_in(f"See {written} for more.")] == [ident]
+
+
+def test_references_with_notes_quoted_words_and_a_venue_version(lib: Library) -> None:
+    make_paper(lib, "2401.00001", title='The "Gate" that stops retrieval')
+    out = audit.audit_text(
+        lib,
+        """## References
+- A. Author, "The "Gate" that stops retrieval," 2024. arXiv:2401.00001, version: NeurIPS 2024
+  - read in full
+  - the appendix has the proofs
+- [ ] A. Author, "Gates and other animals," 2024. arXiv:2401.00001
+""",
+    )
+    assert len(out["references"]) == 2
+    kinds = by_kind(out)
+    assert not {"reference_without_identifier", "citation_pin_invalid"} & kinds.keys()
+    assert [p["cited"] for p in kinds["title_different"]] == ["Gates and other animals"]
+
+
+@pytest.mark.parametrize(
+    ("written", "refused"),
+    [
+        ("version: v3", True),
+        ("version=2", True),
+        ("version:abc123", True),
+        ("version:dead", True),
+        ("version:" + "1" * 32, True),
+        ("version_id=v3", True),
+        ("version=latest", True),
+        ("version: NeurIPS 2024", False),
+        ("published version: 2024", False),
+        ("journal version: https://example.org/final", False),
+    ],
+)
+def test_an_attempt_at_a_pin_is_never_ignored(
+    lib: Library, paper: str, written: str, refused: bool
+) -> None:
+    def invalid(text: str) -> bool:
+        return "citation_pin_invalid" in by_kind(audit.audit_text(lib, text))
+
+    assert invalid(f"Shown in [arxiv:2401.00001, {written}].\n")
+    assert invalid(f"## References\n- A. Author. arXiv:2401.00001, {written}\n") is refused
+    if written.startswith("version"):
+        assert invalid(f"Shown in arxiv:2401.00001, {written}.\n") is refused
+    assert invalid(f"## References\n- [arxiv:2401.00001, {written}] A. Author.\n")
+    listed = audit.audit_text(
+        lib, f"## References\n- [arxiv:2401.00001] A. Author, Gate Learning, {written}\n"
+    )
+    assert ("citation_pin_invalid" in by_kind(listed)) is refused
+    [entry], [selector] = listed["references"], listed["selectors"]
+    assert entry["selector"] == selector["selector"]  # one reading of the pin, not two
+
+
+def test_a_withdrawn_paper_is_named(lib: Library, paper: str) -> None:
+    assert "cited_paper_withdrawn" not in by_kind(audit.audit_text(lib, DOC))
+    lib.registry.mark_withdrawn("arxiv", "2401.00001", "retracted: fabricated results")
+    [found] = by_kind(audit.audit_text(lib, DOC))["cited_paper_withdrawn"]
+    assert "fabricated" in found["reason"] and not found["strict"]
+
+
+def test_a_padded_table_is_audited_at_once(lib: Library, paper: str) -> None:
+    row = "| arXiv:2401.00001" + " " * 120 + "| gate |\n"
+    text = "# x" + " " * 3000 + "y\n\n" + row * 25
+    started = time.process_time()
+    audit.audit_text(lib, text)
+    assert time.process_time() - started < 2

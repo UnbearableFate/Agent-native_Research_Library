@@ -42,6 +42,7 @@ import sys
 import tempfile
 import time
 from dataclasses import dataclass
+from functools import cache
 from pathlib import Path
 from typing import Any
 
@@ -59,6 +60,7 @@ FORMAT = 2  # 2: per-page layout region starts (``breaks``)
 _GEN = re.compile(r"^[0-9a-f]{16}$")
 _DIGEST = re.compile(r"^[0-9a-f]{64}$")
 USABLE_GAPS = (None, "truncated")  # a truncated page still delivers text (partially)
+MAX_GAPS = 100  # gap pages one answer lists; ``gap_pages_more`` counts the others
 
 
 class NativeCorrupt(Exception):
@@ -70,8 +72,10 @@ class CacheIOError(OSError):
 
 
 # -- identity of the engine and the settings --------------------------------------------------
+@cache
 def engine_identity() -> dict[str, str]:
-    """pypdfium2 and PDFium versions, read from package metadata without loading PDFium."""
+    """pypdfium2 and PDFium versions, read from package metadata without loading PDFium. Kept for
+    the process: a pass over the library asks once per PDF."""
     version = importlib.metadata.version("pypdfium2")
     spec = importlib.util.find_spec("pypdfium2_raw")
     pdfium = "unknown"
@@ -138,6 +142,7 @@ class NativeText:
 
     def provenance(self) -> dict[str, Any]:
         m = self.manifest
+        gaps = [p["page"] for p in m["pages"] if p["gap"] is not None]
         return {
             "engine": m["engine"],
             **(
@@ -155,7 +160,8 @@ class NativeText:
             "normalization": m["settings"]["normalization"],
             "page_count": m["page_count"],
             "truncated": m["truncated"],
-            "gap_pages": [p["page"] for p in m["pages"] if p["gap"] is not None],
+            "gap_pages": gaps[:MAX_GAPS],
+            **({"gap_pages_more": len(gaps) - MAX_GAPS} if len(gaps) > MAX_GAPS else {}),
             "extracted_at": m["created_at"],
         }
 
@@ -464,6 +470,7 @@ def extract(lib: Library, version: dict[str, Any]) -> dict[str, Any]:
         if summary.get("engine_version") != ident["engine_version"] or not str(
             summary.get("pdfium_build", "")
         ).startswith(ident["pdfium"]):
+            engine_identity.cache_clear()  # the package was replaced under a running process
             raise ExtractionFailed(
                 "native_engine_mismatch", "the subprocess ran another engine build"
             )

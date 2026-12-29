@@ -31,6 +31,14 @@ class Research(Strict):
 
 
 class Unique(yaml.SafeLoader):
+    def construct_object(self, node: Any, deep: bool = False) -> Any:
+        try:
+            return super().construct_object(node, deep)
+        except (ValueError, LookupError, AttributeError):  # "!!int x": the message has the value
+            raise yaml.MarkedYAMLError(
+                problem="a value does not fit its type", problem_mark=node.start_mark
+            ) from None
+
     def construct_mapping(self, node: Any, deep: bool = False) -> dict[Any, Any]:
         value = super().construct_mapping(node, deep)
         if len(value) != len(node.value):

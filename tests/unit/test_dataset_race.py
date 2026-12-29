@@ -56,9 +56,7 @@ def test_control_without_the_lock_the_race_does_create_duplicates(
     lib: Library, fake_rf: FakeRagflow, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _slow_create(fake_rf)
-    monkeypatch.setattr(
-        Library, "_dataset_creation_lock", lambda self, name: contextlib.nullcontext()
-    )
+    monkeypatch.setattr(Library, "exclusive", lambda self, name: contextlib.nullcontext())
     _race(lib)
     assert len(fake_rf.datasets) > 1  # proves the test above exercises the real hazard
 

@@ -15,11 +15,13 @@ from __future__ import annotations
 
 import ipaddress
 import os
+import re
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 from urllib.parse import urlparse
 
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
+import yaml
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationError, model_validator
 
 from .errors import LibraryError
 from .settings import Research, parse
@@ -203,10 +205,13 @@ class Config(_Model):
             ("ragflow.base_url", self.ragflow.base_url),
             ("embedding.base_url", self.embedding.base_url),
         ):
-            host = (urlparse(url).hostname or "").lower()
+            try:
+                host = (urlparse(url).hostname or "").lower()
+            except ValueError:  # it would name the address, which may hold a secret
+                host = ""
             if not _is_loopback_host(host):
                 raise ValueError(
-                    f"{name}={url!r} is not loopback; set library.allow_remote_services: true "
+                    f"{name} is not loopback; set library.allow_remote_services: true "
                     "only if you trust that host with the API key and paper text"
                 )
         return self
@@ -276,7 +281,9 @@ def find_config_file() -> Path:
     if explicit:
         p = Path(explicit).expanduser()
         if not p.is_file():
-            raise FileNotFoundError(f"RESEARCH_LIBRARY_CONFIG={explicit} does not exist")
+            raise LibraryError(
+                "config_missing", f"RESEARCH_LIBRARY_CONFIG={explicit} does not exist"
+            )
         return p
     if not DEFAULT_CONFIG.is_file():
         raise LibraryError(
@@ -293,17 +300,39 @@ def personal_file() -> Path:
     ).expanduser()
 
 
+def _settings(path: Path) -> dict[str, Any]:
+    try:
+        with path.open("rb") as f:
+            return parse(f.read(65537))
+    except yaml.MarkedYAMLError as e:
+        line = f"line {e.problem_mark.line + 1}: " if e.problem_mark else ""
+        problem = re.sub("['\"].*['\"]", "…", e.problem or "invalid YAML")  # it quotes the file
+        raise LibraryError("invalid_config", f"{path}: {line}{problem}") from None
+    except (ValueError, yaml.YAMLError) as e:
+        raise LibraryError("invalid_config", f"{path}: {e}") from None
+
+
 def load_config(path: Path | None = None) -> Config:
+    """The settings of the service file and of the caller's personal file. A mistake in them is
+    ``invalid_config``: it names the file and the key, never the value, which may be a secret (nor
+    does the traceback: the errors of the parsers, which show it, are not chained)."""
     load_env_file(Path(os.environ.get("RESEARCH_LIBRARY_SECRETS", DEFAULT_SECRETS)))
     path = path or find_config_file()
-    with path.open("rb") as f:
-        data = parse(f.read(65537))
+    data = _settings(path)
     personal = personal_file()
     try:
-        with personal.open("rb") as f:
-            user = parse(f.read(65537))
+        user = _settings(personal)
     except FileNotFoundError:
         user = {}
-    cfg = Config.runtime(data, user)
+    try:
+        cfg = Config.runtime(data, user)
+    except ValidationError as e:
+        first = e.errors(include_input=False, include_url=False)[0]
+        source = personal if first["loc"] and first["loc"][0] in user else path
+        key = ".".join(map(str, first["loc"]))  # none for a check of several settings
+        where = f"{source}: {key}" if key else source
+        raise LibraryError("invalid_config", f"{where}: {first['msg']}") from None
+    except ValueError as e:
+        raise LibraryError("invalid_config", f"{path}, {personal}: {e}") from None
     cfg._source = path.expanduser().absolute()
     return cfg

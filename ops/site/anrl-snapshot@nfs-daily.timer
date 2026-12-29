@@ -1,6 +1,7 @@
 [Unit]
 Description=Daily @HOST@ registry to NFS
-ConditionHost=@HOST@
+ConditionHost=|@HOST@
+ConditionHost=|@HOST@.*
 
 [Timer]
 OnCalendar=*-*-* 02:20:00 UTC

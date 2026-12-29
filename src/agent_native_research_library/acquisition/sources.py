@@ -1,10 +1,11 @@
 """Which edition of a work the host fetches, and from where
-(docs/design/doing/acquisition-resolver.md).
+(docs/design/old/acquisition-resolver.md).
 
 Every URL is built from an identifier or a recognised venue address, or comes from OpenAlex, and
 is fetched only from the hosts listed here. A source that says a work is withdrawn ends the attempt
 with ``Withdrawn``."""
 
+import html
 import json
 import re
 import sqlite3
@@ -22,9 +23,9 @@ from urllib.parse import quote, urljoin
 import httpx
 from defusedxml import ElementTree
 
-from ..autonomy import require
+from ..autonomy import digest, require
 from ..errors import LibraryError
-from ..identifiers import parse_identifier
+from ..identifiers import identity_key, parse_identifier
 from ..library import Library
 from ..schemas import Namespace, PaperIdentifier
 from . import facts, openreview, provider
@@ -67,6 +68,7 @@ PUBLISHERS: provider.Hosts = {
 }
 ZENODO: provider.Hosts = {"zenodo.org": "/api/records/"}
 OPENALEX: provider.Hosts = {"api.openalex.org": "/works/"}
+REFUSALS = 3  # so often a source that answers for others may refuse one work before that is final
 # Words left out of a title search. arXiv indexes no English stop word, so asking for one matches
 # nothing (words under three letters are dropped anyway); the last four only narrow nothing.
 STOP_WORDS = frozenset(
@@ -98,8 +100,9 @@ VENUES = (
     ),
     ("papers.nips.cc", r"(/paper/\d+-[\w\-]+?)(?:\.pdf)?", "{}.pdf"),
     ("proceedings.mlr.press", r"(/v\d+/([\w\-]+)(?:\.html|/\2\.pdf))", "{}"),
-    ("openaccess.thecvf.com", r"(/content(?:[_/]\w+)*/html/[\w.\-]+\.html)", "{}"),
-    ("openaccess.thecvf.com", r"(/content(?:[_/]\w+)*/papers/[\w.\-]+\.pdf)", "{}"),
+    # \w takes "_" too: repeating "[_/]\w+" would try every split of a long title.
+    ("openaccess.thecvf.com", r"(/content(?:_\w+)?(?:/\w+)*/html/[\w.\-]+\.html)", "{}"),
+    ("openaccess.thecvf.com", r"(/content(?:_\w+)?(?:/\w+)*/papers/[\w.\-]+\.pdf)", "{}"),
 )
 
 
@@ -107,13 +110,33 @@ class Ineligible(LibraryError):
     """A source disproved this request (not merely a missing file or failed lookup)."""
 
 
+# Notices are kept and compared as these words: the first by the library, the second by the tasks,
+# whose events alone say that a submission is withdrawn.
+RETRACTED = "OpenAlex marks the work as retracted"
+SUBMISSION_WITHDRAWN = "OpenReview: the submission is withdrawn"
+
+
 class Withdrawn(LibraryError):
-    """A source says the work is withdrawn or retracted: the paper itself, or (``paper`` False)
+    """A source says that the paper is withdrawn or retracted, which the library then lists, or
     only this submission of it."""
 
-    def __init__(self, reason: str, *, paper: bool = True) -> None:
+    def __init__(self, reason: str) -> None:
         super().__init__("withdrawn", reason)
-        self.paper = paper
+
+
+def heed(
+    lib: Library,
+    asked: tuple[str, str],
+    names: list[tuple[str, str]],
+    claim: str | None,
+    before: dict[str, int],
+) -> None:
+    """Keep what a source says against the paper (``claim``; None: nothing) that it was asked about
+    when ``before`` were the registry's ``clearances``, and refuse a withdrawn one."""
+    if claim is None:
+        lib.registry.mark_sound(*asked, names, before)
+    elif lib.registry.mark_withdrawn(*asked, claim, names) is not None:
+        raise Withdrawn(claim)
 
 
 def venue_url(url: str) -> str | None:
@@ -184,10 +207,12 @@ class Requests:
         lib: Library,
         run: str,
         key: str,
+        work: str,
         transport: httpx.BaseTransport | None,
         guard: Callable[[sqlite3.Connection], None],
     ) -> None:
         self.lib, self.run, self.key, self.transport = lib, run, key, transport
+        self.work = identity_key(parse_identifier(work))  # the paper, in whichever version
         self.guard = guard  # the work's own check, made as each request is sent
         self.started = False
 
@@ -202,24 +227,36 @@ class Requests:
         headers: dict[str, str] | None = None,
         follow: bool = True,
         mode: str = "transfer",
+        about: str | None = None,
     ) -> Iterator[httpx.Response]:
-        with provider.request(
-            self.lib,
-            self.run,
-            mode,
-            url,
-            self.transport,
-            source=source,
-            provider=pace,
-            hosts=hosts,
-            headers=headers,
-            follow=follow,
-            wait=self.started,
-            work_key=self.key,
-            guard=self.guard,
-        ) as response:
-            self.started = True
-            yield response
+        """``about``: the paper asked about, if that is not the work itself."""
+        try:
+            with provider.request(
+                self.lib,
+                self.run,
+                mode,
+                url,
+                self.transport,
+                source=source,
+                provider=pace,
+                hosts=hosts,
+                headers=headers,
+                follow=follow,
+                wait=self.started,
+                work_key=self.key,
+                about=about or self.work,
+                guard=self.guard,
+            ) as response:
+                self.started = True
+                if pace in provider.SHARED and response.status_code == 451:  # by law, for good
+                    self.note("refused", source=pace, final=True)
+                yield response
+        except provider.Refused as exc:
+            if exc.why and exc.alone:
+                self.note("refused", source=pace)
+                if self.barred(str(pace)):
+                    raise LibraryError(exc.why, f"{pace} refuses this work, not others") from exc
+            raise
 
     def may_explore(self) -> bool:
         """Whether the task still looks for new material: running and within its budget."""
@@ -237,24 +274,47 @@ class Requests:
         with transaction(self.lib) as c:
             log(c, self.run, kind, key=self.key, **facts)
 
-    def noted(self, kind: str) -> bool:
+    def noted(self, kind: str) -> list[dict[str, Any]]:
         with transaction(self.lib) as c:
-            return bool(
-                c.execute(
-                    "SELECT 1 FROM events WHERE run=? AND kind=? "
-                    "AND json_extract(payload,'$.key')=?",
-                    (self.run, kind, self.key),
-                ).fetchone()
+            rows = c.execute(
+                "SELECT payload FROM events WHERE run=? AND kind=? "
+                "AND json_extract(payload,'$.key')=?",
+                (self.run, kind, self.key),
             )
+            return [json.loads(payload) for (payload,) in rows]
 
-    def read(self, url: str, *, limit: int, **kw: Any) -> bytes:
+    def barred(self, pace: str) -> bool:
+        """Whether this source, which answers for others, has refused this work for good or
+        ``REFUSALS`` times."""
+        mine = [x for x in self.noted("refused") if x["source"] == pace]
+        return len(mine) >= REFUSALS or any(x.get("final") for x in mine)
+
+    def once(self, kind: str, about: list[str], ask: Callable[[], Any]) -> Any:
+        """The answer of ``ask``, noted for this work: a search that a pause interrupts goes on
+        from there instead of asking the same again. ``about`` is all that the answer depends on
+        and that may be another next time."""
+        for past in self.noted(kind):
+            if past["about"] == about:
+                return past["answer"]
+        answer = ask()
+        self.note(kind, about=about, answer=answer)
+        return answer
+
+    @contextmanager
+    def answer(self, url: str, *, limit: int, **kw: Any) -> Iterator[bytes]:
+        """What a source answers. It is sent the next request only after the block: what is kept
+        of its answers there is in the order in which it gave them."""
         with self.get(url, **kw) as response:
             provider.check(response)
             data = bytearray()
             for block in response.iter_bytes(65536):
                 data.extend(block)
                 require(len(data) <= limit, "too_large")
-        return bytes(data)
+            yield bytes(data)
+
+    def read(self, url: str, *, limit: int, **kw: Any) -> bytes:
+        with self.answer(url, limit=limit, **kw) as data:
+            return data
 
     def save(
         self,
@@ -314,10 +374,10 @@ class History:
     facts: SourceFacts
 
     def withdrawal(self) -> str | None:
-        note = self.note[:300]
+        """In arXiv's full words: an operator clears these and no others."""
         if self.versions[-1][2] == 0:
-            return "arXiv: the latest version is withdrawn" + (f" ({note})" if note else "")
-        return f"arXiv: {note}" if REMOVED.search(self.note) else None
+            return "arXiv: the latest version is withdrawn" + (self.note and f" ({self.note})")
+        return f"arXiv: {self.note}" if REMOVED.search(self.note) else None
 
     def choose(self, wanted: str | None, cutoff: str) -> str:
         """The asked-for version, else the newest one submitted by the cutoff."""
@@ -342,17 +402,21 @@ def history_url(base: str) -> str:
     return str(httpx.URL("https://oaipmh.arxiv.org/oai", params=query))
 
 
-def history(requests: Requests, base: str) -> History:
-    data = requests.read(
+def history(requests: Requests, base: str, *, mode: str = "transfer") -> History:
+    """arXiv's record of a paper that it has not withdrawn."""
+    before = requests.lib.registry.clearances()
+    with requests.answer(
         history_url(base),
         limit=1024**2,
         source="arxiv",
         pace="arxiv",
         hosts=provider.ARXIV_HOSTS,
         follow=False,
-    )
-    record = parse_history(data)
-    require(record.facts.edition == f"arxiv:{base}{record.versions[-1][0]}", "metadata_conflict")
+        mode=mode,
+        about=f"arxiv:{base}",
+    ) as data:
+        record = parse_history(data, base)
+        heed(requests.lib, ("arxiv", base), [], record.withdrawal(), before)
     return record
 
 
@@ -376,7 +440,8 @@ def _arxiv_authors(raw: str) -> list[str]:
     return facts.authors(re.split(r"\s*[,;]\s*(?:and\s+)?|\s+and\s+", line))
 
 
-def parse_history(data: bytes) -> History:
+def parse_history(data: bytes, asked: str) -> History:
+    """arXiv's answer about the paper ``asked``; a record of another one is refused."""
     try:
         root = ElementTree.fromstring(data)
         if (error := root.find("{*}error")) is not None:
@@ -395,6 +460,7 @@ def parse_history(data: bytes) -> History:
             versions.append((label, submitted.date().isoformat(), size))
         require(versions, "invalid_page")
         base = parse_identifier("arxiv:" + (raw.findtext("{*}id") or "").strip()).value
+        require(base == asked, "metadata_conflict")
         observed = SourceFacts(
             source=history_url(base),
             edition=f"arxiv:{base}{versions[-1][0]}",
@@ -413,8 +479,6 @@ def parse_history(data: bytes) -> History:
 
 def _arxiv(requests: Requests, ident: PaperIdentifier, cutoff: str) -> Plan:
     record = history(requests, ident.value)
-    if reason := record.withdrawal():
-        raise Withdrawn(reason)
     label = record.choose(ident.version, cutoff)
     url = f"https://arxiv.org/pdf/{ident.value}{label}"
 
@@ -437,7 +501,8 @@ def _arxiv(requests: Requests, ident: PaperIdentifier, cutoff: str) -> Plan:
 def openalex(
     requests: Requests, ident: PaperIdentifier, *, mode: str = "transfer"
 ) -> dict[str, Any] | None:
-    """OpenAlex's record of a DOI or OpenAlex work (a free lookup); None when it has none."""
+    """OpenAlex's record of a DOI or OpenAlex work that it does not call retracted (a free lookup);
+    None when it has none."""
     name = (
         "doi:" + quote(ident.value, safe="/():;,.-_") if ident.namespace == "doi" else ident.value
     )
@@ -446,16 +511,29 @@ def openalex(
         "abstract_inverted_index"
     )
     url = f"https://api.openalex.org/works/{name}?select={fields}"
+    asked = (ident.namespace.value, ident.value)
+    before = requests.lib.registry.clearances()
     try:
-        data = requests.read(
-            url, limit=4 * 1024**2, source="doi", pace="openalex", hosts=OPENALEX, mode=mode
-        )
+        with requests.answer(
+            url,
+            limit=4 * 1024**2,
+            source="doi",
+            pace="openalex",
+            hosts=OPENALEX,
+            mode=mode,
+        ) as data:
+            record = _openalex_record(data, ident)
+            claim = RETRACTED if record["is_retracted"] else None
+            heed(requests.lib, asked, openalex_names(record), claim, before)
+            return record
     except LibraryError as exc:
-        if exc.code == "challenge":
-            requests.note("openalex_challenged")  # not asked again for this work
         if exc.code != "not_found":
             raise
         return None
+
+
+def _openalex_record(data: bytes, ident: PaperIdentifier) -> dict[str, Any]:
+    """OpenAlex's answer about ``ident``; a record of another work is refused."""
     try:
         record = dict(json.loads(data))
     except (ValueError, TypeError) as exc:
@@ -466,10 +544,22 @@ def openalex(
     except ValueError as exc:
         raise LibraryError("metadata_conflict", "Unidentified OpenAlex result") from exc
     require(observed == ident, "metadata_conflict")
-    if record.get("is_retracted") is True:
-        raise Withdrawn("OpenAlex marks the work as retracted")
-    require(record.get("is_retracted") is False, "invalid_page")
+    require(isinstance(record.get("is_retracted"), bool), "invalid_page")
     return record
+
+
+def openalex_names(record: dict[str, Any]) -> list[tuple[str, str]]:
+    """The identifiers of one OpenAlex record: what it says holds for the paper under each. An
+    arXiv number is left to arXiv."""
+    names = []
+    for field in ("doi", "id"):
+        try:
+            ident = parse_identifier(record.get(field) or "")
+        except ValueError:
+            continue
+        if ident.namespace in (Namespace.DOI, Namespace.OPENALEX):
+            names.append((ident.namespace.value, ident.value))
+    return names
 
 
 def _abstract(index: Any) -> str | None:
@@ -627,7 +717,7 @@ def _openreview(requests: Requests, ident: PaperIdentifier) -> Plan:
     require(openreview.visible(note), "not_public")
     if openreview.withdrawn(note):
         # one submission, not the paper: an arXiv or published edition stands on its own
-        raise Withdrawn("OpenReview: the submission is withdrawn", paper=False)
+        raise Withdrawn(SUBMISSION_WITHDRAWN)
     observed = openreview_facts(note, ident)
     if not openreview.public(note):
         return Plan(str(ident), [], facts=observed, unavailable="not_public")
@@ -659,12 +749,83 @@ def openreview_facts(note: dict[str, Any], ident: PaperIdentifier) -> SourceFact
 # -- preprints and titles -------------------------------------------------------------------
 
 
+_TAG = re.compile(r"</?[A-Za-z][^<>]*>")
+_TEX_ACCENT = re.compile(r"""\\["'`^~=.]\s*\{?\\?([A-Za-z])\}?|\\[cvuHkrbd]\s*\{\\?([A-Za-z])\}""")
+
+
+def _bare(text: str) -> str:
+    """Without case, accents and compatibility forms."""
+    text = unicodedata.normalize("NFKD", text)
+    return "".join(c for c in text if not unicodedata.combining(c)).casefold()
+
+
+def _unmarked(text: str) -> str:
+    """A title or name without the markup its source writes: OpenAlex keeps HTML, arXiv TeX accents."""
+    return _TEX_ACCENT.sub(lambda m: m[1] or m[2], _TAG.sub("", html.unescape(text)))
+
+
+def _fold(text: str) -> str:
+    return _bare(_unmarked(text))
+
+
 def _words(text: str) -> set[str]:
-    return {w for w in re.findall(r"\w+", text.casefold()) if len(w) > 1}
+    return {w for w in re.findall(r"\w+", _fold(text)) if len(w) > 1}
 
 
 def _plain(title: str) -> str:
-    return re.sub(r"\W+", "", unicodedata.normalize("NFKC", title).casefold())
+    return re.sub(r"\W+", "", _fold(title))
+
+
+_SUFFIXES = frozenset(("jr", "sr", "ii", "iii", "iv"))
+
+
+def _names(person: str) -> list[list[str]]:
+    """The words of a name without a suffix. A short one in capitals is a family name ("Wei LI")
+    or, in a second reading, joined initials ("AK Lovelace")."""
+    text = unicodedata.normalize("NFKC", _unmarked(person))
+    family, _, given = text.partition(",")
+    if any(_bare(word) not in _SUFFIXES for word in re.findall(r"\w+", given)):
+        text = f"{given} {family}"  # "Lovelace, Ada", but not "Ada Lovelace, Jr."
+    readings: list[list[str]] = []
+    for joined in (False, True):
+        names: list[str] = []
+        for word in re.findall(r"\w+", text):
+            initials = joined and len(word) < 4 and word.isupper() and not text.isupper()
+            if not names or _bare(word) not in _SUFFIXES:
+                names += _bare(word) if initials else [_bare(word)]
+        if names not in readings:
+            readings.append(names)
+    return readings
+
+
+def _one_person(name: str, other: str) -> bool:
+    """Whether both can name one person ("Ada Lovelace", "Lovelace, A. K.", "AK Lovelace Jr.")."""
+    ones, twos = _names(name), _names(other)
+    return any(
+        _alike(one, two, last=one != ones[0] or two != twos[0]) for one in ones for two in twos
+    )
+
+
+def _alike(one: list[str], two: list[str], *, last: bool) -> bool:
+    """Whether these are the words of one name: they share one that is the last full word of
+    either, as a family name is (``last``: of both), and those of one are in the other, or
+    initials of them, in the same order. That may begin with the family name, and words may be
+    left out."""
+    if 1 in (len(one), len(two)):
+        return one[-1:] == two[-1:]
+    full = [[w for w in words if len(w) > 1] for words in (one, two)]
+    ends = {*full[0][-1:], *full[1][-1:]}
+    if not set(full[0]) & set(full[1]) & ends or (last and len(ends) > 1):
+        return False
+    few, many = sorted((one, two), key=len)
+    for first in range(len(many)):
+        words = many[first:] + many[:first]
+        rest = iter(words)
+        if "".join(few) == "".join(words) or all(
+            any(a == b or (1 in (len(a), len(b)) and a[0] == b[0]) for b in rest) for a in few
+        ):
+            return True
+    return False
 
 
 def _arxiv_id(url: str | None) -> str | None:
@@ -676,44 +837,103 @@ def _arxiv_id(url: str | None) -> str | None:
 
 
 def preprint(
-    requests: Requests, ident: PaperIdentifier, title: str, author: str, providers: list[str]
-) -> tuple[str | None, str | None]:
+    requests: Requests,
+    ident: PaperIdentifier,
+    title: str,
+    author: str,
+    recorded: list[str],
+    providers: list[str],
+) -> tuple[str | None, list[str], str | None]:
     """The arXiv identifier (without version) of a preprint of this work, if one is found: by the
-    library's own aliases, then OpenAlex's locations, then an arXiv search for the same title. The
-    second value says why the title search was not made."""
+    library's own aliases, then OpenAlex's locations, then an arXiv search for the same title. What
+    the last two name must not disagree with arXiv's own record. ``recorded``: the authors that an
+    earlier answer of the source named. The second value are the papers passed over because arXiv
+    has withdrawn them, the third why the title search was not made."""
     reg = requests.lib.registry
     if pid := reg.resolve_paper(ident.namespace.value, ident.value):
         paper = reg.get_paper(pid) or {}
         if known := paper.get("identifiers", {}).get("arxiv"):
-            return str(known[0]), None
+            return str(known[0]), [], None
+    named: list[str] = []
+    located: list[str] = []
     if (
         ident.namespace in (Namespace.DOI, Namespace.OPENALEX)
         and "doi" in providers
-        and not requests.noted("openalex_challenged")
+        and not requests.barred("openalex")
     ):
         try:
             record = openalex(requests, ident, mode="explore") or {}
-        except LibraryError as exc:
-            if exc.code != "challenge":
+        except LibraryError:
+            if not requests.barred("openalex"):
                 raise
             record = {}  # the title search is a route of its own
+        if record:
+            named = openalex_facts(record, ident).authors
         observed = facts.text(record.get("title"), 1000)
         require(not observed or not title or _plain(observed) == _plain(title), "metadata_conflict")
         for where in record.get("locations") or []:
-            for url in (where.get("landing_page_url"), where.get("pdf_url")):
-                if url and "arxiv.org/" in url and (base := _arxiv_id(url)):
-                    return base, None
+            urls = [u for u in (where.get("landing_page_url"), where.get("pdf_url")) if u]
+            located += [b for u in urls if "arxiv.org/" in u and (b := _arxiv_id(u))][:1]
+    authors = [author, *(named or recorded)]
+    evidence = digest([title, *authors])  # the next answer of the source may name others
+    unclear: list[LibraryError] = []
+    passed: list[str] = []
+
+    def stands(base: str, *again: str) -> bool:
+        def compare() -> bool:
+            return _is_preprint(requests, base, title, authors)
+
+        try:
+            if not reg.withdrawn_identifier("arxiv", base):
+                return bool(requests.once("preprint_compared", [base, evidence, *again], compare))
+        except Withdrawn:
+            pass  # that paper, not the work that it may be a copy of
+        except LibraryError as exc:
+            if exc.code != "invalid_page":
+                raise
+            unclear.append(exc)  # says nothing about the paper: other candidates come first
+            return False
+        if base not in passed:
+            passed.append(base)
+        return False
+
+    for base in located:
+        if stands(base):
+            return base, passed, None
     if not requests.may_explore():
-        return None, "exploration_ended"
-    return _search(requests, title, author), None
+        return None, passed, "exploration_ended"
+    for base in requests.once(
+        "title_searched", [evidence], lambda: _search(requests, title, authors)
+    ):
+        if stands(base, "its title was found"):  # maybe not what its record said before
+            return base, passed, None
+    if unclear:
+        raise unclear[0]  # asked again later
+    return None, passed, None
 
 
-def _search(requests: Requests, title: str, author: str) -> str | None:
+def _is_preprint(requests: Requests, base: str, title: str, authors: list[str]) -> bool:
+    """By arXiv's own record. A preprint may carry another title or name its authors otherwise.
+    Where both differ it is another paper."""
+    try:
+        found = history(requests, base, mode="explore").facts
+    except LibraryError as exc:
+        if exc.code not in ("not_found", "metadata_conflict"):
+            raise
+        return False  # no such paper
+    return _plain(found.title or "") == _plain(title) or any(
+        _one_person(name, known) for name in found.authors for known in authors
+    )
+
+
+def _search(requests: Requests, title: str, authors: list[str]) -> list[str]:
+    """The arXiv papers with this title that share an author's name with it, if one is known."""
     words = [
         w for w in re.findall(r"[A-Za-z0-9]+", title) if len(w) > 2 and w.lower() not in STOP_WORDS
     ][:8]
     if len(words) < 2:
-        return None
+        return []
+    known = _words(" ".join(authors))
     query = dict(search_query=" AND ".join(f"ti:{w}" for w in words), max_results=10)
     data = requests.read(
         str(httpx.URL("https://export.arxiv.org/api/query", params=query)),
@@ -728,26 +948,26 @@ def _search(requests: Requests, title: str, author: str) -> str | None:
         feed = ElementTree.fromstring(data)
     except ElementTree.ParseError as exc:
         raise LibraryError("invalid_page", "Malformed metadata page") from exc
+    found = []
     for entry in feed.findall("{*}entry"):
         if _plain(entry.findtext("{*}title") or "") != _plain(title):
             continue
         names = " ".join(e.text or "" for e in entry.findall("{*}author/{*}name"))
-        if author and not _words(author) & _words(names):
+        if known and not known & _words(names):
             continue
         if base := _arxiv_id(entry.findtext("{*}id")):
-            return base
-    return None
+            found.append(base)
+    return found
 
 
 def title_on(pages: list[str], title: str) -> bool | None:
     """Whether the words of the title are on these first pages; None without a text layer."""
-    text = unicodedata.normalize("NFKC", "\n".join(pages)).casefold()
+    text = _bare("\n".join(pages))
     if not text.strip():
         return None
     text = re.sub(r"-[ \t]*\n\s*", "", text)
     body, joined = set(re.findall(r"\w+", text)), "".join(re.findall(r"\w+", text))
-    plain = unicodedata.normalize("NFKC", re.sub(r"\\[A-Za-z]+", " ", title)).casefold()
-    words = re.findall(r"\w+", plain)
+    words = re.findall(r"\w+", re.sub(r"\\[a-z]+", " ", _fold(title)))
     if not words:
         return None
     found = sum(w in body or (len(w) >= 5 and w in joined) for w in words)

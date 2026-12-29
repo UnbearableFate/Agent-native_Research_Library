@@ -309,6 +309,19 @@ def test_a_native_match_survives_an_index_miss_with_a_warning(
     assert out["summary"]["checkpoint"]["complete"]
 
 
+def test_an_unpinned_read_takes_the_native_text_of_the_newest_edition(
+    lib: Library, fake_rf: FakeRagflow, v1_bytes: bytes, v3_bytes: bytes
+) -> None:
+    """An older edition that has an index does not stand in for one that has none yet."""
+    old, new = ingest(lib, v1_bytes, f"{ARX}v1"), ingest(lib, v3_bytes, f"{ARX}v3")
+    index_version(lib, fake_rf, old["version_id"])
+    out = retrieval.read_paper(lib, new["paper_id"], page=2, project=LABEL)
+    assert (out["version_id"], out["text_source"]) == (new["version_id"], "native")
+    assert out["version_unpinned"] and out["text"] and out["read_scope"] == "sections"
+    pinned = retrieval.read_paper(lib, new["paper_id"], version_id=new["version_id"], page=2)
+    assert pinned["text"] == out["text"]
+
+
 def test_a_genuinely_unindexed_pin_is_pending_not_strict_with_zero_remote_calls(
     lib: Library, v3_bytes: bytes, forbid: Any
 ) -> None:
@@ -528,7 +541,7 @@ def test_missing_ambiguous_contradictory_and_unpinned_selectors(
     text = "\n".join(
         [
             cite(F.V3_ONLY, f"{ARX}v2", 3),  # not archived: unresolved, the quote pending
-            cite(F.V3_ONLY, ARX, 3),  # unpinned: v1 (indexed) misses, v3 is newer and unchecked
+            cite(F.V3_ONLY, ARX, 3),  # unpinned: the newest edition, though only v1 is indexed
             cite(F.V3_ONLY, f"{ARX}v1, version_id={b['version_id']}", 3),  # contradictory
             cite(F.V3_ONLY, f"{ARX}, version_id={other['version_id']}", 3),  # another paper's
             cite(F.V3_ONLY, f"{ARX}, version_id={b['version_id']}", 3),  # an explicit token
@@ -537,8 +550,7 @@ def test_missing_ambiguous_contradictory_and_unpinned_selectors(
     out = audit.audit_text(lib, text, checkpoint=True)
     by_line = {q["line"]: q for q in out["quotes"]}
     assert by_line[1]["state"] == "pending" and by_line[1]["detail"]["reason"] == "pin_not_archived"
-    assert by_line[2]["state"] == "pending"
-    assert by_line[2]["detail"]["reason"] == "newer_version_unchecked"
+    assert by_line[2]["state"] == "verified" and by_line[2]["checked_version_id"] == b["version_id"]
     assert by_line[3]["state"] == "unverifiable" and by_line[4]["state"] == "unverifiable"
     assert by_line[5]["state"] == "verified" and by_line[5]["checked_version_id"] == b["version_id"]
     kinds = [(p["kind"], p["line"], p["strict"]) for p in out["problems"]]
@@ -546,6 +558,8 @@ def test_missing_ambiguous_contradictory_and_unpinned_selectors(
     assert ("quote_version_unpinned", 2, False) in kinds
     assert ("citation_pin_invalid", 3, True) in kinds and ("citation_pin_invalid", 4, True) in kinds
     assert "quote_not_found" not in [k for k, _, _ in kinds]  # never strict on an older version
+    facts = audit._paper_facts(lib, a["paper_id"])
+    assert facts["latest_version_id"] == b["version_id"] and not facts["indexed"]
     # a second archive under the label v3 with other bytes makes the label ambiguous
     ingest(lib, F.image_only_pdf(), f"{ARX}v3", extract=False)
     amb = audit.audit_text(lib, cite(F.V3_ONLY, f"{ARX}v3", 3), evidence_mode="local_only")

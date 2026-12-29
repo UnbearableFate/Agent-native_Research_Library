@@ -17,12 +17,15 @@ from .local import local as local
 from .registration import Group as Group
 from .registration import Stored as Stored
 from .registration import Work as Work
-from .registration import catalog
+from .registration import catalog, excluded
 from .registration import screen as screen
 
+# ``registration.excluded`` for one work in a query (works alias w)
 STANDING = (
-    "NOT EXISTS (SELECT 1 FROM events x WHERE x.run=w.run AND x.kind='source_withdrawn' "
-    "AND json_extract(x.payload,'$.key')=w.id)"
+    "(SELECT x.kind FROM events x WHERE x.run=w.run "
+    "AND x.kind IN ('source_withdrawn','source_restored') "
+    "AND json_extract(x.payload,'$.key')=w.id ORDER BY x.rowid DESC LIMIT 1) "
+    "IS NOT 'source_withdrawn'"
 )
 CITABLE = (
     "SELECT 1 FROM events e JOIN works w ON w.run=e.run AND w.id=json_extract(e.payload,'$.key') "  # noqa: S608
@@ -33,16 +36,12 @@ CITABLE = (
 
 
 def settle(lib: Library, c: Any, run: str) -> dict[str, str]:
-    """Apply newly listed withdrawals to every edition and its substitutes, once."""
-    gone = dict(
-        c.execute(
-            "SELECT json_extract(payload,'$.key'),json_extract(payload,'$.reason') FROM events "
-            "WHERE run=? AND kind='source_withdrawn'",
-            (run,),
-        ).fetchall()
-    )
+    """Bring the task in line with the library's list of withdrawals, for every edition and its
+    substitutes: newly listed works leave it, those no longer listed come back, and the reason of
+    the others is a notice that stands. A withdrawn submission is on no list and stays out."""
+    gone = excluded(c, run)
     papers, identifiers = lib.registry.withdrawn_marks()
-    if not identifiers:
+    if not identifiers and not gone:
         return gone
     listed: dict[str, str] = {}
     for key, identifier, paper in c.execute(
@@ -61,7 +60,15 @@ def settle(lib: Library, c: Any, run: str) -> dict[str, str]:
     for key, reason in listed.items():
         if key not in gone:
             exclude(c, run, key, reason)
-            gone[key] = reason
+        elif gone[key] in (reason, sources.SUBMISSION_WITHDRAWN):
+            continue
+        else:
+            log(c, run, "source_withdrawn", key=key, reason=reason)
+        gone[key] = reason
+    for key in sorted(gone.keys() - listed.keys()):
+        if gone[key] != sources.SUBMISSION_WITHDRAWN:
+            restore(c, run, key)
+            del gone[key]
     return gone
 
 
@@ -79,6 +86,17 @@ def exclude(c: Any, run: str, key: str, reason: str) -> None:
     c.execute(
         "UPDATE works SET state='unavailable',error='withdrawn',retry=0 WHERE run=? AND id=? "
         "AND state IN ('pending','active','retry_wait','unavailable')",
+        (run, key),
+    )
+    c.execute("UPDATE runs SET epoch=epoch+1 WHERE id=?", (run,))
+
+
+def restore(c: Any, run: str, key: str) -> None:
+    """Fetched again unless its original is there."""
+    log(c, run, "source_restored", key=key)
+    c.execute(
+        "UPDATE works SET state='pending',error=NULL,retry=0 WHERE run=? AND id=? "
+        "AND state='unavailable'",
         (run, key),
     )
     c.execute("UPDATE runs SET epoch=epoch+1 WHERE id=?", (run,))

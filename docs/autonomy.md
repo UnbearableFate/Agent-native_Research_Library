@@ -2,7 +2,7 @@
 
 Direct answers, local reads and confirmed-only refresh require no dispatch grants. See [acquisition](acquisition.md) for the separate supervisor contract. A capability is not authorization.
 
-Before a registry change quiesce clients and workers and back up the registry with SQLite backup plus archive and configuration. Verify a restored copy separately. Migration 0016 creates the working receipt table on registry open and preserves any receipts already present. There is no separate installation step. Upgrade the supervisor and other writers together. Do not transfer validation clearance or operational state. Revalidate locally after transfer.
+Before a registry change quiesce clients and workers and back up the registry with SQLite backup plus archive and configuration. Verify a restored copy separately. The library owner [upgrades the registry](deployment.md#upgrade-an-existing-library) in a step of its own; opening it never does. Migration 0016 creates the working receipt table and preserves any receipts already present. Upgrade the supervisor and other writers together. Do not transfer validation clearance or operational state. Revalidate locally after transfer.
 
 Drafts, personal working sets and the managed public query cache need no YAML permission switches. A draft is not a confirmation. Working receipts are scoped to the submitting UID, not the project name alone.
 

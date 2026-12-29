@@ -1,6 +1,7 @@
 [Unit]
 Description=Research Library authenticated transfer supervisor
-ConditionHost=@HOST@
+ConditionHost=|@HOST@
+ConditionHost=|@HOST@.*
 After=anrl-worker.service
 
 [Service]

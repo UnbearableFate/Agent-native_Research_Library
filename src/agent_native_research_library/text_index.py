@@ -5,7 +5,10 @@ from __future__ import annotations
 
 import re
 import sqlite3
+import time
+from collections import Counter
 from collections.abc import Iterator
+from itertools import islice
 from typing import Any
 
 from .errors import LibraryError
@@ -18,6 +21,10 @@ SOURCE_KINDS = frozenset({"paper", "blog", "repo_doc", "web_doc"})
 _CJK = r"\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff"
 _TOKENS = re.compile(rf"[{_CJK}]+|(?:(?![{_CJK}])\w)+")
 _CJK_RUN = re.compile(rf"^[{_CJK}]+$")
+# Passages per write transaction (a fraction of a second), and the pause that lets waiting
+# writers in between two of them: they give up after registry.BUSY_TIMEOUT_MS.
+BATCH = 5000
+PAUSE_S = 0.1
 
 
 def _terms(text: str) -> Iterator[str]:
@@ -36,17 +43,22 @@ def _has_fts(conn: sqlite3.Connection) -> bool:
     )
 
 
+def _missing(conn: sqlite3.Connection) -> str:
+    """SQL: the text of version ``v`` is not, or not completely, indexed."""
+    passages = "SELECT 1 FROM text_passages t WHERE t.version_id=v.version_id"
+    unsearchable = (
+        f" OR EXISTS ({passages} AND NOT EXISTS (SELECT 1 FROM text_passages_fts WHERE rowid=t.id))"  # noqa: S608
+    )
+    return (
+        f"(v.state<>'indexed' OR NOT EXISTS ({passages}){unsearchable if _has_fts(conn) else ''})"
+    )
+
+
 def missing_versions(lib: Library) -> list[sqlite3.Row]:
     with lib.registry.read() as conn:
-        missing = "NOT EXISTS (SELECT 1 FROM text_passages t WHERE t.version_id=v.version_id)"
-        if _has_fts(conn):
-            missing += (
-                " OR EXISTS (SELECT 1 FROM text_passages t WHERE t.version_id=v.version_id "
-                "AND NOT EXISTS (SELECT 1 FROM text_passages_fts WHERE rowid=t.id))"
-            )
         return conn.execute(
             "SELECT v.version_id,v.digest FROM versions v WHERE v.media_type IN ('text/plain','text/markdown') "  # noqa: S608 -- fixed predicates
-            f"AND v.digest IS NOT NULL AND ({missing}) ORDER BY v.created_at,v.rowid"
+            f"AND v.digest IS NOT NULL AND {_missing(conn)} ORDER BY v.created_at,v.rowid"
         ).fetchall()
 
 
@@ -60,60 +72,71 @@ def body(lib: Library, version: dict[str, Any]) -> str:
         ) from exc
 
 
-def index_version(lib: Library, version_id: str, *, if_needed: bool = False) -> None:
+def _passages(source: str) -> Iterator[tuple[int, int, str]]:
+    """Line number, character offset and text of every passage."""
+    offset = 0
+    # An empty passage records successful indexing for whitespace-only snapshots.
+    lines = source.split("\n") if source.strip() else [""]
+    for number, line in enumerate(lines, 1):
+        for start in range(0, max(1, len(line)), 700):
+            content = line[start : start + 700]
+            if len(lines) == 1 or content.strip():
+                yield number, offset + start, content
+        offset += len(line) + 1
+
+
+def index_version(lib: Library, version_id: str) -> None:
+    """Index a snapshot that is not, in short transactions, one process at a time. Its state says
+    ``indexed``, and searches see it, only after the last one: after a crash the retried import,
+    or ``reindex``, starts over."""
     version = lib.registry.get_version(version_id)
     if not version or not version["digest"] or version["media_type"] not in TEXT_TYPES:
         raise LibraryError("invalid_version", "text index requires an archived UTF-8 snapshot")
-    if if_needed and version["state"] == "indexed":
-        return
-    source = body(lib, version)
-    with lib.registry.write() as conn:
-        if (
-            if_needed
-            and conn.execute(
-                "SELECT state FROM versions WHERE version_id=?", (version_id,)
-            ).fetchone()[0]
-            == "indexed"
-        ):
-            return
-        use_fts = _has_fts(conn)
-        if use_fts:
-            conn.execute(
-                "DELETE FROM text_passages_fts WHERE rowid IN "
-                "(SELECT id FROM text_passages WHERE version_id=?)",
-                (version_id,),
-            )
-        conn.execute("DELETE FROM text_passages WHERE version_id=?", (version_id,))
-        offset = 0
-        # An empty passage records successful indexing for whitespace-only snapshots.
-        lines = source.split("\n") if source.strip() else [""]
-        for line_num, line in enumerate(lines, 1):
-            for start in range(0, max(1, len(line)), 700):
-                content = line[start : start + 700]
-                if len(lines) != 1 and not content.strip():
-                    continue
-                row = conn.execute(
-                    "INSERT INTO text_passages(version_id,line_number,char_offset,body) VALUES (?,?,?,?)",
-                    (version_id, line_num, offset + start, content),
-                )
-                if use_fts:
-                    conn.execute(
-                        "INSERT INTO text_passages_fts(rowid,tokens) VALUES(?,?)",
-                        (row.lastrowid, " ".join(_terms(content))),
+    passages = _passages(body(lib, version))
+    with lib.exclusive("text-index"):
+        batch, first = list(islice(passages, BATCH)), True
+        while batch:
+            rest = list(islice(passages, BATCH))
+            with lib.registry.write() as conn:
+                use_fts = _has_fts(conn)
+                if first:
+                    if not conn.execute(
+                        f"SELECT 1 FROM versions v WHERE v.version_id=? AND {_missing(conn)}",  # noqa: S608
+                        (version_id,),
+                    ).fetchone():
+                        return  # done, maybe by a process this one waited for
+                    if use_fts:
+                        conn.execute(
+                            "DELETE FROM text_passages_fts WHERE rowid IN "
+                            "(SELECT id FROM text_passages WHERE version_id=?)",
+                            (version_id,),
+                        )
+                    conn.execute("DELETE FROM text_passages WHERE version_id=?", (version_id,))
+                for number, offset, content in batch:
+                    row = conn.execute(
+                        "INSERT INTO text_passages(version_id,line_number,char_offset,body) VALUES (?,?,?,?)",
+                        (version_id, number, offset, content),
                     )
-            offset += len(line) + 1
-        conn.execute(
-            "UPDATE versions SET state='indexed', updated_at=? WHERE version_id=?",
-            (utcnow(), version_id),
-        )
+                    if use_fts:
+                        conn.execute(
+                            "INSERT INTO text_passages_fts(rowid,tokens) VALUES(?,?)",
+                            (row.lastrowid, " ".join(_terms(content))),
+                        )
+                conn.execute(
+                    "UPDATE versions SET state=?, updated_at=? WHERE version_id=?",
+                    ("archived" if rest else "indexed", utcnow(), version_id),
+                )
+            if rest:
+                time.sleep(PAUSE_S)
+            batch, first = rest, False
 
 
 def in_scope(conn: sqlite3.Connection, filters: dict[str, Any]) -> bool:
-    """Whether a snapshot passage with text passes these search filters (a local corpus in
-    scope). The empty passage that marks a whitespace-only snapshot as indexed is no corpus."""
+    """Whether a passage with text of an indexed snapshot passes these search filters (a local
+    corpus in scope). The empty passage that marks a whitespace-only snapshot is no corpus."""
     sql = (
         "SELECT 1 FROM text_passages t JOIN versions v ON v.version_id=t.version_id "  # noqa: S608
-        "JOIN papers p ON p.paper_id=v.paper_id WHERE t.body <> '' "
+        "JOIN papers p ON p.paper_id=v.paper_id WHERE t.body <> '' AND v.state='indexed' "
         f"AND p.paper_id NOT IN ({WITHDRAWN_PAPERS}) "  # constant
     )
     args: list[Any] = []
@@ -133,19 +156,27 @@ def in_scope(conn: sqlite3.Connection, filters: dict[str, Any]) -> bool:
 
 
 def matches(
-    lib: Library, query: str, filters: dict[str, Any], limit: int
+    lib: Library,
+    terms: list[str],
+    filters: dict[str, Any],
+    limit: int,
+    *,
+    per_version: int,
+    allowed: set[str] | None = None,
 ) -> tuple[list[dict[str, Any]], str]:
-    terms = list(dict.fromkeys(_terms(query)))[:64]
+    """The best passages for these words, at most ``per_version`` of one snapshot, so that a long
+    text does not hide the others; with ``allowed`` only of these papers."""
     with lib.registry.read() as conn:
+        conn.execute("BEGIN")  # one snapshot: a new build of a text uses passage numbers again
         use_fts = _has_fts(conn)
         method = "fts5" if use_fts else "literal"
         if not terms:
             return [], method
-        sql = (
-            "SELECT t.*,v.paper_id,v.media_type,v.source_url,v.version_label,p.source_kind "
+        source = (
             "FROM text_passages t JOIN versions v ON v.version_id=t.version_id "
             "JOIN papers p ON p.paper_id=v.paper_id "
         )
+        sql = "SELECT t.id,t.version_id,v.paper_id " + source  # small rows: all matches are sorted
         args: list[Any] = []
         if use_fts:
             sql += "JOIN text_passages_fts ON text_passages_fts.rowid=t.id WHERE text_passages_fts MATCH ? "
@@ -153,7 +184,7 @@ def matches(
         else:
             sql += "WHERE (" + " OR ".join("instr(lower(t.body),?)" for _ in terms) + ") "
             args.extend(terms)
-        sql += f"AND p.paper_id NOT IN ({WITHDRAWN_PAPERS}) "
+        sql += f"AND v.state='indexed' AND p.paper_id NOT IN ({WITHDRAWN_PAPERS}) "
         if filters.get("project"):
             sql += "AND EXISTS (SELECT 1 FROM observations o WHERE o.paper_id=p.paper_id AND o.project=?) "
             args.append(filters["project"])
@@ -164,8 +195,25 @@ def matches(
         if filters.get("source_kind"):
             sql += "AND p.source_kind=? "
             args.append(filters["source_kind"])
-        sql += ("ORDER BY rank,t.id " if use_fts else "ORDER BY t.id ") + "LIMIT ?"
-        rows = conn.execute(sql, [*args, limit]).fetchall()
+        chosen: list[int] = []
+        taken: Counter[str] = Counter()
+        for r in conn.execute(sql + ("ORDER BY rank,t.id" if use_fts else "ORDER BY t.id"), args):
+            if taken[r["version_id"]] == per_version or (
+                allowed is not None and r["paper_id"] not in allowed
+            ):
+                continue
+            taken[r["version_id"]] += 1
+            chosen.append(r["id"])
+            if len(chosen) == limit:
+                break
+        rows = [
+            conn.execute(
+                "SELECT t.*,v.paper_id,v.media_type,v.source_url,v.version_label,p.source_kind "  # noqa: S608 -- fixed joins
+                f"{source}WHERE t.id=?",
+                (passage,),
+            ).fetchone()
+            for passage in chosen
+        ]
     hits = []
     for rank, r in enumerate(rows, 1):
         hits.append(

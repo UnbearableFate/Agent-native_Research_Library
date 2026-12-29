@@ -15,8 +15,10 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from agent_native_research_library import maintenance
+from agent_native_research_library.acquisition import ledger
 from agent_native_research_library.config import Config, load_config
 from agent_native_research_library.library import Library
+from agent_native_research_library.registry import require_current
 from agent_native_research_library.storage import hash_file
 
 SETTINGS = Path(os.environ.get("RESEARCH_LIBRARY_CONFIG", "/etc/anrl/config.yaml"))
@@ -131,6 +133,28 @@ def preflight(*, reader: bool = False) -> Config:
     return cfg
 
 
+def check_release(cfg: Config) -> None:
+    """This release can open the registry and the acquisition ledger of this library. Each has an
+    offline upgrade of its own. Read only."""
+    with closing(sqlite3.connect(cfg.registry_file.as_uri() + "?mode=ro", uri=True)) as c:
+        require_current(c)
+        [(library,)] = c.execute("SELECT value FROM library_meta WHERE key='library_id'")
+    db = cfg.home / "acquisition-v2" / "ledger.sqlite"
+    if not db.exists():
+        return
+    with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as c:
+        installed = c.execute("SELECT library,format FROM installation").fetchall()
+    require(
+        [x for x, _ in installed] == [library],
+        f"The acquisition ledger is not the one of library {library}: restore the matching one",
+    )
+    require(
+        installed[0][1] == ledger.FORMAT,
+        f"The acquisition ledger has format {installed[0][1]} and this release needs {ledger.FORMAT}. "
+        "An older one takes `research-library-host upgrade-ledger` of this release (docs/acquisition.md)",
+    )
+
+
 def registry_snapshot(lib: Library, dest: Path) -> Path:
     # Do not copy metadata or hash the entire live archive every hour.
     stamp = datetime.now(UTC).strftime(STAMP)
@@ -168,23 +192,9 @@ def rehearse(lib: Library, snap: Path, scratch: Path, full: bool) -> dict:
     cfg.library.home = scratch
     cfg.library.registry_path = None
     copy = Library(cfg)
-    report = maintenance.verify_archive(copy)
+    report = maintenance.verify_archive(copy)  # with the accepted files not imported yet
     require(report["ok"], "Restored archive failed verification")
-    # Accepted items may still be in the inbox, or already archived before binding a version.
-    with copy.registry.read() as c:
-        pending = c.execute("""SELECT DISTINCT s.digest FROM survey_items s WHERE s.digest IS NOT NULL
-            AND NOT EXISTS (SELECT 1 FROM versions v WHERE v.digest=s.digest)""").fetchall()
-    for (digest,) in pending:
-        paths = [
-            cfg.archive_dir / "survey-inbox" / digest,
-            copy.archive.artifact_path(digest, "application/pdf"),
-            copy.archive.artifact_path(digest, "text/plain"),
-        ]
-        require(
-            any(p.is_file() and hash_file(p) == digest for p in paths),
-            "Missing or corrupt survey item",
-        )
-    result.update(archive="ok", artifacts=report["artifacts"], pending=len(pending))
+    result.update(archive="ok", artifacts=report["artifacts"], pending=report["pending"])
     return result
 
 
@@ -272,20 +282,25 @@ def snapshot(lib: Library, tier: str, root: Path, imports: Path | None = None) -
             snap = Path(result["path"])
         else:
             snap = registry_snapshot(lib, stage)
+        extra: dict[str, str] = {}
         if tier == "daily":
-            # Imports are ancillary staging, never a substitute for the consistent survey inbox.
-            subprocess.run(  # noqa: S603 -- fixed binary and host paths
+            # Imports are ancillary staging, never a substitute for the consistent survey inbox:
+            # a member's private directory (23) or a file removed meanwhile (24) is left out.
+            code = subprocess.run(  # noqa: S603 -- fixed binary and host paths
                 [
                     "/usr/bin/rsync",
                     "-rt",
+                    "--chmod=u+rwX",
                     "--no-links",
                     "--no-specials",
                     "--no-devices",
                     str(imports or lib.cfg.home.parent / "imports") + "/",
                     str(snap / "imports") + "/",
                 ],
-                check=True,
-            )
+                check=False,
+            ).returncode
+            require(code in (0, 23, 24), f"Copying the imports failed: rsync exit {code}")
+            extra["imports"] = "partial" if code else "ok"
         # A WAL source can leave the snapshot in WAL mode. Publish a portable single file.
         with closing(sqlite3.connect(snap / "registry.sqlite3")) as db:
             require(
@@ -293,7 +308,9 @@ def snapshot(lib: Library, tier: str, root: Path, imports: Path | None = None) -
                 "Snapshot journal mode",
             )
         info = rehearse(lib, snap, stage / "restore-test", full)
-        info.update(tier=tier, stamp=snap.name, digest=hash_file(snap / "registry.sqlite3"))
+        info.update(
+            tier=tier, stamp=snap.name, digest=hash_file(snap / "registry.sqlite3"), **extra
+        )
         (snap / "verified.json").write_text(json.dumps(info, indent=2))
         final = root / snap.name
         require(not final.exists(), "Backup timestamp collision")
@@ -307,12 +324,14 @@ def snapshot(lib: Library, tier: str, root: Path, imports: Path | None = None) -
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("role", choices=["reader", "worker", *TIERS])
+    parser.add_argument("role", choices=["reader", "worker", "release", *TIERS])
     role = parser.parse_args().role
     os.umask(0o077)
     cfg = preflight(reader=role == "reader")
-    if role in ("reader", "worker"):
-        return  # systemd ExecStartPre only
+    if role == "release":  # before a release is switched to
+        check_release(cfg)
+    if role in ("reader", "worker", "release"):
+        return
     key = TIERS[role][0]
     dest = Path(os.environ[key])
     require(dest.is_absolute(), "Expected absolute backup destination")

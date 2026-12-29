@@ -1,8 +1,7 @@
-"""Standalone Typer app: ``passport`` and ``bibtex`` export commands.
+"""The ``export`` commands of the main CLI, whose ``--config`` arrives as the context object.
 
-Mount it from the main CLI with ``app.add_typer(export_cli.app, name="export")`` or run it
-directly. Failures exit 1 with a stable error code; nothing is written on a failed validation
-except a ``*-INVALID`` directory kept for inspection.
+Failures exit 1 with a stable error code; nothing is written on a failed validation except a
+``*-INVALID`` directory kept for inspection.
 """
 
 from __future__ import annotations
@@ -31,7 +30,6 @@ app = typer.Typer(
     help="Export library papers as an ARS Material Passport snapshot, BibTeX, or a read-only PDF folder.",
 )
 
-ConfigOpt = Annotated[Path | None, typer.Option("--config", help="config.yaml")]
 QuestionOpt = Annotated[
     str | None, typer.Option("--question", "-q", help="research question (top-N papers)")
 ]
@@ -102,6 +100,7 @@ def _ars_roots(given: list[Path] | None) -> list[Path]:
 
 @app.command()
 def passport(
+    ctx: typer.Context,
     out: Annotated[
         Path | None,
         typer.Option("--out", help="export root; a timestamped subdirectory is created in it"),
@@ -147,12 +146,11 @@ def passport(
     ] = False,
     bibtex: Annotated[bool, typer.Option("--bibtex", help="also write references.bib")] = False,
     timeout: Annotated[float, typer.Option(help="validator timeout, seconds")] = 120.0,
-    config: ConfigOpt = None,
     json_out: JsonOpt = False,
 ) -> None:
     """Export a passport.yaml + rejection_log.yaml + export_manifest.json snapshot."""
     try:
-        cfg = load_config(config)
+        cfg = load_config(ctx.obj)
         lib = Library(cfg)
         params = _params(
             question, paper, paper_file, project, year_from, year_to, observed_since,
@@ -197,6 +195,7 @@ def passport(
 
 @app.command()
 def bibtex(
+    ctx: typer.Context,
     out: Annotated[
         Path | None, typer.Option("--out", help="new .bib file (never overwritten); default stdout")
     ] = None,
@@ -210,11 +209,10 @@ def bibtex(
     observed_until: Annotated[str | None, typer.Option(help="YYYY-MM-DD")] = None,
     cap: Annotated[int, typer.Option(help="candidate cap for --question (max 50)")] = 20,
     dataset: Annotated[str | None, typer.Option(help="dataset name (default: primary)")] = None,
-    config: ConfigOpt = None,
 ) -> None:
     """Write BibTeX from registry metadata; keys equal the passport citation_key values."""
     try:
-        lib = Library(load_config(config))
+        lib = Library(load_config(ctx.obj))
         params = _params(
             question, paper, paper_file, project, year_from, year_to, observed_since,
             observed_until, cap, dataset,
@@ -238,12 +236,15 @@ def bibtex(
         )
     for o in sel.omissions:
         typer.echo(f"omitted {o.paper_id or o.requested_id}: {o.reason} {o.detail or ''}", err=True)
+    for w in sel.warnings:
+        typer.echo(f"warning: {w}", err=True)
     if out is not None:
         typer.echo(f"wrote {out}", err=True)
 
 
 @app.command()
 def pdfs(
+    ctx: typer.Context,
     dest: Annotated[Path, typer.Argument(help="new or previously exported directory")],
     question: QuestionOpt = None,
     paper: PaperOpt = None,
@@ -259,14 +260,13 @@ def pdfs(
         bool, typer.Option(help="remove files this export made earlier that are no longer selected")
     ] = False,
     json_out: JsonOpt = False,
-    config: ConfigOpt = None,
 ) -> None:
     """Copy archived PDFs into a read-only directory (names + INDEX) to read on another machine.
 
     Pull it one-way, e.g. ``rsync -a --delete host:dir/ ~/Papers/``. Never writes into the library.
     """
     try:
-        lib = Library(load_config(config))
+        lib = Library(load_config(ctx.obj))
         params = _params(
             question, paper, paper_file, project, year_from, year_to, observed_since,
             observed_until, cap, dataset,
@@ -288,11 +288,5 @@ def pdfs(
         for om in report["omitted_by_selection"]:
             who = om.get("paper_id") or om.get("requested_id")
             typer.echo(f"omitted {who}: {om['reason']} {om.get('detail') or ''}", err=True)
-
-
-def main() -> None:
-    app()
-
-
-if __name__ == "__main__":
-    main()
+        for w in report["warnings"]:
+            typer.echo(f"warning: {w}", err=True)

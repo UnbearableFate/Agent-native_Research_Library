@@ -13,83 +13,235 @@ import os
 import re
 import shutil
 import sqlite3
+import tempfile
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from . import text_index
-from .library import MOVED_TO_FILE, Library, LibraryError
+from .config import Config
+from .library import MOVED_TO_FILE, Library, LibraryError, unix_uid
 from .ragflow import RagflowError
-from .registry import _relocation, checked_migrations
+from .registry import (
+    OWNERS,
+    Registry,
+    _refuse_if_moved,
+    _relocation,
+    copy_registry,
+    how_to_upgrade,
+    pending_migrations,
+    require_current,
+)
 from .schemas import VersionState, utcnow
 from .service import known_failure, retry_job
-from .storage import Archive, hash_file
-from .survey_intake import _inbox
+from .storage import (
+    DIGEST_RE,
+    Archive,
+    _fsync_path,
+    check_home,
+    data_dir,
+    data_file,
+    hash_file,
+    shared,
+)
+from .survey_intake import INBOX, _inbox
 
 MANIFEST = "manifest.json"
 
 
-def verify_archive(lib: Library, only: set[str] | None = None) -> dict[str, Any]:
-    """Re-hash archived files (all, or just the digests in ``only``) and compare with the registry.
-    Read-only."""
-    with lib.registry.read() as c:
-        rows = c.execute(
-            "SELECT version_id, digest, media_type FROM versions WHERE digest IS NOT NULL"
-        ).fetchall()
-    missing: list[str] = []
-    corrupt: list[str] = []
-    digests = {(r["digest"], r["media_type"]) for r in rows if only is None or r["digest"] in only}
-    for d, media_type in sorted(digests):
-        p = lib.archive.artifact_path(d, media_type)
-        if not p.is_file():
-            missing.append(d)
-        elif hash_file(p) != d:
-            corrupt.append(d)
+def _originals(c: sqlite3.Connection) -> list[tuple[str, str | None]]:
+    """Digest and media type of what each version archived, and of the accepted files that no
+    worker has imported yet (no media type)."""
+    return [
+        (r[0], r[1])
+        for r in c.execute(
+            "SELECT digest, media_type FROM versions WHERE digest IS NOT NULL UNION ALL "
+            "SELECT DISTINCT digest, NULL FROM survey_items JOIN jobs USING(job_id) "
+            "WHERE digest IS NOT NULL AND state!='succeeded'"
+        )
+    ]
+
+
+def _places(home: Path, digest: str, media_type: str | None) -> list[Path]:
+    """Where an original can lie, in the order in which a worker takes it: an accepted file waits
+    in the inbox, or was archived before a crash."""
+    archive = Archive(home)
+    kinds = [media_type] if media_type else ["application/pdf", "text/plain"]
+    inbox = [] if media_type else [home / "archive" / INBOX / digest]
+    return inbox + [archive.artifact_path(digest, kind) for kind in kinds]
+
+
+def _check_files(home: Path, originals: list[tuple[str, str | None]]) -> dict[str, Any]:
+    """Re-hash these originals in the library, or the copy of one, at ``home``."""
+    missing: set[str] = set()
+    corrupt: set[str] = set()
+    distinct = set(originals)
+    for digest, media_type in distinct:
+        for path in _places(home, digest, media_type):
+            if not path.is_file():  # a worker passes over anything else as well
+                continue
+            try:
+                sound = hash_file(path) == digest
+            except FileNotFoundError:  # a worker just moved it to the next place
+                continue
+            if not sound:
+                corrupt.add(digest)
+            break
+        else:
+            missing.add(digest)
     return {
-        "artifacts": len(digests),
-        "versions": len(rows),
-        "missing": missing,
-        "corrupt": corrupt,
+        "artifacts": sum(media_type is not None for _, media_type in distinct),
+        "versions": sum(media_type is not None for _, media_type in originals),
+        "pending": sum(media_type is None for _, media_type in distinct),
+        "missing": sorted(missing),
+        "corrupt": sorted(corrupt),
         "ok": not missing and not corrupt,
     }
+
+
+def verify_archive(lib: Library, only: set[str] | None = None) -> dict[str, Any]:
+    """Re-hash the originals (all, or just the digests in ``only``) that the registry names:
+    archived ones and accepted ones still waiting for a worker (``pending``). Read-only."""
+    with lib.registry.read() as c:
+        originals = _originals(c)
+    return _check_files(
+        lib.cfg.home, [x for x in originals if only is None or (x[1] and x[0] in only)]
+    )
 
 
 _STAMP_RE = re.compile(r"^\d{8}T\d{6}Z$")
 
 
-def _is_full(d: Path) -> bool:
+def _snapshot(registry: Path) -> sqlite3.Connection:
+    """A backed-up registry nobody writes to: readable from read-only media as well."""
+    return sqlite3.connect(registry.absolute().as_uri() + "?immutable=1", uri=True)
+
+
+def _damage(registry: Path) -> str | None:
+    """The first problem found in a registry snapshot, else None. To SQLite an empty file is a
+    sound database."""
+    with contextlib.closing(_snapshot(registry)) as db:
+        try:
+            found = str(db.execute("PRAGMA integrity_check(1)").fetchone()[0])
+            if found == "ok" and not db.execute("SELECT 1 FROM schema_migrations").fetchone():
+                found = "it holds no registry"
+        except sqlite3.DatabaseError as exc:
+            return str(exc)
+    return None if found == "ok" else found
+
+
+def _identity(db: sqlite3.Connection) -> tuple[str, list[int]]:
+    """Which library a registry belongs to, and its schema."""
+    [own] = db.execute("SELECT value FROM library_meta WHERE key='library_id'").fetchone()
+    return own, [r[0] for r in db.execute("SELECT version FROM schema_migrations ORDER BY version")]
+
+
+def _library_id(registry: Path) -> str | None:
+    with contextlib.closing(_snapshot(registry)) as db:
+        try:
+            row = db.execute("SELECT value FROM library_meta WHERE key='library_id'").fetchone()
+        except sqlite3.DatabaseError:
+            return None
+    return row[0] if row else None
+
+
+def _contents(backup: Path) -> tuple[bool, set[str], set[str]] | None:
+    """Whether a backup includes the archive, and digests of originals (and "registry" for the
+    registry itself): those that may be got back from it, by hand if need be; those that it gives
+    back for sure. These were found sound when it was made and are in their places, or its registry
+    does not name them, as when they were accepted meanwhile, and they are sound now. Where the
+    registry is damaged or nobody checked it, any file may be wanted and nothing is sure.
+    None if it cannot be read, or its manifest is not of the kind that this tool writes."""
+
+    def unreadable(exc: OSError) -> None:
+        raise exc
+
+    files: dict[str, list[str]] = {}
+
+    def damaged(digest: str) -> bool:
+        return all(hash_file(Path(p)) != digest for p in files[digest])
+
     try:
-        return bool(json.loads((d / MANIFEST).read_text()).get("includes_archive"))
-    except (OSError, ValueError):
-        return False
+        manifest = json.loads((backup / MANIFEST).read_text())
+        full = manifest["includes_archive"]
+        corrupt, missing = set(manifest["archive_corrupt"]), set(manifest["archive_missing"])
+        for folder, _, names in os.walk(backup / "archive", onerror=unreadable) if full else []:
+            for name in names:
+                if DIGEST_RE.fullmatch(digest := Path(name).stem):
+                    files.setdefault(digest, []).append(os.path.join(folder, name))
+        if manifest.get("registry_damage", "not checked"):
+            return full, {"registry", *files}, set()
+        with contextlib.closing(_snapshot(backup / "registry.sqlite3")) as db:
+            originals = _originals(db)
+        unnamed = files.keys() - {digest for digest, _ in originals}
+        # Found damaged then: another copy may be sound, or somebody has repaired it.
+        bad = {d for d in (corrupt & files.keys()) | unnamed if damaged(d)}
+    except (OSError, ValueError, KeyError, TypeError, sqlite3.DatabaseError):
+        return None
+    placed = {
+        digest
+        for digest, media_type in originals
+        if any(str(p) in files.get(digest, ()) for p in _places(backup, digest, media_type))
+    }
+    return (
+        full,
+        {"registry", *files} - bad,
+        {"registry", *placed} - corrupt - missing | unnamed - bad,
+    )
 
 
-def prune_backups(dest_root: Path, keep: int, *, protect: Path | None = None) -> list[str]:
-    """Delete the oldest backups in ``dest_root`` beyond ``keep`` (newest kept), per kind.
+def prune_backups(dest_root: Path, keep: int, library_id: str, made: Path) -> list[str]:
+    """Delete what the backup ``made`` just now replaces: each other one of this library and of its
+    kind of which ``keep`` newer ones, and ``made`` in any case, give back all that can be got from
+    it. ``made`` was checked as it was copied, so no original is lost whatever befell the others or
+    the library since. Those others count as they were found when they were made: reading all of
+    them again would take hours.
 
     Full backups (with the archive) and registry-only backups rotate separately, so a run of small
     nightly backups can never push out the only copy of the archived files. Only directories this tool
-    created are eligible: a timestamp name *and* a manifest *and* a registry snapshot. Anything
-    else in the folder is left alone, as is ``protect``.
+    created are eligible: a timestamp name *and* a readable manifest *and* a registry snapshot that
+    names this library. Anything else in the folder is left alone (another library's backups too).
     """
-    if keep < 1:
-        raise LibraryError("invalid_argument", "--keep must be at least 1")
-    mine = sorted(
-        d
-        for d in dest_root.iterdir()
+    mine = {
+        d: found
+        for d in sorted(dest_root.iterdir())
         if d.is_dir()
         and not d.is_symlink()
         and _STAMP_RE.match(d.name)
         and (d / MANIFEST).is_file()
         and (d / "registry.sqlite3").is_file()
-    )
-    doomed: list[Path] = []
-    for full in (True, False):
-        kind = [d for d in mine if _is_full(d) is full]
-        doomed += [d for d in kind[:-keep] if d != protect]
+        and _library_id(d / "registry.sqlite3") == library_id
+        and (found := _contents(d))
+    }
+    if made not in mine:
+        return []
+    full, _, checked = mine[made]
+    kind = [(d, held, sure) for d, (is_full, held, sure) in mine.items() if is_full is full]
+    doomed = [
+        d
+        for i, (d, may, _) in enumerate(kind)
+        if d != made and may <= checked and sum(may <= sure for _, _, sure in kind[i + 1 :]) >= keep
+    ]
     for d in doomed:
         shutil.rmtree(d)
-    return sorted(d.name for d in doomed)
+    return [d.name for d in doomed]
+
+
+def _keep_team(tmp: Path, source: Path, *homes: Path) -> None:
+    """Give the directory that becomes a library the group, mode and default ACL of the team home
+    among ``homes``, if there is one: every copy made in it inherits them. A folder keeps the mode
+    that it has in ``source``, so a private library is refused: its team could not open it."""
+    if team := next((d for d in homes if d.is_dir() and shared(d)), None):
+        for name in ("archive", "metadata", "native/pdfium"):
+            if (source / name).is_dir() and not shared(source / name):
+                raise LibraryError(
+                    "invalid_argument",
+                    f"{team} is a team home, but {source / name} is private: name a private "
+                    "directory, or open that library to the team first (docs/unix-upgrade.md)",
+                )
+        os.chown(tmp, -1, team.stat().st_gid)
+        shutil.copystat(team, tmp)
 
 
 def _copy_native(source: Path, target: Path) -> None:
@@ -99,7 +251,7 @@ def _copy_native(source: Path, target: Path) -> None:
     """
     if not source.is_dir():
         return
-    target.mkdir(mode=0o700)
+    data_dir(target, target.parent)
     if (source / "pdfium").is_dir():
         shutil.copytree(
             source / "pdfium", target / "pdfium", ignore=shutil.ignore_patterns(".staging")
@@ -123,6 +275,25 @@ def _require_idle(c: sqlite3.Connection) -> None:
         )
 
 
+@contextlib.contextmanager
+def _building(final: Path) -> Iterator[Path]:
+    """A new private directory that gets the name ``final`` once everything is in it."""
+    if final.exists():
+        raise LibraryError("exists", f"{final} already exists")
+    absent = [d for d in (final.parent, *final.parent.parents) if not d.exists()]
+    final.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    prefix = f".{final.name}."
+    tmp = Path(tempfile.mkdtemp(prefix=prefix, suffix=".partial", dir=final.parent))
+    try:
+        yield tmp
+        os.replace(tmp, final)
+        for folder in (final.parent, *(d.parent for d in absent)):  # every new name
+            _fsync_path(folder)
+    except BaseException:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise
+
+
 def backup(
     lib: Library,
     dest_root: Path,
@@ -133,8 +304,13 @@ def backup(
 ) -> dict[str, Any]:
     """Write ``dest_root/<UTC stamp>/`` (registry snapshot, metadata, manifest[, archive]).
 
-    Built in a temp dir and renamed into place; an existing backup is never overwritten.
+    Built in a temp dir and renamed into place; an existing backup is never overwritten. The copied
+    files are checked against the copied registry; without the archive the library's own files are.
+    A backup of a damaged library is kept but reported (``ok`` false). A moved library is refused:
+    its old home no longer changes.
     """
+    with lib.registry.read() as c:
+        _refuse_if_moved(c)
     if include_native and not include_archive:
         raise LibraryError("invalid_argument", "--include-native requires --include-archive")
     if include_native:
@@ -144,13 +320,7 @@ def backup(
         raise LibraryError("invalid_argument", "--keep must be at least 1")
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     final = dest_root / stamp
-    if final.exists():
-        raise LibraryError("exists", f"{final} already exists")
-    dest_root.mkdir(parents=True, exist_ok=True, mode=0o700)
-    tmp = dest_root / f".{stamp}.partial"
-    shutil.rmtree(tmp, ignore_errors=True)
-    tmp.mkdir(mode=0o700)
-    try:
+    with _building(final) as tmp:
         if include_archive:
             # A worker moves received bytes from the inbox to their immutable archive name.
             # Pin the inbox at the SQLite snapshot. The larger permanent archive can then be
@@ -173,7 +343,13 @@ def backup(
         meta = lib.cfg.metadata_dir
         if meta.is_dir():
             shutil.copytree(meta, tmp / "metadata")
-        ver = verify_archive(lib)
+        ver = None
+        if not (damage := _damage(tmp / "registry.sqlite3")):
+            with contextlib.closing(_snapshot(tmp / "registry.sqlite3")) as db:
+                _refuse_if_moved(db)  # since the check above
+                if include_archive:
+                    ver = _check_files(tmp, _originals(db))
+        ver = ver or verify_archive(lib)
         manifest = {
             "created_at": stamp,
             "format": 1,
@@ -181,6 +357,7 @@ def backup(
             "private_host_state_included": False,
             "separate_backup_required": private_stores(lib.cfg.home),
             "includes_native": (tmp / "native").is_dir(),
+            "registry_damage": damage,
             "archive_artifacts": ver["artifacts"],
             "archive_ok_at_backup": ver["ok"],
             "archive_missing": ver["missing"],
@@ -188,49 +365,154 @@ def backup(
             "note": "secrets are never included; the RAGFlow index is rebuilt with `reindex`",
         }
         (tmp / MANIFEST).write_text(json.dumps(manifest, indent=1))
-        os.replace(tmp, final)
-    except BaseException:
-        shutil.rmtree(tmp, ignore_errors=True)
-        raise
-    out = {"path": str(final), **manifest}
-    if keep is not None:
-        out["pruned"] = prune_backups(dest_root, keep, protect=final)  # only after success
+    out = {"path": str(final), "ok": damage is None and ver["ok"], **manifest}
+    if keep is not None:  # only after success
+        out["pruned"] = prune_backups(dest_root, keep, lib.registry.library_id(), final)
     return out
 
 
 def restore(src: Path, home: Path) -> dict[str, Any]:
-    """Restore a backup into an *empty* library home; refuses to touch existing data."""
+    """Restore a backup into an absent or *empty* library home; refuses to touch existing data.
+
+    The library is built in a new directory next to ``home`` and renamed into place as a whole,
+    which the system refuses once ``home`` holds anything, such as another restore or a library
+    opened there meanwhile. A restore that fails removes only what it built."""
     mf = src / MANIFEST
-    if not mf.is_file() or not (src / "registry.sqlite3").is_file():
+    registry = src / "registry.sqlite3"
+    if not mf.is_file() or not registry.is_file():
         raise LibraryError("invalid_backup", f"{src} is not a research-library backup")
-    home = home.expanduser()
-    if any((home / name).exists() for name in ("registry.sqlite3", "archive", "native")):
-        raise LibraryError("not_empty", f"{home} already holds a library; refusing to overwrite")
     manifest = json.loads(mf.read_text())
     if manifest.get("includes_native") and not (src / "native").is_dir():
         raise LibraryError("invalid_backup", "missing native cache declared by manifest")
-    registry = src / "registry.sqlite3"
-    with contextlib.closing(
-        sqlite3.connect(registry.absolute().as_uri() + "?mode=ro", uri=True)
-    ) as db:
-        checked_migrations(db)
-    home.mkdir(parents=True, exist_ok=True, mode=0o700)
-    shutil.copy2(registry, home / "registry.sqlite3")
-    if (src / "metadata").is_dir():
-        shutil.copytree(src / "metadata", home / "metadata")
-    if (src / "archive").is_dir():
-        shutil.copytree(src / "archive", home / "archive")
-    if manifest.get("includes_native"):
-        _copy_native(src / "native", home / "native")
-    _repoint_paths(home / "registry.sqlite3", home)
-    return {"restored_to": str(home), "includes_archive": manifest.get("includes_archive", False)}
+    if damage := _damage(registry):
+        raise LibraryError("invalid_backup", f"the registry in {src} is damaged: {damage}")
+    with contextlib.closing(_snapshot(registry)) as db:
+        outdated = pending_migrations(db)
+    home = home.expanduser().resolve()
+
+    def require_empty() -> None:
+        # Any leftover counts: SQLite would replay an old registry.sqlite3-wal into the new file.
+        if left := sorted(p.name for p in home.iterdir()) if home.exists() else []:
+            raise LibraryError(
+                "not_empty",
+                f"{home} is not empty ({', '.join(left[:6])}{', …' if len(left) > 6 else ''}): "
+                "restore into a new directory, or move everything in it aside first",
+            )
+
+    require_empty()
+    if home.is_mount():
+        raise LibraryError("invalid_argument", f"{home} is a mount point: name a directory in it")
+    if home.exists():
+        check_home(home)
+    home.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    tmp = Path(tempfile.mkdtemp(prefix=f".{home.name}.", suffix=".partial", dir=home.parent))
+    try:
+        _keep_team(tmp, src, home)
+        for name in ("metadata", "archive"):
+            if (src / name).is_dir():
+                shutil.copytree(src / name, tmp / name)
+        if manifest.get("includes_native"):
+            _copy_native(src / "native", tmp / "native")
+        shutil.copyfile(registry, tmp / "registry.sqlite3")
+        _repoint_paths(tmp / "registry.sqlite3", home)
+        data_file(tmp / "registry.sqlite3", 0o600)
+        try:
+            os.rename(tmp, home)
+        except OSError:
+            require_empty()
+            raise
+    except BaseException:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise
+    return {
+        "restored_to": str(home),
+        "includes_archive": manifest.get("includes_archive", False),
+        "archive_damage_at_backup": sorted(
+            {*manifest.get("archive_missing", []), *manifest.get("archive_corrupt", [])}
+        ),
+        "next": [
+            f"set library.home: {home} and remove library.registry_path if it is set (the "
+            f"registry is now {home}/registry.sqlite3)",
+            *(
+                [f"upgrade the registry, which is of an older release: {how_to_upgrade(outdated)}"]
+                * bool(outdated)
+            ),
+            "run verify-archive with that config",
+        ],
+    }
+
+
+@contextlib.contextmanager
+def registry_kept(db: sqlite3.Connection, dest_root: Path) -> Iterator[Path]:
+    """A copy of the registry that ``db`` has open, as it is before an upgrade: in
+    ``dest_root/<UTC stamp>/``, which ``restore`` takes. It gets this name when the block ends, and
+    is removed if that is an error."""
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    manifest = {
+        "created_at": stamp,
+        "format": 1,
+        "includes_archive": False,
+        "private_host_state_included": False,
+        "includes_native": False,
+        "note": f"The registry before schema change {min(pending_migrations(db))}; not a "
+        "standalone library.",
+    }
+    final = dest_root / stamp
+    with _building(final) as tmp:
+        copy = tmp / "registry.sqlite3"
+        copy_registry(db, copy)
+        if not (damage := _damage(copy)):
+            with contextlib.closing(_snapshot(copy)) as copied:
+                if _identity(copied) != _identity(db):
+                    damage = "it is another registry"
+        if damage:
+            raise LibraryError("copy_failed", f"The copy of the registry is damaged: {damage}")
+        (tmp / MANIFEST).write_text(json.dumps(manifest, indent=1))
+        for path in (copy, tmp / MANIFEST, tmp):  # on the disk before the registry changes
+            _fsync_path(path)
+        yield final
+
+
+def upgrade_registry(cfg: Config, expected: str, dest_root: Path) -> dict[str, Any]:
+    """Give an existing registry the schema of this release, and keep a copy of it as it was
+    (``registry_kept``). Offline: programs of the previous release cannot write any more. A failure
+    changes nothing, and leaves the copy if there is one."""
+    path = cfg.registry_file
+    if unix_uid() != cfg.home.stat().st_uid:
+        raise LibraryError("wrong_owner", f"Only the owner of {cfg.home} upgrades its registry")
+    check_home(cfg.home)
+    if not path.is_file():
+        raise LibraryError("no_registry", f"{path} does not exist; a new library needs no upgrade")
+    done: dict[str, Any] = {"registry": str(path), "library_id": expected}
+
+    @contextlib.contextmanager
+    def prepare(db: sqlite3.Connection) -> Iterator[None]:
+        if (damage := db.execute("PRAGMA integrity_check(1)").fetchone()[0]) != "ok":
+            raise LibraryError("damaged_registry", f"{path} is damaged: {damage}")
+        if not (pending := pending_migrations(db)):
+            raise LibraryError("invalid_state", f"{path} has the schema of this release already")
+        if OWNERS in pending:
+            require_current(db)  # says which upgrade it needs
+        row = db.execute("SELECT value FROM library_meta WHERE key='library_id'").fetchone()
+        if not row or row[0] != expected:
+            raise LibraryError("wrong_library", f"{path} is library {row and row[0]}")
+        _refuse_if_moved(db)
+        _require_idle(db)
+        done["from"] = db.execute("SELECT MAX(version) FROM schema_migrations").fetchone()[0]
+        done["to"] = max(pending)
+        with registry_kept(db, dest_root) as copy:
+            yield
+        done["backup"] = str(copy)
+
+    Registry(path, cfg.library.journal_mode, upgrade=prepare)
+    return done
 
 
 def _repoint_paths(registry_file: Path, home: Path) -> None:
     """Absolute artifact paths in the registry are informational; point them at ``home``."""
     con = sqlite3.connect(registry_file)
     try:
-        # Older backups can be restored before their registry runs migrations.
+        # A backup of an older release is upgraded after it has been restored.
         has_type = any(row[1] == "media_type" for row in con.execute("PRAGMA table_info(versions)"))
         type_column = "media_type" if has_type else "'application/pdf'"
         for vid, digest, media_type in con.execute(
@@ -298,8 +580,10 @@ def relocate(lib: Library, new_home: Path, *, cancel: bool = False) -> dict[str,
         raise LibraryError("invalid_argument", f"{new} must lie outside the current home {old}")
     if mark is not None and _finished_copy(new, old, reg.library_id()):
         return _finish_relocation(lib, old, new, None)  # stopped after the rename: just mark
-    if new.exists() and (not new.is_dir() or any(new.iterdir())):
-        raise LibraryError("not_empty", f"{new} exists and is not empty")
+    if new.exists():
+        if not new.is_dir() or any(new.iterdir()):
+            raise LibraryError("not_empty", f"{new} exists and is not empty")
+        check_home(new)
     with reg.write(allow_moving=True) as c:
         if _relocation(c) != mark:  # another relocate marked it since we looked
             raise LibraryError(
@@ -316,6 +600,7 @@ def relocate(lib: Library, new_home: Path, *, cancel: bool = False) -> dict[str,
         new.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         shutil.rmtree(tmp, ignore_errors=True)
         tmp.mkdir(mode=0o700)
+        _keep_team(tmp, old, new, old)
         before = verify_archive(lib)  # damage already in the source is carried over and reported
         damaged = set(before["missing"]) | set(before["corrupt"])
         reg.backup_to(tmp / "registry.sqlite3")
@@ -327,18 +612,10 @@ def relocate(lib: Library, new_home: Path, *, cancel: bool = False) -> dict[str,
                     ignore=shutil.ignore_patterns(".capture-*", ".publish.lock"),
                 )
         _copy_native(lib.cfg.native_dir, tmp / "native")
-        copied = Archive(tmp)
         con = sqlite3.connect(tmp / "registry.sqlite3")
         try:
-            artifacts = con.execute(
-                "SELECT DISTINCT digest, media_type FROM versions WHERE digest IS NOT NULL"
-            )
-            bad = []
-            for digest, media_type in artifacts:
-                path = copied.artifact_path(digest, media_type)
-                if digest not in damaged and (not path.is_file() or hash_file(path) != digest):
-                    bad.append(digest)
-            if bad:
+            after = _check_files(tmp, _originals(con))
+            if bad := sorted({*after["missing"], *after["corrupt"]} - damaged):
                 raise LibraryError(
                     "copy_failed", f"{len(bad)} archived files differ after copying: {bad[:3]}"
                 )
@@ -353,6 +630,7 @@ def relocate(lib: Library, new_home: Path, *, cancel: bool = False) -> dict[str,
         finally:
             con.close()
         _repoint_paths(tmp / "registry.sqlite3", new)
+        data_file(tmp / "registry.sqlite3", 0o600)  # open to the team, whoever opens it first
         if new.exists():
             new.rmdir()  # empty, checked above
         os.replace(tmp, new)

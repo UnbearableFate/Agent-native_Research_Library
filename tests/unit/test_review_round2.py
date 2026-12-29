@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import errno
 import os
+import stat
 import time
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -434,6 +437,29 @@ def test_adopt_syncs_file_and_directory(tmp_path: Path, monkeypatch: pytest.Monk
     monkeypatch.setattr(storage, "_fsync_path", lambda p: (synced.append(Path(p)), real(p))[1])
     dest, _ = put(Archive(tmp_path), make_pdf("sync"), tmp_path / "s.tmp")
     assert tmp_path / "s.tmp" in synced and dest.parent in synced
+
+
+def test_adopt_takes_no_file_that_the_disk_may_not_have(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    arch, tmp = Archive(tmp_path), tmp_path / "a.tmp"
+
+    def sync(error: int, kind: Callable[[int], bool]) -> Callable[[int], None]:
+        def fails(fd: int) -> None:
+            if kind(os.fstat(fd).st_mode):
+                raise OSError(error, os.strerror(error))
+
+        return fails
+
+    monkeypatch.setattr(os, "fsync", sync(errno.EIO, stat.S_ISREG))
+    with pytest.raises(OSError, match="Input/output"):
+        put(arch, make_pdf("good"), tmp)
+    assert tmp.exists() and not arch.exists(hash_file(tmp))
+    # Not every file system can flush a directory, which says nothing about the file.
+    for code in (errno.EINVAL, errno.EBADF, errno.ENOTSUP):
+        monkeypatch.setattr(os, "fsync", sync(code, stat.S_ISDIR))
+        dest, created = put(arch, make_pdf(f"good {code}"), tmp)
+        assert created and dest.exists()
 
 
 # ---- #8 MCP hardening --------------------------------------------------------------------------

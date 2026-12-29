@@ -1,4 +1,7 @@
+import errno
 import json
+import os
+import re
 import time
 
 import httpx
@@ -11,6 +14,7 @@ from agent_native_research_library.acquisition import provider as p
 from agent_native_research_library.acquisition import service as s
 from agent_native_research_library.acquisition import transfer as t
 from agent_native_research_library.errors import LibraryError
+from agent_native_research_library.storage import hash_file
 from agent_native_research_library.worker import Worker
 from tests.native_fixtures import pdf_of
 from tests.unit.test_acquisition import grant, start  # noqa: F401
@@ -148,6 +152,176 @@ def test_negative(lib, run, outcome):
         with l.transaction(lib) as c:
             assert c.execute("SELECT until FROM pacing").fetchone()[0] > time.time() + 4900
     assert not t.stage(lib, run, key).exists()
+
+
+def revised(data, note=b"saved again", header=b"%d 0 obj", attached=b"", stream=False):
+    """The file as an editor saves it: with a revision appended. ``stream``: that has its table of
+    objects in a stream."""
+    size, prior = (int(re.search(x, data)[1]) for x in (rb"/Size (\d+)", rb"startxref\s+(\d+)"))
+    top = re.search(rb"/Root \d+ 0 R", data)[0]
+    added = header % size + b"\n<< /Note (%b) >>\nendobj\n" % note
+    if attached:
+        added = header % size + b"\n<< /Type /EmbeddedFile /Length %d >>\n" % len(attached)
+        added += b"stream\n" + attached + b"\nendstream\nendobj\n"
+    facts = b"/Size %d %s /Prev %d" % (size + 1, top, prior)
+    table = b"xref\n%d 1\n%010d 00000 n \n" % (size, len(data)) + b"trailer\n<< %b >>\n" % facts
+    if stream:
+        entry = b"\1" + len(data).to_bytes(4, "big") + b"\0"
+        table = b"%d 0 obj\n<< /Type /XRef /W [1 4 1] /Index [%d 1] " % (size + 1, size)
+        table += b"/Length 6 %b >>\nstream\n%b\nendstream\nendobj\n" % (facts, entry)
+    end = b"startxref\n%d\n%%%%EOF\n" % (len(data) + len(added))
+    return data + added + table + end
+
+
+def attachment(cut=None, *, itself=False):
+    """A file saved again with another PDF attached to it, or with a copy of itself; ``cut``
+    behind the last of these bytes."""
+
+    def change(data):
+        other = data if itself else pdf_of("Another document of the same author.")
+        whole = revised(data, attached=other)
+        return (
+            whole[: whole.rindex(other) + len(other + (cut or b""))] if cut is not None else whole
+        )
+
+    return change
+
+
+@pytest.mark.parametrize(
+    "change, good",
+    [
+        (lambda b: b + b"\0" * 16, True),
+        (lambda b: b + b"<!-- served in 12 ms -->\n", True),
+        (lambda b: b"\n" + b, True),
+        (lambda b: b + b"% rebuilt with a new xref\n", True),
+        (revised, True),
+        (lambda b: revised(b, b"%%EOF"), True),
+        (lambda b: revised(b, b"startxref 9 %%EOF"), True),
+        (lambda b: revised(b, header=b"%d 0\nobj"), True),
+        (lambda b: b + b"%" * 60 + b"\n<", True),
+        (lambda b: b[:-40], False),
+        (lambda b: b"<html>" + b" " * 1024 + b, False),
+        (lambda b: revised(b)[:-7], False),
+        (lambda b: revised(b)[: len(b) + 30], False),
+        (lambda b: revised(b)[: len(b) + 1], False),
+        (lambda b: revised(b, b"%%EOF").rpartition(b"xref\n")[0].rpartition(b"xref\n")[0], False),
+        (
+            lambda b: revised(b, b"startxref 9 %%EOF").rpartition(b"endobj\n")[0] + b"endobj\n",
+            False,
+        ),
+        (
+            lambda b: (
+                b + b"9 0 obj << /Note (startxref 9 %%EOF 50% done) >> endobj\nxref\n9 1\n"[:-9]
+            ),
+            False,
+        ),
+        (lambda b: b + b"% revision 2\n12 % updated\n0 obj\n<< /Note (a) >>\nendobj\n", False),
+        (lambda b: b + b"\0" * 8 + b"xref\n0 1\n0000000000 65535 f \n", False),
+        (lambda b: revised(b + b"<!-- served in 12 ms -->\n"), True),
+        (lambda b: revised(b + b"<!-- served in 12 ms -->")[: len(b) + 50], False),
+        (
+            lambda b: revised(b + b"<!-- served in 12 ms -->\n").partition(b" obj\n<< /Note")[0],
+            False,
+        ),
+        (lambda b: b + b"<!-- served in 12 ms -->\nxre", False),
+        (lambda b: b + b"\r\n0\r\n\r\n", True),
+        (lambda b: b + b"Downloaded with the trailer on 5 January 2024\n", True),
+        (lambda b: b + b"% endobj, endstream and xref stand in this comment\n", True),
+        (lambda b: revised(b, stream=True), True),
+        (attachment(), True),
+        (attachment(itself=True), True),
+        (lambda b: revised(b, stream=True, attached=pdf_of("Another document.")), True),
+        (lambda b: pdf_of("A cover page.") + b, True),
+        (attachment(b""), False),
+        (attachment(b"\n"), False),
+        (attachment(b"\nendstream\nendobj\n"), False),
+        (attachment(b"", itself=True), False),
+        (lambda b: revised(revised(b, attached=b), attached=b), True),
+        (
+            lambda b: (w := revised(revised(b, attached=b), attached=b))[: w.rindex(b) + len(b)],
+            False,
+        ),
+        (
+            lambda b: (
+                b"%PDF-1.4\n1 0 obj\n<< /Length 9999 >>\nstream\n" + pdf_of("Another document.")
+            ),
+            False,
+        ),
+        (lambda b: b + b"9 0 obj\n<< /Note (startxref 9 %%EOF", False),
+        (lambda b: b + b"% saved again\n00009 0 ob", False),
+    ],
+    ids=[
+        "bytes after the end mark",
+        "comment after the end mark",
+        "line before the header",
+        "comment that names a table",
+        "two revisions",
+        "end mark in an object",
+        "whole end mark in an object",
+        "header of an object on two lines",
+        "long comment after the end mark",
+        "cut",
+        "page before a file",
+        "last end mark cut",
+        "second revision cut",
+        "second revision cut at its first byte",
+        "second revision cut after an end mark in it",
+        "second revision cut after a whole end mark in it",
+        "second revision cut after a line with a whole end mark and a comment sign",
+        "second revision cut that has comments",
+        "second revision cut that has padding",
+        "second revision behind a comment",
+        "second revision cut behind a comment",
+        "second revision cut in its first number behind a comment",
+        "second revision cut in its first word behind a comment",
+        "end of a chunked transfer",
+        "words after the end mark",
+        "comment that names the end of an object",
+        "table of objects in a stream",
+        "attached file",
+        "copy of itself attached",
+        "attached file and table in a stream",
+        "file behind another one",
+        "cut behind an attached file",
+        "cut behind the line of an attached file",
+        "cut behind the object of an attached file",
+        "cut behind an attached copy of itself",
+        "two copies of itself attached",
+        "cut behind the second attached copy of itself",
+        "first revision cut behind an attached file",
+        "second revision cut in a string with a whole end mark",
+        "second revision cut in a number with leading zeros",
+    ],
+)
+def test_what_counts_as_a_whole_pdf(lib, run, change, good):
+    path, work = t.root(lib) / "received.pdf", t.Stored(identifier="arxiv:2101.12345v1")
+    path.write_bytes(change(pdf_of("A document with bytes around it.")))
+    if good:
+        assert t.verify(lib, path, work, titled=False) == (hash_file(path), "no_edition_stamp")
+    else:
+        with pytest.raises(LibraryError) as e:
+            t.verify(lib, path, work, titled=False)
+        assert e.value.code in ("incomplete", "not_pdf")
+
+
+@pytest.mark.parametrize(
+    "suffix", [b"", b"<!-- served in 12 ms -->", b"<!-- served in 12 ms -->\n"]
+)
+@pytest.mark.parametrize("header", [b"12 0 obj", b"12 0\nobj", b"12\r\n0 obj", b"12 0 % x\nobj"])
+def test_a_pdf_cut_in_the_first_object_of_a_revision(lib, run, suffix, header):
+    path, work = t.root(lib) / "received.pdf", t.Stored(identifier="arxiv:2101.12345v1")
+    whole = pdf_of("A document that was saved again.") + suffix
+    path.write_bytes(whole)
+    assert t.verify(lib, path, work, titled=False)
+    for end in range(1, len(header) + 1):
+        path.write_bytes(whole + header[:end])
+        with pytest.raises(LibraryError) as e:
+            t.verify(lib, path, work, titled=False)
+        assert e.value.code == "incomplete"
+    add(lib, run)
+    t.pump(lib, run, fake(whole + header[:-1]))
+    [item] = s.owner_view(lib, run)["items"]
+    assert (item["state"], item["error"], item["intake"]) == ("retry_wait", "incomplete", "pending")
 
 
 def test_large_unread(lib, run):
@@ -336,3 +510,16 @@ def test_ranked(lib, run):
     assert s.owner_view(lib, run)["breadth"]["relevant"] == 0
     with lib.registry.read() as c:
         assert c.execute("SELECT COUNT(*) FROM search_runs").fetchone()[0] == 1
+
+
+def test_an_original_of_another_member_is_read(lib, run, monkeypatch):
+    """Linux refuses a hard link to another user's read-only file (fs.protected_hardlinks)."""
+    key = add(lib, run)
+    t.acquire(lib, run, key, fake(pdf_of("The result of interest was reversed in a second trial.")))
+    own = t.read(lib, run, key)
+
+    def refuse(source, target, **kw):
+        raise PermissionError(errno.EPERM, "Operation not permitted", str(source))
+
+    monkeypatch.setattr(os, "link", refuse)
+    assert t.read(lib, run, key) == own and own["text"]

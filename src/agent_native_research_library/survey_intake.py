@@ -107,11 +107,14 @@ def _json(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
+INBOX = "survey-inbox"  # below ``archive/``: accepted files that no worker has imported yet
+
+
 @contextmanager
 def _inbox(lib: Library) -> Iterator[Path]:
     # These files are owned by the library. The lock coordinates publishing, adoption and
     # collection of staging files a process died with before recording its receipt.
-    inbox = lib.cfg.home / "archive" / "survey-inbox"
+    inbox = lib.cfg.home / "archive" / INBOX
     data_dir(inbox, lib.cfg.home)
     _fsync_path(inbox.parent)
     with (inbox / ".publish.lock").open("a") as lock:
@@ -724,6 +727,6 @@ def handle_survey_import(lib: Library, job: dict[str, Any]) -> dict[str, Any]:
         else:
             from .text_index import index_version
 
-            index_version(lib, vid, if_needed=True)
+            index_version(lib, vid)
             result["index_state"] = "indexed"
     return result

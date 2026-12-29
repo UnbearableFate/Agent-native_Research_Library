@@ -3,6 +3,7 @@ assessments, reviews, the query ledger, state and exports."""
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
@@ -997,7 +998,7 @@ def test_migration_0007_on_a_populated_registry(tmp_path: Any) -> None:
         ):
             c.execute(f"ALTER TABLE search_runs DROP COLUMN {col}")
         c.execute("DELETE FROM schema_migrations WHERE version=7")
-    again = Registry(path)
+    again = Registry(path, upgrade=nullcontext)
     assert again.get_paper(pid)["title"] == "T"
     with again.read() as c:
         row = c.execute(

@@ -6,15 +6,16 @@ import hashlib
 import json
 import os
 import shutil
+import sqlite3
 import tempfile
 from collections import Counter
 from collections.abc import Iterable
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
 from . import annotations as notes
 from . import dossiers, native_text, search_index
-from .identifiers import InvalidIdentifier, parse_identifier
 from .labels import optional_task_label
 from .library import Library, LibraryError, dataset_owner
 from .registry import filesystem_type
@@ -70,9 +71,12 @@ def known_failure(code: str | None, strikes: int) -> bool:
     return True
 
 
-def index_facts(lib: Library, version_ids: Iterable[str]) -> dict[str, dict[str, Any]]:
-    """Per known version, in one read: its ``state`` and ``digest``, the job of its primary index
-    (``job_id``, ``job_state``, ``error_code``, ``error``) and its parse ``strikes``.
+def index_facts(
+    lib: Library, version_ids: Iterable[str], conn: sqlite3.Connection | None = None
+) -> dict[str, dict[str, Any]]:
+    """Per known version, in one read (of the caller's snapshot ``conn``, if given): its ``state``
+    and ``digest``, the job of its primary index (``job_id``, ``job_state``, ``error_code``,
+    ``error``) and its parse ``strikes``.
 
     ``stage`` says where the primary index of an archived PDF stands: ``indexed`` (an indexed
     document exists; ``versions.state`` alone outlives a lost index), ``failed`` (the job failed
@@ -80,7 +84,7 @@ def index_facts(lib: Library, version_ids: Iterable[str]) -> dict[str, dict[str,
     operator ``reindex``). Anything else is ``not_applicable``. ``retryable`` marks a failure
     that ``retry_index`` takes without ``known_failures``. A snapshot for reporting: the retry
     itself decides again when it writes."""
-    with lib.registry.read() as c:
+    with lib.registry.read() if conn is None else nullcontext(conn) as c:
         rows = c.execute(
             "SELECT v.version_id, v.state, v.digest, v.media_type, j.job_id, "
             "j.state AS job_state, j.error_code, j.error, COALESCE((SELECT MAX(d.parse_failures) "
@@ -324,7 +328,15 @@ def _version_status(lib: Library, v: dict[str, Any]) -> dict[str, Any]:
     if f["stage"] != "not_applicable":
         keys = ("stage", "job_id", "job_state", "error_code", "error", "strikes")
         job = {k: f[k] for k in keys}
-        if f["retryable"]:
+        if f["error_code"] == "parse_never_started" and f["stage"] == "failed":
+            job["next_action"] = (
+                f'retry_index(["{vid}"]) waits again, starts the parse if RAGFlow has dropped it and '
+                "takes the result if it has finished since. If that fails the same way and RAGFlow "
+                "still shows the document as waiting, an operator deletes it there (its "
+                f"ragflow_doc_id in {lib.cfg.ragflow.primary_dataset} is above) before the next "
+                "retry, which then uploads it again"
+            )
+        elif f["retryable"]:
             job["next_action"] = f'retry_index(["{vid}"]) requeues it'
         elif f["stage"] == "failed":
             job["next_action"] = (
@@ -464,7 +476,10 @@ def record_access(
         act = Action(action)
         sc = ReadScope(scope)
     except ValueError as e:
-        raise LibraryError("invalid_argument", str(e)) from e
+        raise LibraryError(
+            "invalid_argument",
+            f"{e}; actions: {', '.join(Action)}; scopes: {', '.join(ReadScope)}",
+        ) from e
     if not event_id.strip():
         raise LibraryError("invalid_argument", "event_id is required for idempotency")
     task_id = optional_task_label(task_id)
@@ -478,12 +493,10 @@ def record_access(
     ):
         if value is not None and len(value) > cap:
             raise LibraryError("invalid_argument", f"{field} is longer than {cap} characters")
-    paper_id = version_id = None
     try:
-        ident = parse_identifier(identifier)
-        paper_id = lib.registry.resolve_paper(ident.namespace.value, ident.value)
-    except InvalidIdentifier:
-        pass
+        paper_id = lib.resolve_paper_id(identifier)
+    except LibraryError:  # not in the library, or no identifier: kept as the caller wrote it
+        paper_id = None
     if act is Action.READ and sc is ReadScope.UNKNOWN and locator is None:
         pass  # allowed: caller says "read" but cannot say how much; stays 'unknown'
     new = lib.registry.record_observation(
@@ -491,7 +504,6 @@ def record_access(
         action=act.value,
         read_scope=sc.value,
         paper_id=paper_id,
-        version_id=version_id,
         identifier=redact(identifier)[:500],
         project=project,
         agent=agent,
@@ -583,12 +595,18 @@ def doctor(lib: Library) -> dict[str, Any]:
             add("parser", "ok", "PDFium")
     else:
         # secrets (names only, never values)
-        for env in (cfg.ragflow.api_key_env,):
-            add(
-                f"secret:{env}",
-                "ok" if cfg.secret(env) else "fail",
-                "set" if cfg.secret(env) else "not set",
-            )
+        env = cfg.ragflow.api_key_env
+        add(
+            f"secret:{env}",
+            "ok" if cfg.secret(env) else "fail",
+            "set" if cfg.secret(env) else "not set",
+        )
+        env = cfg.embedding.api_key_env
+        try:
+            lib.check_embedding_key()
+            add(f"secret:{env}", "ok", "set" if cfg.secret(env) else "not set, and not needed")
+        except LibraryError as e:
+            add(f"secret:{env}", "fail" if e.code == "missing_secret" else "warn", e.message)
         # embedding service + fingerprint
         try:
             fp = lib.current_fingerprint()

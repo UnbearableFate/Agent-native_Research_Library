@@ -609,6 +609,8 @@ def select_candidates(lib: Library, params: SelectionParams) -> Selection:
                 )
                 continue
         kept.append(cand)
+        if cand.paper.get("withdrawn"):  # exported all the same: say so
+            warnings.append(f"{cand.paper_id}: {cand.paper['withdrawn']}")
 
     explicit_only = params.mode == "explicit_list"
     complete = explicit_only or params.mode == "project"

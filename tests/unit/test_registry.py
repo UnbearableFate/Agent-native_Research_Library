@@ -3,13 +3,16 @@ from __future__ import annotations
 import sqlite3
 import threading
 import time
+from contextlib import closing, nullcontext
+from functools import partial
 from importlib import resources
 from pathlib import Path
 
 import pytest
 
+from agent_native_research_library.acquisition import ledger
 from agent_native_research_library.errors import LibraryError
-from agent_native_research_library.registry import Registry, filesystem_type
+from agent_native_research_library.registry import Registry, copy_registry, filesystem_type
 from agent_native_research_library.schemas import (
     JobState,
     Namespace,
@@ -49,10 +52,83 @@ def test_failed_migration_rolls_back(reg: Registry, tmp_path: Path, monkeypatch)
     (migrations / "0999_broken.sql").write_text("CREATE TABLE partial(x); INVALID SQL;")
     monkeypatch.setattr(resources, "files", lambda package: tmp_path)
     with pytest.raises(sqlite3.OperationalError, match="syntax error"):
-        Registry(reg.path)
+        Registry(reg.path, upgrade=nullcontext)
     with reg.read() as c:
         assert not c.execute("SELECT 1 FROM sqlite_master WHERE name='partial'").fetchone()
         assert not c.execute("SELECT 1 FROM schema_migrations WHERE version=999").fetchone()
+
+
+def schema(path: Path) -> tuple[list[int], set[str]]:
+    with closing(sqlite3.connect(path)) as c:
+        versions = [r[0] for r in c.execute("SELECT version FROM schema_migrations ORDER BY 1")]
+        return versions, {r[0] for r in c.execute("SELECT name FROM sqlite_master")}
+
+
+def test_opening_an_older_registry_changes_nothing(tmp_path: Path, older_release) -> None:
+    """Not even one that only lacks the last migration: an experimental build that is pointed at a
+    library in use must not change it."""
+    path, copy = tmp_path / "r.sqlite3", tmp_path / "before.sqlite3"
+    with older_release(17):
+        old = Registry(path, "DELETE")
+        old.record_observation("kept", action="read")
+    before = schema(path)
+    for _ in range(2):
+        with pytest.raises(LibraryError, match=r"\(18\).*upgrade-registry") as exc:
+            Registry(path, "WAL")
+        assert exc.value.code == "migration_required" and schema(path) == before
+        with closing(sqlite3.connect(path)) as c:
+            assert c.execute("PRAGMA journal_mode").fetchone()[0] == "delete"
+    old.record_observation("still written by the release in use", action="read")
+
+    def kept(db: sqlite3.Connection) -> nullcontext[None]:
+        copy_registry(db, copy)
+        return nullcontext()
+
+    upgraded = Registry(path, "WAL", upgrade=kept)
+    assert schema(copy) == before and "withdrawals" not in before[1]
+    assert schema(path)[0] == [*before[0], 18] and "withdrawals" in schema(path)[1]
+    for db in (path, copy):
+        with closing(sqlite3.connect(db)) as c:
+            assert c.execute("SELECT COUNT(*) FROM observations").fetchone()[0] == 2
+    assert copy.stat().st_mode & 0o777 == 0o600
+    with pytest.raises(LibraryError, match="schema changed"):
+        old.record_observation("late", action="read")
+    Registry(path).record_observation("new", action="read")
+    assert upgraded.library_id() == old.library_id()
+
+
+@pytest.mark.parametrize("journal", ["wal", "delete"])
+@pytest.mark.parametrize("holding", ["CREATE TABLE inventory(x)", ledger.SCHEMA])
+def test_no_other_database_becomes_a_registry(tmp_path: Path, holding: str, journal: str) -> None:
+    """One that ``library.registry_path`` names by mistake, such as the ledger of the tasks."""
+    path = tmp_path / "other.sqlite3"
+    with closing(sqlite3.connect(path)) as c:
+        c.execute(f"PRAGMA journal_mode={journal}")
+        c.executescript(holding)
+    path.chmod(0o640)
+    before = path.read_bytes()
+    for use in (Registry, partial(Registry, upgrade=nullcontext)):
+        with pytest.raises(LibraryError, match=r"other\.sqlite3 is a database of something") as exc:
+            use(path)
+        assert exc.value.code == "not_a_registry"
+        assert path.read_bytes() == before and path.stat().st_mode & 0o777 == 0o640
+
+
+def test_an_upgrade_that_breaks_a_reference_is_undone(
+    tmp_path: Path, older_release, monkeypatch
+) -> None:
+    path = tmp_path / "r.sqlite3"
+    with older_release(17):
+        Registry(path)
+    with sqlite3.connect(path) as c:  # as a migration with a mistake would leave it
+        c.execute(
+            "INSERT INTO identifiers(paper_id,namespace,value,provenance,created_at) "
+            "VALUES('nobody','doi','10.1/x','test','')"
+        )
+    before = schema(path)
+    with pytest.raises(LibraryError, match="Broken reference in identifiers"):
+        Registry(path, upgrade=nullcontext)
+    assert schema(path) == before
 
 
 def test_unknown_migration_fences_existing_and_new_writers(reg: Registry) -> None:
@@ -251,3 +327,23 @@ def test_index_window_admits_polls_and_local_jobs(reg: Registry) -> None:
     assert reg.lease_job("other", 30, index_window=1)["job_id"] == first["job_id"]
     reg.finish_job(first["job_id"], "other", JobState.SUCCEEDED)
     assert reg.lease_job("worker", 30, index_window=1)["job_id"] == second["job_id"]
+
+
+def test_a_failed_transaction_reports_its_own_cause(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """SQLite ends the transaction itself on a full disk and never starts one behind a lock:
+    a rollback that then fails would hide why."""
+    path = tmp_path / "r.sqlite3"
+    reg = Registry(path)
+    with (
+        pytest.raises(sqlite3.OperationalError, match="database or disk is full"),
+        reg.write() as c,
+    ):
+        c.execute(f"PRAGMA max_page_count={c.execute('PRAGMA page_count').fetchone()[0]}")
+        c.execute(
+            "INSERT INTO library_meta(key,value,updated_at) VALUES('big',?,'')", ("x" * 10**6,)
+        )
+    monkeypatch.setattr("agent_native_research_library.registry.BUSY_TIMEOUT_MS", 100)
+    with reg.write(), pytest.raises(sqlite3.OperationalError, match="locked"):
+        Registry(path)

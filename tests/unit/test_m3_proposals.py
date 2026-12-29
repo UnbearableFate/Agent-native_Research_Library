@@ -7,7 +7,9 @@ all proposals unless one is named. Omitting ``proposal_id`` is the default propo
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -171,22 +173,13 @@ def test_proposal_id_is_a_short_label(lib: Library, bad: str) -> None:
 
 
 def test_migration_0008_keeps_existing_novelty_records_in_the_default_proposal(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, older_release: Any
 ) -> None:
     """A registry at version 7 with a proposal, claims, a review and searches upgrades in place."""
     from agent_native_research_library.registry import Registry
 
     db = tmp_path / "r.sqlite3"
-    from agent_native_research_library import registry as module
-
-    migrations = tmp_path / "migrations"
-    migrations.mkdir()
-    for sql in Path(module.__file__).with_name("migrations").glob("*.sql"):
-        if int(sql.name[:4]) <= 7:
-            (migrations / sql.name).symlink_to(sql)
-    with monkeypatch.context() as patch:
-        patch.setattr(module.resources, "files", lambda _: tmp_path)
+    with older_release(7):
         reg = Registry(db)
     with reg.read() as c:  # no library_meta write guard before schema 8
         for rev, text in ((1, "first"), (2, "second")):
@@ -208,7 +201,7 @@ def test_migration_0008_keeps_existing_novelty_records_in_the_default_proposal(
             "INSERT INTO search_runs (run_id,query,mode,sources_json,created_at,project,claim_id,"
             "purpose) VALUES ('s1','q','online','[]','2026-12-01T00:00:00Z','demo','C1','window')"
         )
-    again = Registry(db, previous_uid=reg.actor_uid)
+    again = Registry(db, upgrade=nullcontext, previous_uid=reg.actor_uid)
     lid = again.library_id()
     assert len(lid) == 32 and Registry(db).library_id() == lid  # created once, then kept
     lib = Library(

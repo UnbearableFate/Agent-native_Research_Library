@@ -7,6 +7,7 @@ import pytest
 from agent_native_research_library.identifiers import (
     InvalidIdentifier,
     canonical_url,
+    edition_order,
     identity_key,
     normalize_arxiv,
     normalize_doi,
@@ -536,3 +537,17 @@ def test_safe_filename_unicode_and_charset() -> None:
     assert "__" not in out
     assert out
     assert safe_filename_component("\u4f60\u597d") == "_"
+
+
+def test_edition_order_follows_arxiv_numbers_and_otherwise_the_archive() -> None:
+    def order(*labels: str) -> list[str]:
+        rows = [
+            {"source": "arxiv" if x.startswith("v") else "doi", "version_label": x.lstrip("=")}
+            for x in labels
+        ]
+        return [v["version_label"] for v in edition_order(rows)]
+
+    assert order("v2", "v10", "v1") == ["v1", "v2", "v10"]
+    assert order("preprint", "camera-ready") == ["preprint", "camera-ready"]
+    assert order("v2", "=v9", "v1") == ["v1", "v9", "v2"]  # a DOI edition's v9 is no arXiv number
+    assert order() == []

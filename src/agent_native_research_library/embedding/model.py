@@ -16,6 +16,7 @@ from __future__ import annotations
 import enum
 import hashlib
 import json
+import math
 import platform
 import threading
 from dataclasses import dataclass, field
@@ -247,10 +248,10 @@ def golden_record(enc: Specter3Encoder) -> dict[str, Any]:
     fp = enc.fingerprint()
     items = []
     for role, text in GOLDEN_INPUTS:
-        vec = enc.encode([text], role).vectors[0]
-        items.append(
-            {"role": role.value, "text": text, "vector": [round(float(x), 6) for x in vec]}
-        )
+        vector = [round(float(x), 6) for x in enc.encode([text], role).vectors[0]]
+        if not all(map(math.isfinite, vector)):
+            raise RuntimeError("the model returned non-finite values: nothing to record")
+        items.append({"role": role.value, "text": text, "vector": vector})
     return {
         "fingerprint_id": enc.fingerprint_id(),
         "model_id": fp["model_id"],
@@ -285,7 +286,8 @@ def golden_check(enc: Specter3Encoder, path: Path, *, write_if_missing: bool) ->
     for item in rec["inputs"]:
         vec = enc.encode([item["text"]], Role(item["role"])).vectors[0]
         gold = np.asarray(item["vector"], dtype=np.float32)
-        worst = min(worst, float(np.dot(vec, gold) / (np.linalg.norm(gold) or 1.0)))
+        cosine = float(np.dot(vec, gold) / (np.linalg.norm(gold) or 1.0))
+        worst = min(worst, cosine if math.isfinite(cosine) else -1.0)  # min() would skip a NaN
     return {
         "status": "ok" if worst >= GOLDEN_MIN_COSINE else "drift",
         "min_cosine": round(worst, 6),

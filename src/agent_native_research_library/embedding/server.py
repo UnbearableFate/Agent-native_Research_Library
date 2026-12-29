@@ -27,6 +27,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import uvicorn
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
@@ -168,6 +169,8 @@ def create_app(
             raise ApiError(500, "encode_failed", type(e).__name__) from e
         finally:
             sem.release()
+        if not np.isfinite(res.vectors).all():  # JSON would carry NaN as null, with status 200
+            raise ApiError(500, "encode_failed", "the model returned non-finite values")
         # Safe trace: role + sizes only, never raw text.
         log.info(
             "encode role=%s n=%d tokens=%d ms=%.0f",

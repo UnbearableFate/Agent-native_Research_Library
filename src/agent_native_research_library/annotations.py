@@ -15,6 +15,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from .identifiers import edition_order
 from .library import Library, LibraryError
 from .registry import IdempotencyConflict
 
@@ -173,7 +174,7 @@ def save_annotation(
                     "basis=fulltext needs an archived artifact for this source; none exists "
                     "(use basis=abstract or metadata_only)",
                 )
-            vid = archived[-1]["version_id"]
+            vid = edition_order(archived)[-1]["version_id"]
         elif not versions[vid].get("digest"):
             raise LibraryError(
                 "basis_unsupported",

@@ -1,6 +1,7 @@
 """Durable per-edition acquisition and independent reader/intake outboxes."""
 
 import json
+import mmap
 import os
 import re
 import shutil
@@ -18,7 +19,7 @@ from .. import native_text, survey_intake
 from ..autonomy import digest, require
 from ..dates import normalise_date
 from ..errors import LibraryError
-from ..identifiers import parse_identifier
+from ..identifiers import edition_order, parse_identifier
 from ..library import Library
 from ..schemas import Namespace
 from ..storage import _fsync_path, hash_file
@@ -30,7 +31,6 @@ from .service import STANDING, Stored, decide, dropped, exclude, resolve, settle
 # Outcomes that waiting does not fix: the work stays unavailable.
 PERMANENT = frozenset(
     {
-        "withdrawn",
         "version_withdrawn",
         "outside_cutoff",
         "no_route",
@@ -50,8 +50,13 @@ PERMANENT = frozenset(
         "redirect_deferred",
     }
 )
-# Of those, the ones an arXiv preprint of the same work may answer.
-SUBSTITUTABLE = PERMANENT - {"withdrawn", "version_withdrawn", "outside_cutoff", "local_required"}
+# One address does not work now; another one of the same edition may.
+BROKEN_ADDRESS = frozenset({"provider_outage", "invalid_page", "unknown_extent", "incomplete"})
+# Of the permanent ones, those an arXiv preprint of the same work may answer.
+SUBSTITUTABLE = PERMANENT - {"version_withdrawn", "outside_cutoff", "local_required"}
+
+CUT_FILES = 5  # so often a file may arrive cut before it counts as cut at its source
+
 
 # An unresolvable ID or a login error is not evidence that the record exists. The
 # metadata outbox and the supervisor use the same predicate (works alias w).
@@ -60,6 +65,18 @@ METADATA_ELIGIBLE = """w.state='unavailable' AND json_type(w.metadata,'$.facts')
       OR json_extract(w.metadata,'$.facts.published') IS NOT NULL
       OR json_extract(w.metadata,'$.facts.abstract') IS NOT NULL
       OR json_array_length(w.metadata,'$.facts.authors')>0)"""
+
+
+def searches(runs: str) -> str:
+    """SQL: the last search for a preprint of each work of these runs (SQL as well), unless it is to
+    be made again: ``run``, ``work`` and the withdrawn papers that it ``passed`` over (JSON). One
+    pass over the events, however many works there are."""
+    return (
+        "(SELECT run,work,passed FROM (SELECT run,kind,json_extract(payload,'$.key') AS work,"  # noqa: S608
+        "json_extract(payload,'$.passed') AS passed,max(rowid) FROM events "
+        f"WHERE run IN ({runs}) AND kind IN ('substitute_search','search_reopened') "
+        "GROUP BY run,work) WHERE kind='substitute_search')"
+    )
 
 
 def lookup(
@@ -92,14 +109,15 @@ def _set(c: sqlite3.Connection, run: str, key: str, **fields: Any) -> None:
 
 
 def holdings(lib: Library, w: Stored, cutoff: str) -> list[dict[str, Any]]:
-    """Same-source PDF candidates. Missing dates remain unknown, never proof of timeliness."""
+    """Same-source PDF candidates, newest edition first. Missing dates remain unknown, never proof
+    of timeliness."""
     pid = resolve(lib, w)
     paper = lib.registry.get_paper(pid) if pid else None
     if not paper or paper["withdrawn"]:
         return []
     ident = parse_identifier(w.edition or w.identifier)
     found = []
-    for v in reversed(paper["versions"]):
+    for v in reversed(edition_order(paper["versions"])):
         if not v["digest"] or v.get("media_type") != "application/pdf":
             continue
         if v["source"] != ident.namespace or (
@@ -151,14 +169,51 @@ def extract(lib: Library, path: Path, out: Path) -> dict[str, Any]:
     return dict(data)
 
 
+_REVISION_END = re.compile(rb"(?<![^\s>])startxref\s+(\d+)\s+%%EOF")
+# Behind the last such mark, one of these shows that the file was cut short: the end of an object
+# that the mark was in; or, comments and padding aside, another revision, or an end that breaks off
+# in the first word of one or in "12 0 obj", which may be written on several lines.
+_OBJECT_END = re.compile(rb"\bend(?:obj|stream)\b")
+_WORDS = (b"xref", b"startxref", b"trailer", b"endobj", b"endstream")
+_BEGUN = b"|".join(w[:n] for w in _WORDS for n in range(1, len(w)))
+_GOES_ON = re.compile(
+    rb"(?<!\w)(?:\d+\s+\d+\s+obj|(?:start)?xref\s*(?:\d|\Z)|trailer\s*(?:<<|\Z))"
+    rb"|(?:(?:\A|[\r\n])[ \t]*|>)(?:0*[1-9]\d*(?:\s+(?:\d+(?:\s+(?:ob?)?)?)?)?|" + _BEGUN + rb")\Z"
+)
+_COMMENT = re.compile(rb"(?:\A|(?<=[\r\n]))[ \t]*%[^\r\n]*")
+_TABLE = re.compile(rb"\s*(?:xref\b|\d+\s+\d+\s+obj\b.{0,4096}?/XRef\b)", re.DOTALL)
+_ATTACHED = re.compile(rb"\bstream\s*(?=%PDF-)")
+_ATTACHED_END = re.compile(rb"%%EOF\s*endstream\b")
+
+
+def _of_attached(path: Path, end: re.Match[bytes], start: int) -> bool:
+    """Whether this end mark, found in the bytes from ``start`` on, is that of a PDF attached to
+    this one, which was cut short behind it: the place that it gives for the table of objects is
+    counted from the header of the file that it ends."""
+    with path.open("rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as data:
+        table, until = min(int(end[1]), len(data)), start + end.start()
+        # A copy of the original gives the same place as that one: it may be there in full.
+        own = any(_TABLE.match(data, x + table) for x in (0, data.find(b"%PDF-")))
+        return any(
+            _TABLE.match(data, m.end() + table)
+            and not (own and _ATTACHED_END.search(data, m.end(), until))
+            for m in _ATTACHED.finditer(data, 0, until)
+        )
+
+
 def verify(lib: Library, path: Path, work: Stored, *, titled: bool) -> tuple[str, str | None]:
     """The hash of a whole PDF of this edition, and what could not be checked in it. ``titled``:
     its first pages must carry the work's title."""
     with path.open("rb") as f:
-        require(f.read(5) == b"%PDF-", "not_pdf")
-        f.seek(max(0, path.stat().st_size - 1024))
-        tail = f.read().rstrip()
-        require(tail.endswith(b"%%EOF") and b"startxref" in tail, "incomplete")
+        require(b"%PDF-" in f.read(1024), "not_pdf")
+        start = f.seek(max(0, path.stat().st_size - 2048))
+        tail = f.read()
+    ends = list(_REVISION_END.finditer(tail))
+    require(ends, "incomplete")
+    # Some publishers' files go on after the end mark, but not with a revision cut short.
+    rest = _COMMENT.sub(b" ", tail[ends[-1].end() :].replace(b"\0", b" "))
+    more = _OBJECT_END.search(rest) or _GOES_ON.search(re.sub(rb"%[^\r\n]*", b" ", rest))
+    require(not more and not _of_attached(path, ends[-1], start), "incomplete")
     with tempfile.TemporaryDirectory(dir=root(lib)) as folder:
         try:
             summary = extract(lib, path, Path(folder))
@@ -258,7 +313,8 @@ def fetch(
     transport: httpx.BaseTransport | None,
 ) -> tuple[Stored, str, str | None]:
     """Resolve the edition and try its addresses until one delivers a file that checks out."""
-    requests = sources.Requests(lib, run, key, transport, authorize(lib, run, key, attempt=True))
+    guard = authorize(lib, run, key, attempt=True)
+    requests = sources.Requests(lib, run, key, w.identifier, transport, guard)
     plan = sources.plan(requests, parse_identifier(w.edition or w.identifier), cutoff)
     w = w.model_copy(
         update={
@@ -270,7 +326,7 @@ def fetch(
     # Keep the observation even if a mismatch or a closed publisher ends the attempt.
     update(lib, run, key, metadata=w.model_dump_json())
     _eligible(w, cutoff)
-    first: LibraryError | None = None
+    failed: LibraryError | None = None
     for attempt in plan.attempts:
         temp.unlink(missing_ok=True)
         try:
@@ -278,10 +334,13 @@ def fetch(
             h, gap = verify(lib, temp, w, titled=titled(w))
             return w, h, gap
         except LibraryError as exc:
-            if exc.code not in PERMANENT or exc.code == "challenge":
+            if exc.code not in PERMANENT | BROKEN_ADDRESS or exc.code == "challenge":
                 raise  # a bot check ends the attempt
-            first = first or exc
-    raise first or LibraryError(plan.unavailable, "No address to fetch this edition from")
+            # The other addresses hold the same edition. An address that may recover is worth
+            # another attempt, so it outranks a permanent answer.
+            if not failed or (exc.code in BROKEN_ADDRESS and failed.code in PERMANENT):
+                failed = exc
+    raise failed or LibraryError(plan.unavailable, "No address to fetch this edition from")
 
 
 def authorize(
@@ -303,20 +362,31 @@ def authorize(
     return check
 
 
-def withdraw(
-    lib: Library, run: str, key: str, w: Stored, reason: str, *, paper: bool = True
-) -> None:
-    """A source says this work is withdrawn: out of the task. When the paper itself is withdrawn
-    (not only this submission of it), the library lists its identifier, and ``settle`` takes the
-    paper's other editions and preprints, in this task and every other."""
-    if paper:
-        ident = parse_identifier(w.identifier)
-        lib.registry.mark_withdrawn(ident.namespace.value, ident.value, reason)
+def withdraw(lib: Library, run: str, key: str, reason: str) -> None:
+    """A source says that this work is withdrawn: out of the task. If the paper itself is, not only
+    this submission of it, the library has listed it by now, and ``settle`` takes its other
+    editions and preprints, in this task and every other."""
     with transaction(lib) as c:
         access(lib, c, run, "transfer")
-        if key not in settle(lib, c, run):
+        standing = settle(lib, c, run).get(key)
+        if standing is None:
             exclude(c, run, key, reason)
+        elif reason == sources.SUBMISSION_WITHDRAWN != standing:
+            # On no list, so it has to be kept here: the notice of the paper may be taken back.
+            log(c, run, "source_withdrawn", key=key, reason=reason)
         _set(c, run, key, state="unavailable", error="withdrawn", retry=0)
+
+
+def hold(lib: Library, run: str, key: str) -> None:
+    """After ``authorize`` stopped a request: out of the task if a source has withdrawn the work, else
+    taken up again as soon as the task wants it. Judged anew, as nothing of that check was kept: an
+    operator may have cleared the notice since."""
+    with transaction(lib) as c:
+        access(lib, c, run, "transfer")
+        if key in settle(lib, c, run):
+            _set(c, run, key, state="unavailable", error="withdrawn", retry=0)
+        else:
+            _set(c, run, key, state="pending", error=None, retry=0)
 
 
 def acquire(lib: Library, run: str, key: str, transport: httpx.BaseTransport | None = None) -> None:
@@ -426,15 +496,15 @@ def acquire(lib: Library, run: str, key: str, transport: httpx.BaseTransport | N
                 lib, run, key, state="verified", hash=h, error=None, retry=0, representation_gap=gap
             )
         except sources.Withdrawn as e:
-            withdraw(lib, run, key, w, e.message, paper=e.paper)
+            withdraw(lib, run, key, e.message)
         except (OSError, LibraryError) as e:
             code = e.code if isinstance(e, LibraryError) else "storage"
             if code in ("cancelled", "revoked", "absent", "not_running", "invalid_policy"):
                 raise
-            if code == "dropped":  # taken up again if the task takes the work back
-                update(lib, run, key, state="pending", error=None, retry=0)
+            if code in ("dropped", "withdrawn"):
+                hold(lib, run, key)
                 return
-            if code == "incomplete" and row["attempt"] >= 5:
+            if code == "incomplete" and _cut_before(lib, run, key) >= CUT_FILES:
                 code = "corrupt"  # the same bytes keep arriving
             state = "conflict" if code.endswith("conflict") else "retry_wait"
             if isinstance(e, sources.Ineligible) or code == "outside_cutoff":
@@ -465,6 +535,18 @@ def acquire(lib: Library, run: str, key: str, transport: httpx.BaseTransport | N
             temp.unlink(missing_ok=True)
 
 
+def _cut_before(lib: Library, run: str, key: str) -> int:
+    """How often a file of this work has arrived incomplete. Attempts that ended before a file
+    arrived, at an outage or a refusal, say nothing about the file."""
+    with transaction(lib) as c:
+        [times] = c.execute(
+            "SELECT count(*) FROM events WHERE run=? AND kind='changed' "
+            "AND json_extract(payload,'$.key')=? AND json_extract(payload,'$.error')='incomplete'",
+            (run, key),
+        ).fetchone()
+    return int(times)
+
+
 def substitute(
     lib: Library, run: str, key: str, transport: httpx.BaseTransport | None = None
 ) -> bool:
@@ -483,16 +565,17 @@ def substitute(
         ident = parse_identifier(w.identifier)
         if ident.namespace in (Namespace.ARXIV, Namespace.LOCAL):
             return False
-        requests = sources.Requests(
-            lib, run, key, transport, authorize(lib, run, key, attempt=False)
-        )
+        guard = authorize(lib, run, key, attempt=False)
+        requests = sources.Requests(lib, run, key, w.identifier, transport, guard)
         base = stopped = None
+        passed: list[str] = []
         try:
-            base, stopped = sources.preprint(
-                requests, ident, _title(w), w.author, r["scope"].providers
+            recorded = w.facts.authors if w.facts else []
+            base, passed, stopped = sources.preprint(
+                requests, ident, _title(w), w.author, recorded, r["scope"].providers
             )
         except sources.Withdrawn as e:
-            withdraw(lib, run, key, w, e.message, paper=e.paper)
+            withdraw(lib, run, key, e.message)
             return False
         except (OSError, LibraryError) as e:
             code = e.code if isinstance(e, LibraryError) else "storage"
@@ -501,9 +584,10 @@ def substitute(
             if code == "metadata_conflict":
                 update(lib, run, key, state="conflict", error=code)
                 return False
-            if code == "dropped":  # searched if the task takes the work back
+            if code in ("dropped", "withdrawn"):  # searched if that is taken back
                 return False
-            # A refusal or a bot check is the search's answer; an outage is tried again.
+            # What the search met for good is its answer; an outage and a source that refuses this
+            # host are tried again.
             if code not in PERMANENT | {"budget_reached"}:
                 after = e.until if isinstance(e, provider.Cooldown) else time.time() + 60
                 update(lib, run, key, retry=after)
@@ -511,25 +595,30 @@ def substitute(
             stopped = code
         with transaction(lib) as c:
             current = access(lib, c, run, "transfer")
+            gone = key in settle(lib, c, run) or dropped(c, run, key)
+            [state] = c.execute(
+                "SELECT state FROM works WHERE run=? AND id=?", (run, key)
+            ).fetchone()
+            if gone or state != "unavailable":
+                return False  # as above, or it is being fetched again
             if current["state"] != "running" or stop(current):
                 base, stopped = None, "exploration_ended"
+            elif base and lib.registry.withdrawn_identifier("arxiv", base):
+                passed = [*passed, base]
+                base = None
             found = _add_preprint(lib, c, run, key, base) if base else None
-            log(c, run, "substitute_search", key=key, found=found, stopped=stopped)
+            # Only a search that found nothing is made again when one of these is off the list.
+            passed = [] if found else passed
+            log(c, run, "substitute_search", key=key, found=found, stopped=stopped, passed=passed)
         return False
 
 
-def _add_preprint(lib: Library, c: sqlite3.Connection, run: str, key: str, base: str) -> str | None:
-    """The preprint as a work counted with the request. None when the request has been withdrawn
-    or delivered while it was searched for, or the preprint itself is withdrawn."""
-    gone = settle(lib, c, run)
-    state, error, requested = c.execute(
-        "SELECT state,error,json_extract(metadata,'$.identifier') FROM works WHERE run=? AND id=?",
+def _add_preprint(lib: Library, c: sqlite3.Connection, run: str, key: str, base: str) -> str:
+    """The preprint as a work counted with the request."""
+    error, requested = c.execute(
+        "SELECT error,json_extract(metadata,'$.identifier') FROM works WHERE run=? AND id=?",
         (run, key),
     ).fetchone()
-    if key in gone or state != "unavailable" or dropped(c, run, key):
-        return None
-    if lib.registry.withdrawn_identifier("arxiv", base):
-        return None
     copy = Stored(identifier=f"arxiv:{base}", substitute_for=key)
     pid = resolve(lib, copy)
     found = copy.key()
@@ -704,6 +793,18 @@ def metadata(lib: Library, run: str, key: str) -> dict[str, Any]:
         return dict(ack, submission_id=submission)
 
 
+def _discard(lib: Library, run: str, key: str) -> None:
+    """Take a ready original that is withdrawn by now out of the task, with its file: before
+    another pass, once an operator has cleared the notice, can take up the work again."""
+    with provider.lock(lib, "edition:" + key):
+        with transaction(lib) as c:
+            access(lib, c, run, "transfer")
+            if key not in settle(lib, c, run):
+                return  # cleared meanwhile: handed on next time
+            _set(c, run, key, state="unavailable", error="withdrawn", retry=0)
+        stage(lib, run, key).unlink(missing_ok=True)
+
+
 def handoff(lib: Library, run: str, key: str, *, existing_only: bool = False) -> None:
     with provider.lock(lib, "handoff:" + digest([run, key])):
         r, w, row = lookup(lib, run, key, "reconcile")
@@ -719,12 +820,11 @@ def handoff(lib: Library, run: str, key: str, *, existing_only: bool = False) ->
         if not items:
             if existing_only:
                 return
-            lookup(lib, run, key, "transfer")
             with transaction(lib) as c:
-                gone = settle(lib, c, run)
-            if key in gone:  # withdrawn since the download
-                update(lib, run, key, state="unavailable", error="withdrawn", retry=0)
-                path.unlink(missing_ok=True)
+                access(lib, c, run, "transfer")
+                gone = key in settle(lib, c, run)
+            if gone:
+                _discard(lib, run, key)
                 return
             try:
                 _eligible(w, r["scope"].cutoff)
@@ -805,6 +905,15 @@ def handoff(lib: Library, run: str, key: str, *, existing_only: bool = False) ->
             update(lib, run, key, reconcile=True, intake="accepted", job=item["job_id"], error=None)
 
 
+def _pin(path: Path, pinned: Path) -> None:
+    """Hold the bytes at ``path`` under a private name. Linux refuses a hard link to another
+    member's read-only file (``fs.protected_hardlinks``): those bytes are copied."""
+    try:
+        os.link(path, pinned)
+    except PermissionError:
+        shutil.copyfile(path, pinned)
+
+
 def read(
     lib: Library, run: str, key: str, page: int = 1, offset: int = 0, limit: int = 8000
 ) -> dict[str, Any]:
@@ -820,9 +929,9 @@ def read(
     with tempfile.TemporaryDirectory(dir=root(lib)) as folder:
         pinned = Path(folder) / "pinned.pdf"
         try:
-            os.link(path, pinned)
+            _pin(path, pinned)
         except FileNotFoundError:
-            os.link(lib.archive.artifact_path(row["hash"], "application/pdf"), pinned)
+            _pin(lib.archive.artifact_path(row["hash"], "application/pdf"), pinned)
         quota(lib, pinned, row["hash"])
         summary = extract(lib, pinned, Path(folder))
         require(
@@ -930,7 +1039,7 @@ def pump(lib: Library, run: str, transport: httpx.BaseTransport | None = None) -
                 _, _, row = lookup(lib, run, key, "transfer")
                 if row["error"] in ("pressure", "quota_exceeded"):
                     blocked.add(None)
-                elif row["error"] in ("busy", "cooldown", "provider_outage"):
+                elif row["error"] in ("busy", "cooldown", "provider_outage", "source_refused"):
                     blocked.add(source)
             handoff(lib, run, key)
         except ValueError:
@@ -961,9 +1070,8 @@ def unsearched(lib: Library, run: str) -> list[str]:
             "SELECT id,metadata,error FROM works w WHERE run=? AND state='unavailable' AND retry<=? "  # noqa: S608
             "AND " + STANDING + " "
             "AND NOT EXISTS (SELECT 1 FROM decisions d WHERE d.run=w.run AND d.id=w.id AND withdrawn=1) "
-            "AND NOT EXISTS (SELECT 1 FROM events e WHERE e.run=w.run AND e.kind='substitute_search' "
-            "AND json_extract(e.payload,'$.key')=w.id)",
-            (run, time.time()),
+            "AND w.id NOT IN (SELECT work FROM " + searches("?") + ")",
+            (run, time.time(), run),
         ).fetchall()
     return [
         key

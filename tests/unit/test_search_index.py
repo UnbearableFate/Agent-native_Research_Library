@@ -27,6 +27,7 @@ from agent_native_research_library import (
     search_index,
 )
 from agent_native_research_library.identifiers import parse_identifier
+from agent_native_research_library.ingest import Reschedule
 from agent_native_research_library.library import Library, LibraryError, dataset_marker
 from agent_native_research_library.ragflow import RagflowError
 from agent_native_research_library.schemas import PaperRecord
@@ -951,3 +952,27 @@ def test_the_held_out_queries_target_no_paper_of_the_tuning_set() -> None:
         for name in ("scale_queries.json", "heldout_queries.json")
     ]
     assert not targets[0] & targets[1]
+
+
+def test_the_worker_updates_the_index_after_finished_jobs_only(
+    lib: Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Polling a parser re-reads no manifest of the library."""
+    passes: list[int] = []
+    polls = iter(range(3))
+
+    def poll(lib_: Library, job: dict[str, Any]) -> dict[str, Any]:
+        if next(polls) < 2:
+            raise Reschedule(1, "still parsing")
+        return {}
+
+    def idle(seconds: float) -> None:
+        if lib.registry.get_job(job)["state"] == "succeeded" and len(passes) > 1:
+            raise KeyboardInterrupt
+
+    job = lib.registry.enqueue_job("index", "index:x", {})[0]["job_id"]
+    worker = Worker(lib, handlers={"index": poll})
+    monkeypatch.setattr(worker, "sync_index", lambda: passes.append(1) and False)
+    monkeypatch.setattr("agent_native_research_library.worker.time.sleep", idle)
+    worker.run_forever()
+    assert len(passes) == 2  # one when it started, one after the job was done

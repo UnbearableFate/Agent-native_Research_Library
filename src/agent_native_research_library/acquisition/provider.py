@@ -7,7 +7,7 @@ import json
 import secrets
 import sqlite3
 import time
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
@@ -31,6 +31,12 @@ MIN_DELAY = {"arxiv": 3.0}  # seconds between two requests to one provider
 DEFAULT_DELAY = 1.0  # the same for providers not listed
 MAX_WAIT = 15.0  # a follow-up request sleeps this long for its turn; a longer wait defers it
 REDIRECT_WAIT = 60.0  # the longest pause a redirect may ask for before it is followed
+# Sources that serve every task. A 401, a 403 or a bot check there is about this host, seldom about
+# the paper asked for (a publisher refuses single papers): the source is left alone for a while.
+SHARED = frozenset({"arxiv", "openalex"})
+FIRST_REFUSAL = 300.0  # seconds without a request after a refusal, which may be about one paper
+REFUSED_AGAIN = 3600.0  # the same when the next request is refused too, and from then on
+LONGEST_REFUSAL = 7 * 86400.0  # a longer pause that a refusal asks for is not kept
 
 Hosts = Mapping[str, str]  # host -> the path prefix it may be asked for
 
@@ -42,9 +48,29 @@ ARXIV_HOSTS: Hosts = {
 
 
 class Cooldown(LibraryError):
-    def __init__(self, until: float) -> None:
-        super().__init__("cooldown", "The provider asked for a pause")
+    def __init__(
+        self, until: float, code: str = "cooldown", message: str = "The provider asked for a pause"
+    ) -> None:
+        super().__init__(code, message)
         self.until = until
+
+
+class Refused(Cooldown):
+    """A shared source refuses this host and is left alone until then. ``why``: the code of its
+    answer to this request, None when the request was not sent. ``alone``: it has served another
+    paper since it last refused, so this may be about the one paper."""
+
+    def __init__(
+        self, provider: str, until: float, why: str | None = None, *, alone: bool = False
+    ) -> None:
+        super().__init__(
+            until, "source_refused", f"{provider} refuses this host; asked again at {_utc(until)}"
+        )
+        self.why, self.alone = why, alone
+
+
+def _utc(seconds: float) -> str:
+    return datetime.fromtimestamp(seconds, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def allowed(url: str, hosts: Hosts) -> bool:
@@ -118,8 +144,9 @@ def _claim(
             previous = c.execute(
                 "SELECT until,delay FROM pacing WHERE provider=?", (provider,)
             ).fetchone()
+            refused = max(_refusals(c, provider).values(), default=0.0)
             start = time.time()
-            left = previous[0] - start if previous else 0.0
+            left = max(previous[0] if previous else 0.0, refused) - start
             if left <= 0:
                 if before:
                     before(c)
@@ -129,18 +156,26 @@ def _claim(
                 )
                 return start, delay
         if not wait or left > MAX_WAIT:
-            raise Cooldown(previous[0])
+            until = start + left
+            raise Refused(provider, until) if refused > start else Cooldown(until)
         time.sleep(left)
 
 
 def _settle(
-    lib: Library, provider: str, floor: float, start: float, delay: float, status: int, pause: float
+    lib: Library,
+    provider: str,
+    floor: float,
+    start: float,
+    delay: float,
+    failed: bool,
+    pause: float,
 ) -> None:
-    """Set the provider's next turn from what it answered (``status`` 0: no answer)."""
+    """Set the provider's next turn from what it answered (``failed``: nothing, an outage or a rate
+    limit)."""
     elapsed = time.time() - start
     delay = (
         min(900.0, delay * 2 + secrets.randbelow(4))
-        if status == 0 or status == 429 or status >= 500
+        if failed
         else max(floor, delay * 0.8, min(60.0, elapsed / 2))
     )
     with transaction(lib) as c:
@@ -148,6 +183,77 @@ def _settle(
             "UPDATE pacing SET until=?,delay=? WHERE provider=?",
             (max(start + delay, time.time() + pause), delay, provider),
         )
+
+
+def _refusals(c: sqlite3.Connection, provider: str) -> dict[str, float]:
+    """The hosts of a shared source that refused the last request made to them, and until when the
+    source is left alone for it. Kept beside the pace, which other answers change."""
+    row = f"refused:{provider}:"
+    return {
+        name.removeprefix(row): until
+        for name, until in c.execute(
+            "SELECT provider,until FROM pacing WHERE provider GLOB ?", (row + "*",)
+        )
+    }
+
+
+def refusing(lib: Library) -> dict[str, str]:
+    """For the operator: these hosts and when each is asked again at the earliest."""
+    with transaction(lib) as c:
+        return {
+            host: _utc(until)
+            for name in sorted(SHARED)
+            for host, until in _refusals(c, name).items()
+        }
+
+
+def _outage(response: httpx.Response) -> bool:
+    return response.status_code == 429 or response.status_code >= 500
+
+
+def _refuses(provider: str, response: httpx.Response) -> bool:
+    """Whether a shared source refuses this host."""
+    return provider in SHARED and (challenged(response) or response.status_code in (401, 403))
+
+
+def _papers(lib: Library, names: Iterable[str]) -> set[str]:
+    """The papers that these identifiers name (``identity_key``). Those that the library gives to
+    one paper count as one."""
+    return {lib.registry.resolve_paper(*name.split(":", 1)) or name for name in names}
+
+
+def _heed(
+    lib: Library, provider: str, host: str, about: str | None, response: httpx.Response
+) -> None:
+    """Keep whether a shared source serves this host, and raise ``Refused`` if not, for as long as
+    the next request to it has to wait. ``about``: the paper that the request is for. Without it
+    the answer does not show whom else the source serves."""
+    row = f"refused:{provider}:{host}"
+    # The papers it has served since it last refused, beside the refusals. Two are enough to tell
+    # whether one of them is another than a given one.
+    served = f"served:{provider}:{host}:"
+    refuses = _refuses(provider, response)
+    if not refuses and (response.is_redirect or _outage(response)):
+        return  # says nothing about it
+    with transaction(lib) as c:
+        rows = c.execute("SELECT provider FROM pacing WHERE provider GLOB ?", (served + "*",))
+        others = _papers(lib, [name.removeprefix(served) for (name,) in rows])
+        paper = _papers(lib, [about] if about else [])
+        if not refuses:
+            c.execute("DELETE FROM pacing WHERE provider=?", (row,))
+            if about and len(others) < 2 and not paper & others:
+                c.execute("INSERT INTO pacing VALUES(?,?,0)", (served + about, time.time()))
+            return
+        # Whatever else its headers say: a refusal that names a time means it.
+        asked = min(retry(response.headers.get("retry-after", "")), LONGEST_REFUSAL)
+        again = host in _refusals(c, provider)
+        [turn] = c.execute("SELECT until FROM pacing WHERE provider=?", (provider,)).fetchone()
+        # Not before the turn that earlier failures have put off.
+        until = max(turn, time.time() + max(REFUSED_AGAIN if again else FIRST_REFUSAL, asked))
+        c.execute("INSERT OR REPLACE INTO pacing VALUES(?,?,0)", (row, until))
+        c.execute("DELETE FROM pacing WHERE provider GLOB ?", (served + "*",))
+    why = "challenge" if challenged(response) else "forbidden"
+    raise Refused(provider, until, why, alone=bool(paper and others - paper))
 
 
 @contextmanager
@@ -162,12 +268,15 @@ def paced(
     follow: bool = True,
     wait: bool = False,
     before: Callable[[sqlite3.Connection], None] | None = None,
+    about: str | None = None,
 ) -> Iterator[httpx.Response]:
-    """One GET, following its redirects. Every hop takes its own turn on the single connection of
-    its provider (``provider``, or else its host) and passes ``before`` in the ledger transaction
-    that claims the turn. The caller reads the status (``check``); a bot check is raised here,
-    before any redirect. ``wait`` sleeps for a turn at most ``MAX_WAIT`` away instead of raising.
-    A redirect is followed after the pause it asks for, up to ``REDIRECT_WAIT``."""
+    """One GET, for the paper ``about``, following its redirects. Every hop takes its own turn on
+    the single connection of its provider (``provider``, or else its host) and passes ``before`` in
+    the ledger transaction that claims the turn. The caller reads the status (``check``); a bot
+    check, and any refusal by a ``SHARED`` source, is raised here, before any redirect. ``wait``
+    sleeps for a turn at most ``MAX_WAIT`` away instead of raising. A redirect is followed after
+    the pause it asks for, up to ``REDIRECT_WAIT``. The provider is sent nothing else until the
+    ``with`` block ends: what the caller keeps of an answer there is kept in the right order."""
     require(allowed(url, hosts), "redirect_denied")
     hold = 0.0  # what a redirect asked us to wait before following it
     for hop in range(6):
@@ -188,11 +297,13 @@ def paced(
             ) as client,
         ):
             start, delay = _claim(lib, name, floor, wait or hop > 0, before)
-            status, pause = 0, 0.0
+            failed, pause = True, 0.0  # until it answers
             try:
                 response = client.send(client.build_request("GET", url), stream=True)
                 try:
-                    status = response.status_code
+                    failed = _outage(response) and not _refuses(name, response)
+                    if name in SHARED:  # a refusal keeps a pause of its own
+                        _heed(lib, name, httpx.URL(url).host, about, response)
                     if not response.is_redirect:  # a redirect's is about the next request only
                         pause = pause_asked(response)
                     require(not challenged(response), "challenge")
@@ -208,10 +319,10 @@ def paced(
                 finally:
                     response.close()
             except httpx.HTTPError as e:
-                status = 0
+                failed = True
                 raise LibraryError("provider_outage", "Check provider health") from e
             finally:
-                _settle(lib, name, floor, start, delay, status, pause)
+                _settle(lib, name, floor, start, delay, failed, pause)
     raise LibraryError("redirect_denied", "Too many redirects")
 
 
@@ -244,6 +355,7 @@ def request(
     follow: bool = False,
     wait: bool = False,
     work_key: str | None = None,
+    about: str | None = None,
     guard: Callable[[sqlite3.Connection], None] | None = None,
     route_key: str | None = None,
 ) -> Iterator[httpx.Response]:
@@ -296,6 +408,7 @@ def request(
         follow=follow,
         wait=wait,
         before=before,
+        about=about,
     ) as response:
         yield response
 

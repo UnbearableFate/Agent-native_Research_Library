@@ -77,6 +77,7 @@ ModeOpt = Annotated[
 
 @app.callback()
 def _main(
+    ctx: typer.Context,
     config: Annotated[Path | None, typer.Option("--config", help="config.yaml")] = None,
     verbose: Annotated[bool, typer.Option("--verbose")] = False,
 ) -> None:
@@ -84,7 +85,7 @@ def _main(
         unix_uid()
     except LibraryError as exc:
         _fail(exc, False)
-    _state["config"] = config
+    _state["config"] = ctx.obj = config
     logging.basicConfig(
         level=logging.DEBUG if verbose else logging.WARNING,
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
@@ -433,40 +434,70 @@ def backup(
     ] = False,
     keep: Annotated[
         int | None,
-        typer.Option(help="after a successful backup, delete this tool's older backups beyond N"),
+        typer.Option(
+            help="then delete each older backup of this kind of which N newer ones hold everything"
+        ),
     ] = None,
     json_out: JsonOpt = False,
 ) -> None:
-    """Consistent registry snapshot + metadata (+ archive). Never overwrites; no secrets."""
+    """Consistent registry snapshot + metadata (+ archive). Never overwrites; no secrets. Exits 1
+    when the registry or an original is damaged. --keep concerns only backups of the kind just made,
+    with or without the archive, and never deletes the only backup of an original. It takes the newer
+    ones as they were found when they were made, and does not read all of them again."""
     from . import maintenance
 
     lib = _lib()
     dest = dest or lib.cfg.library.backup_dir
     if dest is None:
         raise ValueError("Provide a destination or set library.backup_dir")
-    _emit(
-        maintenance.backup(
-            lib,
-            dest.expanduser(),
-            include_archive=include_archive,
-            include_native=include_native,
-            keep=keep,
-        ),
-        json_out,
+    r = maintenance.backup(
+        lib,
+        dest.expanduser(),
+        include_archive=include_archive,
+        include_native=include_native,
+        keep=keep,
     )
+    _emit(r, json_out)
+    if not r["ok"]:
+        raise typer.Exit(1)
 
 
 @app.command()
 @_guard
 def restore(
     source: Annotated[Path, typer.Argument(help="a backup directory")],
-    home: Annotated[Path, typer.Option(help="target library home (must be empty)")],
+    home: Annotated[Path, typer.Option(help="target library home (absent or empty)")],
     json_out: JsonOpt = False,
 ) -> None:
-    """Restore a backup into an empty library home."""
+    """Restore a backup into an absent or empty library home. It is built next to that directory,
+    so the parent must be writable and have room for it."""
     from . import maintenance
 
     _emit(maintenance.restore(source, home), json_out)
+
+
+@app.command("upgrade-registry")
+@_guard
+def upgrade_registry(
+    library_id: Annotated[
+        str, typer.Argument(help="which library this is, from the operator's own records")
+    ],
+    backup: Annotated[
+        Path | None,
+        typer.Option(help="directory for the copy; defaults to library.backup_dir"),
+    ] = None,
+    json_out: JsonOpt = False,
+) -> None:
+    """Give an existing registry the schema of this release, after a copy of it (library owner
+    only). Stop the worker, the hosts and the agents first: programs of the previous release cannot
+    write any more. Nothing else changes the schema of a registry; every other command refuses it."""
+    from . import maintenance
+
+    cfg = load_config(_state["config"])
+    dest = backup or cfg.library.backup_dir
+    if dest is None:
+        raise ValueError("Provide --backup or set library.backup_dir")
+    _emit(maintenance.upgrade_registry(cfg, library_id, dest.expanduser()), json_out)
 
 
 @app.command()
@@ -1439,7 +1470,27 @@ def openreview_check(forum: str, json_out: JsonOpt = False) -> None:
     _emit(result, json_out)
 
 
+@withdrawals_app.command("list")
+@_guard
+def withdrawals_list(json_out: JsonOpt = False) -> None:
+    """Show which papers sources have withdrawn, and the notices an operator has cleared."""
+    _emit(_lib().registry.withdrawals(), json_out)
+
+
+@withdrawals_app.command("clear")
+@_guard
+def withdrawals_clear(
+    identifier: Annotated[str, typer.Argument(help="As `withdrawals list` shows it")],
+    reason: Annotated[str, typer.Option(help="Why the notice is wrong; kept with it")],
+    json_out: JsonOpt = False,
+) -> None:
+    """Take back a wrong notice (library owner only). The paper returns to search and to the tasks
+    that lost it, and the same claim of its source does not hide it again."""
+    _emit(acquisition_withdrawals.clear(_lib(), identifier, reason), json_out)
+
+
 @withdrawals_app.command("check")
+@_guard
 def withdrawals_check(
     limit: Annotated[
         int, typer.Option(help="Stop after this many papers; the next run continues")
@@ -1453,11 +1504,7 @@ def withdrawals_check(
         if not counts["checked"] % 100:
             typer.echo(json.dumps(counts), err=True)
 
-    try:
-        counts = acquisition_withdrawals.check(_lib(), limit, report=report)
-    except LibraryError as e:
-        _fail(e, json_out)
-    _emit(counts, json_out)
+    _emit(acquisition_withdrawals.check(_lib(), limit, report=report), json_out)
 
 
 def main() -> None:

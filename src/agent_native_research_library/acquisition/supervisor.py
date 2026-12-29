@@ -18,7 +18,7 @@ from ..config import find_config_file, load_config
 from ..errors import LibraryError
 from ..identifiers import parse_identifier
 from ..library import Library
-from ..registry import checked_migrations
+from ..registry import require_current
 from . import host, ledger, openreview, policy, provider, scouts, service, sources, transfer
 from .bridge import Bridge, Principal
 
@@ -30,8 +30,7 @@ ENROLLMENT = 3
 def checked_library(config: Path, *, upgrading: bool = False) -> Library:
     cfg = load_config(config)
     with closing(sqlite3.connect(cfg.registry_file.as_uri() + "?mode=ro", uri=True)) as c:
-        applied, migrations = checked_migrations(c)
-        require(applied == migrations.keys(), "schema_mismatch")
+        require_current(c)
         require(
             c.execute("SELECT value FROM library_meta WHERE key='library_id'").fetchone(),
             "wrong_library",
@@ -106,6 +105,7 @@ def sync(lib: Library) -> None:
                 _hosted(lib, c, run, account)
             except LibraryError:
                 continue
+            review_refusals(c, run)
             scope = ledger.Scope.model_validate_json(spec)
             if scope.workflow not in settings.workflows:
                 continue
@@ -121,8 +121,15 @@ def requeue(
     lib: Library, c: sqlite3.Connection, run: str, scope: ledger.Scope, login: float | None
 ) -> None:
     """Queue unavailable works again once their cause is gone: a source was added, the owner
-    signed in to OpenReview, or the library has the edition now."""
+    signed in to OpenReview, or the library has the edition now. A search for a preprint is made
+    again once the notice against one that it passed over is gone."""
     service.settle(lib, c, run)
+    for key, passed in c.execute(
+        f"SELECT work,passed FROM {transfer.searches('?')} WHERE json_array_length(passed)>0",  # noqa: S608
+        (run,),
+    ).fetchall():
+        if not all(lib.registry.withdrawn_identifier("arxiv", x) for x in json.loads(passed)):
+            ledger.log(c, run, "search_reopened", key=key)
     rows = c.execute(
         "SELECT id,metadata,error FROM works w WHERE run=? AND state='unavailable' "  # noqa: S608
         "AND NOT EXISTS (SELECT 1 FROM decisions d WHERE d.run=w.run AND d.id=w.id AND withdrawn=1) "
@@ -137,14 +144,28 @@ def requeue(
             (run,),
         )
     }
+    refused = {
+        x[0]
+        for x in c.execute(
+            "SELECT json_extract(payload,'$.key') FROM events WHERE run=? AND kind='host_refused'",
+            (run,),
+        )
+    }
     revision = c.execute(
         "SELECT coalesce(max(rowid),0) FROM events WHERE run=? AND kind='delivery'", (run,)
     ).fetchone()[0]
-    for key, stored, failure in rows:
-        work = service.Stored.model_validate_json(stored)
-        source = sources.source_of(parse_identifier(work.identifier))
+    works = [(key, service.Stored.model_validate_json(stored), why) for key, stored, why in rows]
+    idents = [parse_identifier(work.identifier) for _, work, _ in works]
+    # One registry read for all of them: this runs under the ledger lock, on every host cycle.
+    held = lib.registry.with_pdf([(i.namespace.value, i.value) for i in idents])
+    for (key, work, failure), ident in zip(works, idents, strict=True):
+        source = sources.source_of(ident)
         # A holding comes first: it needs no request and no source.
-        causes = [f"held:{v['version_id']}" for v in transfer.holdings(lib, work, scope.cutoff)[:1]]
+        found = (ident.namespace.value, ident.value) in held
+        causes = [
+            f"held:{v['version_id']}"
+            for v in (transfer.holdings(lib, work, scope.cutoff)[:1] if found else [])
+        ]
         if failure == "source_not_configured" and source in scope.providers:
             causes.append(f"source:{source}:{revision}")
         elif failure == "edition_required":  # refused by a release that needed a version
@@ -153,6 +174,8 @@ def requeue(
             failure == "login_required" or (failure == "challenge" and source == "openreview")
         ):
             causes.append(f"login:{login}")
+        elif key in refused and failure in ("challenge", "forbidden"):
+            causes.append("refusal")
         # one retry for each cause, never a loop
         if cause := next((x for x in causes if (key, x) not in done), None):
             c.execute(
@@ -162,12 +185,49 @@ def requeue(
             ledger.log(c, run, "requeued", key=key, cause=cause)
 
 
+def review_refusals(c: sqlite3.Connection, run: str) -> None:
+    """Once for a task from before this release, which gave up what arXiv or OpenAlex refused the
+    host. Note the works whose own last request such a source refused: each gets one more try, also
+    if the task is paused or has dropped it for now. A search for a preprint that ended so, or that
+    found nothing without OpenAlex, is made again. What this release gave up already is ``refused``
+    for good."""
+    if c.execute(
+        "SELECT 1 FROM events WHERE run=? AND kind='refusals_reviewed'", (run,)
+    ).fetchone():
+        return
+    ledger.log(c, run, "refusals_reviewed")
+    for (key,) in c.execute(
+        "SELECT w.id FROM works w JOIN (SELECT json_extract(payload,'$.work_key') AS work,"
+        "json_extract(payload,'$.provider') AS provider,max(rowid) FROM events WHERE run=?1 "
+        "AND kind='dispatch' AND json_extract(payload,'$.mode')='transfer' GROUP BY work) d "
+        "ON d.work=w.id WHERE w.run=?1 AND w.state='unavailable' "
+        "AND w.error IN ('challenge','forbidden') "
+        "AND d.provider IN (SELECT value FROM json_each(?2)) AND w.id NOT IN "
+        "(SELECT json_extract(payload,'$.key') FROM events WHERE run=?1 AND kind='refused')",
+        (run, json.dumps(sorted(provider.SHARED))),
+    ).fetchall():
+        ledger.log(c, run, "host_refused", key=key)
+    for (key,) in c.execute(
+        "SELECT DISTINCT json_extract(s.payload,'$.key') FROM events s WHERE s.run=?1 "
+        "AND s.kind='substitute_search' AND json_extract(s.payload,'$.found') IS NULL "
+        "AND (json_extract(s.payload,'$.stopped') IN ('challenge','forbidden') "
+        "OR json_extract(s.payload,'$.key') IN (SELECT json_extract(payload,'$.key') FROM events "
+        "WHERE run=?1 AND kind='openalex_challenged')) AND json_extract(s.payload,'$.key') NOT IN "
+        "(SELECT json_extract(payload,'$.key') FROM events WHERE run=?1 AND kind='refused')",
+        (run,),
+    ).fetchall():
+        ledger.log(c, run, "search_reopened", key=key)
+
+
 def pending(lib: Library) -> list[str]:
+    """The tasks with work left, the one whose last request is oldest first: a source serves one
+    request at a time, so a long task must not take every turn."""
     with ledger.transaction(lib) as c:
         settings, _ = policy.read(lib)
         c.create_function("namespace", 1, lambda ident: parse_identifier(ident).namespace)
         c.create_function("source", 1, lambda i: sources.source_of(parse_identifier(i)))
         c.create_function("substitutable", 1, lambda code: code in transfer.SUBSTITUTABLE)
+        searched = transfer.searches("SELECT id FROM runs WHERE state='running'")
         return [
             r[0]
             for r in c.execute(
@@ -192,9 +252,9 @@ def pending(lib: Library) -> list[str]:
                         WHERE closed IS NULL AND spent+estimated<?)
                     AND namespace(json_extract(w.metadata,'$.identifier')) NOT IN ('arxiv','local')
                     AND EXISTS (SELECT 1 FROM json_each(r.spec,'$.providers') WHERE value='arxiv')
-                    AND NOT EXISTS (SELECT 1 FROM events WHERE run=r.id AND kind='substitute_search'
-                    AND json_extract(payload,'$.key')=w.id)))
-            AND w.retry<=? ORDER BY r.rowid""",  # noqa: S608 - trusted predicates
+                    AND (w.run,w.id) NOT IN (SELECT run,work FROM {searched})))
+            AND w.retry<=? ORDER BY (SELECT max(rowid) FROM events WHERE run=r.id AND kind='dispatch'),
+              r.rowid""",  # noqa: S608 - trusted predicates
                 (
                     json.dumps(list(settings.workflows)),
                     json.dumps(settings.providers),
@@ -210,6 +270,8 @@ def cycle(lib: Library) -> None:
         sync(lib)
         scheduled = pending(lib)
     except Exception as exc:
+        if error(exc) == "restart_required":
+            raise  # the settings changed: only a new process of this host can apply them
         print(json.dumps({"delivery_error": error(exc)}), flush=True)
         return
     for run in scheduled:
@@ -383,7 +445,10 @@ def discover(b: Bridge, queries: list[str], *, retry_failed: bool = False) -> No
                     receipt = c.execute(
                         "SELECT receipt FROM routes WHERE id=? AND state='projected'", (key,)
                     ).fetchone()
-                if not receipt or json.loads(receipt[0]).get("detail") != "provider_outage":
+                if not receipt or json.loads(receipt[0]).get("detail") not in (
+                    "provider_outage",
+                    "source_refused",
+                ):
                     break
                 route = route.model_copy(update={"retry_of": key})
                 key = provider.enqueue(b.lib, b.run, route)
@@ -487,6 +552,7 @@ def main() -> None:
                         pump_running=connected(lib),
                         listener=reachable(lib),
                         pending=len(pending(lib)),
+                        refused_by=provider.refusing(lib),
                         policy=policy.capabilities(lib)["state"],
                         scout_credential_present=bool(os.getenv("CLAUDE_CODE_OAUTH_TOKEN")),
                     )

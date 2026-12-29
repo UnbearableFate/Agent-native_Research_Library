@@ -76,6 +76,8 @@ def test_upgrade_is_atomic_and_preserves_records(lib, finished, monkeypatch):
     path = policy.root(lib) / "ledger.sqlite"
     ledger.observe(lib, run, "old", "main", ledger.Usage(inputs=1200, outputs=0))
     with ledger.transaction(lib) as c:
+        c.execute("DROP INDEX works_run")
+        c.execute("DROP INDEX events_run_kind")
         c.execute("ALTER TABLE works DROP COLUMN basis")
         c.execute("UPDATE installation SET format=3")
         account = c.execute("SELECT account FROM runs").fetchone()[0]
@@ -130,6 +132,8 @@ def test_upgrade_is_atomic_and_preserves_records(lib, finished, monkeypatch):
         "denials": {"source_not_configured": 1, "unknown_denial": 1},
     }
     with ledger.transaction(lib) as c:
+        indexes = {x[0] for x in c.execute("SELECT name FROM sqlite_master WHERE type='index'")}
+        assert {"works_run", "events_run_kind"} <= indexes
         assert c.execute("SELECT id,metadata FROM works ORDER BY rowid").fetchall() == prior
         assert not c.execute("SELECT 1 FROM works WHERE basis IS NOT NULL").fetchone()
         assert (

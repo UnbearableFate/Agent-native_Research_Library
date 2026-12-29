@@ -44,7 +44,7 @@ if ((do_codex)); then check_skills "$codex_skills"; fi
 echo 'Existing registrations and instructions are not rewritten. Verify executable/config, merge the reviewed policy block, restart clients and check protocol 5 on the matching host and tool schemas before enabling managed work.'
 if [ "$do_claude" = 1 ]; then
   if claude mcp get research-library >/dev/null 2>&1; then echo "claude: existing registration; compare full profile to $bin"
-  else run claude mcp add --scope user --env "RESEARCH_LIBRARY_CONFIG=$cfg" research-library -- "$bin"; fi
+  else run claude mcp add research-library --scope user --env "RESEARCH_LIBRARY_CONFIG=$cfg" -- "$bin"; fi
   link_skills "$claude_skills"
   echo "claude: optional global discovery policy: integrations/install-policy.sh --claude"
 fi

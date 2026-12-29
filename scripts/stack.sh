@@ -17,6 +17,7 @@ init() {
   # Idempotent: pinned vendor checkout, data dirs, random service secrets (never overwritten).
   mkdir -p "$LIB_MODELS_DIR" "$LIB_MINERU_HOME" "$stack/mineru-work/"{uploads,home} \
     "$(dirname "$secrets")" "$(dirname "$envfile")"
+  chmod 700 "$stack/mineru-work"  # the papers sent to the parser
   if [ ! -d "$stack/ragflow/.git" ]; then
     git clone --quiet --depth 1 --branch "$RAGFLOW_TAG" https://github.com/infiniflow/ragflow.git "$stack/ragflow"
     # Rotate vendor sample credentials only on a brand new checkout.

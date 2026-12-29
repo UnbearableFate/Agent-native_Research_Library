@@ -7,7 +7,13 @@ import pytest
 import yaml
 
 from agent_native_research_library import search_index, service, survey_intake
-from agent_native_research_library.acquisition import ledger, openreview, provider
+from agent_native_research_library.acquisition import (
+    ledger,
+    openreview,
+    provider,
+    sources,
+    withdrawals,
+)
 from agent_native_research_library.acquisition.backfill import backfill
 from agent_native_research_library.errors import LibraryError
 from agent_native_research_library.identifiers import parse_identifier
@@ -156,13 +162,128 @@ def test_batch_honors_identifiers_retractions_and_index_refresh(lib, owned):
         assert not c.execute("SELECT * FROM jobs").fetchall()
 
 
+def test_a_cleared_notice_does_not_exclude_a_row(lib, owned):
+    seed(lib, "doi:10.1234/a")
+    lib.registry.mark_withdrawn("doi", "10.1234/a", sources.RETRACTED)
+    withdrawals.clear(lib, "doi:10.1234/a", "Wrong")
+    record = {"doi": "https://doi.org/10.1234/a", "title": "Original", "publication_year": 2023}
+
+    def look(retracted, **kw):
+        answer = httpx.Response(200, json={"results": [record | {"is_retracted": retracted}]})
+        transport = httpx.MockTransport(lambda _: answer)
+        return backfill(lib, owned, providers=("doi",), transport=transport, **kw)["counts"]
+
+    assert look(True)["changed"] == look(False)["changed"] == 1
+    assert "ended_at" not in lib.registry.withdrawals()["cleared"][0]  # a dry run changes nothing
+    assert look(True, apply=True)["excluded"] == 0
+    assert look(False, apply=True)["changed"] == 0  # nothing left to repair, and still an answer
+    assert lib.registry.withdrawals()["cleared"][0]["ended_at"]
+    assert lib.registry.mark_withdrawn("doi", "10.1234/a", sources.RETRACTED)
+
+
+@pytest.mark.parametrize("apply", [False, True])
+def test_a_source_that_changes_its_answer_during_a_pass(lib, owned, apply):
+    """Nothing against the paper by its DOI, then retracted by its own number: news, whatever an
+    operator had cleared before. A test run says what the real one would do."""
+    pid = lib.registry.upsert_paper(
+        PaperRecord(
+            identifiers=[parse_identifier(x) for x in ("doi:10.1234/a", "openalex:W123")],
+            source="fixture",
+        ),
+        "fixture",
+    ).paper_id
+    lib.registry.mark_withdrawn("doi", "10.1234/a", sources.RETRACTED)
+    withdrawals.clear(lib, "doi:10.1234/a", "Wrong")
+    asked = []
+
+    def answer(request):
+        asked.append(request.url.params["filter"])
+        record = dict(
+            doi="https://doi.org/10.1234/a",
+            id="https://openalex.org/W123",
+            title="Original",
+            is_retracted=len(asked) == 2,
+        )
+        return httpx.Response(200, json={"results": [record]})
+
+    counts = backfill(
+        lib, owned, apply=apply, providers=("doi",), transport=httpx.MockTransport(answer)
+    )["counts"]
+    assert asked == ["doi:10.1234/a", "id:W123"]
+    assert (counts["changed"], counts["excluded"]) == (0, 1)
+    assert lib.registry.get_paper(pid)["title"] is None
+    [entry] = lib.registry.withdrawals()["cleared"]
+    assert ("ended_at" in entry) == apply
+
+
+def test_a_test_run_says_what_the_real_one_does_to_other_papers(lib, owned):
+    """The record of one paper, clean, carries the number of another, which is then retracted."""
+    seed(lib, "doi:10.1234/a", title="Original")
+    seed(lib, "openalex:W123", title="Another one")
+    lib.registry.mark_withdrawn("openalex", "W123", sources.RETRACTED)
+    withdrawals.clear(lib, "openalex:W123", "Wrong")
+
+    def answer(request):
+        by_doi = request.url.params["filter"].startswith("doi:")
+        record = dict(id="https://openalex.org/W123", publication_year=2020)
+        record |= dict(title="Another one", is_retracted=True)
+        if by_doi:
+            record |= dict(doi="10.1234/a", title="Original", is_retracted=False)
+        return httpx.Response(200, json={"results": [record]})
+
+    def look(apply):
+        rows = []
+        out = backfill(
+            lib,
+            owned,
+            apply=apply,
+            providers=("doi",),
+            transport=httpx.MockTransport(answer),
+            report=lambda row: rows.append({k: row[k] for k in ("changes", "errors", "missing")}),
+        )
+        return out["counts"], rows
+
+    dry = look(False)
+    assert "ended_at" not in lib.registry.withdrawals()["cleared"][0]
+    assert dry == look(True) and (dry[0]["changed"], dry[0]["excluded"]) == (1, 1)
+
+
+@pytest.mark.parametrize("namespace,source", [("doi", "doi"), ("arxiv", "arxiv")])
+def test_a_refusal_ends_the_pass(lib, owned, namespace, source):
+    papers = {"doi": "10.1234/{}", "arxiv": "2102.0000{}"}[namespace]
+    for n in range(3):
+        seed(lib, f"{namespace}:{papers.format(n)}")
+    asked, rows = [], []
+
+    def refuse(request):
+        asked.append(request)
+        return httpx.Response(403)
+
+    with pytest.raises(LibraryError) as exc:
+        backfill(
+            lib,
+            owned,
+            providers=(source,),
+            transport=httpx.MockTransport(refuse),
+            report=rows.append,
+        )
+    assert exc.value.code == "source_refused" and len(asked) == 1
+    assert not rows  # none of them was checked: the pass resumes here
+
+
 def test_disallowed_source_and_withdrawal_between_fetch_and_commit(lib, owned):
-    pid = seed(lib, "doi:10.1234/held")
+    pid = lib.registry.upsert_paper(
+        PaperRecord(
+            identifiers=[parse_identifier(x) for x in ("doi:10.1234/held", "arxiv:2102.00001")],
+            source="fixture",
+        ),
+        "fixture",
+    ).paper_id
     with pytest.raises(LibraryError, match="source not configured"):
         backfill(lib, owned, providers=("not_enabled",))
 
     def revoke(_):
-        lib.registry.mark_withdrawn("doi", "10.1234/held", "withdrawal")
+        lib.registry.mark_withdrawn("arxiv", "2102.00001", "withdrawal")  # by arXiv meanwhile
         return httpx.Response(
             200,
             json={

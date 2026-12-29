@@ -26,7 +26,7 @@ from agent_native_research_library.library import Library, LibraryError
 from agent_native_research_library.research_policy import research_policy
 from agent_native_research_library.worker import Worker
 from tests import native_fixtures as F
-from tests.conftest import submit_pdf
+from tests.conftest import FakeRagflow, submit_pdf
 from tests.unit.test_native_evidence import Forbidden
 
 LABEL = "domain-b.muon"
@@ -456,3 +456,18 @@ def test_the_policy_marks_argv_as_a_hint(tmp_path: Path) -> None:
     for cand in policy["review"]["candidates"]:
         assert set(cand["argv_enables"]) >= {"web_search", "mcp", "delegation"}
         assert cand["argv_enables"]["delegation"] is False
+
+
+def test_progress_shows_the_index_as_it_is_now(lib: Library, fake_rf: FakeRagflow) -> None:
+    r = submit_pdf(lib, "arxiv:2402.12345v3", project=LABEL, wait=True, timeout=20)
+    with lib.registry.read() as c:
+        sid = c.execute("SELECT submission_id FROM survey_items").fetchone()[0]
+
+    def shown() -> str:
+        [item] = progress.get_progress(lib, LABEL, submission_ids=[sid])["items"]
+        return item["index"]["state"]
+
+    assert shown() == "indexed"
+    row = lib.registry.index_documents_for_version(r["version_id"])[0]
+    lib.registry.update_index_document(row["id"], state="failed")
+    assert shown() != "indexed"  # the document was lost after it had been indexed

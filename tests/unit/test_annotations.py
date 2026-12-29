@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
@@ -444,7 +445,7 @@ def test_migration_0006_on_a_populated_registry(tmp_path: Path) -> None:
         for col in ("first_public_date", "first_public_source", "first_public_precision"):
             c.execute(f"ALTER TABLE papers DROP COLUMN {col}")
         c.execute("DELETE FROM schema_migrations WHERE version=6")
-    again = Registry(path)  # re-applies 0006
+    again = Registry(path, upgrade=nullcontext)  # re-applies 0006
     p = again.get_paper(pid)
     assert p is not None and p["title"] == "T" and p["first_public_date"] is None
     assert again.annotations_for_paper(pid) == []

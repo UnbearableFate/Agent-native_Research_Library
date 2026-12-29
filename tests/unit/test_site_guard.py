@@ -6,9 +6,11 @@ from pathlib import Path
 
 import pytest
 
-from agent_native_research_library.library import Library
+from agent_native_research_library.acquisition import ledger
+from agent_native_research_library.library import Library, LibraryError
 from scripts import site_guard as ops
 from tests.conftest import submit_pdf
+from tests.unit.test_acquisition import grant  # noqa: F401
 
 
 @pytest.mark.parametrize("tier", ["hourly", "nfs-daily", "daily", "nfs-weekly"])
@@ -57,7 +59,7 @@ def test_corrupt_inbox_rejected(lib: Library, tmp_path: Path) -> None:
     submit_pdf(lib, wait=False)
     snap = Path(ops.maintenance.backup(lib, tmp_path / "bk", include_archive=True)["path"])
     next((snap / "archive/survey-inbox").glob("[0-9a-f]*")).unlink()
-    with pytest.raises(RuntimeError, match="survey item"):
+    with pytest.raises(RuntimeError, match="Restored archive failed"):
         ops.rehearse(lib, snap, tmp_path / "scratch", True)
 
 
@@ -129,3 +131,42 @@ def test_retention_ignores_unverified_foreign_and_symlinks(tmp_path: Path) -> No
     assert dates[31].exists() and dates[1].exists()  # August and September month ends
     assert dates[60].exists() and unknown.exists() and link.is_symlink()
     assert not dates[59].exists()
+
+
+def test_a_release_that_cannot_open_the_library_is_refused(
+    lib: Library,
+    grant: Path,  # noqa: F811 - imported fixture
+) -> None:
+    ops.check_release(lib.cfg)  # no ledger yet
+    ledger.install(lib, lib.registry.library_id())
+    ops.check_release(lib.cfg)
+    db, own = lib.cfg.home / "acquisition-v2/ledger.sqlite", lib.registry.library_id()
+
+    def refused(path: Path, change: str, values: tuple[object, ...], why: str) -> None:
+        with closing(sqlite3.connect(path)) as c:
+            c.execute(change, values)
+            c.commit()
+        with pytest.raises((RuntimeError, LibraryError), match=why):
+            ops.check_release(lib.cfg)
+
+    setting = "UPDATE installation SET library=?,format=?"
+    refused(db, setting, (own, ledger.FORMAT - 1), "upgrade-ledger")
+    refused(db, setting, ("another", ledger.FORMAT), "not the one of library")
+    refused(db, "DELETE FROM installation", (), "not the one of library")
+    registry = lib.registry.path
+    refused(registry, "INSERT INTO schema_migrations VALUES(?,?)", (99, "x"), "unknown to this")
+    refused(registry, "DELETE FROM schema_migrations WHERE version>=?", (18,), "upgrade-registry")
+    refused(registry, "DELETE FROM schema_migrations WHERE version>=?", (17,), "unix-upgrade")
+
+
+def test_a_private_import_directory_does_not_stop_the_backup(lib: Library, tmp_path: Path) -> None:
+    private = tmp_path / "imports/private"
+    private.mkdir(parents=True)
+    (tmp_path / "imports/paper").write_text("staging")
+    private.chmod(0)
+    try:
+        backup = ops.snapshot(lib, "daily", tmp_path / "daily")
+    finally:
+        private.chmod(0o700)
+    assert json.loads((backup / "verified.json").read_text())["imports"] == "partial"
+    assert (backup / "imports/paper").exists()

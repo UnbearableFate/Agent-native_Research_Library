@@ -57,14 +57,14 @@ else
   pyroot=$("$py" -c 'import sys; print(sys.base_prefix)')
 
   # Build in place as the operator (the venv records absolute paths), copying out of the uv cache,
-  # then hand the tree to root.
+  # then hand the tree to root. Compiled here: nobody else can write a bytecode cache into it.
   sudo install -d -o "$(id -u)" -g "$(id -g)" -m 755 "$dest"
   touch "$dest/.partial"
   cp -R "$pyroot" "$dest/python"  # no ACLs: the uv home may be on NFS
   uv venv --quiet --python "$dest/python/bin/python3" "$dest/venv"
-  UV_LINK_MODE=copy uv pip install --quiet --python "$dest/venv/bin/python" \
+  UV_LINK_MODE=copy uv pip install --quiet --compile-bytecode --python "$dest/venv/bin/python" \
     -r "$work/requirements.txt"
-  UV_LINK_MODE=copy uv pip install --quiet --python "$dest/venv/bin/python" --no-deps \
+  UV_LINK_MODE=copy uv pip install --quiet --compile-bytecode --python "$dest/venv/bin/python" --no-deps \
     "$work"/dist/*.whl
   # From the archive: the checkout may hold untracked files.
   install -D -m 644 "$work/src/scripts/site_guard.py" "$dest/ops/site_guard.py"
@@ -98,7 +98,8 @@ for name in anrl research-library-mcp; do
       die "$bin/$name is not a site launcher"
   fi
 done
-ANRL_HOST="$host" RESEARCH_LIBRARY_CONFIG="$config" "$dest/venv/bin/python" -I "$dest/ops/site_guard.py" worker
+ANRL_HOST="$host" RESEARCH_LIBRARY_CONFIG="$config" "$dest/venv/bin/python" -I "$dest/ops/site_guard.py" release ||
+  die "not switched. To upgrade a registry or ledger of an older release, stop the services and run $dest/venv/bin/research-library upgrade-registry or $dest/venv/bin/research-library-host upgrade-ledger as docs/deployment.md says, then rerun"
 # Before the switch, so that a failure leaves the running release in place. The launchers also
 # work with the previous release.
 if [ ! -e "$client" ]; then

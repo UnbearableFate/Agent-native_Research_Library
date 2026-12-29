@@ -261,6 +261,7 @@ def select(lib: Library, c: Connection, t: Selection) -> Row:
         rule=RULE,
         seed=None,
         usable=None,
+        parent=None,
         reasons=[],
         lineage=[],
         limitations=["Mechanical eligibility only; not owner approval or scientific verification."],
@@ -276,7 +277,8 @@ def select(lib: Library, c: Connection, t: Selection) -> Row:
                 result["reasons"].append("seed_" + exc.code)
                 continue
             break
-    anchor = digest(result["seed"]) if result["seed"] else None
+    # what the next brief must name as its parent: the usable pair, else the confirmed seed
+    anchor = result["parent"] = digest(result["seed"]) if result["seed"] else None
     rows = c.execute(
         "SELECT payload FROM autonomy_v1 WHERE owner_uid=anrl_uid() AND library=? AND project=? AND kind='validation' AND json_extract(payload,'$.label')=? ORDER BY rowid LIMIT ?",
         (t.library_id, t.project, t.label, t.scan_limit + 1),
@@ -295,6 +297,9 @@ def select(lib: Library, c: Connection, t: Selection) -> Row:
             continue
         if v["scope_digest"] != scope or v["rule"] != RULE:
             result["reasons"].append("scope_or_rule_mismatch")
+            if v["rule"] == RULE:  # the scope this lineage was built with
+                frozen = lookup(c, t, "brief", v["run"]) or {}
+                result["stored_scope"] = frozen.get("input", {}).get("scope")
             continue
         last = result["usable"]["key"] if result["usable"] else anchor
         if key != tip and tip != last and v["parent"] == last:
@@ -335,7 +340,9 @@ def select(lib: Library, c: Connection, t: Selection) -> Row:
     if t.pin and (not result["usable"] or result["usable"]["key"] != t.pin):
         result["usable"] = None
         result["reasons"].append("pin_unavailable")
-    if not result["usable"]:
+    if result["usable"]:
+        result["parent"] = result["usable"]["key"]
+    else:
         result["reasons"].append("no_eligible_pair")
     return result
 
@@ -393,9 +400,16 @@ def brief(c: Connection, lib: Library, t: Brief) -> tuple[Row, Row | None]:
     s = select(lib, c, t)
     require("continuation" not in s, "increase_scan_limit")
     u = s["usable"]
-    parent = u["key"] if u else digest(s["seed"]) if s["seed"] else None
-    require(parent == t.parent, "stale_parent")
-    require("scope_or_rule_mismatch" not in s["reasons"], "scope_mismatch")
+    if s["parent"] != t.parent:
+        raise LibraryError(
+            "stale_parent", f"parent must be {json.dumps(s['parent'])}, as select_working_pair says"
+        )
+    if "scope_or_rule_mismatch" in s["reasons"]:
+        raise LibraryError(
+            "scope_mismatch",
+            f"this label was built with another scope or rule; stored scope: "
+            f"{json.dumps(s.get('stored_scope'), ensure_ascii=False)}",
+        )
     require(t.mode == "build" or u, "eligible_parent_required")
     if t.mode == "patch":
         require(not t.routes and t.cutoff_date == u["pair"]["cutoff_date"], "patch_scope")

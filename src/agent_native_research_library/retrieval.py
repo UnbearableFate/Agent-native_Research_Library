@@ -29,6 +29,7 @@ from . import native_text, search_index, text_index
 from . import outline as outlines
 from .embedding.model import MODEL_ID, Role, prompt_for
 from .errors import DEGRADABLE, LibraryMoved
+from .identifiers import edition_order
 from .labels import optional_task_label
 from .library import Library, LibraryError
 from .ragflow import DeadlineExhausted, RagflowError
@@ -121,10 +122,16 @@ def search_local(
         papers = _paper_ids(c, filters) if primary else set()
         parsed = _indexed_versions(c, name) if lib.cfg.ragflow.enabled else set()
         text_in_scope = primary and text_index.in_scope(c, filters)
+    terms = search_index.terms_of(query)
     if primary:
-        text_hits, method = text_index.matches(lib, query, filters, cand)
-        if filters.get("cutoff"):
-            text_hits = [hit for hit in text_hits if hit["paper_id"] in papers]
+        text_hits, method = text_index.matches(
+            lib,
+            terms,
+            filters,
+            cand,
+            per_version=max(1, per_paper_cap),
+            allowed=papers if filters.get("cutoff") else None,
+        )
         legs["text"] = {"status": "ok", "method": method, "count": len(text_hits)}
 
     # -- remote vector legs
@@ -175,7 +182,6 @@ def search_local(
                 legs["paper_vectors"] = {"status": "unavailable", "reason": exc.reason}
 
     # -- local lexical leg; after the remote ones, so that its publication check is the last word
-    terms = search_index.terms_of(query)
     lexical_hits, lexical_papers, rarity, held = _lexical(
         lib,
         name,
@@ -222,30 +228,31 @@ def search_local(
     passages = _fused(ranked)
     if level == "passage":
         results = _passage_results(passages, top_k, per_paper_cap)
+        found = len(results)
     else:
         by_paper_vector = [pid for pid, _ in by_vector]
         by_chunk_vector = list(dict.fromkeys(h["paper_id"] for h in dense_hits))
-        results = _paper_results(
-            {
-                # A paper with no full text can only be in the title-and-abstract ranking, one
-                # found through a passage maybe only in the other: take both lists in turn, so
-                # that neither is penalised for missing from one.
-                "dense": _ranks(
-                    p
-                    for pair in zip_longest(by_paper_vector, by_chunk_vector)
-                    for p in pair
-                    if p is not None
-                ),
-                "lexical": _ranks(lexical_papers),
-                "text": _ranks(h["paper_id"] for h in text_hits),
-            },
-            passages,
-            top_k,
-            per_paper_cap,
-        )
+        ranks = {
+            # A paper with no full text can only be in the title-and-abstract ranking, one
+            # found through a passage maybe only in the other: take both lists in turn, so
+            # that neither is penalised for missing from one.
+            "dense": _ranks(
+                p
+                for pair in zip_longest(by_paper_vector, by_chunk_vector)
+                for p in pair
+                if p is not None
+            ),
+            "lexical": _ranks(lexical_papers),
+            "text": _ranks(h["paper_id"] for h in text_hits),
+        }
+        results = _paper_results(ranks, passages, top_k, per_paper_cap)
+        found = len(set().union(*ranks.values()))
     if not results and not local_only and legs["dense"]["status"] == "skipped":
         note = "no indexed documents match filters"
-    return _envelope(lib, name, ds, query, level, results, legs, rarity, note=note)
+    out = _envelope(lib, name, ds, query, level, results, legs, rarity, note=note)
+    if level == "paper":
+        out["truncated"] = found > len(results)  # more papers matched than top_k
+    return out
 
 
 def similar_papers(
@@ -661,32 +668,6 @@ def chunk_order(c: dict[str, Any]) -> tuple[int, int, int]:
     return (1, 0, 0)
 
 
-def select_version(
-    lib: Library, versions: list[dict[str, Any]]
-) -> tuple[dict[str, Any], dict[str, Any] | None, str]:
-    """The legacy selection for an unpinned read or quote check, with its reason: the newest text
-    snapshot or indexed PDF (``text_snapshot`` | ``indexed``), else the newest archived file
-    (``latest_archived``). It depends on index state, so pinned callers never use it."""
-    for version in reversed(versions):
-        if version["media_type"] in text_index.TEXT_TYPES:
-            return version, None, "text_snapshot"
-        if not lib.cfg.ragflow.enabled:
-            continue
-        docs = lib.registry.index_documents_for_version(version["version_id"])
-        for doc in reversed(docs):
-            if doc["state"] == "indexed":
-                return version, doc, "indexed"
-    return versions[-1], None, "latest_archived"
-
-
-def readable_version(
-    lib: Library, versions: list[dict[str, Any]]
-) -> tuple[dict[str, Any], dict[str, Any] | None]:
-    """``select_version`` without the reason."""
-    version, doc, _ = select_version(lib, versions)
-    return version, doc
-
-
 def indexed_document(lib: Library, version_id: str) -> dict[str, Any] | None:
     if not lib.cfg.ragflow.enabled:
         return None
@@ -824,8 +805,8 @@ def read_paper(
 
     ``source`` (PDFs): ``native`` reads the local native text of a pinned version and never
     contacts RAGFlow; ``index`` reads the semantic index of the selected version (never another
-    edition); ``auto`` (default) reads the index when the version is indexed, the native text for
-    a pinned version that is not, and otherwise returns the archived path.
+    edition); ``auto`` (default) reads the index when the version is indexed, else its native
+    text; with neither it returns the archived path.
 
     ``outline`` returns no text but the headings and figure/table/algorithm captions of the pinned
     version (``outline.py``): per physical page from the native text of a PDF, from ``page`` on;
@@ -876,10 +857,9 @@ def read_paper(
             "read_scope": ReadScope.UNKNOWN.value,
             "note": "no archived full text for this paper (metadata only)",
         }
-    if version_id:
-        v, d, reason = versions[0], indexed_document(lib, versions[0]["version_id"]), "pinned"
-    else:
-        v, d, reason = select_version(lib, versions)
+    v = edition_order(versions)[-1]
+    d = indexed_document(lib, v["version_id"])
+    reason = "pinned" if version_id else "latest_archived"
     if v["media_type"] in text_index.TEXT_TYPES:
         if page is not None or section:
             raise LibraryError(
@@ -921,11 +901,9 @@ def read_paper(
             "section selection is not available: the parser does not provide "
             "a reliable section mapping; use page= or offset="
         )
-    if source == "native" or (source == "auto" and version_id and d is None):
-        if not version_id:
-            raise LibraryError(
-                "invalid_argument", "a native read needs version_id (pin the version)"
-            )
+    if source == "native" and not version_id:
+        raise LibraryError("invalid_argument", "a native read needs version_id (pin the version)")
+    if source == "native" or (source == "auto" and d is None):
         return _native_read(
             lib, out, v, native, page, offset, max_chars, project, agent, task_id, record
         )
@@ -936,19 +914,16 @@ def read_paper(
             index_state=v["state"],
             pdf_path=v["path"],
             read_scope=ReadScope.UNKNOWN.value,
-            note=(
-                "the semantic index of this version is pending or unavailable; pass version_id "
-                "(and source=native) for its native text, or read the archived PDF"
-                if source == "auto"
-                else "the semantic index of this version is pending or unavailable (an indexed "
-                "read never switches to another edition)"
-            ),
+            note="the semantic index of this version is pending or unavailable (an indexed read "
+            "never switches to another edition)",
         )
         return out
     try:
         all_chunks, complete = fetch_chunks(lib, d)
-    except RagflowError as e:
-        # index lost or RAGFlow down: the archived PDF is still authoritative
+    except (LibraryError, RagflowError) as e:
+        if isinstance(e, LibraryError) and e.code not in DEGRADABLE:
+            raise
+        # index lost, RAGFlow down or no key for it: the archived PDF is still authoritative
         out.update(
             text=None,
             text_source=None,
@@ -1011,7 +986,7 @@ def _native_read(
     task_id: str | None,
     record: bool,
 ) -> dict[str, Any]:
-    """The native text of one pinned version: page text from the cache, with physical page
+    """The native text of one version: page text from the cache, with physical page
     offsets and gaps. Only the pages that overlap the requested window are read (their sizes come
     from the manifest), each checked against its hash; an entry that fails is skipped for an
     intact one of another build. No usable text means no text and no read, never a simulated
@@ -1032,7 +1007,8 @@ def _native_read(
             next_action=native.get("next_action"),
             pdf_path=v["path"],
             read_scope=ReadScope.UNKNOWN.value,
-            note="no native text for this version yet; read the archived PDF directly",
+            note="no native text for this version yet (readiness tells about its index); "
+            "read the archived PDF directly",
         )
         return out
     count = text.manifest["page_count"]
@@ -1104,7 +1080,8 @@ def _native_read(
                 }
                 for s in in_window
             ],
-            "gaps": gaps,
+            "gaps": gaps[: native_text.MAX_GAPS],
+            **({"gaps_more": more} if (more := len(gaps) - native_text.MAX_GAPS) > 0 else {}),
             "page_mapping": "physical PDF pages (1-based)",
         },
         layout_note=LAYOUT_NOTE
@@ -1217,7 +1194,7 @@ def _native_outline(
 
     text, pages, native = _intact(lib, v, native, load)
     # an outline gives gaps per window (``coverage.gaps``), never the document's whole list
-    native = {k: x for k, x in native.items() if k != "gap_pages"}
+    native = {k: x for k, x in native.items() if not k.startswith("gap_pages")}
     out["readiness"]["native"] = native["state"]
     if text is None:
         out.update(

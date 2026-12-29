@@ -70,7 +70,7 @@ def main() -> int:
     ap.add_argument("--check", action="store_true", help="verify only; change nothing")
     args = ap.parse_args()
     env = load_env()
-    http = httpx.Client(timeout=30)
+    http = httpx.Client(timeout=30, trust_env=False)  # a proxy would see the credentials
     todo: list[str] = []
 
     key = env.get("RAGFLOW_API_KEY")

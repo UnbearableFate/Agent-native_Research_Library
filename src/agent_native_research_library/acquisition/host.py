@@ -89,7 +89,8 @@ def _pidfd(op: str, *args: int | None) -> int:
 
 
 def cancel(lib: Library, run: str) -> list[str]:
-    """Fence first, then signal all known children. Return unresolved slots to the supervisor."""
+    """Fence first, then signal all known children and free the slots of those that are gone.
+    Returns the slots still in use; cancelling again checks them again."""
     l.control(lib, run, "cancel")
     with l.transaction(lib) as c:
         account = l.access(lib, c, run, "reconcile")["account"]
@@ -101,7 +102,15 @@ def cancel(lib: Library, run: str) -> list[str]:
     for grant in grants:
         with suppress(OSError, LibraryError):
             terminate(lib, grant)
-    return grants
+    unresolved = []
+    for grant in grants:
+        try:
+            # Nothing is released behind the fence, so an unbound grant never starts.
+            l.reconcile(lib, grant, confirmed_unlaunched=True)
+        except LibraryError as exc:
+            if exc.code != "invalid_grant":  # its own supervisor freed it meanwhile
+                unresolved.append(grant)
+    return unresolved
 
 
 def terminate(lib: Library, grant: str) -> None:

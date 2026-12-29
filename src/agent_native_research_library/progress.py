@@ -17,6 +17,7 @@ from .errors import LibraryError
 from .labels import task_label
 from .library import Library
 from .novelty import project_label
+from .service import index_facts
 
 PAGE = 50
 MAX_SUBMISSIONS = 50
@@ -188,11 +189,10 @@ def _item(lib: Library, c: Any, project: str, r: Any) -> dict[str, Any]:
         ]
         job = _job(c, result.get("index_job_id"))
         item["index"] = {
-            "state": "disabled"
-            if not lib.cfg.ragflow.enabled
-            else "indexed"
-            if any(d["state"] == "indexed" for d in docs)
-            else version["state"],
+            # ``versions.state`` would outlive a lost index and hide a failure
+            "state": index_facts(lib, [vid], c)[vid]["stage"]
+            if lib.cfg.ragflow.enabled
+            else "disabled",
             "documents": docs,
             "job_state": job["state"] if job else None,
             "job_error": job["error_code"] if job else None,

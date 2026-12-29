@@ -154,7 +154,8 @@ def get_research_policy(main_model: str, workflow: research_policy.Workflow) -> 
 
 @_tool("research")
 def audit_dossier(label: str, text: str) -> dict[str, Any]:
-    """Local draft digest and audit (first 100 problems); not a checkpoint or a write."""
+    """Local draft digest and audit (first 100 problems); not a checkpoint or a write. A quotation
+    is checked only as `"exact words" [id, p. N]`; quote_not_checked lists the others."""
     return autonomy.audit_dossier(lib(), label, text)
 
 
@@ -363,22 +364,23 @@ def read_paper_tool(
 ) -> dict[str, Any]:
     """Bounded text of an archived paper with honest coverage and read scope.
 
-    Pin the version (version_id) for anything you will cite. source = "native" reads the local
+    Pin the version (version_id) for anything you will cite; without it the newest archived
+    edition is read, arXiv editions by their number. source = "native" reads the local
     native text of the pinned PDF (physical pages, page offsets, gaps; never contacts RAGFlow);
     "index" reads the parsed index of that version (tables as Markdown, formulas as LaTeX; its
     pages are the parser's positions, which need not be the physical ones); "auto" reads the
-    index when the version is indexed and the native text of a pinned version that is not. No
-    usable text means text=null with the reason and the archived pdf_path; nothing is then
-    recorded as read. outline=true (with version_id) returns no text but the headings and
-    figure/table/algorithm captions per physical page (per line of a text snapshot), from page=
-    (line_start=) on, whole entries up to max_chars (2000 or more; less is refused), with where
-    to continue: it finds what to read, is never recorded as a read and is not a citation. Open a
-    lead in its own coordinates: an outline page or a search hit with text_source="native" with
-    source="native" (physical page, the hit's offset); another PDF hit with source="index" (the
-    parser's page). Find a table or formula in the index by its label and content, never by a
-    page or offset of the other source. Choose the clearest representation; cross-check decisive
-    numbers, ambiguous layout and conflicts with another representation, including the pinned
-    page image (pdf_path) as needed. Report unresolved gaps. Returned text normally logs its read scope; check read_not_recorded."""
+    index when the version is indexed, else its native text. No usable text means text=null
+    with the reason and the archived pdf_path; nothing is then recorded as read. outline=true
+    (with version_id) returns no text but the headings and figure/table/algorithm captions per
+    physical page (per line of a text snapshot), from page= (line_start=) on, whole entries up to
+    max_chars (2000 or more; less is refused), with where to continue: it finds what to read, is
+    never recorded as a read and is not a citation. Open a lead in its own coordinates: an
+    outline page or a search hit with text_source="native" with source="native" (physical page,
+    the hit's offset); another PDF hit with source="index" (the parser's page). Find a table or
+    formula in the index by its label and content, never by a page or offset of the other source.
+    Choose the clearest representation; cross-check decisive numbers, ambiguous layout and
+    conflicts with another representation, including the pinned page image (pdf_path) as needed.
+    Report unresolved gaps. Returned text normally logs its read scope; check read_not_recorded."""
     return read_paper(
         lib(),
         paper_id,
@@ -546,7 +548,7 @@ def save_evidence(
     must each be found, in order and within about 60 words of each other; such a match is
     marked elided and does not alone satisfy the verified-excerpt warning). Always pass version_id
     (the pinned version you read) so the quote is checked against that version's text; without it
-    the version is chosen by index state (version_unpinned). A verified check is never redone; a
+    the newest archived edition is meant (version_unpinned). A verified check is never redone; a
     pending one is retried automatically (native text published, version indexed, state reads).
     Pass expected_claim_revision from get_novelty_state; the same excerpt returns the stored
     row only while that revision is current. On conflict redo the affected work, never just

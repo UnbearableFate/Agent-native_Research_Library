@@ -9,7 +9,8 @@ agent-written document (ADR 0011 D3). It assigns no grades.
   reported, unless it carries a web link, which is listed as not verifiable.
 - **Quotes** written as ``"…" [arxiv:2509.02046, p. 7]`` (or ``“…”``) are checked with the novelty
   matcher against the parsed full text, else the stored abstract; a quote absent from the abstract
-  of a paper without full text is ``not_in_abstract`` ("submit its source", not "wrong").
+  of a paper without full text is ``not_in_abstract`` ("submit its source", not "wrong"). A
+  quotation beside an identifier in any other form is reported as ``quote_not_checked``.
 
 With ``project`` the widest read scope recorded through ``read_paper`` for that project is
 reported per paper. The audit is read-only.
@@ -22,13 +23,22 @@ import hashlib
 import re
 import time
 import unicodedata
+from bisect import bisect_left, bisect_right
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from . import retrieval
-from .identifiers import TEXT_ID_RE, paper_identifier
+from .identifiers import TEXT_ID_RE, edition_order, paper_identifier
 from .library import Library, LibraryError
-from .quotes import CHECKPOINT_DEADLINE_S, IndexCache, check_in_version, check_mode, find_in_text
+from .quotes import (
+    CHECKPOINT_DEADLINE_S,
+    IndexCache,
+    check_in_version,
+    check_mode,
+    checkable,
+    find_in_text,
+)
 from .schemas import Namespace, PaperIdentifier
 
 CLOSE_TITLE = 0.85  # similarity ratio of normalised titles from which a title counts as close
@@ -37,24 +47,29 @@ SCOPES = ("unknown", "abstract_only", "sections", "full_text")  # narrowest to w
 
 _REF_NUM = re.compile(r"^\s*\[(\d{1,4})\]\s+(.+)$")
 _LIST_ITEM = re.compile(r"^\s*(?:[-*+]|\d{1,4}[.)])\s+(.+)$")
-_HEADING = re.compile(r"^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$")
+_HEADING = re.compile(r"^\s{0,3}(#{1,6})\s+(.*)$")
 _REF_HEADING = re.compile(  # the whole heading text, optionally numbered ("11. References")
     r"^(?:\d+(?:\.\d+)*\.?\s+)?(references|bibliography|works cited|sources|参考文献|参考资料|文献)"
     r"\s*[:：]?$",
     re.IGNORECASE,
 )
 _SETEXT = re.compile(r"^\s{0,3}(?:=+|-+)\s*$")
-_BOLD_LINE = re.compile(r"^\s{0,3}(?:\*\*|__)[^*_]+(?:\*\*|__)\s*:?\s*$")
+_BOLD_LINE = re.compile(r"^\s{0,3}(?:\*\*|__)[^*_]+(?:\*\*|__)\s*+:?+\s*+$")
 _TITLE = re.compile(r"\"([^\"\n]{3,400})\"|“([^”\n]{3,400})”")
 _YEAR = re.compile(r"(?<!\d)(19\d{2}|20\d{2})(?!\d)")
 _URL = re.compile(r"https?://[^\s)\]>\"'<]+")
 # A citation bracket may wrap over soft line breaks (never a blank line): a reflowed paragraph
 # keeps its citations and their pins.
 _SOFT = r"(?:[^\[\]\n]|\n(?![ \t]*\n))"
-_QUOTE = re.compile(
-    r"(?:\"((?:[^\"\n]|\n(?![ \t]*\n)){1,3000}?)\"|“((?:[^”\n]|\n(?![ \t]*\n)){1,3000}?)”)"
-    r"[ \t]*(?:\n[ \t]*)?\[(" + _SOFT + r"{3,400})\]"  # the citation may wrap to the next line
+_SPAN = r"(?:\"((?:[^\"\n]|\n(?![ \t]*\n)){1,3000}?)\"|“((?:[^”\n]|\n(?![ \t]*\n)){1,3000}?)”)"
+_MARK = r"[.,;:，。；：、]?"  # what may stand between a quotation and its citation
+_QUOTE = re.compile(  # the citation may wrap to the next line
+    _SPAN + rf"(?P<mark>{_MARK})[ \t]*(?:\n[ \t]*)?\[(?P<cite>" + _SOFT + r"{3,400})\]"
 )
+_QUOTED = re.compile(_SPAN)
+_NUMBERED = re.compile(_MARK + r"[ \t]*\[\d{1,4}\b(?!\.)")  # "…" [3] cites a numbered reference
+_WRAP = re.compile(_MARK + r"[ \t]*\n?")
+_BLOCK = re.compile(r"(?:^[ \t]{0,3}>.*(?:\n|\Z))+", re.MULTILINE)
 _PAGE = re.compile(r"\bpp?\.\s*(\d{1,5})", re.IGNORECASE)
 
 STRICT_KINDS = frozenset(
@@ -84,10 +99,13 @@ PIN_INVALID = frozenset(
 )
 # An explicit version pin as written after an identifier: ``version_id=<32 hex>`` or
 # ``version:<32 hex>``. Anything else written in that form is a malformed pin, never no pin.
-_PIN = re.compile(r"\bversion(?:_id)?[ \t]*[:=][ \t]*([^\s,;\[\]()]*)", re.IGNORECASE)
+_PIN = re.compile(r"\bversion(_id)?[ \t]*([:=])[ \t]*([^\s,;\[\]()]*)", re.IGNORECASE)
+# What "version:" may introduce outside a citation bracket: nothing (a link follows), a year or a
+# word ("published version: NeurIPS 2024"), but no word of hex letters and no edition ("v3").
+_VENUE = re.compile(r"|(?:19|20)\d\d|(?!v\d)[a-f]*[^\W\d_a-f].*")
 # The pins written right after an identifier in prose: one or more, over soft line breaks.
 _ADJACENT_PIN = re.compile(
-    r"(?:[ \t]*\n?[ \t]*[,;]?[ \t]*\n?[ \t]*version(?:_id)?[ \t]*[:=][ \t]*[^\s,;\[\]()]*)+",
+    r"(?:[ \t]*+\n?+[ \t]*+[,;]?+[ \t]*+\n?+[ \t]*+version(?:_id)?[ \t]*[:=][ \t]*[^\s,;\[\]()]*)+",
     re.IGNORECASE,
 )
 _HEX32 = re.compile(r"[0-9a-f]{32}")
@@ -101,8 +119,10 @@ def _fold(s: str) -> str:
     return re.sub(r"[^\w]+", " ", s.casefold()).strip()
 
 
-def _line_of(text: str, pos: int) -> int:
-    return text.count("\n", 0, pos) + 1
+def _lines(text: str) -> Callable[[int], int]:
+    """The line number (from 1) of a position in this text."""
+    ends = [m.start() for m in re.finditer("\n", text)]
+    return lambda pos: bisect_left(ends, pos) + 1
 
 
 def _ids_in(text: str, offset: int = 0) -> list[tuple[PaperIdentifier, int, int]]:
@@ -124,7 +144,8 @@ def _looks_like_reference(text: str) -> bool:
 
 def reference_lines(text: str) -> list[dict[str, Any]]:
     """The entries of a references section (a heading whose whole text is "References",
-    "参考文献", ...): ``[n]`` lines and list items, each joined with the lines that continue it.
+    "参考文献", ...): ``[n]`` lines and list items, each joined with the lines that continue it
+    and the notes listed under it.
     Outside such a section a ``[n]`` line counts only when it carries a quoted title, a paper
     identifier or a link (so wrapped prose that starts with ``[4]`` is not a reference)."""
     out: list[dict[str, Any]] = []
@@ -138,7 +159,7 @@ def reference_lines(text: str) -> list[dict[str, Any]]:
         h = _HEADING.match(line)
         nxt = lines[n] if n < len(lines) else ""
         if h:
-            level, title = len(h.group(1)), h.group(2)
+            level, title = len(h.group(1)), h.group(2).strip().rstrip("#").rstrip()
         elif (
             line.strip()
             and _SETEXT.match(nxt)
@@ -164,6 +185,7 @@ def reference_lines(text: str) -> list[dict[str, Any]]:
         if not line.strip():
             current = None
             continue
+        indent = len(line) - len(line.lstrip())
         m = _REF_NUM.match(line)
         if m and (in_refs is not None or _looks_like_reference(m.group(2))):
             current = {
@@ -172,11 +194,26 @@ def reference_lines(text: str) -> list[dict[str, Any]]:
                 "marker": f"[{m.group(1)}]",
                 "text": m.group(2),
                 "pos": start,
+                "indent": indent,
             }
             out.append(current)
             continue
-        if in_refs is not None and (m := _LIST_ITEM.match(line)):
-            current = {"line": n, "end_line": n, "marker": None, "text": m.group(1), "pos": start}
+        m = _LIST_ITEM.match(line)
+        note = (  # an item under an entry that is no reference of its own
+            m
+            and current is not None
+            and indent > current["indent"]
+            and not _looks_like_reference(m.group(1))
+        )
+        if in_refs is not None and m and not note:
+            current = {
+                "line": n,
+                "end_line": n,
+                "marker": None,
+                "text": m.group(1),
+                "pos": start,
+                "indent": indent,
+            }
             out.append(current)
             continue
         if in_refs is not None and current is not None:  # a wrapped entry
@@ -189,10 +226,16 @@ def reference_lines(text: str) -> list[dict[str, Any]]:
 
 def parse_reference(text: str) -> dict[str, Any]:
     """Title (first quoted segment), first author (before the first comma or the title), year (the
-    last 19xx/20xx outside identifiers, URLs and the title)."""
+    last 19xx/20xx outside identifiers, URLs and the title). ``titles`` also holds what that quote
+    mark opens up to each later closing one, for a title with quoted words in it."""
     ids = _ids_in(text)
     tm = _TITLE.search(text)
-    title = (tm.group(1) or tm.group(2)).strip().rstrip(",.;:") if tm else None
+    titles = []
+    if tm:
+        close = '"' if tm.group(1) else "”"
+        ends = [i for i in range(tm.end() - 1, len(text)) if text[i] == close]
+        titles = [text[tm.start() + 1 : i].strip().rstrip(",.;:") for i in ends[:5]]
+    title = titles[0] if titles else None
     head = text[: tm.start()] if tm else text
     first = head.split(",")[0] if "," in head else (head if tm else "")
     skip = [(a, b) for _, a, b in ids]
@@ -207,6 +250,7 @@ def parse_reference(text: str) -> dict[str, Any]:
     return {
         "identifiers": [_key(i) for i, _, _ in ids],
         "title": title,
+        "titles": titles,
         "author_tokens": [t for t in _fold(first).split() if len(t) >= 2 and not t.isdigit()],
         "year": years[-1] if years else None,
         "web_links": [m.group(0) for m in _URL.finditer(text) if not paper_identifier(m.group(0))],
@@ -251,37 +295,41 @@ class _Resolver:
         return out
 
 
-def _pins(segment: str) -> list[str]:
+def _pins(segment: str, prose: bool = False) -> list[str]:
     """The explicit version pins written in one segment, as written (lower case, in order; a
-    sentence's closing punctuation is not part of a pin)."""
-    return list(
-        dict.fromkeys(m.group(1).lower().rstrip(".:!?\"'`") for m in _PIN.finditer(segment))
-    )
+    sentence's closing punctuation is not part of a pin). ``prose``: not in a citation bracket."""
+    pins = []
+    for m in _PIN.finditer(segment):
+        pin = m[3].lower().rstrip(".:!?\"'`")
+        if m[1] or m[2] == "=" or not (prose and _VENUE.fullmatch(pin)):
+            pins.append(pin)
+    return list(dict.fromkeys(pins))
 
 
 def _tail_pins(
-    text: str, ids: list[tuple[PaperIdentifier, int, int]], k: int, end: int
+    text: str, ids: list[tuple[PaperIdentifier, int, int]], k: int, end: int, prose: bool = False
 ) -> list[str]:
     """Pins written after identifier ``k`` and before the next identifier (or ``end``)."""
     stop = ids[k + 1][1] if k + 1 < len(ids) and ids[k + 1][1] < end else end
-    return _pins(text[ids[k][2] : stop])
+    return _pins(text[ids[k][2] : stop], prose)
 
 
 def _pins_by_position(
-    text: str, ids: list[tuple[PaperIdentifier, int, int]]
-) -> dict[int, list[str]]:
-    """For each identifier (by its start), the pins that belong to it: inside a bracket, what is
-    written after it up to the next identifier or the bracket's end; in prose, a pin written
-    right after it."""
+    text: str, ids: list[tuple[PaperIdentifier, int, int]], reference: bool = False
+) -> list[list[str]]:
+    """For each identifier, the pins that belong to it: inside a bracket, what is written after
+    it up to the next identifier or the bracket's end; in prose, a pin written right after it.
+    Any after it, up to the next identifier, in the text of a ``reference``."""
     brackets = [(m.start(1), m.end(1)) for m in _BRACKET.finditer(text)]
-    out: dict[int, list[str]] = {}
+    out = []
     for k, (_, a, b) in enumerate(ids):
-        box = next(((lo, hi) for lo, hi in brackets if lo <= a and b <= hi), None)
-        if box is not None:
-            out[a] = _tail_pins(text, ids, k, box[1])
-        else:
-            m = _ADJACENT_PIN.match(text, b)
-            out[a] = _pins(m.group(0)) if m else []
+        end = next((hi for lo, hi in brackets if lo <= a and b <= hi), b)
+        pins = _tail_pins(text, ids, k, end)
+        if reference:
+            pins += _tail_pins(text, ids, k, len(text), prose=True)
+        elif m := _ADJACENT_PIN.match(text, b):
+            pins += _pins(m.group(0), prose=True)
+        out.append(list(dict.fromkeys(pins)))
     return out
 
 
@@ -299,7 +347,7 @@ def _selector_key(ident: PaperIdentifier, pins: list[str]) -> str:
 def _pin(lib: Library, pid: str, ident: PaperIdentifier, pins: list[str]) -> dict[str, Any]:
     """The version a selector names (never a substitute): an explicit ``version_id`` pin, else
     an arXiv ``vN`` label among the archived **arXiv** versions (a DOI edition labelled ``v1``
-    is not arXiv v1), else (no pin written) the legacy selection. A malformed pin or two
+    is not arXiv v1), else (no pin written) the newest archived edition. A malformed pin or two
     different pins are errors, never "no pin"."""
     reg = lib.registry
     label = ident.version if ident.namespace is Namespace.ARXIV else None
@@ -308,7 +356,6 @@ def _pin(lib: Library, pid: str, ident: PaperIdentifier, pins: list[str]) -> dic
     token = pins[0] if pins else None
     out: dict[str, Any] = {
         "pin": {"label": label, "version_id": token, "written": pins} if (label or pins) else None,
-        "newest_archived_version_id": archived[-1]["version_id"] if archived else None,
     }
     if any(not _HEX32.fullmatch(x) for x in pins):
         return {**out, "error": "malformed_pin"}
@@ -339,8 +386,8 @@ def _pin(lib: Library, pid: str, ident: PaperIdentifier, pins: list[str]) -> dic
         return {**out, "version": hits[0], "selection_reason": "pinned_label"}
     if not archived:
         return {**out, "selection_reason": "no_archived_version"}
-    v, _, reason = retrieval.select_version(lib, archived)
-    return {**out, "version": v, "selection_reason": reason, "unpinned": True}
+    newest = edition_order(archived)[-1]
+    return {**out, "version": newest, "selection_reason": "latest_archived", "unpinned": True}
 
 
 # -- per-paper facts ----------------------------------------------------------------------------
@@ -348,9 +395,7 @@ def _paper_facts(lib: Library, pid: str) -> dict[str, Any]:
     reg = lib.registry
     p = reg.get_paper(pid) or {}
     archived = [v for v in p.get("versions", []) if v.get("digest")]
-    selected, doc, reason = (
-        retrieval.select_version(lib, archived) if archived else ({}, None, None)
-    )
+    newest = edition_order(archived)[-1] if archived else None
     return {
         "paper_id": pid,
         "title": p.get("title"),
@@ -358,11 +403,14 @@ def _paper_facts(lib: Library, pid: str) -> dict[str, Any]:
         "year": p.get("year"),
         "first_public_date": p.get("first_public_date"),
         "archived_versions": len(archived),
-        "indexed": doc is not None or selected.get("state") == "indexed",
-        "latest_version_id": archived[-1]["version_id"] if archived else None,
-        "unpinned_version_id": selected.get("version_id"),
-        "unpinned_selection_reason": reason,
+        "indexed": newest is not None
+        and (
+            newest["state"] == "indexed"
+            or retrieval.indexed_document(lib, newest["version_id"]) is not None
+        ),
+        "latest_version_id": newest and newest["version_id"],
         "has_abstract": bool(p.get("abstract")),
+        "withdrawn": reg.withdrawn(pid),
     }
 
 
@@ -420,18 +468,6 @@ def _check_quote(
                 "version_unpinned": True,
                 "selection_reason": sel["selection_reason"],
             }
-            if state == "not_found" and vid != sel.get("newest_archived_version_id"):
-                # a miss in an older indexed version proves nothing about the newest archive
-                state, detail = (
-                    "pending",
-                    {
-                        **detail,
-                        "reason": "newer_version_unchecked",
-                        "missed_in": vid,
-                        "newest_archived_version_id": sel["newest_archived_version_id"],
-                        "next_action": "pin the version the quote comes from",
-                    },
-                )
     if state == "verified" or not abstract:
         return state, detail
     a_state, a_detail = find_in_text(excerpt, abstract)
@@ -489,6 +525,52 @@ def resolution_facts(c: Any, keys: list[list[str]]) -> dict[str, Any]:
 
 
 # -- the audit ----------------------------------------------------------------------------------
+def _unchecked_quotes(
+    text: str, checked: list[tuple[int, int]], mentions: list[tuple[PaperIdentifier, int, int]]
+) -> list[tuple[int, str, list[str]]]:
+    """The quotations that are not in the audited form although an identifier stands on their
+    lines (a block quote may name it on the line below, or behind a blank one): line, text and
+    those identifiers. ``checked`` are the audited ones, in text order. A block quote is one
+    quotation, unless marked ones make up at least half of it."""
+    line_of = _lines(text)
+    named: dict[int, list[str]] = {}
+    for ident, _, line in mentions:
+        named.setdefault(line, []).append(_key(ident))
+    starts, ends = [a for a, _ in checked], [b for _, b in checked]
+
+    def words(quoted: str) -> str:
+        quoted = re.sub(r"(?m)^[ \t]*>", "", quoted)
+        return " ".join(TEXT_ID_RE.sub("", _BRACKET.sub("", quoted)).split())
+
+    # Its start and end, and the end of the lines that may name its source.
+    spans = [
+        (m.start(), m.end(), m.end())
+        for m in _QUOTED.finditer(text)
+        if not _NUMBERED.match(text, m.end())
+    ]
+    marked = [a for a, _, _ in spans]
+    blocks: set[tuple[int, int, int]] = set()
+    for m in reversed(list(_BLOCK.finditer(text))):
+        first, last = bisect_left(marked, m.start()), bisect_left(marked, m.end())
+        pieces = [m.start(), *(x for a, b, _ in spans[first:last] for x in (a, b)), m.end()]
+        rest = " ".join(text[a:b] for a, b in zip(pieces[::2], pieces[1::2], strict=True))
+        if 2 * len(words(rest)) > len(words(m.group(0))):
+            spans[first:last] = [(m.start(), m.end(), m.end())]
+            blocks.add(spans[first])
+        else:
+            spans[first:last] = [(a, b, max(b, m.end())) for a, b, _ in spans[first:last]]
+    out = []
+    for span in spans:
+        a, b, reach = span
+        first, last = line_of(a), line_of(_WRAP.match(text, reach).end())  # type: ignore[union-attr]
+        refs = [key for line in range(first, last + 1) for key in named.get(line, [])]
+        audited = span not in blocks and bisect_right(ends, a) < bisect_left(starts, b)
+        excerpt = words(text[a:b] if span in blocks else text[a + 1 : b - 1])
+        if refs and not audited and checkable(excerpt):
+            out.append((first, excerpt, refs))
+    return out
+
+
 def audit_text(
     lib: Library,
     text: str,
@@ -529,32 +611,33 @@ def audit_text(
     # occurrence carries the pins written with it (absent, valid, malformed or conflicting)
     items = reference_lines(text)
     all_ids = _ids_in(text)
-    pins_at = _pins_by_position(text, all_ids)
     quote_matches = []
     for m in _QUOTE.finditer(text):
-        bracket = m.group(3).replace("\n", " ")  # same offsets, soft wraps read as spaces
+        bracket = m["cite"].replace("\n", " ")  # same offsets, soft wraps read as spaces
         found = _ids_in(bracket)
-        if found:  # "…" [3] is not a quote citation in the audited form
+        # "…" [3] is not a quote citation in the audited form, nor is a short term: "gate", […]
+        if found and (not m["mark"] or checkable(m.group(1) or m.group(2))):
             sources = [
                 (ident, _tail_pins(bracket, found, k, len(bracket)))
                 for k, (ident, _, _) in enumerate(found)
             ]
             quote_matches.append((m, sources))
-    spans = [m.span(3) for m, _ in quote_matches]
+    spans = [m.span("cite") for m, _ in quote_matches]
     ref_lines = {n for it in items for n in range(it["line"], it["end_line"] + 1)}
-    mentions = [(ident, a, _line_of(text, a)) for ident, a, _ in all_ids]
-    seen: list[tuple[PaperIdentifier, int, list[str], str]] = [
-        (ident, line, [], "mention") for ident, _, line in mentions
+    line_of = _lines(text)
+    mentions = [(ident, a, line_of(a)) for ident, a, _ in all_ids]
+    ref_ids: list[list[tuple[PaperIdentifier, list[str]]]] = []  # of each item, with their pins
+    for it in items:
+        ids = _ids_in(it["text"])
+        pins_of = _pins_by_position(it["text"], ids, reference=True)
+        ref_ids.append([(ident, pins) for (ident, _, _), pins in zip(ids, pins_of, strict=True)])
+    references = [
+        (ident, it["line"], pins, "reference")
+        for it, cited in zip(items, ref_ids, strict=True)
+        for ident, pins in cited
     ]
-    ref_ids: list[tuple[dict[str, Any], list[tuple[PaperIdentifier, int, int]]]] = [
-        (it, _ids_in(it["text"])) for it in items
-    ]
-    seen += [
-        (ident, it["line"], _tail_pins(it["text"], ids, k, len(it["text"])), "reference")
-        for it, ids in ref_ids
-        for k, (ident, _, _) in enumerate(ids)
-    ]
-    keys = sorted({(i.namespace.value, i.value) for i, _, _, _ in seen})
+    seen = [(ident, line) for ident, _, line in mentions] + [(i, n) for i, n, _, _ in references]
+    keys = sorted({(i.namespace.value, i.value) for i, _ in seen})
     with lib.registry.read() as c:  # before anything is resolved: a later change is detectable
         resolution = {
             "keys": [list(k) for k in keys],
@@ -563,12 +646,12 @@ def audit_text(
     # selector occurrences: an identifier inside a quote's bracket or a reference entry belongs
     # to that citation (with its version token), not to a separate prose mention
     occurrences = [
-        (ident, line, pins_at.get(a, []), "mention")
-        for ident, a, line in mentions
+        (ident, line, pins, "mention")
+        for (ident, a, line), pins in zip(mentions, _pins_by_position(text, all_ids), strict=True)
         if line not in ref_lines and not any(lo <= a < hi for lo, hi in spans)
-    ] + [o for o in seen if o[3] == "reference"]
+    ] + references
     idents: dict[str, dict[str, Any]] = {}
-    for ident, line, _, _ in sorted(seen, key=lambda f: f[1]):
+    for ident, line in sorted(seen, key=lambda f: f[1]):
         key = _key(ident)
         if key not in idents:
             r = resolve(ident)
@@ -578,6 +661,9 @@ def audit_text(
     papers = {
         r["paper_id"]: _paper_facts(lib, r["paper_id"]) for r in idents.values() if r["paper_id"]
     }
+    for key, r in idents.items():
+        if r["paper_id"] and (reason := papers[r["paper_id"]]["withdrawn"]):
+            problem("cited_paper_withdrawn", r["first_line"], ref=key, reason=reason)
     selectors: dict[str, dict[str, Any]] = {}
 
     def selector(ident: PaperIdentifier, pins: list[str], line: int, kind: str) -> dict[str, Any]:
@@ -620,7 +706,7 @@ def audit_text(
 
     # reference lines
     refs: list[dict[str, Any]] = []
-    for item, item_ids in ref_ids:
+    for item, cited in zip(items, ref_ids, strict=True):
         parsed = parse_reference(item["text"])
         entry: dict[str, Any] = {
             "line": item["line"],
@@ -639,14 +725,16 @@ def audit_text(
             refs.append(entry)
             continue
         entry["kind"] = "paper"
-        entry["selector"] = _selector_key(
-            item_ids[0][0], _tail_pins(item["text"], item_ids, 0, len(item["text"]))
-        )
+        entry["selector"] = _selector_key(*cited[0])
         rec = record_of(entry["identifier"])
         if rec is not None:
             entry["paper_id"] = idents[entry["identifier"]].get("paper_id")
             entry["recorded_title"] = rec["title"]
-            entry["title"] = title_match(parsed["title"], rec["title"])
+            matches = {title_match(t, rec["title"]): t for t in reversed(parsed["titles"])}
+            entry["title"] = next(
+                (m for m in ("exact", "close", "different") if m in matches), None
+            )
+            entry["cited_title"] = matches.get(entry["title"])
             sur = _surname(rec["first_author"] or "")
             entry["first_author"] = (
                 None
@@ -665,7 +753,7 @@ def audit_text(
                     "title_different",
                     item["line"],
                     ref=entry["identifier"],
-                    cited=parsed["title"],
+                    cited=entry["cited_title"],
                     recorded=rec["title"],
                 )
             if entry["first_author"] == "mismatch":
@@ -690,12 +778,15 @@ def audit_text(
     abstracts: dict[str, str | None] = {}
     for m, sources in quote_matches:
         excerpt = " ".join((m.group(1) or m.group(2)).split())
-        bracket = m.group(3)
+        bracket = m["cite"]
         ident, pins = sources[0]
         ref = _key(ident)
         pm = _PAGE.search(bracket)
         page = int(pm.group(1)) if pm else None
-        line = _line_of(text, m.start())
+        line = line_of(m.start())
+        title = (record_of(ref) or {}).get("title")
+        if line in ref_lines and title_match(excerpt, title) == "exact":
+            continue  # the title of a reference, compared above
         sel = selector(ident, pins, line, "quote")
         others = {_selector_key(i, p) for i, p in sources[1:]} - {sel["selector"]}
         for other, other_pins in sources[1:]:  # every identifier is resolved and its pins checked
@@ -763,6 +854,19 @@ def audit_text(
                 ref=ref,
                 cited_page=page,
                 found_pages=d.get("pages_found"),
+            )
+    checked = [m.span() for m, _ in quote_matches]
+    for line, excerpt, quoted_refs in _unchecked_quotes(text, checked, mentions):
+        if line in ref_lines:
+            continue
+        known = [(record_of(ref) or {}).get("title") for ref in quoted_refs]
+        if not any(title_match(excerpt, t) in ("exact", "close") for t in known):
+            problem(
+                "quote_not_checked",
+                line,
+                ref=quoted_refs[0],
+                excerpt=excerpt[:200],
+                hint='write "…" [arxiv:ID, version_id=…, p. N] to have the quotation checked',
             )
     for sel in selectors.values():
         sel["checked"] = any(o.get("checked_version_id") for o in sel["occurrences"])
@@ -842,6 +946,7 @@ def _summary(
         "first_authors": _count(paper_refs, "first_author"),
         "year_differs": sum(1 for r in paper_refs if r.get("year_diff")),
         "quotes": _count(quotes, "state"),
+        "quotes_not_checked": sum(1 for p in problems if p["kind"] == "quote_not_checked"),
         "web_links": len(web),
         "strict_problems": sum(1 for p in problems if p["strict"]),
     }

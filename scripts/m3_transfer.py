@@ -16,8 +16,8 @@ test registry is only read. What moves:
 - every archived versioned arXiv PDF in the pilot. The script verifies the archived bytes
   against their source digest, stages them under the destination's first configured import
   directory and submits a file-backed survey item. The destination indexes the PDF and keeps
-  its own archive. ``versions`` refuses to introduce a version older than the destination's
-  independently archived version. ``versions`` and ``copy`` report unexpected default versions;
+  its own archive. A version older than the destination's own does not become its default text:
+  a read without a version takes the newest edition;
 - the records that refer to them, with paper and version ids mapped: observations, notes, the
   search ledger (runs and their result lists), novelty records, dossiers and their citations.
   Row ids stay the same, so a second ``copy`` inserts nothing; a row that exists with other
@@ -29,8 +29,8 @@ conflicts and citation keys of the source.
 
 Every command reads one consistent snapshot of the source (SQLite's backup API, in memory).
 ``papers``, ``versions`` and ``copy`` refuse while one of the pilot's runs has not finished, and a
-destination registry that the installed code has not migrated yet: this script never migrates a
-registry. ``plan`` only reads. ``--out FILE`` keeps each command's result under its name in FILE.
+destination registry without the schema of the installed code: this script never upgrades one.
+``plan`` only reads. ``--out FILE`` keeps each command's result under its name in FILE.
 """
 
 from __future__ import annotations
@@ -55,7 +55,8 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from agent_native_research_library import audit, dossiers, novelty, survey_intake  # noqa: E402
 from agent_native_research_library.config import Config, load_config  # noqa: E402
-from agent_native_research_library.library import Library  # noqa: E402
+from agent_native_research_library.library import Library, LibraryError  # noqa: E402
+from agent_native_research_library.registry import require_current  # noqa: E402
 from agent_native_research_library.schemas import (  # noqa: E402
     Namespace,
     PaperDate,
@@ -157,13 +158,11 @@ def schema_of(path: Path) -> int:
 
 def open_destination(cfg: Config) -> Library:
     """The destination library, only if its registry already has the installed schema."""
-    path = cfg.registry_file
-    have, want = schema_of(path), latest_migration()
-    if have != want:
-        raise TransferError(
-            f"{path} has schema {have}, the installed code {want}: start the destination's own "
-            "worker or doctor on this code first (this script does not migrate a registry)"
-        )
+    with read_only(cfg.registry_file) as c:
+        try:
+            require_current(c)
+        except LibraryError as e:  # says what to do about it
+            raise TransferError(e.message) from e
     return Library(cfg)
 
 
@@ -275,7 +274,7 @@ def source_versions(src: sqlite3.Connection) -> list[dict[str, Any]]:
         if (
             v["source"] != "arxiv"
             or arxiv is None
-            or label_number(v["version_label"]) is None
+            or not re.fullmatch(r"v\d+", v["version_label"])
             or not v["digest"]
         ):
             raise TransferError(
@@ -284,61 +283,6 @@ def source_versions(src: sqlite3.Connection) -> list[dict[str, Any]]:
             )
         rows.append({**dict(v), "identifier": f"arxiv:{arxiv[0]}{v['version_label']}"})
     return rows
-
-
-def label_number(label: str) -> int | None:
-    m = re.fullmatch(r"v(\d+)", label)
-    return int(m.group(1)) if m else None
-
-
-def behind_destination(
-    src: sqlite3.Connection, c: sqlite3.Connection, pmap: dict[str, str]
-) -> list[dict[str, Any]]:
-    """Source versions older than an arXiv version the destination already archived for the same
-    paper. Imported now, one would become the version the library reads by default (the newest
-    created), and the dossier staleness fact would stop naming the newer one."""
-    versions = source_versions(src)
-    ours: dict[str, set[str]] = defaultdict(set)  # labels the transfer itself brings, per paper
-    for v in versions:
-        if v["paper_id"] in pmap:
-            ours[pmap[v["paper_id"]]].add(v["version_label"])
-    out = []
-    for v in versions:
-        dpid, n = pmap.get(v["paper_id"]), label_number(v["version_label"])
-        if dpid is None or n is None:
-            continue
-        newer = sorted(
-            r[0]
-            for r in c.execute(
-                "SELECT version_label FROM versions WHERE paper_id=? AND source='arxiv'"
-                " AND digest IS NOT NULL",
-                (dpid,),
-            )
-            if (label_number(r[0]) or 0) > n and r[0] not in ours[dpid]
-        )
-        if newer:
-            out.append({"identifier": v["identifier"], "destination_has": newer})
-    return out
-
-
-def default_not_newest(
-    src: sqlite3.Connection, c: sqlite3.Connection, pmap: dict[str, str]
-) -> list[dict[str, Any]]:
-    """Papers of the transfer whose default version (the newest created indexed one, as
-    ``get_paper`` orders them) is not their highest arXiv label."""
-    out = []
-    for dpid in sorted(
-        {pmap[v["paper_id"]] for v in source_versions(src) if v["paper_id"] in pmap}
-    ):
-        rows = c.execute(
-            "SELECT version_label FROM versions WHERE paper_id=? AND source='arxiv'"
-            " AND state='indexed' ORDER BY created_at, version_label",
-            (dpid,),
-        ).fetchall()
-        labels = [r[0] for r in rows]
-        if labels and label_number(labels[-1]) != max(label_number(x) or 0 for x in labels):
-            out.append({"paper_id": dpid, "default": labels[-1], "indexed": labels})
-    return out
 
 
 def dest_version(dest: Library, dest_pid: str, label: str) -> dict[str, Any] | None:
@@ -386,16 +330,8 @@ def transfer_versions(
         raise TransferError(
             f"run `papers` first: the papers of {len(unmapped)} versions are not in the destination"
         )
-    with dest.registry.read() as c:
-        behind = behind_destination(src, c, pmap)
-    if behind:
-        raise TransferError(
-            "the destination already archived a newer arXiv version of these papers; importing the "
-            f"older one would make it their default text: {behind}"
-        )
     _, missing, _ = version_map(src, dest, pmap)
     missing_ids = {m["source_version_id"] for m in missing}
-    versions.sort(key=lambda v: (v["paper_id"], label_number(v["version_label"]), v["created_at"]))
     asked = []
     refused = []
     if missing_ids and not dest.cfg.library.import_dirs:
@@ -472,13 +408,7 @@ def transfer_versions(
         "not_indexed": missing,
         "failed": failed,
         "other_bytes": other_bytes,
-        "default_version_not_newest": default_of(src, dest),
     }
-
-
-def default_of(src: sqlite3.Connection, dest: Library) -> list[dict[str, Any]]:
-    with dest.registry.read() as c:
-        return default_not_newest(src, c, paper_map(src, c))
 
 
 # -- rows ---------------------------------------------------------------------------------------
@@ -703,7 +633,6 @@ def copy_rows(src: sqlite3.Connection, dest: Library) -> dict[str, Any]:
         "versions_mapped": len(vmap),
         "versions_with_other_bytes": other_bytes,
         "rows": counts,
-        "default_version_not_newest": default_of(src, dest),
         "evidence": evidence_states(src, dest),
         "dossiers": dossier_audits(src, dest),
     }
@@ -784,7 +713,6 @@ def plan(src: sqlite3.Connection, dest_path: Path) -> dict[str, Any]:
         tables = {r[0] for r in d.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         pmap = paper_map(src, d)
         out["papers_the_destination_knows"] = len(pmap)
-        out["versions_behind_the_destination"] = behind_destination(src, d, pmap)
         states: dict[str, list[str]] = defaultdict(list)
         for v in source_versions(src):
             have = (

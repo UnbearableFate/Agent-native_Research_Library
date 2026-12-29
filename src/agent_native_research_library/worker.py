@@ -113,6 +113,7 @@ class Worker:
             self.handlers = {t: self.handlers[t] for t in types}
         self._imports_in_row = 0
         self._local_in_row = 0
+        self.finished = 0  # jobs this worker completed, not those it only looked after
 
     def _priority(self) -> list[str]:
         """Lane order for the next lease (see ``IMPORT_RUN_CAP`` and ``LOCAL_RUN_CAP``)."""
@@ -240,6 +241,7 @@ class Worker:
             )
         else:
             reg.finish_job(jid, self.owner, JobState.SUCCEEDED, result=result)
+            self.finished += 1
 
     def sync_index(self) -> bool:
         """One bounded pass over the search index; True when it made progress and has more to
@@ -293,8 +295,10 @@ class Worker:
         next_sync = 0.0
         while True:
             try:
+                finished = self.finished
                 if self.run_once():
-                    next_sync = 0.0  # what it wrote is indexed as soon as the queue idles
+                    if self.finished > finished:
+                        next_sync = 0.0  # what it wrote is indexed as soon as the queue idles
                     continue
                 if time.monotonic() >= next_sync and self.sync_index():
                     continue  # more to index; a due job still comes first

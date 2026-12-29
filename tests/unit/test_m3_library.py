@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from pathlib import Path
 
 import pytest
@@ -302,15 +303,18 @@ def test_a_pre_upgrade_backup_upgraded_again_still_owns_its_dataset(
     )
     (tmp_path / "copy").mkdir()
     shutil.copyfile(backup, tmp_path / "copy" / "registry.sqlite3")
+    Registry(copy_cfg.registry_file, upgrade=nullcontext)
     copy = Library(copy_cfg, ragflow=fake_rf)  # type: ignore[arg-type]
     checks = {c["check"]: c for c in service.doctor(copy)["checks"]}
     assert checks["dataset_owner"]["level"] == "warn"  # unmarked, and left unmarked
     assert all(ds["description"] is None for ds in fake_rf.datasets.values())
 
+    Registry(db, upgrade=nullcontext)
     upgraded = Library(cfg, ragflow=fake_rf)  # type: ignore[arg-type]
     first_id = upgraded.registry.library_id()
     upgraded.ensure_dataset("papers-prod")  # first use marks the dataset
     shutil.copyfile(backup, db)  # rollback: restore the pre-upgrade backup
+    Registry(db, upgrade=nullcontext)
     again = Library(cfg, ragflow=fake_rf)  # type: ignore[arg-type]
     assert again.registry.library_id() == first_id == copy.registry.library_id()
     again.ensure_dataset("papers-prod")  # not refused

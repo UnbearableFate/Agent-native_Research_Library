@@ -9,6 +9,7 @@ from agent_native_research_library import (
 from agent_native_research_library import (
     working as w,
 )
+from agent_native_research_library.errors import LibraryError
 from tests.unit.test_native_evidence import v3_bytes as v3_bytes
 from tests.unit.test_native_extraction import ingest
 from tests.unit.test_refresh_plan import rec
@@ -63,6 +64,26 @@ def draft(lib, brief, txt, n=0):
         material_gaps=[],
         commit=True,
     )
+
+
+def test_a_refused_brief_names_what_it_needs(lib, operator, v3_bytes):
+    common, brief = setup(lib)
+    v = ingest(lib, v3_bytes)
+    retrieval.read_paper(
+        lib, v["paper_id"], version_id=v["version_id"], project=LABEL, source="native"
+    )
+    search_receipts.record_many(lib, "survey", [rec("one", "A/main", cutoff=DAY)])
+    assert w.validate(lib, draft(lib, brief, "Survey arxiv:2402.12345v3"))["committed"]
+    parent = w.inspect(lib, w.Selection(**common))["parent"]
+    new = brief | dict(run="B", routes=[dict(brief["routes"][0], task_id="B/main")])
+    with pytest.raises(LibraryError, match=f'parent must be "{parent}"'):
+        w.freeze(lib, w.Brief(**new))
+    scope = common["scope"] | dict(questions=["q", "another"])
+    with pytest.raises(
+        LibraryError, match=r'stored scope: \{"baseline": "x", .*"questions": \["q"\]'
+    ):
+        w.freeze(lib, w.Brief(**new | dict(scope=scope)))
+    assert w.freeze(lib, w.Brief(**new | dict(parent=parent)))["brief_id"]
 
 
 def test_foreign_seed(lib, operator):

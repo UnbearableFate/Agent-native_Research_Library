@@ -3,13 +3,15 @@ from recorded facts, version choice, verification state machine, quote matching,
 
 from __future__ import annotations
 
+import re
 import sqlite3
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from agent_native_research_library import novelty, quotes, retrieval
+from agent_native_research_library import audit, novelty, quotes, retrieval
 from agent_native_research_library.library import Library, LibraryError
 from agent_native_research_library.ragflow import RagflowError
 from agent_native_research_library.schemas import PaperDate
@@ -211,28 +213,102 @@ def test_no_verified_excerpt_is_warned(lib: Library, proj: str) -> None:
     )
 
 
-# -- M2: one version choice for read_paper and save_evidence -------------------------------------------
-def test_evidence_defaults_to_the_version_read_paper_reads(
+# -- M2: one version choice for read_paper, save_evidence and notes --------------------------------------
+def test_what_names_no_version_means_the_newest_edition(
     lib: Library, fake_rf: FakeRagflow, proj: str
 ) -> None:
+    """arXiv editions by number, whichever was archived last (v2, for an earlier cut-off) and
+    whichever has an index already (v1)."""
+    from agent_native_research_library.annotations import save_annotation
+
     pid, v1 = make_paper(lib)
     index_version(lib, fake_rf, v1)
-    v2 = lib.registry.ensure_pending_version(pid, "arxiv", "v2", None, {})
-    v2, _ = lib.registry.attach_artifact(
-        v2,
-        digest="c" * 64,
-        path="y",
-        size=1,
-        final_url="u",
-        retrieved_at="2026-02-01T00:00:00Z",
-        warnings=[],
-        license_=None,
-    )  # archived but not indexed
-    assert retrieval.read_paper(lib, pid, record=False)["version_id"] == v1
+    ids = {}
+    for label, digest in (("v10", "c"), ("v2", "d")):
+        pending = lib.registry.ensure_pending_version(pid, "arxiv", label, None, {})
+        ids[label], _ = lib.registry.attach_artifact(
+            pending,
+            digest=digest * 64,
+            path="y",
+            size=1,
+            final_url="u",
+            retrieved_at="2026-02-01T00:00:00Z",
+            warnings=[],
+            license_=None,
+        )
+    read = retrieval.read_paper(lib, pid, record=False)
+    assert (read["version_id"], read["selection_reason"]) == (ids["v10"], "latest_archived")
+    assert read["version_unpinned"] and read["text"] is None and read["pdf_path"]
+    with pytest.raises(LibraryError, match="pin the version"):
+        retrieval.read_paper(lib, pid, source="native", record=False)
     out = ev(lib, pid, project="p")
-    assert out["version_id"] == v1 and out["quote_state"] == "verified"
+    assert (out["version_id"], out["quote_state"]) == (ids["v10"], "pending")
+    assert "newest archived edition" in out["warnings"][0]
+    summary = {"one_line": "A", "problem": "p", "main_method": "m"}
+    note = save_annotation(
+        lib, paper_id=pid, kind="summary", content=summary, basis="fulltext", model="m"
+    )
+    assert note["version_id"] == ids["v10"]
+    pinned = ev(lib, pid, project="p", version_id=v1)
+    assert pinned["quote_state"] == "verified" and "warnings" not in pinned
     with pytest.raises(LibraryError):  # an explicit version without an archive is still refused
         ev(lib, pid, project="p", version_id="nope")
+
+
+@pytest.mark.parametrize("overtaken", [False, True])
+def test_the_edition_whose_file_came_last_is_the_newest(
+    lib: Library,
+    fake_rf: FakeRagflow,
+    proj: str,
+    monkeypatch: pytest.MonkeyPatch,
+    overtaken: bool,
+) -> None:
+    """Not the one that was registered last: a file may follow the metadata much later. Nor the one
+    whose writer began last, as another may have waited longer for its turn."""
+    from agent_native_research_library import registry
+    from agent_native_research_library.annotations import save_annotation
+
+    reg = lib.registry
+    pid, _ = make_paper(lib, archived=False)
+    revised, early = (reg.ensure_pending_version(pid, "doi", x, None, {}) for x in ("b", "a"))
+
+    def attach(vid: str, digest: str) -> None:
+        reg.attach_artifact(
+            vid,
+            digest=digest * 64,
+            path="y",
+            size=1,
+            final_url="u",
+            retrieved_at="2026-02-01T00:00:00Z",
+            warnings=[],
+            license_=None,
+        )
+
+    if overtaken:
+        write, seconds = reg.write, iter(range(10, 60))
+
+        def waiting(**kw: Any) -> Any:
+            monkeypatch.setattr(reg, "write", write)
+            attach(early, "a")
+            return write(**kw)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(registry, "utcnow", lambda: f"2030-01-01T00:00:{next(seconds)}Z")
+            monkeypatch.setattr(reg, "write", waiting)
+            attach(revised, "b")
+    else:  # within the same second
+        attach(early, "a")
+        attach(revised, "b")
+    index_version(lib, fake_rf, early)  # an index does not make it newer
+    assert [v["version_id"] for v in reg.versions_of(pid) if v["digest"]] == [early, revised]
+    assert retrieval.read_paper(lib, pid, record=False)["version_id"] == revised
+    assert ev(lib, pid, project="p")["version_id"] == revised
+    summary = {"one_line": "A", "problem": "p", "main_method": "m"}
+    note = save_annotation(
+        lib, paper_id=pid, kind="summary", content=summary, basis="fulltext", model="m"
+    )
+    assert note["version_id"] == revised
+    assert audit._paper_facts(lib, pid)["latest_version_id"] == revised
 
 
 # -- M3 + L1 + L2: the verification state machine ------------------------------------------------------------
@@ -790,7 +866,7 @@ def test_a_registry_built_by_migrations_1_to_5_upgrades_to_the_current_schema(
         "VALUES ('r1','q','online','[]','x')"
     )
     conn.close()
-    reg = R.Registry(db, previous_uid=1234)
+    reg = R.Registry(db, upgrade=nullcontext, previous_uid=1234)
     with reg.read() as c:
         assert [
             r[0] for r in c.execute("SELECT version FROM schema_migrations ORDER BY 1")
@@ -899,3 +975,311 @@ def test_a_hyphen_wrapped_quote_matches_text_wrapped_elsewhere(
         lib, fake_rf, text, "Better opti-\nmization of the gate improves the final accuracy"
     )
     assert out["quote_state"] == "verified"
+
+
+def test_a_completed_review_stands_beside_a_later_attempt(lib: Library, proj: str) -> None:
+    def record(status: str, **over: Any) -> None:
+        args = dict(
+            session_family="claude",
+            reviewer_family="gpt",
+            reviewer_model="gpt-6.3-astra",
+            reviewer_effort="xhigh",
+            claim_revisions={"C1": 1},
+            proposal_revision=0,
+        )
+        novelty.save_review(lib, project=proj, status=status, **args | over)
+
+    def attempts(first: int) -> None:
+        for n in range(first, first + 5):
+            record("not_completed", reason=f"quota {n}", unresolved=[f"check claim {n}"])
+
+    def left_open() -> list[str]:
+        report = novelty.export_novelty_report(lib, proj)["text"]
+        return re.findall(r"Unresolved review issue: check claim (\d+)", report)
+
+    attempts(0)
+    assert left_open() == ["4", "3", "2", "1", "0"]  # nothing has settled any of them
+    record("completed", unresolved=["check claim 5"])
+    assert left_open() == ["5"]
+    attempts(6)
+    assert left_open() == ["10", "9", "8", "7", "6", "5"]
+    state = novelty.get_novelty_state(lib, proj)
+    assert state["proposals"][0]["review"] == "completed"
+    assert [r["stands"] for r in state["reviews"]] == [False, False, False, True]
+    assert (
+        "Cross-family review: completed by gpt" in novelty.export_novelty_report(lib, proj)["text"]
+    )
+
+
+def test_a_withdrawn_closest_paper_is_warned(lib: Library, proj: str) -> None:
+    pid, _ = make_paper(lib, "2401.00001", first_public="2024-01-02")
+    lib.registry.mark_withdrawn("arxiv", "2401.00001", "retracted: fabricated results")
+    saved = novelty.save_assessment(
+        lib,
+        project=proj,
+        claim_id="C1",
+        expected_claim_revision=1,
+        verdict="partial_overlap",
+        closest_paper_id=pid,
+        cutoff_date="2026-12-10",
+    )
+    assert any("withdrawn: retracted" in w for w in saved["warnings"])
+
+
+@pytest.mark.parametrize(
+    "printed, quoted, same",
+    [
+        ("are orthogonal for k \u0338= p, we have", "are orthogonal for k \u2260 p, we have", True),
+        ("are orthogonal for k \u0338= p, we have", "are orthogonal for k = p, we have", False),
+        (
+            "a learning rate of 1e\u22124 for every run",
+            "a learning rate of 1e-4 for every run",
+            True,
+        ),
+        (
+            "a learning rate of 1e\u22124 for every run",
+            "a learning rate of 1e+4 for every run",
+            False,
+        ),
+        ("a learning rate of 1e+4 for every run", "a learning rate of 1e-4 for every run", False),
+        ("holds for each x \u2208 S of the set", "holds for each x \u2209 S of the set", False),
+        ("whenever a \u2a7d b for the bound", "whenever a \u2264 b for the bound", True),
+        ("whenever p \u0338< 0.05 in the test", "whenever p \u0338> 0.05 in the test", False),
+        ("whenever p \u0338< 0.05 in the test", "whenever p \u226e 0.05 in the test", True),
+        ("the elements of A \u222a B are kept", "the elements of A \u2229 B are kept", False),
+        ("a step size of 10\u22124 for every run", "a step size of 10^4 for every run", False),
+        ("a step size of 10\u22124 for every run", "a step size of 10^{-4} for every run", True),
+        ("the variance over n \u2212 1 samples", "the variance over n-1 samples", True),
+        ("the variance over n \u2212 1 samples", "the variance over n 1 samples", False),
+        ("an accuracy of .87 on this split", "an accuracy of 87 on this split", False),
+        ("found on pages 1571\u2013\n1578 of it", "found on pages 1571-1578 of it", True),
+        ("in most runs \u2014 3 of 5 \u2014 it fails", "in most runs, 3 of 5, it fails", True),
+        ("both GPT-4 and n \u2212 1 samples", "both GPT 4 and n-1 samples", True),
+        (
+            "the effect was small\u20140.3 on average",
+            "the effect was small: \u22120.3 on average",
+            False,
+        ),
+        (
+            "the effect was small--0.3 on average",
+            "the effect was small: \u22120.3 on average",
+            False,
+        ),
+        (
+            "the effect was small \u2013 0.3 on average",
+            "the effect was small: -0.3 on average",
+            False,
+        ),
+        ("after the COVID-19 waves had ended", "after the COVID \u221219 waves had ended", False),
+        ("a change of \u22120.3 points on average", "a change of -0.3 points on average", True),
+        ("a change of \u22120.3 points on average", "0.3 points on average", True),
+        ("a change of \u22120.3 points on average", "- 0.3 points on average", True),
+        ("with the inverse H \u22121 of the matrix", "with the inverse H^{-1} of the matrix", True),
+        ("the range 5%\u201310% of the budget", "the range 5% - 10% of the budget", True),
+        ("the range 5%\u201310% of the budget", "the range 5% \u221210% of the budget", False),
+        ("the range 5%-10% of the budget", "the range 5% \u221210% of the budget", False),
+        ("the range 5%-10% of the budget", "the range 5% 10% of the budget", False),
+        ("the odds were (A)-0.2 and (B)-0.8", "the odds were (A) 0.2 and (B) 0.8", False),
+        ("the odds were (A)\u20130.2 and (B)\u20130.8", "the odds were (A) 0.2 and (B) 0.8", False),
+        ("we obtain f(x)-1 at every step", "we obtain f(x)\u22121 at every step", True),
+        ("the term (a+b)-1 appears at each step", "-1 appears at each step", True),
+        ("we obtain f(x) - 1 at every step", "we obtain f(x) 1 at every step", False),
+        ("the variance over n - 1 samples", "the variance over n 1 samples", False),
+        ("with a head of size 2\n- 3 dense layers", "with a head of size 2 3 dense layers", True),
+        ("a learning rate of 1e \u22124 for all", "a learning rate of 1e-4 for all", True),
+        ("a learning rate of 1e-4 for all runs", "a learning rate of 1e 4 for all runs", False),
+        ("the variance over n \u22121 samples", "the variance over n-1 samples", True),
+        ("the variance over n \u22121 samples", "the variance over n - 1 samples", True),
+        ("the variance over n-1 samples", "the variance over n \u2212 1 samples", True),
+        ("the variance over n-1 samples", "the variance over n \u22121 samples", False),
+        ("the variance over n \u22121 samples", "the variance over n 1 samples", False),
+        ("the momentum m2t \u22121 of the odd steps", "the momentum m2t-1 of the odd steps", True),
+        ("a yield of 3 mol \u22121 per batch", "a yield of 3 mol^{-1} per batch", True),
+        ("holds for x = \u22120.3 on average", "holds for x = - 0.3 on average", True),
+        ("holds for x = \u2212 0.3 on average", "holds for x = -0.3 on average", True),
+        (
+            "the effect was small \u2013 0.3 on average",
+            "the effect was small: \u2212 0.3 on average",
+            False,
+        ),
+        (
+            "the effect was small--0.3 on average",
+            "the effect was small: \u2212 0.3 on average",
+            False,
+        ),
+        (
+            "the effect was small: \u2212 0.3 on average",
+            "the effect was small \u2013 0.3 on average",
+            False,
+        ),
+        ("with these stages:\n- 3 dense layers", "with these stages: 3 dense layers", True),
+        (
+            "the change in group A \u2013 0.3 points",
+            "the change in group A \u22120.3 points",
+            False,
+        ),
+        ("the change in group A \u2013 0.3 points", "the change in group A - 0.3 points", True),
+        (
+            "the change in group A \u22120.3 points",
+            "the change in group A \u2013 0.3 points",
+            False,
+        ),
+        ("the change in cohort 2 \u2013 0.3 points", "the change in cohort 2 -0.3 points", False),
+        ("the change (n=40) \u2013 0.3 points", "the change (n=40) \u22120.3 points", False),
+        ("a change of \u22120.3 points on average", "a change of - 0.3 points on average", True),
+        ("a change of 0.3 points on average", "a change of - 0.3 points on average", False),
+        ("it rose in all \u2014 3 of 5 only twice", "it rose in all - 3 of 5 only twice", True),
+        ("it rose in all \u2014 3 of 5 only twice", "it rose in all: 3 of 5 only twice", True),
+        ("we compare Qwen2.5-7B with T5-3B here", "we compare Qwen2.5 7B with T5 3B here", True),
+        ("we compare Qwen2.5 7B with T5 3B here", "we compare Qwen2.5-7B with T5-3B here", True),
+        ("it holds for x2-1 of the terms", "it holds for x2\u22121 of the terms", True),
+        (
+            "two levels of vitamin B-12 were tested",
+            "two levels of vitamin B \u221212 were tested",
+            False,
+        ),
+        (
+            "in most runs, \u2013 3 of 5 \u2013 it fails",
+            "in most runs, \u22123 of 5 \u2013 it fails",
+            False,
+        ),
+        ("starting at (1, \u2212 2, 3) every time", "starting at (1, - 2, 3) every time", True),
+        ("starting at (1, - 2, 3) every time", "starting at (1, 2, 3) every time", False),
+        ("starting at (1 , - 2, 3) every time", "starting at (1, - 2, 3) every time", True),
+        ("starting at (1, - 2, 3) every time", "starting at (1 , - 2, 3) every time", True),
+        ("starting at (1 , - 2, 3) every time", "starting at (1, 2, 3) every time", False),
+        ("starting at (x, - 2, 3) every time", "starting at (x, \u2212 2, 3) every time", True),
+        ("starting at (x, - 2, 3) every time", "starting at (x, 2, 3) every time", False),
+        ("in all (of them, - 3 of 5) it fails", "in all (of them, \u22123 of 5) it fails", False),
+        ("the interval was: \u2212 0.3 to 0.1", "the interval was: - 0.3 to 0.1", True),
+        ("we obtain x = - 3 units from the last step", "- 3 units from the last step", True),
+        ("the change (n=40) \u2014 0.3 points", "the change (n=40)\u22120.3 points", False),
+        ("the change (n=40)\u20140.3 points", "the change (n=40)\u22120.3 points", False),
+        ("the change in group A\u20130.3 points", "the change in group A: \u22120.3 points", False),
+        ("the change in group A\u20130.3 points", "the change in group A \u22120.3 points", False),
+        (
+            "two levels of vitamin B-12 were tested",
+            "two levels of vitamin B: \u221212 were tested",
+            False,
+        ),
+        (
+            "the effect was small \u2013 0.3 on average",
+            "the effect was small \u2212 0.3 on average",
+            False,
+        ),
+        ("it decreased by \u2212 0.3 points", "it decreased by \u2014 0.3 points", False),
+        ("a change of 0.3 points on average", "a change of \u2013 0.3 points on average", False),
+        (
+            "a step size of 10\u20134 for every run",
+            "a step size of 10\u207b\u2074 for every run",
+            True,
+        ),
+        (
+            "we obtain x =\n- 3 units from the last step",
+            "we obtain x = - 3 units from the last step",
+            True,
+        ),
+        (
+            "we obtain x =\n- 3 units from the last step",
+            "we obtain x = 3 units from the last step",
+            False,
+        ),
+        ("starting at (1,\n- 2, 3) every time", "starting at (1, - 2, 3) every time", True),
+        ("starting at (1,\n- 2, 3) every time", "starting at (1, 2, 3) every time", False),
+        ("a learning rate of 1e-\n4 in each run", "a learning rate of 1e\u22124 in each run", True),
+        ("a learning rate of 1e-\n4 in each run", "a learning rate of 1e4 in each run", False),
+        ("a step size of 10-\n4 in each run", "a step size of 104 in each run", False),
+        ("the update is x-\ny in each of them", "the update is xy in each of them", False),
+        ("the optimi-\nzation of x in each run", "the optimization of x in each run", True),
+        ("we find that x = \u2212y in each run", "we find that x = -y in each run", True),
+        ("we find that x = \u2212y in each run", "we find that x = y in each run", False),
+        ("we find that x = y in each run", "we find that x = \u2212y in each run", False),
+        ("we find that $x = - y$ in each run", "we find that x = \u2212y in each run", True),
+        ("we find that $x = - y$ in each run", "we find that x = y in each run", False),
+        ("the difference x \u2212 y in each run", "the difference x - y in each run", True),
+        ("the difference x - y in each run", "the difference x \u2212 y in each run", True),
+        ("the difference x - y in each run", "the difference x y in each run", False),
+        ("a change of \u2212(0.15) in each run", "a change of -(0.15) in each run", True),
+        ("a change of \u2212(0.15) in each run", "a change of (0.15) in each run", False),
+        ("a change of -(0.15) in each run", "a change of (0.15) in each run", False),
+        ("the sum of \u2212(a + b) in each run", "the sum of (a + b) in each run", False),
+        ("the loss \u2212log p(x) of each run", "the loss -log p(x) of each run", True),
+        ("the loss \u2212log p(x) of each run", "the loss log p(x) of each run", False),
+        ("the loss $- \\log p$ of each run", "the loss \u2212log p of each run", True),
+        ("the loss $- \\log p$ of each run", "the loss log p of each run", False),
+        ("each step adds \u2212\u2207L to them", "each step adds \u2207L to them", False),
+        (
+            "the limit of each run as x \u2192 \u2212\u221e",
+            "limit of each run as x \u2192 -\u221e",
+            True,
+        ),
+        (
+            "the limit of each run as x \u2192 \u2212\u221e",
+            "limit of each run as x \u2192 \u221e",
+            False,
+        ),
+        ("a gap of 1 \u2212 (\u22120.3) points", "a gap of 1 - (-0.3) points", True),
+        ("a gap of 1-(-0.3) points in all", "a gap of 1 \u2212 (\u22120.3) points in all", True),
+        ("a gap of 1 \u2212 (\u22120.3) points", "a gap of 1 \u2212 (0.3) points", False),
+        ("a gap of 1-(-0.3) points in all", "a gap of 1-(0.3) points in all", False),
+        ("a gap of 1 \u2212 (0.3) points", "a gap of 1 \u2212 (\u22120.3) points", False),
+        ("a gap of 1 \u2212 (\u2212x) points in all runs", "\u2212x) points in all runs", True),
+        ("a gap of 1 \u2212 (\u2212x) points in all runs", "x) points in all runs", True),
+        ("a gap in all \u2013 (\u22120.3) points", "a gap in all: (\u22120.3) points", True),
+        ("a gap of 1 \u2013 \u22120.3 points", "a gap of 1 \u2212 \u22120.3 points", True),
+        ("a gap of 5 \u2212 \u22123 points in all", "a gap of 5--3 points in all", True),
+        (
+            "(rmin,+ \u2212 1)(rmin,\u2212 \u2212 1) = 1 \u2212 amin for all runs",
+            "+ - 1)(rmin,- - 1) = 1 - amin for all runs",
+            True,
+        ),
+        ("Group profile \u2013 \u2013 24.19 in all", "Group profile - - 24.19 in all", True),
+        ("Group profile 5 \u2013 \u2013 24.19 in all", "Group profile 5 - - 24.19 in all", True),
+        ("Group profile 5 \u2013 \u221224.19 in all", "Group profile 5 - -24.19 in all", True),
+        (
+            "Group profile \u2013 \u2013 24.19 in all",
+            "Group profile \u2013 \u221224.19 in all",
+            False,
+        ),
+        (
+            "Group profile \u2013 \u2013 24.19 in all",
+            "Group profile 5 \u2212 \u221224.19 in all",
+            False,
+        ),
+        ("at the end of all\u20148\u00d7 as much", "at the end of all -- 8\u00d7 as much", True),
+        ("at the end of all -- 8\u00d7 as much", "at the end of all\u20148\u00d7 as much", True),
+        ("the gate -- (x + y) in each run", "the gate, (x + y) in each run", True),
+        ("the gate \u2014 (x + y) in each run", "the gate -- (x + y) in each run", True),
+        ("a state-of-the-art gate in all", "a state of the art gate in all", True),
+        ("a state\u2212of\u2212the\u2212art gate in all", "a state-of-the-art gate in all", True),
+        ("a state\u2212of\u2212the\u2212art gate in all", "a state of the art gate in all", True),
+        ("the gate - which opens - in all", "the gate, which opens, in all", True),
+        ("the gate, which opens, in all", "the gate \u2013 which opens \u2013 in all", True),
+        ("with $k$-means and $k$-NN in all", "with k-means and k-NN in all", True),
+        ("Table 2 - Results for all runs", "Table 2: Results for all runs", True),
+        ("Table 2 - A summary for all runs", "Table 2: A summary for all runs", True),
+        ("Figure 2 - (a) The loss of all", "Figure 2: (a) The loss of all", True),
+        ("with the option -v for each run", "with the option v for each run", True),
+        ("with these terms:\n- x is the input", "with these terms: x is the input", True),
+    ],
+)
+def test_the_signs_of_a_formula_are_compared(printed: str, quoted: str, same: bool) -> None:
+    found = quotes.find_in_text(quoted, printed)[0]
+    assert found == ("verified" if same else "not_found")
+
+
+def test_a_pipe_or_a_line_break_stays_inside_its_table_cell(lib: Library) -> None:
+    novelty.save_claims(lib, "p", [claim("C1")])
+    novelty.save_assessment(
+        lib,
+        project="p",
+        claim_id="C1",
+        expected_claim_revision=1,
+        verdict="insufficient_evidence",
+        unknown=["whether the rate is\nbounded by |g| \\| 2 for every step"],
+        cutoff_date="2026-12-10",
+    )
+    report = novelty.export_novelty_report(lib, "p")["text"]
+    header, row = (x for x in report.splitlines() if x.startswith(("| Claim", "| C1")))
+    unescaped = re.compile(r"(?<!\\)(?:\\\\)*\|")
+    assert len(unescaped.findall(row)) == len(unescaped.findall(header))

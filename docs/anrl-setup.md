@@ -82,7 +82,7 @@ config = "@CONFIG@"
 
 Now run `ANRL doctor --json`, the same route that the MCP server will take. In the check `library`, require `config_file` `@CONFIG@` and an `actor.uid` equal to `id -u` on @HOST@, and record `library_id`. The launcher itself refuses a wrong host, disk or library. On a permission error, tell the user to ask the operator for membership of group `@GROUP@`. Never fall back to another library.
 
-If the check `secret:RAGFLOW_API_KEY` is not ok, continue the setup, and tell the user that semantic search is degraded until they get the key from the operator and put `RAGFLOW_API_KEY=...` into `~/.config/research-library/secrets.env` (mode 0600) in their home **on @HOST@**.
+If the check `secret:RAGFLOW_API_KEY` is not ok, continue the setup, and tell the user that semantic search is degraded until they get the key from the operator and put `RAGFLOW_API_KEY=...` into `~/.config/research-library/secrets.env` (mode 0600) in their home **on @HOST@**. The same holds for `secret:EMBED_API_KEY`, the key of the vector search over titles and abstracts.
 
 To move to another library host later, the user edits `host` (the host's name, never an address) and restarts the agents.
 

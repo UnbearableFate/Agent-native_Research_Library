@@ -4,7 +4,7 @@
 Run this once against the build the index was created with (before swapping runtimes); the
 service then compares every later start (and ``research-library doctor``) against the file.
 Never overwrites an existing file unless --force: a changed golden file means "the vector
-space changed on purpose", which also needs a new index (see docs/adr/0005).
+space changed on purpose", which also needs a new index.
 
     scripts/embedding_golden.py [--url http://127.0.0.1:8610] [--out PATH] [--force]
 Reads EMBED_API_KEY from the environment or ~/.config/research-library/secrets.env.
@@ -50,17 +50,17 @@ def main() -> int:
         return 2
     key = api_key()
     headers = {"Authorization": f"Bearer {key}"} if key else {}
-    h = httpx.get(a.url.rstrip("/") + "/healthz", timeout=30).json()
+    http = httpx.Client(timeout=60, trust_env=False)  # a proxy would see the key
+    h = http.get(a.url.rstrip("/") + "/healthz").json()
     if h.get("status") not in ("ok",):
         print(f"service not healthy: {h.get('status')}", file=sys.stderr)
         return 3
     items = []
     for role, text in GOLDEN_INPUTS:
-        r = httpx.post(
+        r = http.post(
             a.url.rstrip("/") + "/internal/encode",
             json={"role": role.value, "texts": [text]},
             headers=headers,
-            timeout=60,
         )
         r.raise_for_status()
         vec = r.json()["vectors"][0]

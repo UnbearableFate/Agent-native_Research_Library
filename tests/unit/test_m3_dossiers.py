@@ -9,14 +9,21 @@ from typing import Any
 import pytest
 from typer.testing import CliRunner
 
-from agent_native_research_library import cli, dossiers, service
+from agent_native_research_library import (
+    audit,
+    cli,
+    dossiers,
+    novelty,
+    research_reviews,
+    search_receipts,
+    service,
+)
 from agent_native_research_library.library import Library, LibraryError
+from agent_native_research_library.search_receipts import SearchReceipt
 from tests.conftest import FakeRagflow
 from tests.historical_search import record_search_papers, record_search_run
-from tests.unit.test_novelty import (
-    index_version,
-    make_paper,
-)
+from tests.unit.test_novelty import claim, ev, index_version, make_paper
+from tests.unit.test_release_b import review
 
 runner = CliRunner()
 LABEL = "domain-b.video-world-models"
@@ -214,3 +221,127 @@ def test_every_cli_command_exists_under_python_dash_m(tmp_path: Path) -> None:
         ).stdout
         missing = [c for c in group.commands if c not in out]
         assert not missing, (name or "top level", missing)
+
+
+def test_an_older_edition_archived_later_is_no_newer_version(
+    lib: Library, fake_rf: FakeRagflow
+) -> None:
+    """A task with an earlier cut-off archives an older edition after the current one."""
+    pid, _ = make_paper(lib, "2401.00001", archived=False)
+    vids = {}
+    for label, day in (("v2", "2026-12-01"), ("v1", "2026-12-02")):
+        vid = lib.registry.ensure_pending_version(pid, "arxiv", label, None, {})
+        vids[label], _ = lib.registry.attach_artifact(
+            vid,
+            digest=label[1] * 64,
+            path="x",
+            size=1,
+            final_url="u",
+            retrieved_at=f"{day}T00:00:00Z",
+            warnings=[],
+            license_=None,
+        )
+        with lib.registry.write() as c:
+            c.execute("UPDATE versions SET created_at=? WHERE version_id=?", (day, vids[label]))
+
+    def newer(label: str) -> list[str]:
+        cite = {"ref": "r", "paper_id": pid, "version_id": vids[label]}
+        found = dossiers._staleness(lib, LABEL, {"cutoff_date": "2026-12-01"}, [cite])
+        return [v["latest_label"] for v in found["cited_papers_with_newer_version"]]
+
+    assert newer("v2") == [] and newer("v1") == ["v2"]
+    novelty.save_claims(lib, "demo", [claim("C1")])
+    for label in ("v1", "v2"):
+        ev(lib, pid, version_id=vids[label], locator={"section": label})
+    flagged = {
+        e["locator"]["section"]: "newer_version_archived" in e["flags"]
+        for e in novelty.get_novelty_state(lib, "demo")["evidence"]
+    }
+    assert flagged == {"v1": True, "v2": False}
+    assert audit._paper_facts(lib, pid)["latest_version_id"] == vids["v2"]
+
+
+def test_the_authors_searches_are_shown_to_every_member(
+    lib: Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pid, _ = make_paper(lib, "2601.00009", first_public="2026-12-03")
+    receipt = SearchReceipt(
+        receipt_id="r1",
+        task_id="R1/main",
+        query="gated retrieval",
+        source="arxiv",
+        purpose="survey",
+        cutoff_date="2026-12-01",
+        status="ok",
+        count=2,
+        hits=["https://arxiv.org/abs/2601.00009v1", "https://example.org/blog"],
+    )
+    search_receipts.record(lib, LABEL, receipt)
+    save(lib, "# Survey\n")
+    monkeypatch.setattr(lib.registry, "actor_uid", 4242)
+    got = dossiers.get_dossier(lib, LABEL, "survey")
+    assert [t["task"] for t in got["search_ledger"]["tasks"]] == ["R1/main"]
+    [missed] = got["staleness"]["published_after_cutoff_not_cited"]
+    assert missed["paper_id"] == pid
+
+
+@pytest.mark.parametrize("named", [False, True])
+def test_a_review_of_the_same_bytes_in_another_project(lib: Library, named: bool) -> None:
+    """It read this text as a draft nobody had saved, or it names the other project's document."""
+    text, other = "# Survey\n", "another.label"
+    digest = dossiers._digest(text)
+    save(lib, text)
+    dossiers.save_dossier(lib, other, "survey", text, cutoff_date="2026-12-01")
+    read = {"name": "survey", "digest": digest}
+    read |= {"label": other, "kind": "survey", "revision": 1} if named else {}
+    rid = review(lib, digest, project=other, inputs=[read])["review_id"]
+    assert (
+        research_reviews.link_review(lib, rid, other, "survey", 1)["relation"] == "reviewed_input"
+    )
+    if named:
+        with pytest.raises(LibraryError, match=f"belongs to project {other}"):
+            research_reviews.link_review(lib, rid, LABEL, "survey", 1)
+    else:
+        linked = research_reviews.link_review(lib, rid, LABEL, "survey", 1)
+        assert linked["relation"] == "reviewed_input"
+
+
+def test_a_review_of_a_named_document_is_none_of_its_copy(lib: Library) -> None:
+    text, copy = "# Survey\n", "another.label"
+    save(lib, text, project="repo")
+    dossiers.save_dossier(lib, copy, "survey", text, cutoff_date="2026-12-01", project="repo")
+    read = dict(
+        name="survey", digest=dossiers._digest(text), label=LABEL, kind="survey", revision=1
+    )
+    rid = review(lib, read["digest"], project="repo", inputs=[read])["review_id"]
+    for label, relation, state in (
+        (LABEL, "reviewed_input", "reviewed_input"),
+        (copy, "author_resolved", "none"),
+    ):
+        assert research_reviews.link_review(lib, rid, label, "survey", 1)["relation"] == relation
+        assert dossiers.get_dossier(lib, label, "survey")["reviews"]["state"] == state
+
+
+def test_a_review_of_something_else_does_not_count(lib: Library) -> None:
+    text = "# Survey\n"
+    save(lib, text)
+    foreign = review(lib, "a" * 64, project="another.label")["review_id"]
+    with pytest.raises(LibraryError, match="belongs to project another.label"):
+        research_reviews.link_review(lib, foreign, LABEL, "survey", 1)
+    only_survey = review(lib, dossiers._digest(text), project=LABEL)["review_id"]
+    dossiers.save_dossier(
+        lib,
+        LABEL,
+        "problem_inventory",
+        f"Base survey: {LABEL} {dossiers._digest(text)}\n\nP01.\n",
+        cutoff_date="2026-12-01",
+        base_survey=f"1:{dossiers._digest(text)}",
+        review_id=only_survey,
+    )
+    got = dossiers.get_dossier(lib, LABEL, "problem_inventory")["reviews"]
+    assert got["state"] == "none" and [x["relation"] for x in got["linked"]] == ["author_resolved"]
+    research_reviews.link_review(lib, only_survey, LABEL, "survey", 1)
+    save(lib, text + "Changed.\n", review_id=only_survey)
+    save(lib, text + "Changed again.\n")
+    states = [dossiers.get_dossier(lib, LABEL, "survey", n)["reviews"]["state"] for n in (1, 2, 3)]
+    assert states == ["reviewed_input", "author_resolved", "stale_review"]

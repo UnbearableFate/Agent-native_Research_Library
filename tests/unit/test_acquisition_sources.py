@@ -1,22 +1,28 @@
 """Edition resolution, the open routes, withdrawals, preprint substitutes and OpenReview
-(docs/design/doing/acquisition-resolver.md), against a mocked web."""
+(docs/design/old/acquisition-resolver.md), against a mocked web."""
 
 import json
 import stat
 import time
+from contextlib import contextmanager
+from pathlib import Path
 
 import httpx
 import pytest
 import yaml
+from typer.testing import CliRunner
 
-from agent_native_research_library import search_index, survey_intake
+from agent_native_research_library import cli, search_index, survey_intake
 from agent_native_research_library.acquisition import ledger as l
 from agent_native_research_library.acquisition import openreview, provider, sources, withdrawals
 from agent_native_research_library.acquisition import service as s
 from agent_native_research_library.acquisition import supervisor as su
 from agent_native_research_library.acquisition import transfer as t
+from agent_native_research_library.acquisition.backfill import backfill
 from agent_native_research_library.errors import LibraryError
+from agent_native_research_library.identifiers import parse_identifier
 from agent_native_research_library.retrieval import search_local, similar_papers
+from agent_native_research_library.schemas import PaperRecord
 from agent_native_research_library.worker import Worker
 from tests.native_fixtures import pdf_of
 from tests.unit.test_acquisition import grant  # noqa: F401
@@ -40,6 +46,16 @@ def world(lib, grant):  # noqa: F811 - imported fixture
     grant.write_text(yaml.safe_dump(data))
     l.install(lib, lib.registry.library_id())
     return new_run(lib)
+
+
+def known(lib, *identifiers, title=TITLE):
+    """A paper that the library has under these identifiers."""
+    return lib.registry.upsert_paper(
+        PaperRecord(
+            identifiers=[parse_identifier(x) for x in identifiers], source="fixture", title=title
+        ),
+        "fixture",
+    ).paper_id
 
 
 def new_run(lib, request="x", cutoff="2025-01-01", providers=("arxiv", "doi", "openreview")):
@@ -91,10 +107,11 @@ def respond(answer):
     return httpx.Response(200, text=answer)
 
 
-def history(*sizes, note=""):
+def history(*sizes, note="", title="", author=""):
+    facts = f"<title>{title}</title><authors>{author}</authors><comments>"
     return lambda req: arxiv_record(
         req.url.params["identifier"].rsplit(":", 1)[1], sizes or (100,), note
-    )
+    ).replace("<comments>", facts)
 
 
 def openalex(*locations, retracted=False):
@@ -146,6 +163,24 @@ def test_unversioned_takes_newest_version_by_cutoff(lib, world):
     assert got["state"] == "verified" and got["edition"] == "arxiv:2102.00001v2"
     assert t.read(lib, run, key)["ref"]
     assert web.asked("arxiv.org") == ["https://arxiv.org/pdf/2102.00001v2"]
+
+
+def test_unversioned_reuses_the_newest_held_version_by_cutoff(lib, world):
+    web = Web({"oaipmh.arxiv.org/oai": history(10, 11, 12), "arxiv.org/pdf/": PDF})
+    asked = "arxiv:2102.00001"
+    archive(lib, world, screened_and_fetched(lib, world, web, asked + "v3"))
+    web.routes["arxiv.org/pdf/"] = pdf_of(f"{TITLE}. The first version of the study.")
+    early = new_run(lib, "early", cutoff="2021-02-01")
+    first = screened_and_fetched(lib, early, web, asked)
+    archive(lib, early, first)  # archived last, but the oldest
+    sent = len(web.seen)
+    editions = {}
+    for name, cutoff in (("again", "2021-02-01"), ("late", "2025-01-01")):
+        run = new_run(lib, name, cutoff=cutoff)
+        key = screened_and_fetched(lib, run, web, asked)
+        held = lib.registry.get_version(item(lib, run, key)["version"])
+        editions[name] = held["version_label"]
+    assert editions == {"again": "v1", "late": "v3"} and len(web.seen) == sent
 
 
 def submit(lib, identifier, data):
@@ -454,6 +489,14 @@ def test_other_addresses_are_not_venue_pages(url):
     assert sources.venue_url(url) is None
 
 
+def test_a_long_venue_address_is_read_at_once():
+    name = "_".join(["Ab"] * 22)
+    page = f"https://openaccess.thecvf.com/content/CVPR2024/papers/{name}_paper.pdf"
+    started = time.process_time()
+    assert sources.venue_url(page) == page
+    assert time.process_time() - started < 1
+
+
 def redirect(**headers):
     target = "https://assets-eu.researchsquare.com/files/a.pdf"
     return httpx.Response(302, headers={"location": target} | headers)
@@ -503,7 +546,7 @@ def test_a_short_redirect_pause_is_waited(lib, world):
     assert shown(lib, world, key)["state"] == "verified" and time.monotonic() - started >= 1
 
 
-def test_a_bot_check_ends_the_attempt_and_the_search(lib, world):
+def test_a_bot_check_ends_the_attempt_and_puts_off_the_search(lib, world):
     challenge = httpx.Response(403, headers={"cf-mitigated": "challenge"})
     web = Web(
         {
@@ -520,6 +563,10 @@ def test_a_bot_check_ends_the_attempt_and_the_search(lib, world):
     pump(lib, world, web)
     assert shown(lib, world, key)["error"] == "challenge"
     assert not web.asked("link.springer.com") and len(web.asked("export.arxiv.org")) == 1
+    web.routes["export.arxiv.org/api/query"] = feed()
+    pause_over(lib)
+    pump(lib, world, web)
+    assert len(web.asked("export.arxiv.org")) == 2 and not t.unsearched(lib, world)
 
 
 def test_no_title_search_after_the_budget(lib, world):
@@ -708,6 +755,40 @@ def test_undeliverable_doi(lib, world, locations, served, error):
     assert not t.stage(lib, world, key).exists()
 
 
+@pytest.mark.parametrize(
+    "first",
+    [httpx.Response(500), httpx.Response(400), httpx.Response(202), PDF[:-3000] + b"\n", b""],
+    ids=["500", "400", "202", "cut", "empty"],
+)
+def test_another_address_of_the_edition_is_asked_before_a_retry(lib, world, first):
+    answers = {
+        "www.nature.com/a.pdf": first,
+        "www.mdpi.com/a.pdf": PDF,
+    }
+    addresses = [published(f"https://{where}") for where in answers]
+    web = Web({"api.openalex.org/works/doi:10.1145/1": openalex(*addresses)} | answers)
+    key = screen(lib, world, "doi:10.1145/1")
+    pump(lib, world, web)
+    assert shown(lib, world, key)["state"] == "verified"
+    assert len(web.asked("www.nature.com")) == len(web.asked("www.mdpi.com")) == 1
+
+
+def test_an_address_that_may_recover_outranks_a_permanent_answer(lib, world):
+    web = Web(
+        {
+            "api.openalex.org/works/doi:10.1145/1": openalex(
+                published("https://www.nature.com/a.pdf"), published("https://www.mdpi.com/a.pdf")
+            ),
+            "www.nature.com/a.pdf": httpx.Response(500),
+        }
+    )
+    key = screen(lib, world, "doi:10.1145/1")
+    pump(lib, world, web)
+    got = shown(lib, world, key)
+    assert (got["state"], got["error"]) == ("retry_wait", "provider_outage")
+    assert len(web.asked("www.mdpi.com")) == 1
+
+
 def test_retracted_work_is_withdrawn(lib, world):
     web = Web({"api.openalex.org/works/": openalex(retracted=True)})
     key = screen(lib, world, "doi:10.1000/retracted")
@@ -727,7 +808,7 @@ def test_preprint_stands_in_for_the_published_edition(lib, world):
                 {"version": "submittedVersion", "landing_page_url": "http://arxiv.org/abs/2102.1"}
                 | {"landing_page_url": "https://arxiv.org/abs/2102.00005"}
             ),
-            "oaipmh.arxiv.org/oai": history(100),
+            "oaipmh.arxiv.org/oai": history(100, title=TITLE),
             "arxiv.org/pdf/2102.00005v1": PDF,
         }
     )
@@ -746,6 +827,296 @@ def test_preprint_stands_in_for_the_published_edition(lib, world):
     assert all(x["withdrawn"] for x in s.details(lib, world)["items"])
     s.adjudicate(lib, world, key, None, False, "on topic after all")
     assert not any(x["withdrawn"] for x in s.details(lib, world)["items"])
+
+
+ORCHARDS = "An unrelated report about crop rotation in northern orchards"
+ABSENT = '<OAI-PMH><error code="idDoesNotExist"/></OAI-PMH>'
+
+
+def located(title, author, *found):
+    """OpenAlex names 2102.00777, which has this title and author, as a location of 10.1145/2."""
+    place = {"version": "submittedVersion", "landing_page_url": "https://arxiv.org/abs/2102.00777"}
+    names = [{"author": {"display_name": "Ada Lovelace"}}]
+    records = {ident: history(title=t, author=a) for ident, t, a in found}
+    records["2102.00777"] = history(title=title, author=author)
+    return Web(
+        {
+            "api.openalex.org/works/": openalex(place) | {"title": TITLE, "authorships": names},
+            "oaipmh.arxiv.org/oai": lambda req: records[req.url.params["identifier"][-10:]](req),
+            "export.arxiv.org/api/query": feed(*found),
+            "arxiv.org/pdf/": pdf_of(f"{title}. We study it in detail."),
+        }
+    )
+
+
+@pytest.mark.parametrize(
+    "title, author, same",
+    [
+        (TITLE, "L. A.", True),
+        ("Orthogonal gradients in large runs", "A. Lovelace", True),
+        ("Orthogonal gradients in large runs", "Charles Babbage, A. Lovelace Jr.", True),
+        ("Orthogonal gradients in large runs", "Lovelace Ada K.", True),
+        (ORCHARDS, "Ada Ramirez, Someone Else", False),
+        (ORCHARDS, "Casey Ada, Charles Lovelace", False),
+        (ORCHARDS, "Anna Lovelace", False),
+    ],
+)
+def test_a_location_is_the_preprint_unless_its_title_and_authors_both_differ(
+    lib, world, title, author, same
+):
+    web = located(title, author, ("2102.00005", TITLE, "Ada Lovelace"))
+    key = screen(lib, world, "doi:10.1145/2", author="")
+    pump(lib, world, web)
+    [_, copy] = s.details(lib, world)["items"]
+    assert copy["identifier"] == ("arxiv:2102.00777" if same else "arxiv:2102.00005")
+    if not same:  # the paper at the wrong location can still be selected for its own sake
+        own = screen(lib, world, "arxiv:2102.00777", title, author)
+        pump(lib, world, web)
+        assert shown(lib, world, own)["state"] == "verified"
+        assert (shown(lib, world, own)["group"], copy["group"]) == (None, key)
+
+
+@pytest.mark.parametrize("answer, tried", [(ABSENT, 1), ("<html>", 1), (httpx.Response(503), 2)])
+def test_a_location_without_a_record_does_not_end_the_search(lib, world, answer, tried):
+    web = located(TITLE, "Ada Lovelace", ("2102.00005", TITLE, "Ada Lovelace"))
+    record = web.routes["oaipmh.arxiv.org/oai"]
+    web.routes["oaipmh.arxiv.org/oai"] = lambda req: (
+        answer if "2102.00777" in str(req.url) else record(req)
+    )
+    screen(lib, world, "doi:10.1145/2")
+    pump(lib, world, web)
+    assert len(s.details(lib, world)["items"]) == (2 if tried == 1 else 1)
+    web.routes["oaipmh.arxiv.org/oai"] = record  # after an outage it is asked again
+    with l.transaction(lib) as c:
+        c.execute("UPDATE works SET retry=0")
+        c.execute("DELETE FROM pacing")
+    pump(lib, world, web)
+    [_, copy] = s.details(lib, world)["items"]
+    assert copy["identifier"] == ("arxiv:2102.00005" if tried == 1 else "arxiv:2102.00777")
+
+
+@pytest.mark.parametrize("trouble", ["a pause", "a broken record"])
+def test_an_interrupted_search_goes_on_where_it_stopped(lib, world, trouble):
+    web = located(ORCHARDS, "Someone Else", ("2102.00005", TITLE, "Ada Lovelace"))
+    found, record = (web.routes[x] for x in ("export.arxiv.org/api/query", "oaipmh.arxiv.org/oai"))
+    if trouble == "a pause":
+        ask = {"Retry-After": "30", "X-RateLimit-Remaining": "0"}
+        web.routes["export.arxiv.org/api/query"] = lambda req: httpx.Response(
+            200, text=found, headers=ask
+        )
+    else:
+        web.routes["oaipmh.arxiv.org/oai"] = lambda req: (
+            "<html>" if "2102.00005" in str(req.url) else record(req)
+        )
+    screen(lib, world, "doi:10.1145/2")
+    pump(lib, world, web)
+    assert len(s.details(lib, world)["items"]) == 1
+    web.routes["oaipmh.arxiv.org/oai"] = record
+    with l.transaction(lib) as c:
+        c.execute("UPDATE works SET retry=0")
+        c.execute("DELETE FROM pacing")
+    pump(lib, world, web)
+    [_, copy] = s.details(lib, world)["items"]
+    assert copy["identifier"] == "arxiv:2102.00005"
+    assert len(web.asked("export.arxiv.org")) == 1
+    assert sum("2102.00777" in url for url in web.asked("oaipmh.arxiv.org")) == 1
+
+
+@pytest.mark.parametrize(
+    "name, other, same",
+    [
+        ("Ada Lovelace", "Lovelace, A. K.", True),
+        ("Ada Lovelace Jr.", "Ada K. Lovelace", True),
+        ("Ada Kim Lovelace", "AK Lovelace III", True),
+        ("Klaus-Robert Müller", "K.-R. Muller", True),
+        ("Ada Lovelace", "Lovelace", True),
+        ("Ada Lovelace", "Ada", False),  # as in "Someone, Ada"
+        ("Lovelace A.", "Lovelace Ada", True),
+        ("Ada Lovelace", "Ada Ramirez", False),
+        ("Ada Lovelace", "Ada L. Ramirez", False),
+        ("Ada Lovelace", "Casey Ada", False),
+        ("Ada Lovelace", "Charles Lovelace", False),
+        ("Ada Lovelace", "Anna Lovelace", False),
+        ("Ada Lovelace", "ADA LOVELACE", True),
+        ("Ada K. Lovelace", "Ada M. Lovelace", False),
+        ("Ada K. Lovelace", "AM Lovelace", False),
+        ("Kim Ada Lovelace", "A. K. Lovelace", False),
+        ("Min-Jun Kim", "Minjun Kim", True),
+        ("LI Wei", "Wei Li", True),
+        ("W. Li", "Wei LI", True),
+        ("Lim, A.", "LIM Ada", True),
+        ("Ada Lim", "AK Lim", True),
+        ("Ada LIM", "AK Lim", True),
+        ("Ada Lovelace", "Lovelace AK", True),
+        ("A. Lim", "Casey LIM", False),
+        ("Ada Lim", "Ada LIN", False),
+        ("Ada Lu", "Ada LI", False),
+        ("II Rabi", "Ada Rabi", False),
+        ("Ada Kim Lovelace", "Kim Ada Lovelace", False),
+        ("Ada Kim Lovelace", "Lovelace Ada Kim", True),
+        ("Ada Kim Lovelace", "Lovelace Kim Ada", False),
+        ("Ada Kim Lovelace", "Lovelace, A.", True),
+        ("Ada Kim Lovelace", "Lovelace, K. A.", False),
+        ("Ada Lovelace Kim", "Lovelace Kim, Ada", True),
+        ("AK Lovelace", "Lovelace, Ada Kim", True),
+        ("Ada Lovelace", "Lovelace, Ada, Jr.", True),
+        ("Ada Lovelace, Jr.", "A. Lovelace", True),
+        ("Ada Lovelace", "", False),
+    ],
+)
+def test_two_names_of_one_person(name, other, same):
+    assert (sources._one_person(name, other), sources._one_person(other, name)) == (same, same)
+
+
+@pytest.mark.parametrize(
+    "published, author, same",
+    [
+        ("Ada Kim Lovelace", "Kim Ada Lovelace", False),
+        ("Ada Kim Lovelace", "Lovelace Ada Kim", True),
+        ("A. Lim", "Ada LIM", True),
+        ("A. Lim", "LIM Ada", True),
+        ("A. Lim", "Casey LIM", False),
+    ],
+)
+def test_the_same_names_in_another_order_are_another_author(lib, world, published, author, same):
+    web = located(ORCHARDS, author)
+    names = [{"author": {"display_name": published}}]
+    web.routes["api.openalex.org/works/"]["authorships"] = names
+    screen(lib, world, "doi:10.1145/2", author="")
+    pump(lib, world, web)
+    assert len(s.details(lib, world)["items"]) == 1 + same
+
+
+def test_a_candidate_is_compared_again_with_the_authors_named_later(lib, world):
+    """One answer of the source left them out, and then the search was interrupted."""
+    web = located("Orthogonal gradients in large runs", "A. Lovelace")
+    usual = dict(web.routes)
+    web.routes["api.openalex.org/works/"] = usual["api.openalex.org/works/"] | {"authorships": []}
+    web.routes["export.arxiv.org/api/query"] = httpx.Response(503)
+    screen(lib, world, "doi:10.1145/2", author="")
+    pump(lib, world, web)
+    assert len(s.details(lib, world)["items"]) == 1
+    web.routes.update(usual)
+    with l.transaction(lib) as c:
+        c.execute("UPDATE works SET retry=0")
+        c.execute("DELETE FROM pacing")
+    pump(lib, world, web)
+    [_, copy] = s.details(lib, world)["items"]
+    assert copy["identifier"] == "arxiv:2102.00777"
+
+
+@pytest.mark.parametrize("author", ["Someone Else", "Anna Lovelace"])
+def test_a_hit_of_the_title_search_is_compared_with_its_record_as_well(lib, world, author):
+    """The search index has the title under the identifier of another paper, selected on its own."""
+    hits = [(ident, TITLE, "Ada Lovelace") for ident in ("2102.00777", "2102.00005")]
+    web = located(ORCHARDS, author, *hits)
+    own = screen(lib, world, "arxiv:2102.00777", ORCHARDS, author)
+    pump(lib, world, web)
+    key = screen(lib, world, "doi:10.1145/2")
+    pump(lib, world, web)
+    [_, _, copy] = s.details(lib, world)["items"]
+    assert web.asked("export.arxiv.org") and copy["identifier"] == "arxiv:2102.00005"
+    assert (shown(lib, world, own)["group"], copy["group"]) == (None, key)
+    lib.registry.mark_withdrawn("doi", "10.1145/2", "retracted")
+    assert not shown(lib, world, own)["withdrawn"] and shown(lib, world, copy["key"])["withdrawn"]
+
+
+def test_a_withdrawn_hit_of_the_title_search_is_passed_over(lib, world):
+    """Such as a submission that was made twice."""
+    hits = [(ident, TITLE, "Ada Lovelace") for ident in ("2102.00004", "2102.00005")]
+    web = located(ORCHARDS, "Someone Else", *hits)
+    lib.registry.mark_withdrawn("arxiv", "2102.00004", "submitted twice")
+    screen(lib, world, "doi:10.1145/2")
+    pump(lib, world, web)
+    [_, copy] = s.details(lib, world)["items"]
+    assert copy["identifier"] == "arxiv:2102.00005"
+
+
+def test_a_location_without_a_record_is_compared_again_when_its_title_is_found(lib, world):
+    """The first search was interrupted, and arXiv has the record now."""
+    web = located(TITLE, "Ada Lovelace", ("2102.00777", TITLE, "Ada Lovelace"))
+    usual = dict(web.routes)
+    web.routes["oaipmh.arxiv.org/oai"] = ABSENT
+    web.routes["export.arxiv.org/api/query"] = httpx.Response(503)
+    screen(lib, world, "doi:10.1145/2")
+    pump(lib, world, web)
+    assert len(s.details(lib, world)["items"]) == 1
+    web.routes.update(usual)
+    with l.transaction(lib) as c:
+        c.execute("UPDATE works SET retry=0")
+        c.execute("DELETE FROM pacing")
+    pump(lib, world, web)
+    [_, copy] = s.details(lib, world)["items"]
+    assert copy["identifier"] == "arxiv:2102.00777"
+
+
+def test_authors_that_the_source_named_before_still_count(lib, world):
+    """Its next answer leaves them out."""
+    web = located("Orthogonal gradients in large runs", "A. Lovelace")
+    record = web.routes["api.openalex.org/works/"]
+    web.routes["api.openalex.org/works/"] = lambda req: (
+        record if len(web.asked("api.openalex.org")) == 1 else record | {"authorships": []}
+    )
+    screen(lib, world, "doi:10.1145/2", author="")
+    pump(lib, world, web)
+    [_, copy] = s.details(lib, world)["items"]
+    assert copy["identifier"] == "arxiv:2102.00777"
+
+
+@pytest.mark.parametrize(
+    "host, answers, compared", [("api.openalex.org", 2, 0), ("oaipmh.arxiv.org", 1, 1)]
+)
+def test_no_location_is_compared_once_the_budget_is_spent(lib, world, host, answers, compared):
+    """That is still exploring, unlike the delivery of what was selected."""
+    places = [published(f"https://arxiv.org/pdf/2102.0077{n}") for n in range(4)]
+
+    def answer(req):
+        if len(web.asked(host)) == answers:  # spent while this answer is under way
+            l.observe(lib, world, "call", "main", estimate=1050)
+        if req.url.host == "api.openalex.org":
+            return openalex(*places) | {"title": TITLE}
+        return history(title=ORCHARDS)(req)
+
+    web = Web({"api.openalex.org/works/": answer, "oaipmh.arxiv.org/oai": answer})
+    screen(lib, world, "doi:10.1145/2")
+    pump(lib, world, web)
+    assert len(web.asked("oaipmh.arxiv.org")) == compared and not web.asked("export.arxiv.org")
+
+
+@pytest.mark.parametrize("read_first", [False, True])
+@pytest.mark.parametrize("same", [False, True])
+def test_a_screened_preprint_counts_with_the_request_only_if_they_are_one_paper(
+    lib, world, read_first, same
+):
+    """By arXiv's record of it. The hints it was screened with say the opposite."""
+    title = "Orthogonal gradients in large runs" if same else ORCHARDS
+    web = located(title, "Ada Lovelace" if same else "Someone Else")
+    preprint = screen(lib, world, "arxiv:2102.00777", *((ORCHARDS, "") if same else (TITLE,)))
+    key = screen(lib, world, "doi:10.1145/2", author="")
+    if not read_first:  # the publisher answers before arXiv does
+        with l.transaction(lib) as c:
+            c.execute("UPDATE works SET retry=? WHERE id=?", (time.time() + 60, preprint))
+    pump(lib, world, web)
+    assert shown(lib, world, preprint)["group"] == (key if same else None)
+    assert s.progress(lib, world)["breadth"]["relevant"] == 2 - same
+    lib.registry.mark_withdrawn("doi", "10.1145/2", "retracted")
+    with l.transaction(lib) as c:
+        assert set(s.settle(lib, c, world)) == ({key, preprint} if same else {key})
+
+
+@pytest.mark.parametrize("named, found", [("Ada Lovelace", True), ("Alan Turing", False)])
+def test_the_title_search_uses_the_authors_the_source_names(lib, world, named, found):
+    names = [{"author": {"display_name": "Ada Lovelace"}}]
+    web = Web(
+        {
+            "api.openalex.org/works/": openalex() | {"title": TITLE, "authorships": names},
+            "export.arxiv.org/api/query": feed(("2102.00005", TITLE, named)),
+            "oaipmh.arxiv.org/oai": history(title=TITLE, author=named),
+        }
+    )
+    screen(lib, world, "doi:10.1145/2", author="")
+    pump(lib, world, web)
+    assert len(s.details(lib, world)["items"]) == 1 + found
 
 
 def feed(*entries):
@@ -787,6 +1158,7 @@ def test_preprint_found_by_its_title(lib, world):
                 ("2102.00007", TITLE, "Charles Babbage"),
                 ("2102.00008", "Gradient Orthogonalization  at Scale", "A. Lovelace"),
             ),
+            "oaipmh.arxiv.org/oai": history(title=TITLE),
         }
     )
     key = screen(lib, world, "s2:" + "a" * 40)
@@ -1072,6 +1444,23 @@ def test_withdrawal_check_is_resumable(lib, world):
     assert withdrawals.check(lib, limit=1, transport=transport)["remaining"] == 2  # a new round
 
 
+def test_the_withdrawal_check_ends_when_arxiv_refuses(lib, world, monkeypatch):
+    monkeypatch.setattr(
+        withdrawals.time, "sleep", lambda s: pytest.fail("waited it out") if s else None
+    )
+    for n in (14, 15):
+        lib.registry.mark_withdrawn("arxiv", f"2102.000{n}", "arXiv: withdrawn")
+    web = Web({"oaipmh.arxiv.org/oai": history(100)})
+    transport = httpx.MockTransport(web)
+    withdrawals.check(lib, limit=1, transport=transport)
+    web.routes["oaipmh.arxiv.org/oai"] = httpx.Response(403)
+    refused(lambda: withdrawals.check(lib, transport=transport), "source_refused")
+    assert lib.registry.withdrawn_identifier("arxiv", "2102.00015")
+    pause_over(lib)
+    web.routes["oaipmh.arxiv.org/oai"] = history(100)
+    assert withdrawals.check(lib, transport=transport)["cleared"] == 1  # from that paper on
+
+
 def test_title_and_publisher_rules():
     page = "Gradient Orthogonali-\nzation at\nScale\nAda Lovelace"
     assert sources.title_on([page], TITLE)
@@ -1081,6 +1470,15 @@ def test_title_and_publisher_rules():
         ["Polar Transformers: SO(2)K-Equivariant Angular Encoding"],
         "Polar Transformers: $SO(2)^K$-Equivariant Angular Encoding",
     )
+    for same in (
+        ('Schr\\"odinger bridges', "Schrödinger bridges", "Schrodinger Bridges"),
+        ("Poincar\\'e maps", "Poincaré Maps", "Poincar{\\'e} maps"),
+        ("Growth of <i>E. coli</i> &amp; yeast", "Growth of E. coli & yeast"),
+    ):
+        assert len({sources._plain(x) for x in same}) == 1, same
+        assert sources.title_on([same[1]], same[0]), same
+    assert sources._plain("Learning with n < m samples") != sources._plain("Learning samples")
+    assert sources._words("Schölkopf") == sources._words('Sch\\"{o}lkopf') == {"scholkopf"}
     ok = sources.publisher_url("http://www.NATURE.com:80/a.pdf?x=1#y")
     assert ok == "https://www.nature.com/a.pdf"
     for bad in (
@@ -1144,7 +1542,7 @@ def substituted(lib, run, number):
     web = Web(
         {
             f"api.openalex.org/works/doi:{doi}": openalex(where),
-            "oaipmh.arxiv.org/oai": history(100),
+            "oaipmh.arxiv.org/oai": history(100, title=TITLE),
             f"arxiv.org/pdf/{base}v1": PDF,
         }
     )
@@ -1173,6 +1571,523 @@ def test_a_retraction_reaches_the_preprint_taken_for_it(lib, world, downloaded):
         assert not web.asked("arxiv.org")
 
 
+# -- notices the operator clears ---------------------------------------------------------------
+
+
+def retracted_work(lib, run, doi="10.1000/wrong"):
+    """A work that OpenAlex calls retracted, and the web it could be fetched from."""
+    where = published("https://www.nature.com/a.pdf")
+    web = Web({"api.openalex.org/works/": openalex(where, retracted=True), "www.nature.com/": PDF})
+    key = screened_and_fetched(lib, run, web, f"doi:{doi}")
+    assert item(lib, run, key)["error"] == "withdrawn" and not web.asked("www.nature.com")
+    return key, web, where
+
+
+def test_a_cleared_retraction_gives_the_paper_back(lib, world):
+    key, web, where = retracted_work(lib, world)
+    refused(lambda: screen(lib, new_run(lib, "b"), "doi:10.1000/wrong"), "withdrawn")
+    entry = withdrawals.clear(lib, "https://doi.org/10.1000/WRONG", " The journal denies it ")
+    assert (entry["identifier"], entry["reason"]) == ("doi:10.1000/wrong", "The journal denies it")
+    assert entry["notice"] == sources.RETRACTED and entry["still_listed"] is None
+    pump(lib, world, web)  # OpenAlex says the same as before
+    got = shown(lib, world, key)
+    assert (got["state"], got["withdrawn"], got["correction"]) == ("verified", 0, None)
+    pid = archive(lib, world, key)
+    paper = lib.registry.get_paper(pid)
+    assert paper["withdrawn"] is None and pid in found(lib)
+    [told] = paper["withdrawals_cleared"]  # who reads it learns what OpenAlex says
+    assert (told["notice"], told["reason"]) == (sources.RETRACTED, "The journal denies it")
+    assert screen(lib, new_run(lib, "c"), "doi:10.1000/wrong")
+    # nor does a later look from another task list it again
+    assert not lib.registry.mark_withdrawn("doi", "10.1000/wrong", sources.RETRACTED)
+    assert not lib.registry.withdrawals()["listed"]
+
+
+def test_a_claim_that_its_source_took_back_counts_when_it_returns(lib, world):
+    _, web, where = retracted_work(lib, world)
+    withdrawals.clear(lib, "doi:10.1000/wrong", "The journal denies it")
+    del web.routes["www.nature.com/"]  # no copy to reuse, so every task asks OpenAlex
+    for n, (claim, error) in enumerate(
+        [(True, "not_found"), (False, "not_found"), (True, "withdrawn")]
+    ):
+        web.routes["api.openalex.org/works/"] = openalex(where, retracted=claim)
+        run = new_run(lib, f"look {n}")
+        key = screened_and_fetched(lib, run, web, "doi:10.1000/wrong")
+        assert item(lib, run, key)["error"] == error
+    [entry] = lib.registry.withdrawals()["cleared"]
+    assert entry["ended_at"] and lib.registry.withdrawn_identifier("doi", "10.1000/wrong")
+    withdrawals.clear(lib, "doi:10.1000/wrong", "Wrong once more")
+    assert [x["reason"] for x in lib.registry.withdrawals()["cleared"]] == [
+        "The journal denies it",
+        "Wrong once more",
+    ]
+
+
+@pytest.mark.parametrize("how", ["operator", "source"])
+def test_ready_originals_come_back_to_their_tasks(lib, world, how):
+    web = Web({"oaipmh.arxiv.org/oai": history(100), "arxiv.org/pdf/": PDF})
+    key = screened_and_fetched(lib, world, web, "arxiv:2102.00081v1")
+    archive(lib, world, key)
+    pump(lib, world, web)
+    ref = t.read(lib, world, key)["ref"]
+    lib.registry.mark_withdrawn("arxiv", "2102.00081", "arXiv: misread")
+    refused(lambda: t.read(lib, world, key), "withdrawn")
+    out = s.progress(lib, world)
+    assert out["withdrawn"] == 1 and out["originals"]["ready"] == 0
+    if how == "operator":
+        withdrawals.clear(lib, "arxiv:2102.00081", "The comment is about another paper")
+    else:
+        assert withdrawals.check(lib, transport=httpx.MockTransport(web))["cleared"] == 1
+    back = s.progress(lib, world)
+    assert back["originals"]["ready"] == 1 and back["epoch"] > out["epoch"]
+    assert not back["withdrawn"] and t.read(lib, world, key)["ref"] == ref
+    assert s.publish(lib, world, back["epoch"], "summary", "limits", [ref])["refs"] == [ref]
+
+
+def test_the_preprint_comes_back_with_its_request(lib, world):
+    doi, copy, web = substituted(lib, world, 82)
+    lib.registry.mark_withdrawn("doi", doi, sources.RETRACTED)
+    pump(lib, world, web)
+    assert item(lib, world, copy)["error"] == "withdrawn"
+    withdrawals.clear(lib, f"doi:{doi}", "The journal denies it")
+    pump(lib, world, web)
+    assert item(lib, world, copy)["state"] == "verified"
+
+
+def test_a_comparison_with_the_preprint_is_an_answer_too(lib, world):
+    """arXiv had nothing against it any more when the host compared it with the request."""
+    lib.registry.mark_withdrawn("arxiv", "2102.00095", "arXiv: the latest version is withdrawn (A)")
+    withdrawals.clear(lib, "arxiv:2102.00095", "Wrong")
+    _, copy, web = substituted(lib, world, 95)
+    web.routes["oaipmh.arxiv.org/oai"] = history(100, 0, note="A", title=TITLE)
+    pump(lib, world, web)
+    assert item(lib, world, copy)["error"] == "withdrawn" and not web.asked("arxiv.org")
+
+
+@pytest.mark.parametrize("listed", [False, True])
+def test_a_withdrawn_preprint_is_no_copy_until_that_is_cleared(lib, world, listed):
+    run, base = hosted(lib, ["arxiv", "doi"]), "2102.00096"
+    where = {"version": "submittedVersion", "landing_page_url": f"https://arxiv.org/abs/{base}"}
+    web = Web(
+        {
+            "api.openalex.org/works/": openalex(where),
+            "oaipmh.arxiv.org/oai": history(100, 0, note="A", title=TITLE),
+            "export.arxiv.org/api/query": feed(),
+            "arxiv.org/pdf/": PDF,
+        }
+    )
+    if listed:
+        lib.registry.mark_withdrawn("arxiv", base, "arXiv: the latest version is withdrawn (A)")
+    screened_and_fetched(lib, run, web, "doi:10.1145/96")
+    for _ in range(2):
+        [requested] = s.details(lib, run)["items"]  # the published paper is not withdrawn by that
+        assert (requested["error"], requested["withdrawn"]) == ("not_open", 0)
+        su.sync(lib)
+        assert not t.unsearched(lib, run)
+    withdrawals.clear(lib, f"arxiv:{base}", "The comment is about another paper")
+    su.sync(lib)
+    assert run in su.pending(lib)
+    for _ in range(2):
+        pump(lib, run, web)
+    [_, copy] = s.details(lib, run)["items"]
+    assert (copy["identifier"], copy["state"]) == (f"arxiv:{base}", "verified")
+    su.sync(lib)
+    assert not t.unsearched(lib, run)
+
+
+@pytest.mark.parametrize("cleared", [0, 1])
+def test_each_withdrawn_preprint_can_reopen_the_search(lib, world, cleared):
+    """Such as a submission that was made twice: the notice against either may be wrong."""
+    run, bases = hosted(lib, ["arxiv", "doi"]), ("2102.00011", "2102.00012")
+    for base in bases:
+        lib.registry.mark_withdrawn("arxiv", base, "arXiv: submitted twice")
+    web = Web(
+        {
+            "api.openalex.org/works/": openalex(),
+            "export.arxiv.org/api/query": feed(*[(base, TITLE, "Ada Lovelace") for base in bases]),
+            "oaipmh.arxiv.org/oai": history(100, title=TITLE),
+            "arxiv.org/pdf/": PDF,
+        }
+    )
+    screened_and_fetched(lib, run, web, "doi:10.1145/11")
+    su.sync(lib)
+    assert len(s.details(lib, run)["items"]) == 1 and not t.unsearched(lib, run)
+    withdrawals.clear(lib, f"arxiv:{bases[cleared]}", "This is the one to read")
+    for _ in range(3):
+        su.sync(lib)
+        pump(lib, run, web)
+    [_, copy] = s.details(lib, run)["items"]
+    assert (copy["identifier"], copy["state"]) == (f"arxiv:{bases[cleared]}", "verified")
+    with l.transaction(lib) as c:
+        [reopened] = c.execute("SELECT count(*) FROM events WHERE kind='search_reopened'")
+    assert tuple(reopened) == (1,)
+
+
+@pytest.mark.parametrize("cleared", ["at once", "later"])
+def test_a_request_stopped_by_a_wrong_notice_is_made_later(lib, world, monkeypatch, cleared):
+    """OpenAlex names the paper to another task while arXiv answers this one."""
+    known(lib, "arxiv:2102.00092", "doi:10.1000/x")
+    key = screen(lib, world, "arxiv:2102.00092")
+
+    def answer(req):
+        lib.registry.mark_withdrawn("doi", "10.1000/x", sources.RETRACTED)
+        return history(100)(req)
+
+    def clear():
+        withdrawals.clear(lib, "doi:10.1000/x", "The journal denies it")
+
+    marks = lib.registry.withdrawn_marks
+
+    def read_and_cleared():
+        found = marks()
+        if found[1] and cleared == "at once":
+            clear()  # before the task has kept why the request was stopped
+        return found
+
+    monkeypatch.setattr(lib.registry, "withdrawn_marks", read_and_cleared)
+    web = Web({"oaipmh.arxiv.org/oai": answer, "arxiv.org/pdf/": PDF})
+    t.acquire(lib, world, key, httpx.MockTransport(web))
+    assert not web.asked("arxiv.org")
+    if cleared == "later":
+        assert item(lib, world, key)["error"] == "withdrawn"
+        clear()
+    web.routes["oaipmh.arxiv.org/oai"] = history(100)
+    pump(lib, world, web)
+    assert shown(lib, world, key)["state"] == "verified"
+
+
+def test_a_file_dropped_by_a_wrong_notice_is_fetched_again(lib, world, monkeypatch):
+    """The operator clears the notice, and the task takes note, while the host hands the file on."""
+    web = Web({"oaipmh.arxiv.org/oai": history(100), "arxiv.org/pdf/": PDF})
+    key = screen(lib, world, "arxiv:2102.00093")
+    t.acquire(lib, world, key, httpx.MockTransport(web))
+    lib.registry.mark_withdrawn("arxiv", "2102.00093", "arXiv: misread")
+
+    @contextmanager
+    def interrupted(*args, **kw):
+        with l.transaction(*args, **kw) as c:
+            yield c
+            taken_out = key in s.excluded(c, world)
+        if taken_out and lib.registry.withdrawals()["listed"]:
+            withdrawals.clear(lib, "arxiv:2102.00093", "The comment is about another paper")
+            s.progress(lib, world)
+
+    monkeypatch.setattr(t, "transaction", interrupted)
+    t.handoff(lib, world, key)
+    pump(lib, world, web)
+    got = shown(lib, world, key)
+    assert (got["state"], got["intake"]) == ("verified", "accepted")
+
+
+def test_a_file_is_not_dropped_while_another_pass_takes_it_up(lib, world, monkeypatch):
+    """The operator clears the notice at the moment when the file goes, and a second pass starts."""
+    web = Web({"oaipmh.arxiv.org/oai": history(100), "arxiv.org/pdf/": PDF})
+    key = screen(lib, world, "arxiv:2102.00093")
+    t.acquire(lib, world, key, httpx.MockTransport(web))
+    lib.registry.mark_withdrawn("arxiv", "2102.00093", "arXiv: misread")
+    staged, unlink = t.stage(lib, world, key), Path.unlink
+
+    def dropped(path, *args, **kw):
+        if path == staged and lib.registry.withdrawals()["listed"]:
+            withdrawals.clear(lib, "arxiv:2102.00093", "The comment is about another paper")
+            assert pump(lib, world, web)["errors"] == {key: "busy"}
+            assert item(lib, world, key)["state"] == "pending"
+        unlink(path, *args, **kw)
+
+    monkeypatch.setattr(Path, "unlink", dropped)
+    t.handoff(lib, world, key)
+    pump(lib, world, web)
+    got = shown(lib, world, key)
+    assert (got["state"], got["intake"]) == ("verified", "accepted")
+
+
+def test_a_search_that_a_wrong_notice_stops_is_made_later(lib, world):
+    run, doi = hosted(lib, ["arxiv", "doi"]), "10.1145/97"
+    where = {"version": "submittedVersion", "landing_page_url": "https://arxiv.org/abs/2102.00097"}
+
+    def compared(req):
+        lib.registry.mark_withdrawn("doi", doi, sources.RETRACTED)  # by a task that asks now
+        return history(100, title=TITLE)(req)
+
+    web = Web(
+        {
+            "api.openalex.org/works/": openalex(where),
+            "oaipmh.arxiv.org/oai": compared,
+            "arxiv.org/pdf/": PDF,
+        }
+    )
+    key = screened_and_fetched(lib, run, web, f"doi:{doi}")
+    assert shown(lib, run, key)["withdrawn"] and len(s.details(lib, run)["items"]) == 1
+    withdrawals.clear(lib, f"doi:{doi}", "The journal denies it")
+    web.routes["oaipmh.arxiv.org/oai"] = history(100, title=TITLE)
+    for _ in range(2):
+        pump(lib, run, web)
+    [_, copy] = s.details(lib, run)["items"]
+    assert (copy["identifier"], copy["state"]) == ("arxiv:2102.00097", "verified")
+
+
+def test_a_withdrawn_submission_stays_out(lib, world):
+    signed_in()
+    web = Web({"api2.openreview.net/notes": note(venueid="ICLR.cc/2024/Conference/Withdrawn")})
+    key = screened_and_fetched(lib, world, web, "openreview:Xy12")
+    lib.registry.mark_withdrawn("doi", "10.1000/other", sources.RETRACTED)
+    withdrawals.clear(lib, "doi:10.1000/other", "Wrong")
+    for _ in range(2):
+        assert shown(lib, world, key)["withdrawn"] and item(lib, world, key)["state"] != "pending"
+    refused(lambda: withdrawals.clear(lib, "openreview:Xy12", "Wrong"), "not_listed")
+
+
+@pytest.mark.parametrize("noticed", ["before", "meanwhile", "after"])
+def test_a_withdrawn_submission_stays_out_when_its_paper_is_cleared(lib, world, noticed):
+    """Another task learns of a notice against the paper, which concerns every edition of it."""
+    signed_in()
+    known(lib, "openreview:Xy12", "doi:10.1145/77")
+    submission = screen(lib, world, "openreview:Xy12")
+    published = screen(lib, world, "doi:10.1145/77")
+
+    def listed(when):
+        if when == noticed:
+            lib.registry.mark_withdrawn("doi", "10.1145/77", sources.RETRACTED)
+
+    def answer(req):
+        listed("meanwhile")
+        return note(venueid="ICLR.cc/2024/Conference/Withdrawn")
+
+    web = Web({"api2.openreview.net/notes": answer, "api.openalex.org/works/": openalex()})
+    if noticed == "before":  # and it is cleared, and listed again, before anybody asks OpenReview
+        listed("before")
+        pump(lib, world, web)
+        withdrawals.clear(lib, "doi:10.1145/77", "The journal denies it")
+        noticed = "meanwhile"
+        lib.registry.mark_sound("doi", "10.1145/77", [], lib.registry.clearances())
+    pump(lib, world, web)
+    listed("after")
+    assert all(shown(lib, world, key)["withdrawn"] for key in (submission, published))
+    withdrawals.clear(lib, "doi:10.1145/77", "The journal denies it")
+    Worker(lib).run_once([submit(lib, "openreview:Xy12", PDF)["job_id"]])  # a copy of our own
+    for _ in range(2):
+        pause_over(lib)
+        pump(lib, world, web)
+        assert shown(lib, world, submission)["withdrawn"]
+        assert item(lib, world, submission)["state"] == "unavailable"
+        assert not shown(lib, world, published)["withdrawn"]
+
+
+def test_a_clearance_is_for_one_notice_of_the_paper(lib, world):
+    pid = known(lib, "doi:10.1000/a", "openalex:W123", "arxiv:2102.00083")
+    lib.registry.mark_withdrawn("doi", "10.1000/a", sources.RETRACTED)
+    lib.registry.mark_withdrawn("arxiv", "2102.00083", "arXiv: misread")
+    assert withdrawals.clear(lib, "doi:10.1000/a", "Wrong")["still_listed"] == "arXiv: misread"
+    assert lib.registry.withdrawn(pid)
+    withdrawals.clear(lib, "arxiv:2102.00083", "Another paper is meant")
+    assert not lib.registry.withdrawn(pid)
+    # the same words of OpenAlex under its own number of the paper; arXiv says something new
+    assert not lib.registry.mark_withdrawn("openalex", "W123", sources.RETRACTED)
+    lib.registry.mark_sound("arxiv", "2102.00083", [], lib.registry.clearances())  # says nothing
+    assert [x["identifier"] for x in lib.registry.get_paper(pid)["withdrawals_cleared"]] == [
+        "doi:10.1000/a"
+    ]
+    assert lib.registry.mark_withdrawn("arxiv", "2102.00083", "arXiv: withdrawn by its authors")
+    assert lib.registry.withdrawn(pid) == "arXiv: withdrawn by its authors"
+
+
+def test_a_clean_answer_ends_the_clearance_under_every_name_of_the_record(lib, world):
+    """Asked for by its OpenAlex number, listed by its DOI too: the source speaks of one record."""
+    pid = known(lib, "doi:10.1000/alias", "openalex:W123")
+    lib.registry.mark_withdrawn("openalex", "W123", sources.RETRACTED)
+    lib.registry.mark_withdrawn("doi", "10.1000/alias", sources.RETRACTED)
+    for ident in ("openalex:W123", "doi:10.1000/alias"):
+        withdrawals.clear(lib, ident, "Wrong")
+    names = {"id": "https://openalex.org/W123", "doi": "https://doi.org/10.1000/alias"}
+    web, errors = Web({}), []
+    for n, claim in enumerate((True, False, True)):
+        web.routes["api.openalex.org/works/"] = openalex(retracted=claim) | names
+        run = new_run(lib, f"look {n}")
+        errors.append(item(lib, run, screened_and_fetched(lib, run, web, "openalex:W123"))["error"])
+    assert errors == ["not_open", "not_open", "withdrawn"] and lib.registry.withdrawn(pid)
+
+
+def test_every_cleared_wording_counts_until_the_source_is_clean(lib, world):
+    known(lib, "arxiv:2102.00084")
+    web = Web({})
+    long = "An extended version of the paper with this title. " * 8  # the notices differ behind it
+
+    def check(note, *sizes):
+        web.routes["oaipmh.arxiv.org/oai"] = history(100, *sizes, note=note)
+        return withdrawals.check(lib, transport=httpx.MockTransport(web))["marked"]
+
+    for words in ("notice A", "notice B"):
+        assert check(long + words, 0) == 1
+        cleared = withdrawals.clear(lib, "arxiv:2102.00084", "Wrong")
+        assert words in cleared["notice"]  # the operator has read all of it
+    assert not check(long + "notice A", 0) and not check(long + "notice B", 0)
+    assert not check("", 110)  # a clean version: both are over
+    assert check(long + "notice A", 0) == 1
+
+
+def test_a_listing_gives_the_words_that_its_source_uses_now(lib, world):
+    """An operator who knows one notice to be wrong must not clear another one by it."""
+    lib.registry.mark_withdrawn("arxiv", "2102.00085", "arXiv: notice A")
+    key, web = screen(lib, world, "doi:10.1000/late"), Web({})
+    known(lib, "doi:10.1000/late", "arxiv:2102.00085")
+    assert "notice A" in shown(lib, world, key)["correction"]
+    web.routes["oaipmh.arxiv.org/oai"] = history(100, 0, note="notice B")
+    assert withdrawals.check(lib, transport=httpx.MockTransport(web))["marked"] == 0
+    [listed] = lib.registry.withdrawals()["listed"]
+    assert "notice B" in listed["notice"] and "notice B" in shown(lib, world, key)["correction"]
+    # two notices: the task names one that stands, and is not told twice that the work is gone
+    lib.registry.mark_withdrawn("doi", "10.1000/late", sources.RETRACTED)
+    before = s.progress(lib, world)
+    withdrawals.clear(lib, "arxiv:2102.00085", "Another paper is meant")
+    assert shown(lib, world, key)["correction"] == sources.RETRACTED
+    after = s.progress(lib, world)
+    assert (after["withdrawn"], after["epoch"]) == (1, before["epoch"])
+
+
+@pytest.mark.parametrize(
+    "ask,source,claim",
+    [(way, "arxiv", claim) for way in ("the check", "a task") for claim in (True, False)]
+    + [("a task", "openalex", True), ("a task", "openalex", False)]
+    + [("a repair", "arxiv", False), ("a repair", "openalex", False)],
+)
+def test_an_answer_is_kept_before_its_source_is_asked_again(
+    lib, world, monkeypatch, ask, source, claim
+):
+    """Otherwise an older answer could undo what a newer one said."""
+    ident = {"arxiv": "arxiv:2102.00086", "openalex": "doi:10.1000/turn"}[source]
+    known(lib, "arxiv:2102.00086", "doi:10.1000/turn")
+    lib.registry.mark_withdrawn(*ident.split(":", 1), "an earlier notice")
+    withdrawals.clear(lib, ident, "Wrong")
+    record = {"doi": "10.1000/turn", "title": TITLE, "is_retracted": claim}
+    web = Web(
+        {
+            "oaipmh.arxiv.org/oai": history(100, *[0] * claim),
+            "api.openalex.org/works/": record,
+            "api.openalex.org/works": {"results": [record]},
+        }
+    )
+    write, kept = lib.registry.write, []
+
+    def notices(c):
+        cleared = "SELECT key,value FROM library_meta WHERE key GLOB 'withdrawal_cleared:*'"
+        return [[*map(tuple, c.execute(q))] for q in ("SELECT * FROM withdrawals", cleared)]
+
+    @contextmanager
+    def watched(**kw):
+        with write(**kw) as c:
+            before = notices(c)
+            yield c
+            if notices(c) != before:
+                refused(provider.lock(lib, "provider:" + source).__enter__, "busy")
+                kept.append(ident)
+
+    monkeypatch.setattr(lib.registry, "write", watched)
+    if ask == "the check":
+        withdrawals.check(lib, transport=httpx.MockTransport(web))
+    elif ask == "a task":
+        screened_and_fetched(lib, world, web, ident)
+    else:
+        backfill(
+            lib,
+            lib.registry.library_id(),
+            apply=True,
+            providers=(ident.split(":")[0],),
+            transport=httpx.MockTransport(web),
+        )
+    assert kept == [ident] and bool(lib.registry.withdrawals()["listed"]) == claim
+
+
+def test_a_clearance_made_while_the_source_answers_stands(lib, world):
+    """The answer says nothing about a decision that the operator took after the question."""
+    base = "2102.00089"
+    lib.registry.mark_withdrawn("arxiv", base, "arXiv: notice A")
+    withdrawals.clear(lib, f"arxiv:{base}", "Wrong")
+    lib.registry.mark_withdrawn("arxiv", base, "arXiv: notice B")
+
+    def answer(req):
+        withdrawals.clear(lib, f"arxiv:{base}", "Wrong as well")
+        return arxiv_record(base)
+
+    web = Web({"oaipmh.arxiv.org/oai": answer})
+    withdrawals.check(lib, transport=httpx.MockTransport(web))
+    ended = [bool(x.get("ended_at")) for x in lib.registry.withdrawals()["cleared"]]
+    assert ended == [True, False]
+    assert not lib.registry.mark_withdrawn("arxiv", base, "arXiv: notice B")
+    assert lib.registry.mark_withdrawn("arxiv", base, "arXiv: notice A")
+
+
+def test_a_repeated_notice_leaves_another_listing(lib, world):
+    base = "2102.00098"
+    record = arxiv_record(base, (100, 0), "notice A")
+    claim = sources.parse_history(record.encode(), base).withdrawal()
+    lib.registry.mark_withdrawn("arxiv", base, claim)
+    withdrawals.clear(lib, f"arxiv:{base}", "Wrong")
+    lib.registry.mark_withdrawn("arxiv", base, "arXiv: notice B")
+    web = Web({"oaipmh.arxiv.org/oai": record})
+    counts = withdrawals.check(lib, transport=httpx.MockTransport(web))
+    assert (counts["marked"], counts["cleared"]) == (0, 0)
+    assert lib.registry.withdrawn_identifier("arxiv", base) == "arXiv: notice B"
+
+
+@pytest.mark.parametrize("cleared", ["doi:10.1000/b", "openalex:W123"])
+@pytest.mark.parametrize("held", [True, False])
+def test_a_clearance_excuses_no_other_paper(lib, world, held, cleared):
+    """OpenAlex mixes up two papers: its record of the retracted one has its number of the other."""
+    if held:
+        known(lib, "doi:10.1000/a")
+    other = known(lib, "doi:10.1000/b", "openalex:W123", title="Another paper")
+    lib.registry.mark_withdrawn(*cleared.split(":", 1), sources.RETRACTED)
+    withdrawals.clear(lib, cleared, "Only the paper that it is mixed up with is retracted")
+    record = openalex(published("https://www.nature.com/a.pdf"), retracted=True)
+    record |= {"id": "https://openalex.org/W123", "title": TITLE}
+    web = Web({"api.openalex.org/works/": record, "www.nature.com/": PDF})
+    key = screened_and_fetched(lib, world, web, "doi:10.1000/a")
+    assert item(lib, world, key)["error"] == "withdrawn" and not web.asked("www.nature.com")
+    [listed] = lib.registry.withdrawals()["listed"]
+    assert listed["identifier"] == "doi:10.1000/a" and not lib.registry.withdrawn(other)
+    withdrawals.clear(lib, "doi:10.1000/a", "Wrong as well")
+    web.routes["api.openalex.org/works/"] = record | {"is_retracted": False}
+    pump(lib, world, web)
+    assert item(lib, world, key)["state"] == "verified"
+    # over is what was cleared under a name in the record that is sound now
+    left = {x["identifier"] for x in lib.registry.withdrawals()["cleared"] if "ended_at" not in x}
+    assert left == {"doi:10.1000/b"} & {cleared}
+
+
+def test_the_check_refuses_the_record_of_another_paper(lib, world):
+    lib.registry.mark_withdrawn("arxiv", "2102.00087", "arXiv: misread")
+    web = Web({"oaipmh.arxiv.org/oai": arxiv_record("2102.00088")})
+    counts = withdrawals.check(lib, transport=httpx.MockTransport(web))
+    assert (counts["unknown"], counts["cleared"]) == (1, 0)
+    assert lib.registry.withdrawn_identifier("arxiv", "2102.00087")
+
+
+def test_only_the_owner_clears_with_a_reason(lib, monkeypatch):
+    lib.registry.mark_withdrawn("doi", "10.1000/a", sources.RETRACTED)
+    refused(lambda: withdrawals.clear(lib, "doi:10.1000/a", "  "), "invalid_reason")
+    refused(lambda: withdrawals.clear(lib, "doi:10.1000/b", "Wrong"), "not_listed")
+    monkeypatch.setattr(lib, "actor_uid", lib.actor_uid + 1)
+    refused(lambda: withdrawals.clear(lib, "doi:10.1000/a", "Wrong"), "wrong_owner")
+    assert lib.registry.withdrawn_identifier("doi", "10.1000/a")
+
+
+def test_the_operator_s_commands(lib, monkeypatch):
+    monkeypatch.setattr(cli, "_lib", lambda: lib)
+    lib.registry.mark_withdrawn("doi", "10.1000/a", sources.RETRACTED)
+
+    def run(*args):
+        result = CliRunner().invoke(cli.app, ["withdrawals", *args, "--json"])
+        return result.exit_code, json.loads(result.stdout or result.stderr)
+
+    assert [x["identifier"] for x in run("list")[1]["listed"]] == ["doi:10.1000/a"]
+    code, out = run("clear", "doi:10.1000/a", "--reason", "Wrong")
+    assert code == 0 and out["notice"] == sources.RETRACTED
+    code, out = run("list")
+    assert not out["listed"] and [x["reason"] for x in out["cleared"]] == ["Wrong"]
+    code, out = run("clear", "doi:10.1000/a", "--reason", "Wrong")
+    assert code == 1 and out["error"]["code"] == "not_listed"
+
+
 def hosted(lib, providers):
     run = su.enroll(
         lib,
@@ -1194,7 +2109,7 @@ def test_a_withdrawn_submission_keeps_the_preprint(lib, world):
     web = Web(
         {
             "export.arxiv.org/api/query": feed(("2102.00042", TITLE, "Ada Lovelace")),
-            "oaipmh.arxiv.org/oai": history(100),
+            "oaipmh.arxiv.org/oai": history(100, title=TITLE),
             "arxiv.org/pdf/2102.00042v1": PDF,
         }
     )
@@ -1301,13 +2216,416 @@ def test_a_challenged_redirect_is_not_followed(lib, world):
     assert not web.asked("assets-eu.researchsquare.com")
 
 
-def test_a_challenged_lookup_is_not_repeated(lib, world):
-    challenge = httpx.Response(403, headers={"cf-mitigated": "challenge"})
-    web = Web({"api.openalex.org/works/": challenge, "export.arxiv.org/api/query": feed()})
-    key = screened_and_fetched(lib, world, web, "doi:10.1145/49")
+def pause_over(lib):
+    """The time that a source asked for, or was given after a refusal, has passed."""
+    with l.transaction(lib) as c:
+        c.execute("UPDATE pacing SET until=0,delay=0")
+        c.execute("UPDATE works SET retry=0")
+
+
+def left_alone(lib):
+    """Seconds until each host that refuses us may be asked again."""
+    now = time.time()
+    with l.transaction(lib) as c:
+        rows = c.execute("SELECT provider,until FROM pacing WHERE provider GLOB 'refused:*'")
+        return {name.rsplit(":", 1)[1]: round((until - now) / 60) for name, until in rows}
+
+
+CHALLENGE = httpx.Response(403, headers={"cf-mitigated": "challenge"})
+
+
+@pytest.mark.parametrize("answer", [httpx.Response(403), httpx.Response(401), CHALLENGE])
+@pytest.mark.parametrize("source", ["arxiv", "openalex"])
+def test_a_source_that_refuses_the_host_loses_no_work(lib, world, source, answer):
+    host, idents, usual = {
+        "arxiv": ("arxiv.org", [f"arxiv:2102.0005{n}v1" for n in range(4)], PDF),
+        "openalex": (
+            "api.openalex.org",
+            [f"doi:10.1145/5{n}" for n in range(4)],
+            openalex(published("https://www.nature.com/a.pdf")),
+        ),
+    }[source]
+    web = Web({host + "/": answer, "oaipmh.arxiv.org/oai": history(), "www.nature.com/a.pdf": PDF})
+    keys = [screen(lib, world, i, title=f"{TITLE} {n}") for n, i in enumerate(idents)]
+    for _ in range(6):
+        pump(lib, world, web)
+    assert len(web.asked(host)) == 1  # nobody asks again meanwhile
+    assert {x["state"] for x in s.details(lib, world)["items"]} == {"retry_wait"}
+    report = s.progress(lib, world)
+    assert report["originals"] == dict(ready=0, waiting=4, unavailable=0)
+    assert report["errors"]["originals"] == {"source_refused": 4}
+    assert left_alone(lib) == {host: 5} and list(provider.refusing(lib)) == [host]
+    for asked in (2, 3):  # it goes on refusing, whichever work asks
+        pause_over(lib)
+        pump(lib, world, web)
+        assert len(web.asked(host)) == asked and left_alone(lib) == {host: 60}
+    web.routes[host + "/"] = usual
+    web.routes["www.nature.com/a.pdf"] = web.routes["arxiv.org/"] = lambda req: pdf_of(
+        " ".join(f"{TITLE} {n}." for n in range(4))
+    )
+    if source == "arxiv":
+        web.routes["arxiv.org/"] = lambda req: pdf_of(f"{TITLE} {req.url.path}.")
+    for _ in keys:
+        pause_over(lib)
+        pump(lib, world, web)
+    assert {x["state"] for x in s.details(lib, world)["items"]} == {"verified"}
+    assert not left_alone(lib) and not provider.refusing(lib)
+
+
+def test_a_work_that_its_source_alone_refuses_is_given_up(lib, world):
+    """A lookup that a filter in front of OpenAlex always refuses, among others that it serves."""
+    web = Web(
+        {
+            "api.openalex.org/works/doi:10.1002/odd": httpx.Response(403),
+            "api.openalex.org/works/": openalex(),
+            "export.arxiv.org/api/query": feed(("2102.00061", TITLE, "Ada Lovelace")),
+            "oaipmh.arxiv.org/oai": history(title=TITLE),
+            "arxiv.org/pdf/2102.00061v1": PDF,
+        }
+    )
+    assert not su_requeues(lib, world)  # the host's first look at the task
+    key = screened_and_fetched(lib, world, web, "doi:10.1002/odd")
+    for n in range(3):  # each time OpenAlex has served something else since it last refused
+        assert item(lib, world, key)["state"] == "retry_wait"
+        other = screen(lib, world, f"doi:10.1145/6{n}", title=f"Another paper, number {n}")
+        pause_over(lib)
+        pump(lib, world, web)  # the other one first, though the odd one is older in the queue
+        assert item(lib, world, other)["error"] == "not_open"
+        assert left_alone(lib) == {"api.openalex.org": 5}  # never an hour: it serves in between
+    asked = [u for u in web.seen if "10.1002/odd" in u]
+    [requested] = [x for x in s.details(lib, world)["items"] if x["key"] == key]
+    assert (requested["state"], requested["error"]) == ("unavailable", "forbidden")
+    # its preprint is looked for all the same, without another question to OpenAlex
+    [copy] = [x for x in s.details(lib, world)["items"] if x["substitute_for"] == key]
+    assert copy["identifier"] == "arxiv:2102.00061"
+    pause_over(lib)
     pump(lib, world, web)
-    assert shown(lib, world, key)["error"] == "challenge"
-    assert len(web.asked("api.openalex.org")) == 1 and len(web.asked("export.arxiv.org")) == 1
+    assert shown(lib, world, copy["key"])["state"] == "verified"
+    assert [u for u in web.seen if "10.1002/odd" in u] == asked and len(asked) == 4
+    assert not su_requeues(lib, world)
+
+
+def test_one_work_does_not_show_that_its_source_serves_others(lib, world):
+    """Its own metadata, or a redirect on the way to it, says nothing about other works."""
+    web = Web({"arxiv.org/pdf/": httpx.Response(403)})
+    key = screen(lib, world, "arxiv:2102.00075v1")
+    for served in (True, False, True, False, True):  # the two hosts refuse in turn
+        web.routes["oaipmh.arxiv.org/oai"] = history(100) if served else httpx.Response(403)
+        pause_over(lib)
+        pump(lib, world, web)
+        assert item(lib, world, key)["error"] == "source_refused"
+    pause_over(lib)
+    moved = lambda _: httpx.Response(302, headers={"location": "/works/W75"})  # noqa: E731
+    web = Web(
+        {
+            "api.openalex.org/works/doi:": moved,
+            "api.openalex.org/works/W75": httpx.Response(403),
+            "export.arxiv.org/api/query": feed(),
+        }
+    )
+    key = screen(lib, world, "doi:10.1145/75", title="Another heading")
+    for _ in range(4):
+        pause_over(lib)
+        pump(lib, world, web)
+        assert item(lib, world, key)["error"] == "source_refused"
+    assert not web.asked("export.arxiv.org")
+
+
+@pytest.mark.parametrize(
+    "way", ["the check", "another version", "a repair of arxiv", "a repair of doi"]
+)
+def test_the_paper_itself_does_not_show_that_its_source_serves_others(lib, world, way):
+    """Whoever asked for it, in whichever version, and whatever the address was."""
+    known(lib, "arxiv:2102.00094", "doi:10.1145/94")
+    record = {"doi": "10.1145/94", "title": TITLE, "is_retracted": False}
+    served = Web(
+        {
+            "oaipmh.arxiv.org/oai": history(100, 100, title=TITLE),
+            "api.openalex.org/works": {"results": [record]},
+        }
+    )
+    transport = httpx.MockTransport(served)
+    ident = "doi:10.1145/94" if way.endswith("doi") else "arxiv:2102.00094v1"
+    key = screen(lib, world, ident)
+    hosts = ("oaipmh.arxiv.org", "api.openalex.org")
+    refusing = Web(dict.fromkeys(hosts, httpx.Response(403)))
+    for n in range(4):
+        pause_over(lib)
+        if way == "the check":
+            withdrawals.check(lib, transport=transport)
+        elif way == "another version":
+            screened_and_fetched(lib, new_run(lib, f"look {n}"), served, "arxiv:2102.00094v2")
+        else:
+            backfill(
+                lib,
+                lib.registry.library_id(),
+                providers=(way.rsplit(" ", 1)[1],),
+                transport=transport,
+            )
+        assert sum(len(served.asked(host)) for host in hosts) == n + 1
+        pump(lib, world, refusing)
+        assert item(lib, world, key)["error"] == "source_refused" and len(refusing.seen) == n + 1
+
+
+@pytest.mark.parametrize("linked", ["before", "meanwhile"])
+def test_another_name_of_the_paper_does_not_show_that_its_source_serves_others(lib, world, linked):
+    """OpenAlex refuses its DOI each time and answers to its own number for it in between. The
+    library learns only from that answer, or knew, that both are one paper."""
+    if linked == "before":
+        known(lib, "doi:10.1145/77", "openalex:W777")
+    key = screen(lib, world, "doi:10.1145/77")
+    web = Web(
+        {
+            "api.openalex.org/works/doi:": httpx.Response(403),
+            "api.openalex.org/works/W777": openalex(),
+            "export.arxiv.org/api/query": feed(),
+        }
+    )
+    for n in range(4):
+        pause_over(lib)
+        other = new_run(lib, f"look {n}")
+        t.acquire(lib, other, screen(lib, other, "openalex:W777"), httpx.MockTransport(web))
+        known(lib, "doi:10.1145/77", "openalex:W777")
+        pump(lib, world, web)
+        assert item(lib, world, key)["error"] == "source_refused"
+    assert len(web.asked("api.openalex.org")) == 8 and not web.asked("export.arxiv.org")
+
+
+def test_a_refusal_after_outages_is_waited_for_once(lib, world, monkeypatch):
+    """The outages have put the next request off for longer than a refusal does."""
+    clock, passed = time.time, [0.0]
+    monkeypatch.setattr(time, "time", lambda: clock() + passed[0])
+    monkeypatch.setattr(provider, "MIN_DELAY", {"arxiv": 3.0})
+    monkeypatch.setattr(provider.secrets, "randbelow", lambda n: 0)
+    key, web = screen(lib, world, "arxiv:2102.00072v1"), Web({})
+    for status in (503,) * 7 + (403,):
+        passed[0] += 4000
+        web.routes["oaipmh.arxiv.org/oai"] = httpx.Response(status)
+        pump(lib, world, web)
+    due = item(lib, world, key)["retry"]
+    assert item(lib, world, key)["error"] == "source_refused" and len(web.seen) == 8
+    assert list(provider.refusing(lib).values()) == [provider._utc(due)]
+    web.routes["oaipmh.arxiv.org/oai"] = history(100)
+    for late, asked in ((-5, 8), (1, 9)):
+        passed[0] = due - clock() + late
+        with l.transaction(lib) as c:  # as another work would, that has not waited
+            c.execute("UPDATE works SET retry=0")
+        pump(lib, world, web)
+        assert len(web.seen) == asked
+
+
+def enrolled_before(lib, providers):
+    """A task of an earlier release that the host looks at for the first time with this one."""
+    run = hosted(lib, providers)
+    with l.transaction(lib) as c:
+        c.execute("DELETE FROM events WHERE run=? AND kind='refusals_reviewed'", (run,))
+    return run
+
+
+def su_requeues(lib, run):
+    """What the next host cycle would queue again."""
+    with l.transaction(lib) as c:
+        su.review_refusals(c, run)
+        su.requeue(lib, c, run, l.access(lib, c, run)["scope"], None)
+        return [
+            json.loads(p)["cause"]
+            for (p,) in c.execute("SELECT payload FROM events WHERE kind='requeued'")
+        ]
+
+
+def test_works_lost_to_a_refusal_are_tried_once_more(lib, world):
+    """Those of an earlier release whose own last request went to the source that refused it."""
+    openalex_, publisher = ("openalex", "transfer"), ("doi", "transfer")
+    search = ("openalex", "explore"), ("arxiv", "explore")
+    lost = [
+        ("arxiv:2102.00071v1", "forbidden", [("arxiv", "transfer")], True),
+        ("doi:10.1145/71", "challenge", [openalex_, *search], True),
+        ("doi:10.1145/72", "forbidden", [openalex_, publisher, *search], False),
+        ("doi:10.1145/73", "forbidden", [openalex_, publisher, openalex_, *search], True),
+        ("openreview:Xy72", "challenge", [("openreview", "transfer")], False),
+        ("arxiv:2102.00072v1", "not_found", [("arxiv", "transfer")], False),
+        ("arxiv:2102.00073v1", "forbidden", [("arxiv", "transfer")], True),
+    ]
+    keys = [screen(lib, world, i, title=f"{TITLE} {i}") for i, *_ in lost]
+    with l.transaction(lib) as c:
+        for key, (_, error, sent, _) in zip(keys, lost, strict=True):
+            c.execute("UPDATE works SET state='unavailable',error=? WHERE id=?", (error, key))
+            for source, mode in sent:
+                l.log(c, world, "dispatch", provider=source, mode=mode, work_key=key)
+    s.adjudicate(lib, world, keys[-1], None, True, "not relevant")
+    assert su_requeues(lib, world) == ["refusal"] * 3
+    again = [item(lib, world, key)["state"] == "pending" for key in keys]
+    assert again == [*[x[3] for x in lost[:-1]], False]
+    s.adjudicate(lib, world, keys[-1], None, False, "relevant after all")
+    assert su_requeues(lib, world) == ["refusal"] * 4
+    assert item(lib, world, keys[-1])["state"] == "pending"
+    with l.transaction(lib) as c:
+        c.execute("UPDATE works SET state='unavailable',error='forbidden' WHERE state='pending'")
+    assert len(su_requeues(lib, world)) == 4  # once
+
+
+@pytest.mark.parametrize("ended", ["challenge", "forbidden", None])
+def test_a_search_lost_to_a_refusal_is_made_once_more(lib, world, ended):
+    """An earlier release noted a search that OpenAlex refused as finished, or went on without
+    OpenAlex and found nothing."""
+    run = enrolled_before(lib, ["arxiv", "doi"])
+    where = {"version": "submittedVersion", "landing_page_url": "https://arxiv.org/abs/2102.00076"}
+    web = Web(
+        {
+            "api.openalex.org/works/": openalex(where),
+            "oaipmh.arxiv.org/oai": history(100, title=TITLE),
+            "arxiv.org/pdf/2102.00076v1": PDF,
+        }
+    )
+    lost = screen(lib, run, "doi:10.1145/76")
+    done = screen(lib, run, "doi:10.1145/77", title="Another heading")
+    with l.transaction(lib) as c:
+        c.execute("UPDATE works SET state='unavailable',error='not_open'")
+        if not ended:
+            l.log(c, run, "openalex_challenged", key=lost)
+        l.log(c, run, "substitute_search", key=lost, found=None, stopped=ended)
+        l.log(c, run, "substitute_search", key=done, found=None, stopped=None)
+    assert run not in su.pending(lib)
+    su.sync(lib)
+    assert run in su.pending(lib) and t.unsearched(lib, run) == [lost]
+    pump(lib, run, web)
+    [copy] = [x for x in s.details(lib, run)["items"] if x["substitute_for"]]
+    assert (copy["identifier"], copy["substitute_for"]) == ("arxiv:2102.00076", lost)
+    with l.transaction(lib) as c:  # refused for good in this release: that is an answer
+        l.log(c, run, "substitute_search", key=lost, found=None, stopped="forbidden")
+    su.sync(lib)
+    assert not t.unsearched(lib, run)
+
+
+@pytest.mark.parametrize(
+    "ident,host",
+    [("arxiv:2102.00078v1", "oaipmh.arxiv.org"), ("doi:10.1145/78", "api.openalex.org")],
+)
+def test_a_paper_that_may_not_be_shown_is_asked_for_once(lib, world, ident, host):
+    """451 is about the paper, not about this host: nothing to wait for or to repeat, not even
+    before the host has looked over its tasks once."""
+    run = hosted(lib, ["arxiv", "doi"])
+    web = Web({host: httpx.Response(451), "export.arxiv.org/api/query": feed()})
+    key = screen(lib, run, ident)
+    for _ in range(3):
+        pause_over(lib)
+        pump(lib, run, web)
+        su.sync(lib)
+    assert item(lib, run, key)["error"] == "forbidden" and len(web.asked(host)) == 1
+    # the preprint of a published paper is looked for without OpenAlex
+    assert len(web.asked("export.arxiv.org")) == (host == "api.openalex.org")
+
+
+@pytest.mark.parametrize("first", ["the host", "the operator"])
+def test_a_task_from_before_an_upgrade_repeats_only_what_was_lost_then(lib, world, first):
+    """It is paused when the host first looks at it, or an operator has it go on by hand before."""
+    run = enrolled_before(lib, ["arxiv"])
+    web = Web({"oaipmh.arxiv.org/oai": httpx.Response(451)})
+    lost = screen(lib, run, "arxiv:2102.00077v1", title="Another heading")
+    with l.transaction(lib) as c:
+        c.execute("UPDATE works SET state='unavailable',error='forbidden'")
+        l.log(c, run, "dispatch", provider="arxiv", mode="transfer", work_key=lost)
+    new = screen(lib, run, "arxiv:2102.00078v1")
+    if first == "the host":
+        l.control(lib, run, "pause")
+        su.sync(lib)
+        assert item(lib, run, lost)["state"] == "unavailable"  # nothing is queued in a pause
+        l.control(lib, run, "resume")
+    for _ in range(4):
+        if first == "the operator" or run in su.pending(lib):
+            pump(lib, run, web)
+        su.sync(lib)
+        pause_over(lib)
+    asked = [url for url in web.seen if "2102.00077" in url], [u for u in web.seen if "00078" in u]
+    assert [len(x) for x in asked] == [1, 1]
+    assert {item(lib, run, key)["error"] for key in (lost, new)} == {"forbidden"}
+
+
+def test_the_last_event_decides_whether_a_preprint_is_looked_for(lib, world):
+    runs = [hosted(lib, ["arxiv", "doi"]) for _ in range(2)]
+    search, reopened = "substitute_search", "search_reopened"
+    past = {
+        "a": [],
+        "b": [search],
+        "c": [search, reopened],
+        "d": [search, reopened, search],
+        "e": [search, reopened, search, reopened],
+    }
+    keys = {n: [screen(lib, run, f"doi:10.1145/{n}", title=n) for run in runs][0] for n in past}
+    with l.transaction(lib) as c:
+        c.execute("UPDATE works SET state='unavailable',error='not_open'")
+        for n, kinds in past.items():
+            for kind in kinds:
+                l.log(c, runs[0], kind, key=keys[n], found=None, stopped=None)
+            l.log(c, runs[1], search, key=keys[n], found=None, stopped=None)
+    assert set(t.unsearched(lib, runs[0])) == {keys[n] for n in "ace"}
+    assert not t.unsearched(lib, runs[1]) and su.pending(lib) == runs[:1]
+
+
+def test_refusals_do_not_use_up_the_attempts_at_a_file(lib, world):
+    web = Web({"oaipmh.arxiv.org/oai": httpx.Response(403), "arxiv.org/pdf/": PDF[:-64]})
+    key = screen(lib, world, "arxiv:2102.00079v1")
+
+    def again(times):
+        for _ in range(times):
+            pause_over(lib)
+            pump(lib, world, web)
+        return item(lib, world, key)["state"], item(lib, world, key)["error"]
+
+    assert again(6) == ("retry_wait", "source_refused") and not web.asked("arxiv.org/pdf")
+    web.routes["oaipmh.arxiv.org/oai"] = history(120)
+    assert again(5) == ("retry_wait", "incomplete")
+    assert again(1) == ("unavailable", "corrupt")  # the source's own copy is cut
+
+
+@pytest.mark.parametrize(
+    "asked,minutes",
+    [("30", 5), ("1200", 20), ("1800", 30), ("9" * 14, 7 * 24 * 60), ("nonsense", 5)],
+)
+def test_a_refusal_that_names_a_pause_gets_it(lib, world, monkeypatch, asked, minutes):
+    """Whatever its rate limit says, for every host of the source, and not a second longer."""
+    refusal = httpx.Response(403, headers={"retry-after": asked, "x-ratelimit-remaining": "5"})
+    web = Web({"oaipmh.arxiv.org/oai": refusal, "arxiv.org/pdf/": PDF})
+    key = screened_and_fetched(lib, world, web, "arxiv:2102.00073v1")
+    assert left_alone(lib) == {"oaipmh.arxiv.org": minutes}
+    clock, due = time.time, item(lib, world, key)["retry"]
+    ahead = due - clock()
+    assert round(ahead / 60) == minutes
+    web.routes["oaipmh.arxiv.org/oai"] = history(100)
+    for late, served in ((-15, False), (1, True)):
+        monkeypatch.setattr(time, "time", lambda late=late: clock() + ahead + late)
+        asked_before = len(web.seen)
+        if not served:
+            with (
+                pytest.raises(provider.Refused),
+                provider.paced(
+                    lib,
+                    "arxiv",
+                    "https://arxiv.org/pdf/2102.00073v1",
+                    httpx.MockTransport(web),
+                    hosts=provider.ARXIV_HOSTS,
+                ),
+            ):
+                pytest.fail("the source's other hosts are left alone as well")
+        pump(lib, world, web)
+        assert (len(web.seen) > asked_before) == served
+    assert shown(lib, world, key)["state"] == "verified"
+
+
+def test_an_answer_that_says_nothing_keeps_the_refusal(lib, world):
+    """An outage or a rate limit does not show that the source serves us again."""
+    web = Web({"oaipmh.arxiv.org/oai": httpx.Response(403)})
+    screen(lib, world, "arxiv:2102.00074v1")
+    for status in (403, 503, 429, 403):
+        pause_over(lib)
+        web.routes["oaipmh.arxiv.org/oai"] = httpx.Response(status)
+        pump(lib, world, web)
+        assert "oaipmh.arxiv.org" in left_alone(lib)
+    assert left_alone(lib) == {"oaipmh.arxiv.org": 60}
+    pause_over(lib)
+    web.routes["oaipmh.arxiv.org/oai"] = httpx.Response(404)
+    pump(lib, world, web)
+    assert not left_alone(lib)
 
 
 def test_a_session_is_tried_once_and_a_holding_comes_first(lib, world):
@@ -1520,7 +2838,7 @@ def test_old_pdf_receipt_is_frozen_and_new_fields_have_their_own_job(lib, world)
     assert Worker(lib).run_once([job])
     _, work, _ = t.lookup(lib, world, key, "transfer")
     facts = sources.parse_history(
-        enriched(httpx.Request("GET", sources.history_url("2102.00425"))).encode()
+        enriched(httpx.Request("GET", sources.history_url("2102.00425"))).encode(), "2102.00425"
     ).facts
     later = work.model_copy(update={"facts": facts})
     t.update(lib, world, key, metadata=later.model_dump_json())
@@ -1558,7 +2876,7 @@ def test_note_fields_are_independently_public(lib, world):
 
 def test_missing_record_never_creates_a_placeholder_or_keeps_the_supervisor_active(lib, world):
     run = hosted(lib, ["arxiv"])
-    web = Web({"oaipmh.arxiv.org/oai": '<OAI-PMH><error code="idDoesNotExist"/></OAI-PMH>'})
+    web = Web({"oaipmh.arxiv.org/oai": ABSENT})
     key = screened_and_fetched(lib, run, web, "arxiv:2102.00426v1")
     assert shown(lib, run, key)["availability"] == "ineligible"
     assert not su.pending(lib)

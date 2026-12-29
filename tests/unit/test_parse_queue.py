@@ -125,7 +125,45 @@ def test_a_lost_task_fails_at_the_absolute_bound_even_in_a_busy_queue(
         and j["state"] == "permanent_failure"
         and j["error_code"] == "parse_never_started"
     )
-    assert "retry --force" in j["error"]
+    assert "only if it still waits there" in j["error"]
+
+
+@pytest.mark.parametrize("status, started", [("UNSTART", 1), ("SCHEDULED", 0)])
+def test_a_retry_comes_before_deleting_what_never_started(
+    lib: Library, fake_rf: FakeRagflow, status: str, started: int
+) -> None:
+    """The deadline is a verdict of the clock: the parser may still take the document. A retry
+    starts the parse only when RAGFlow does not hold it any more."""
+    job, row = park(lib, fake_rf, status)
+    vid, waited = row["version_id"], lib.cfg.ragflow.max_queue_wait_seconds + 60
+    lib.registry.update_index_document(row["id"], parse_started_at=ago(waited))
+    Worker(lib).run_once()
+    shown = service.status(lib, vid)["index_job"]
+    assert (shown["stage"], shown["error_code"]) == ("failed", "parse_never_started")
+    assert shown["next_action"].startswith(f'retry_index(["{vid}"])')
+    assert "starts the parse if RAGFlow has dropped it" in shown["next_action"]
+    assert "still shows the document as waiting, an operator deletes it" in shown["next_action"]
+    uploads, parses = fake_rf.upload_calls, fake_rf.parse_calls
+    assert service.retry_index(lib, [vid])["requeued"] == 1
+    Worker(lib).run_once()
+    assert (fake_rf.upload_calls, fake_rf.parse_calls) == (uploads, parses + started)
+    assert row_of(lib, job)["state"] == "parsing"
+
+
+def test_a_retry_takes_what_was_finished_since(lib: Library, fake_rf: FakeRagflow) -> None:
+    job, row = park(lib, fake_rf, "SCHEDULED")
+    waited = lib.cfg.ragflow.max_queue_wait_seconds + 60
+    lib.registry.update_index_document(row["id"], parse_started_at=ago(waited))
+    Worker(lib).run_once()
+    remote = fake_rf.docs[row["ragflow_doc_id"]]
+    remote["status"], fake_rf.polls_until_done = "RUNNING", 1
+    fake_rf.get_document(remote["dataset"], row["ragflow_doc_id"])  # it is taken after all
+    calls = fake_rf.upload_calls, fake_rf.parse_calls
+    service.retry_index(lib, [row["version_id"]])
+    for _ in range(2):
+        Worker(lib).run_once()
+    assert row_of(lib, job)["state"] == "indexed"
+    assert (fake_rf.upload_calls, fake_rf.parse_calls) == calls
 
 
 def test_a_busy_parser_elsewhere_keeps_a_waiting_document_alive(

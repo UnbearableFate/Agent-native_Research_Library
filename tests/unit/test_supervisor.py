@@ -12,6 +12,7 @@ from agent_native_research_library.worker import Worker
 from tests.native_fixtures import pdf_of
 from tests.unit.test_acquisition import grant, start  # noqa: F401
 from tests.unit.test_acquisition_transfer import add, fake
+from tests.unit.test_native_extraction import ingest
 
 
 @pytest.fixture
@@ -263,10 +264,23 @@ def test_operator_routes_need_arxiv(lib, owned, grant, monkeypatch, capsys):  # 
         assert c.execute("SELECT count(*) FROM runs").fetchone()[0] == 1  # no handle minted
 
 
-def test_explicit_retry(lib, owned, monkeypatch):
+def test_health_names_a_source_that_refuses_the_host(lib, owned, monkeypatch, capsys):
+    monkeypatch.setattr(su, "checked_library", lambda path: lib)
+    monkeypatch.setattr("sys.argv", ["research-library-host", "health"])
+    su.main()
+    assert json.loads(capsys.readouterr().out)["refused_by"] == {}
+    service.local(lib, owned.run, "study")
+    add(lib, owned.run)
+    transfer.pump(lib, owned.run, httpx.MockTransport(lambda req: httpx.Response(403)))
+    su.main()
+    assert list(json.loads(capsys.readouterr().out)["refused_by"]) == ["oaipmh.arxiv.org"]
+
+
+@pytest.mark.parametrize("status", [503, 403])
+def test_explicit_retry(lib, owned, monkeypatch, status):
     responses = iter(
         [
-            httpx.Response(503),
+            httpx.Response(status),
             httpx.Response(
                 200, text="<feed><totalResults>0</totalResults><startIndex>0</startIndex></feed>"
             ),
@@ -294,8 +308,9 @@ def test_schema_guard(lib, owned):
     with lib.registry.read() as c:
         c.execute("delete from schema_migrations where version=1")
         c.commit()
-    with pytest.raises(LibraryError, match="schema mismatch"):
+    with pytest.raises(LibraryError) as exc:
         su.checked_library(path)
+    assert exc.value.code == "migration_required"
 
 
 def test_stale(lib, owned):
@@ -309,6 +324,62 @@ def test_stale(lib, owned):
         ledger.bind(lib, token, p.pid)
         p.terminate()
     assert su.capacity(owned) == 1
+
+
+@pytest.mark.parametrize("started", [False, True])
+def test_cancel_frees_the_slot_of_a_scout_that_is_gone(lib, owned, started):
+    import subprocess
+
+    from agent_native_research_library.acquisition import host
+
+    token = ledger.reserve(lib, owned.run, "scout", su.policy.read(lib)[1].scout.models[0])
+    if started:
+        with subprocess.Popen(["sleep", "30"], start_new_session=True) as p:
+            ledger.bind(lib, token, p.pid)
+            p.kill()
+    assert host.cancel(lib, owned.run) == []
+    with ledger.transaction(lib) as c:
+        assert not c.execute("SELECT 1 FROM grants WHERE ended=0").fetchone()
+
+
+def test_a_task_with_no_holding_costs_no_registry_read_per_work(lib, owned, monkeypatch):
+    service.local(lib, owned.run, "study")
+    for i in range(3):
+        add(lib, owned.run, f"2101.1234{i}v1")
+    ingest(lib, pdf_of("A study the library holds."), "arxiv:2101.12340v1")
+    with ledger.transaction(lib) as c:
+        c.execute("UPDATE works SET state='unavailable',error='not_found'")
+    asked = []
+    monkeypatch.setattr(
+        transfer, "holdings", lambda lib, work, *a: asked.append(work.identifier) or []
+    )
+    su.sync(lib)
+    assert asked == ["arxiv:2101.12340v1"]
+
+
+def test_tasks_take_turns(lib, owned):
+    other = su.enroll(lib, ledger.Scope(**owned_scope(lib, owned) | {"question": "another"}), [])
+    for run in (owned.run, other.run):
+        service.local(lib, run, "study")
+        add(lib, run)
+    assert su.pending(lib) == [owned.run, other.run]
+    with ledger.transaction(lib) as c:
+        ledger.log(c, owned.run, "dispatch", work_key="k", mode="transfer", provider="arxiv")
+    assert su.pending(lib) == [other.run, owned.run]
+
+
+def owned_scope(lib, owned):
+    with ledger.transaction(lib) as c:
+        return ledger.access(lib, c, owned.run, "explore")["scope"].model_dump()
+
+
+def test_the_host_ends_when_its_settings_changed(lib, owned, monkeypatch):
+    def changed(_):
+        raise LibraryError("restart_required", "settings changed")
+
+    monkeypatch.setattr(su, "sync", changed)
+    with pytest.raises(LibraryError, match="settings changed"):
+        su.cycle(lib)
 
 
 def test_sibling_and_budget(lib, owned, monkeypatch):

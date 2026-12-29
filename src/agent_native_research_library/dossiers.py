@@ -14,11 +14,13 @@ import difflib
 import hashlib
 import json
 import re
+from contextlib import suppress
 from datetime import date
 from typing import Any
 
 from . import audit, native_text, research_reviews
 from .errors import LibraryError
+from .identifiers import InvalidIdentifier, edition_order, parse_identifier
 from .labels import optional_task_label
 from .ledger import query_ledger, summarise
 from .library import Library
@@ -90,7 +92,7 @@ def _row(c: Any, label: str, kind: str, revision: str | int) -> dict[str, Any] |
 def _citations(result: dict[str, Any]) -> list[dict[str, Any]]:
     """One row per citation selector (``ref`` is the selector as written: paper key, arXiv label
     and ``@version_id`` token). ``version_id`` is the version a quote was checked against, else
-    the version the selector names or the legacy selection, marked as not checked."""
+    the version the selector names or the newest archived edition, marked as not checked."""
     refs: dict[str, dict[str, Any]] = {}
     for r in result["references"]:
         if r.get("selector"):
@@ -920,8 +922,9 @@ def get_dossier(
                 (lab, knd),
             )
         ]
-        ledger = summarise(query_ledger(c, lab))
         c.execute("ROLLBACK")
+    with lib.registry.read(row["author_uid"]) as c:  # searches belong to who made them
+        ledger = summarise(query_ledger(c, lab))
     # a fresh observation, bounded like a checkpoint so that a hung index cannot hold a read
     cache = IndexCache(
         lib, mode=mode, deadline_s=None if mode == "local_only" else CHECKPOINT_DEADLINE_S
@@ -946,9 +949,9 @@ def get_dossier(
         "search_ledger": ledger,
         "staleness": _staleness(lib, lab, row, cites),
         "note_on_use": (
-            "Agent-written synthesis: the library checked its citations and quotes, not its "
-            "conclusions. Read the cited papers before relying on a claim; papers newer than the "
-            "cut-off are not covered."
+            "Agent-written synthesis: the library checked its citations and the quotations that "
+            "audit.quotes counts, not its conclusions. Read the cited papers before relying on a "
+            "claim; papers newer than the cut-off are not covered."
         ),
     }
     if pair is not None:
@@ -962,36 +965,69 @@ def get_dossier(
 def _reviews_of(c: Any, row: dict[str, Any]) -> dict[str, Any]:
     """Reviews linked to this revision, and whether a completed review saw these bytes:
     ``reviewed_input`` | ``author_resolved`` (changed after review) | ``stale_review`` (only an
-    earlier revision of this dossier was reviewed) | ``none``."""
-    linked = [
-        {
-            "review_id": r["review_id"],
-            "relation": r["relation"],
-            "status": r["status"],
-            "identity": r["identity"],
-            "created_at": r["created_at"],
-        }
-        for r in c.execute(
-            "SELECT l.review_id, l.relation, r.status, r.identity, r.created_at FROM "
-            "research_review_links l JOIN research_reviews r ON r.review_id=l.review_id "
-            "WHERE l.dossier_id=? ORDER BY r.created_at",
-            (row["dossier_id"],),
-        )
-    ]
-    done = [x for x in linked if x["status"] == "completed"]
-    if any(x["relation"] == "reviewed_input" for x in done):
+    earlier revision of this dossier was reviewed) | ``none``. A review whose inputs are all
+    known to be other documents is listed and counts for nothing."""
+    links = c.execute(
+        "SELECT l.*, r.status, r.identity, r.created_at AS reviewed_at, r.inputs_json, "
+        "d.revision FROM research_review_links l "
+        "JOIN research_reviews r ON r.review_id=l.review_id "
+        "JOIN dossiers d ON d.dossier_id=l.dossier_id "
+        "WHERE d.label=? AND d.kind=? AND d.revision<=? ORDER BY r.created_at",
+        (row["label"], row["kind"], row["revision"]),
+    ).fetchall()
+    own = row["dossier_id"]
+    done = [x for x in links if x["status"] == "completed"]
+    if any(x["dossier_id"] == own and x["relation"] == "reviewed_input" for x in done):
         state = "reviewed_input"
-    elif done:
-        state = "author_resolved"
     else:
-        earlier = c.execute(
-            "SELECT 1 FROM research_review_links l JOIN research_reviews r "
-            "ON r.review_id=l.review_id JOIN dossiers d ON d.dossier_id=l.dossier_id "
-            "WHERE d.label=? AND d.kind=? AND d.revision<? AND r.status='completed' LIMIT 1",
-            (row["label"], row["kind"], row["revision"]),
-        ).fetchone()
-        state = "stale_review" if earlier else "none"
-    return {"state": state, "linked": linked}
+        done = [x for x in done if _may_cover(c, json.loads(x["inputs_json"]), row)]
+        state = "stale_review" if done else "none"
+        if any(x["dossier_id"] == own for x in done):
+            state = "author_resolved"
+    return {
+        "state": state,
+        "linked": [
+            {
+                "review_id": x["review_id"],
+                "relation": x["relation"],
+                "status": x["status"],
+                "identity": x["identity"],
+                "created_at": x["reviewed_at"],
+            }
+            for x in links
+            if x["dossier_id"] == own
+        ],
+    }
+
+
+def _may_cover(c: Any, inputs: list[dict[str, Any]], row: dict[str, Any]) -> bool:
+    """Whether a review may have seen an earlier state of this document. An input is known by its
+    label and kind or by the digest of a saved revision; a draft that was never saved is not."""
+    for x in inputs:
+        known = (
+            [(x["label"], x["kind"])]
+            if x.get("kind")
+            else c.execute(
+                "SELECT label, kind FROM dossiers WHERE digest=?", (x["digest"],)
+            ).fetchall()
+        )
+        if not known or (row["label"], row["kind"]) in [tuple(k) for k in known]:
+            return True
+    return False
+
+
+def _reported_hits(c: Any, label: str) -> list[tuple[str, str, str]]:
+    """Namespace, value and time of the papers the host's searches of this label reported."""
+    out = []
+    for r in c.execute(
+        "SELECT h.value, s.created_at FROM search_runs s, json_each(s.top_hits_json,'$.hits') h "
+        "WHERE s.project=? AND s.mode='host'",
+        (label,),
+    ):
+        with suppress(InvalidIdentifier, ValueError):  # a host may also report other links
+            ident = parse_identifier(r[0])
+            out.append((ident.namespace.value, ident.value, r[1]))
+    return out
 
 
 def _staleness(
@@ -1008,18 +1044,23 @@ def _staleness(
             " UNION ALL"
             " SELECT h.paper_id, s.created_at FROM search_run_papers h"
             "  JOIN search_runs s ON s.run_id=h.run_id WHERE s.project=?"
+            " UNION ALL"
+            " SELECT i.paper_id, json_extract(h.value,'$[2]') FROM json_each(?) h"
+            "  JOIN identifiers i ON i.namespace=json_extract(h.value,'$[0]')"
+            "  AND i.value=json_extract(h.value,'$[1]')"
             ") x JOIN papers p ON p.paper_id=x.paper_id GROUP BY x.paper_id",
-            (label, label),
+            (label, label, json.dumps(_reported_hits(c, label))),
         ).fetchall()
         newer_versions = []
         for ct in cites:
             if not ct["paper_id"] or not ct["version_id"]:
                 continue
-            latest = c.execute(
-                "SELECT version_id, version_label FROM versions WHERE paper_id=? AND digest IS "
-                "NOT NULL ORDER BY created_at DESC, version_label DESC LIMIT 1",
+            archived = c.execute(
+                "SELECT version_id, version_label, source FROM versions WHERE paper_id=? AND "
+                "digest IS NOT NULL ORDER BY created_at, rowid",
                 (ct["paper_id"],),
-            ).fetchone()
+            ).fetchall()
+            latest = edition_order([dict(r) for r in archived])[-1] if archived else None
             if latest is not None and latest["version_id"] != ct["version_id"]:
                 newer_versions.append(
                     {

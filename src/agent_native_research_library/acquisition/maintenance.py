@@ -73,6 +73,9 @@ def upgrade_ledger(lib: Library, expected: str) -> dict[str, object]:
         for run, key in c.execute("SELECT run,id FROM works WHERE hash IS NULL"):
             require(not os.path.lexists(transfer.stage(lib, run, key)), "unreconciled_staging")
         c.execute("ALTER TABLE works ADD COLUMN basis TEXT")
+        for statement in ledger.SCHEMA.split(";"):  # a ledger of an early release has no indexes
+            if statement.split()[:2] == ["CREATE", "INDEX"]:
+                c.execute(statement)
         denials = _denials(c)
         c.execute(
             "UPDATE works SET state='ineligible' WHERE state='unavailable' AND error='outside_cutoff'"

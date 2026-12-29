@@ -10,6 +10,7 @@ from __future__ import annotations
 import ipaddress
 import re
 import unicodedata
+from typing import Any
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 from agent_native_research_library.schemas import Namespace, PaperIdentifier
@@ -17,7 +18,9 @@ from agent_native_research_library.schemas import Namespace, PaperIdentifier
 __all__ = [
     "MAX_INPUT_LEN",
     "InvalidIdentifier",
+    "arxiv_number",
     "canonical_url",
+    "edition_order",
     "identity_key",
     "normalize_arxiv",
     "normalize_doi",
@@ -141,6 +144,24 @@ def _arxiv_version(raw: str | None) -> str | None:
     if raw.startswith("0") or int(raw) < 1:
         raise InvalidIdentifier("arXiv version must be v1 or higher")
     return f"v{int(raw)}"
+
+
+def arxiv_number(label: str | None) -> int | None:
+    """N of an arXiv version label ``vN``."""
+    m = re.fullmatch(r"v(\d+)", label or "")
+    return int(m.group(1)) if m else None
+
+
+def edition_order(versions: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """A paper's versions, oldest edition first. The input is in archive order, which is kept
+    except among arXiv versions: they follow their numbers, because an older one is archived
+    late whenever a task with an earlier cut-off asks for it."""
+
+    def number(v: dict[str, Any]) -> int | None:
+        return arxiv_number(v["version_label"]) if v["source"] == "arxiv" else None
+
+    ordered = iter(sorted((v for v in versions if number(v) is not None), key=number))  # type: ignore[arg-type]
+    return [v if number(v) is None else next(ordered) for v in versions]
 
 
 def normalize_arxiv(text: str) -> tuple[str, str | None]:
@@ -412,14 +433,16 @@ def safe_filename_component(s: str, max_len: int = 80) -> str:
 
 
 # -- identifiers written in text (reconcile, capture, audit) ------------------------------------
+# A DOI may hold parentheses, in pairs: 10.1016/0893-6080(89)90020-8.
+_DOI_CHAR = r"(?:\([^\s()<>\"']*\)|[^\s()\[\]\"'<>,;])"
 TEXT_ID_RE = re.compile(
     r"https?://(?:www\.)?arxiv\.org/(?:abs|pdf|html)/[A-Za-z0-9./_-]+"
-    r"|https?://(?:dx\.)?doi\.org/10\.\d{4,9}/[^\s)\]\"'<>,;]+"
+    rf"|https?://(?:dx\.)?doi\.org/10\.\d{{4,9}}/{_DOI_CHAR}+"
     r"|https?://(?:www\.)?openreview\.net/(?:forum|pdf)\?id=[A-Za-z0-9_.-]+"
-    r"|(?<![\w/.])arXiv:\s?\d{4}\.\d{4,5}(?:v\d+)?"
+    r"|(?<![\w/.])arXiv:\s?(?:\d{4}\.\d{4,5}|[a-z-]+(?:\.[a-z]{2})?/\d{7})(?:v\d+)?"
     r"|(?<![\w/.])openreview:[A-Za-z0-9_.-]+"
-    r"|https?://[^\s)\]\"'<>]+?/10\.\d{4,9}/[^\s)\]\"'<>,;]{3,}"
-    r"|(?<![\w/.])10\.\d{4,9}/[^\s)\]\"'<>,;]{3,}",
+    rf"|https?://[^\s)\]\"'<>]+?/10\.\d{{4,9}}/{_DOI_CHAR}{{3,}}"
+    rf"|(?<![\w/.])10\.\d{{4,9}}/{_DOI_CHAR}{{3,}}",
     re.IGNORECASE,
 )
 """Strict patterns for paper identifiers in free text: arXiv (abs, pdf, html), DOI and OpenReview
@@ -427,6 +450,7 @@ URLs, ``arXiv:`` and ``openreview:`` ids, bare DOIs, and any URL whose path cont
 publisher page such as ``/doi/10.…`` or ``/article/10.…``)."""
 
 _DOI_IN_PATH = re.compile(r"/(10\.\d{4,9}/[^\s?#]+)")
+_RXIV_PAGE = re.compile(r"https?://(?:www\.)?(?:bio|med)rxiv\.org/", re.IGNORECASE)
 
 TEXT_ID_NAMESPACES = (Namespace.ARXIV, Namespace.DOI, Namespace.OPENREVIEW)
 
@@ -434,7 +458,9 @@ TEXT_ID_NAMESPACES = (Namespace.ARXIV, Namespace.DOI, Namespace.OPENREVIEW)
 def paper_identifier(text: str) -> PaperIdentifier | None:
     """The paper identifier a ``TEXT_ID_RE`` match names, or None. Markdown emphasis around it is
     ignored; a publisher URL names the DOI in its path."""
-    s = text.strip().lstrip("*_").rstrip(".,;)*_")
+    s = text.strip().lstrip("*_")
+    # an OpenReview id may end in "_"; elsewhere a final one is emphasis
+    s = s.rstrip(".,;*" if "openreview" in s.lower() else ".,;*_")
     try:
         ident: PaperIdentifier | None = parse_identifier(s)
     except (InvalidIdentifier, ValueError):
@@ -443,6 +469,8 @@ def paper_identifier(text: str) -> PaperIdentifier | None:
         return ident
     if s.lower().startswith(("http://", "https://")) and (m := _DOI_IN_PATH.search(s)):
         doi = re.sub(r"\.pdf$", "", m.group(1), flags=re.IGNORECASE)
+        if _RXIV_PAGE.match(s):  # the page names its edition: 10.1101/2020.01.01.123456v1.full
+            doi = re.sub(r"v\d+(?:\.full(?:-text)?)?$", "", doi, flags=re.IGNORECASE)
         try:
             ident = parse_identifier(doi)
         except (InvalidIdentifier, ValueError):

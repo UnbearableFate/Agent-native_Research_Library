@@ -16,8 +16,8 @@ import re
 from datetime import UTC, date, datetime
 from typing import Any
 
-from . import retrieval
 from .dates import PUBLIC_KINDS, latest_possible
+from .identifiers import edition_order
 from .ledger import qkey, query_ledger
 from .library import Library, LibraryError
 from .quotes import CHECKPOINT_DEADLINE_S, IndexCache, check_in_version, check_mode, find_in_text
@@ -358,8 +358,7 @@ def _fulltext_version(
     lib: Library, paper: dict[str, Any], version_id: str | None
 ) -> tuple[str, str]:
     """The version a ``fulltext`` excerpt belongs to, with the reason: the one given
-    (``pinned``), else the one an unpinned ``read_paper`` reads (the latest indexed version, else
-    the latest archived one; legacy, index-dependent: pin the version instead)."""
+    (``pinned``), else the one an unpinned ``read_paper`` reads (the newest archived edition)."""
     versions = {v["version_id"]: v for v in paper["versions"]}
     archived = [v for v in paper["versions"] if v.get("digest")]
     if version_id is not None:
@@ -379,8 +378,7 @@ def _fulltext_version(
             "basis=fulltext needs an archived PDF of this paper (submit the source file first); "
             "use basis=abstract for 'abstract only' evidence",
         )
-    selected, _, reason = retrieval.select_version(lib, archived)
-    return str(selected["version_id"]), reason
+    return str(edition_order(archived)[-1]["version_id"]), "latest_archived"
 
 
 def save_evidence(
@@ -493,7 +491,7 @@ def save_evidence(
         out["selection_reason"] = selection
         if selection != "pinned":
             out["warnings"] = [
-                "version_unpinned: the version was selected by index state; pass version_id"
+                "version_unpinned: taken as the newest archived edition; pass version_id"
             ]
     return out
 
@@ -781,11 +779,13 @@ def _assessment_warnings(
     verdict: str,
     closest: str | None,
     cutoff: str,
+    owner_uid: int | None = None,
 ) -> list[str]:
-    """What the recorded facts do not support for this verdict. Computed from the records
-    (windows, source status, claim revision, quote checks, dates), never from labels."""
+    """What the facts recorded by the owner of the assessment do not support for this verdict.
+    Computed from the records (windows, source status, claim revision, quote checks, dates),
+    never from labels."""
     reg = lib.registry
-    with reg.read() as c:
+    with reg.read(owner_uid) as c:
         ev = c.execute(
             "SELECT basis, form, quote_state, quote_detail_json, paper_id, claim_revision, "
             "legacy_key FROM novelty_evidence WHERE owner_uid=anrl_uid() AND project=? AND claim_id=?",
@@ -834,6 +834,8 @@ def _assessment_warnings(
                 warnings.append(
                     "some excerpts of the closest paper were not found in its parsed text"
                 )
+        if reason := reg.withdrawn(closest):
+            warnings.append(f"the closest paper is withdrawn: {reason}")
         paper = reg.get_paper(closest) or {}
         fp = paper.get("first_public_date")
         if not fp:
@@ -1112,6 +1114,44 @@ def save_review(
 
 
 # -- state ----------------------------------------------------------------------------------------------------
+def _review_history(
+    c: Any, project: str, pid: str, scope: dict[str, Any]
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """The reviews of a proposal, newest first, and the issues they leave open in the records as
+    they are now (``scope``). One of them ``stands``: the latest completed review of these
+    records, whatever a later attempt came to, or else the latest attempt. What a completed
+    review and the attempts after it name is open; without one, what any attempt names."""
+    reviews = [
+        dict(r)
+        for r in c.execute(
+            "SELECT * FROM novelty_reviews WHERE target_uid=anrl_uid() AND project=? AND proposal_id=? "
+            "ORDER BY created_at DESC, rowid DESC",
+            (project, pid),
+        )
+    ]
+    for r in reviews:
+        r["scope"] = json.loads(r["scope_json"] or "{}")
+        r["binding"] = _review_binding(r["scope"], scope)
+    done = next(
+        (
+            n
+            for n, r in enumerate(reviews)
+            if (r["status"], r["binding"]) == ("completed", "current")
+        ),
+        None,
+    )
+    for n, r in enumerate(reviews):
+        r["stands"] = n == (done or 0)
+    since = reviews if done is None else reviews[: done + 1]
+    issues = [
+        issue
+        for r in since
+        if r["binding"] != "stale"
+        for issue in json.loads(r["unresolved_json"])
+    ]
+    return reviews, list(dict.fromkeys(issues))
+
+
 def _proposal_index(c: Any, project: str) -> list[dict[str, Any]]:
     """One line per proposal of the project: latest proposal revision, claims, latest verdicts,
     latest review status."""
@@ -1140,12 +1180,8 @@ def _proposal_index(c: Any, project: str) -> list[dict[str, Any]]:
             )
             if r["claim_revision"] == scope["claim_revisions"].get(r["claim_id"])
         }
-        review = c.execute(
-            "SELECT status,scope_json FROM novelty_reviews WHERE target_uid=anrl_uid() AND project=? AND proposal_id=? "
-            "ORDER BY created_at DESC, rowid DESC LIMIT 1",
-            (project, pid),
-        ).fetchone()
-        binding = _review_binding(json.loads(review[1] or "{}"), scope) if review else None
+        reviews, _ = _review_history(c, project, pid, scope)
+        review = next((r for r in reviews if r["stands"]), None)
         out.append(
             {
                 "proposal_id": pid,
@@ -1153,7 +1189,8 @@ def _proposal_index(c: Any, project: str) -> list[dict[str, Any]]:
                 "claims": len(claim_ids),
                 "claim_ids": claim_ids,
                 "verdicts": verdicts,
-                "review": review[0] if binding == "current" else binding,
+                "review": review
+                and review["status" if review["binding"] == "current" else "binding"],
             }
         )
     return out
@@ -1215,17 +1252,9 @@ def get_novelty_state(
                 (proj, *ids),
             )
         ]
-        reviews = [
-            dict(r)
-            for r in c.execute(
-                "SELECT * FROM novelty_reviews WHERE target_uid=anrl_uid() AND project=? AND proposal_id=? "
-                "ORDER BY created_at DESC, rowid DESC LIMIT 3",
-                (proj, pid),
-            )
-        ]
         queries = query_ledger(c, proj, claim_ids=set(ids), include_unattributed=pid == "")
         index = _proposal_index(c, proj)
-        current_scope = _review_scope(c, proj, pid)
+        reviews, review_issues = _review_history(c, proj, pid, _review_scope(c, proj, pid))
     evidence: list[dict[str, Any]] = []
     unattached: dict[str, dict[str, Any]] = {}
     papers: dict[str, dict[str, Any]] = {}
@@ -1257,7 +1286,7 @@ def get_novelty_state(
             u["claim_labels"].add(e["claim_label"] or "(unlabelled)")
             u["rows"] += 1
             continue
-        archived = [v for v in paper.get("versions", []) if v.get("digest")]
+        archived = edition_order([v for v in paper.get("versions", []) if v.get("digest")])
         flags: list[str] = []
         latest = claims.get(e["claim_id"]) if e["claim_id"] else None
         if (
@@ -1355,6 +1384,7 @@ def get_novelty_state(
                     a["verdict"],
                     a["closest_paper_id"],
                     a["cutoff_date"],
+                    owner_uid,
                 )
                 if a["claim_id"] in claims
                 else json.loads(a["warnings_json"]),
@@ -1369,9 +1399,10 @@ def get_novelty_state(
             {
                 "owner_uid": r["owner_uid"],
                 "target_uid": r["target_uid"],
-                **saved,
-                "stale": binding == "stale",
-                "partial": binding == "partial",
+                **r["scope"],
+                "stale": r["binding"] == "stale",
+                "partial": r["binding"] == "partial",
+                "stands": r["stands"],
                 "unresolved": json.loads(r["unresolved_json"]),
                 **{
                     k: r[k]
@@ -1387,13 +1418,14 @@ def get_novelty_state(
                     )
                 },
             }
-            for r in reviews
-            for saved in [json.loads(r["scope_json"] or "{}")]
-            for binding in [_review_binding(saved, current_scope)]
+            for n, r in enumerate(reviews)
+            if n < 3 or r["stands"]
         ],
+        "review_issues": review_issues,
         "notes": [
             'records are those of proposal_id ("" = the default proposal); proposals indexes every proposal of the project (latest revision, claims, latest verdicts, review status). Pass proposal_id to read another one.',
             "queries contains historical searches recorded for this proposal.",
+            "reviews lists the latest three and the one that stands; review_issues is what all of them leave open in the current records.",
             "imported_unattached = rows imported from a legacy .novelty directory that belong to no claim yet (paraphrases, not machine-verified); re-record what you rely on with save_evidence. "
             "Evidence flags: claim_revised, abstract_only, newer_version_archived, quote_not_found, quote_pending, quote_elided (verified as separate parts of an elided quote), imported_unverified.",
         ],
@@ -1692,7 +1724,7 @@ def _report_part(lib: Library, proj: str, pid: str, mode: str) -> dict[str, Any]
             "- Searches where a source failed (those windows were NOT searched there): "
             + str(len(failed))
         )
-    rv = state["reviews"][0] if state["reviews"] else None
+    rv = next((r for r in state["reviews"] if r["stands"]), None)
     if rv is None:
         lines.append("- Cross-family review: not recorded")
     elif rv["stale"]:
@@ -1706,8 +1738,7 @@ def _report_part(lib: Library, proj: str, pid: str, mode: str) -> dict[str, Any]
         )
     else:
         lines.append(f"- Cross-family review: NOT COMPLETED — {rv['reason']}")
-    if rv and not rv["stale"]:
-        warnings.extend(f"Unresolved review issue: {issue}" for issue in rv["unresolved"])
+    warnings.extend(f"Unresolved review issue: {issue}" for issue in state["review_issues"])
     flagged = [e for e in state["evidence"] if e["flags"]]
     if flagged:
         lines.append(
@@ -1717,6 +1748,11 @@ def _report_part(lib: Library, proj: str, pid: str, mode: str) -> dict[str, Any]
         )
     warnings += [f"search failed, not searched there: {f}" for f in failed]
     return {"rows": rows, "coverage": lines, "warnings": warnings, "index": state["proposals"]}
+
+
+def _cell(text: str) -> str:
+    """Text inside one cell of a Markdown table: a pipe or a line break would end the cell."""
+    return re.sub(r"(\\*)\|", r"\1\1\\|", " ".join(text.split()))
 
 
 def export_novelty_report(
@@ -1748,7 +1784,8 @@ def export_novelty_report(
     lines = [title, "", "| " + " | ".join(head) + " |", "|" + " --- |" * len(head)]
     for pid, part in parts.items():
         for row in part["rows"]:
-            lines.append("| " + " | ".join([_proposal_name(pid), *row] if many else row) + " |")
+            cells = [_proposal_name(pid), *row] if many else row
+            lines.append("| " + " | ".join(map(_cell, cells)) + " |")
     warnings: list[str] = []
     for pid, part in parts.items():
         lines += ["", f"## Proposal {_proposal_name(pid)}" if many else "## Coverage"]
