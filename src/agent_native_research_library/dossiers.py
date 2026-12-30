@@ -11,7 +11,6 @@ the label is not access control.
 from __future__ import annotations
 
 import difflib
-import hashlib
 import json
 import re
 from contextlib import suppress
@@ -19,6 +18,7 @@ from datetime import date
 from typing import Any
 
 from . import audit, native_text, research_reviews
+from .audit import text_digest
 from .errors import LibraryError
 from .identifiers import InvalidIdentifier, edition_order, parse_identifier
 from .labels import optional_task_label
@@ -64,10 +64,6 @@ def _cutoff(value: str) -> str:
     if d > date.fromisoformat(today()):
         raise LibraryError("invalid_argument", "cutoff lies in the future")
     return value
-
-
-def _digest(text: str) -> str:
-    return hashlib.blake2b(text.encode("utf-8"), digest_size=32).hexdigest()
 
 
 def _row(c: Any, label: str, kind: str, revision: str | int) -> dict[str, Any] | None:
@@ -291,7 +287,7 @@ def save_dossier(
     task = optional_task_label(task_id)
     proj = project_label(project) if project is not None and str(project).strip() else None
     agent, model = _plain_label("agent", agent), _plain_label("model", model)
-    digest = _digest(text)
+    digest = text_digest(text)
     want = _strength(mode, checkpoint, strict)
     with lib.registry.read() as c:
         dup = _duplicate(c, lab, knd, digest, cut, confirmed, pin, want)
@@ -402,7 +398,7 @@ def save_pair(
     task = optional_task_label(task_id)
     proj = project_label(project) if project is not None and str(project).strip() else None
     agent, model = _plain_label("agent", agent), _plain_label("model", model)
-    sd, di = _digest(survey_text), _digest(inventory_text)
+    sd, di = text_digest(survey_text), text_digest(inventory_text)
     declared = _declared_base(inventory_text, lab)
     if declared is None:
         raise LibraryError(

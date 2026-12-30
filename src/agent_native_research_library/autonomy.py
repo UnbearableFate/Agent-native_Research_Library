@@ -27,7 +27,7 @@ def audit_dossier(lib: Library, label: str, text: str) -> dict[str, Any]:
     result = audit.audit_text(lib, text, project=dossiers._label(label), evidence_mode="local_only")
     return dict(
         library_id=lib.registry.library_id(),
-        digest=dossiers._digest(text),
+        digest=audit.text_digest(text),
         summary=result["summary"],
         problems=result["problems"][:100],
         draft_only=True,

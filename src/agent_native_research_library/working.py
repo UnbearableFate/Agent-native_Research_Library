@@ -74,7 +74,7 @@ def pair(c: Connection, t: Selection, iid: str, heads: bool = False) -> tuple[Ro
     rows = [s, dict(row)]
     for r in rows:
         require(
-            r["project"] == t.project and r["digest"] == ds._digest(r["text"]),
+            r["project"] == t.project and r["digest"] == audit.text_digest(r["text"]),
             "invalid_project_or_digest",
         )
         if heads:
