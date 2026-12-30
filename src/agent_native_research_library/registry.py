@@ -1,18 +1,20 @@
 """SQLite registry: authoritative metadata, identities, versions, jobs and provenance.
 
-Rules: one short-lived connection per operation (thread-safe), explicit ``BEGIN IMMEDIATE``
-write transactions, no network calls inside a transaction, foreign keys on, busy timeout,
+Rules: one short-lived connection per operation and thread (``Registry.read``), explicit ``BEGIN
+IMMEDIATE`` write transactions, no network calls inside a transaction, foreign keys on, busy timeout,
 WAL on local disks (rollback journal on network filesystems), numbered SQL migrations.
 """
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import logging
 import os
 import re
 import sqlite3
+import threading
 import time
 import uuid
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
@@ -80,6 +82,7 @@ def in_seconds(seconds: float) -> str:
     return _iso(datetime.now(UTC) + timedelta(seconds=seconds))
 
 
+@functools.cache
 def filesystem_type(path: Path) -> str:
     """Filesystem type of the mount containing ``path`` (Linux); ``unknown`` elsewhere."""
     try:
@@ -194,6 +197,7 @@ class Registry:
         written since: what was checked and copied is what changes."""
         self.actor_uid = os.getuid()
         self.path = path
+        self._reading = threading.local()  # .conn: the connection of the outermost ``read``
         if upgrade is None:
             path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             check_registry(path)
@@ -251,13 +255,27 @@ class Registry:
 
     @contextmanager
     def read(self, owner_uid: int | None = None) -> Iterator[sqlite3.Connection]:
+        """A connection for queries, each of which sees what is committed by then. A ``read``
+        within another one of the same thread shares its connection, unless that one holds a
+        snapshot (``BEGIN``): wrap an operation of many reads in one to open the file once."""
+        outer = getattr(self._reading, "conn", None)
+        if owner_uid is None and outer is not None and not outer.in_transaction:
+            try:
+                yield outer
+            finally:
+                outer.rollback()  # a snapshot taken by this read ends with it
+            return
         conn = self._connect()
         try:
             if owner_uid is not None:
                 conn.execute("PRAGMA query_only=ON")
                 conn.create_function("anrl_uid", 0, lambda: owner_uid)
+            elif outer is None:
+                self._reading.conn = conn
             yield conn
         finally:
+            if getattr(self._reading, "conn", None) is conn:
+                self._reading.conn = None
             conn.close()
 
     @contextmanager
@@ -748,6 +766,7 @@ class Registry:
                 (paper_id,),
             ).fetchall()
             cleared = self._standing(c, (f"{r['namespace']}:{r['value']}" for r in idents))
+            withdrawn = self.withdrawn(paper_id)
         d = dict(p)
         d["dates"] = [dict(r) for r in date_rows]
         d["authors"] = json.loads(d.pop("authors_json") or "[]")
@@ -757,7 +776,7 @@ class Registry:
         d["versions"] = [_version_dict(v) for v in versions]
         for v in d["versions"]:
             v["version_date"] = _version_date(v, d["dates"])
-        d["withdrawn"] = self.withdrawn(paper_id)
+        d["withdrawn"] = withdrawn
         if cleared:  # a source may still speak against the paper: whoever uses it should know
             shown = ("identifier", "notice", "reason", "cleared_at")
             d["withdrawals_cleared"] = [{k: x[k] for k in shown} for x in cleared]

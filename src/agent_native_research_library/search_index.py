@@ -901,6 +901,31 @@ def paper_matches(
     return hits, stamps, embedded
 
 
+# bm25() is only callable in the query that matches: materialise it before ranking
+_RANKED = """
+WITH hit AS MATERIALIZED (
+  SELECT rowid AS id, bm25(units_fts, :title, :section, :body) AS score
+  FROM units_fts WHERE units_fts MATCH :terms),
+ranked AS (
+  SELECT u.id, score, s.kind,
+         row_number() OVER (PARTITION BY u.source ORDER BY score, u.id) AS n
+  FROM {hits} JOIN sources s ON s.id=u.source
+  WHERE u.source IN (SELECT value FROM json_each(:ids))),
+picked AS (
+  SELECT * FROM (SELECT id, score FROM ranked WHERE kind != 'native' AND n <= :per_source
+                 ORDER BY score, id LIMIT :limit)
+  UNION ALL SELECT id, score FROM ranked WHERE kind = 'native')
+SELECT s.kind, s.key, s.stamp, u.chunk_id, u.page, u.start, u.end, u.section, u.body
+FROM picked JOIN units u USING (id) JOIN sources s ON s.id=u.source ORDER BY score, picked.id"""
+_ALL = "hit JOIN units u USING (id)"
+# The ``depth`` best and every native one. CROSS JOIN: look up these few, never scan all units
+_BEST = """(
+  SELECT * FROM (SELECT id, score FROM hit ORDER BY score, id LIMIT :depth)
+  UNION SELECT id, score FROM hit WHERE id IN
+    (SELECT id FROM units WHERE source IN (SELECT value FROM json_each(:native)))
+) CROSS JOIN units u USING (id)"""
+
+
 def lexical(
     lib: Library,
     terms: list[str],
@@ -919,39 +944,35 @@ def lexical(
     known to be servable once its page is read, so the caller applies both bounds to them."""
     with _reader(lib) as conn:
         held: dict[str, dict[str, str]] = {kind: {} for kind in allowed}
-        ids = []
+        ids, native = [], []
+        total = in_scope = 0
         for rowid, kind, key, units, stamp in conn.execute(
             "SELECT id, kind, key, units, stamp FROM sources"
         ):
+            total += units
             if key in allowed.get(kind, ()):
                 ids.append(rowid)
+                in_scope += units
+                if kind == "native":
+                    native.append(rowid)
                 if units:
                     held[kind][key] = stamp
         if not terms or not ids:
             return [], held, {}
-        rows = conn.execute(
-            # bm25() is only callable in the query that matches: materialise it before ranking
-            "WITH hit AS MATERIALIZED (SELECT rowid AS id, bm25(units_fts, ?, ?, ?) AS score "
-            "FROM units_fts WHERE units_fts MATCH ?), "
-            "ranked AS (SELECT hit.id, hit.score, s.kind, row_number() OVER "
-            "(PARTITION BY u.source ORDER BY hit.score, hit.id) AS n "
-            "FROM hit JOIN units u ON u.id=hit.id JOIN sources s ON s.id=u.source "
-            "WHERE u.source IN (SELECT value FROM json_each(?))), "
-            "picked AS (SELECT * FROM (SELECT id, score FROM ranked "
-            "WHERE kind != 'native' AND n <= ? ORDER BY score, id LIMIT ?) "
-            "UNION ALL SELECT id, score FROM ranked WHERE kind = 'native') "
-            "SELECT s.kind, s.key, s.stamp, u.chunk_id, u.page, u.start, u.end, u.section, u.body "
-            "FROM picked r JOIN units u ON u.id=r.id JOIN sources s ON s.id=u.source "
-            "ORDER BY r.score, r.id",
-            (
-                *weights,
-                " OR ".join(f'"{t}"' for t in terms),
-                json.dumps(ids),
-                per_source,
-                limit,
-            ),
-        ).fetchall()
-        total = conn.execute("SELECT COUNT(*) FROM units").fetchone()[0]
+        asked = {
+            "terms": " OR ".join(f'"{t}"' for t in terms),
+            "ids": json.dumps(ids),
+            "native": json.dumps(native),
+            "per_source": per_source,
+            "limit": limit,
+            "depth": 4 * limit,
+            **dict(zip(("title", "section", "body"), weights, strict=True)),
+        }
+        rows: list[Any] = []
+        if 2 * in_scope > total:  # most of the best hits are in scope: rank only those
+            rows = conn.execute(_RANKED.format(hits=_BEST), asked).fetchall()
+        if sum(r[0] != "native" for r in rows) < limit:
+            rows = conn.execute(_RANKED.format(hits=_ALL), asked).fetchall()
         found = dict(
             conn.execute(
                 "SELECT term, doc FROM units_vocab WHERE term IN (SELECT value FROM json_each(?))",

@@ -608,16 +608,15 @@ def _envelope(
     note: str | None = None,
 ) -> dict[str, Any]:
     """Cut the excerpts and add the paper metadata to the results."""
-    reg = lib.registry
     shown = [m for r in results for m in r.get("matches", [r])]
     unlabelled = [m["chunk_id"] for m in shown if m.get("dataset") and not m["section"]]
     sections = search_index.chunk_sections(lib, unlabelled) if unlabelled else {}
-    papers: dict[str, dict[str, Any]] = {}
+    with lib.registry.read():
+        papers = {
+            pid: lib.registry.get_paper(pid) or {} for pid in {r["paper_id"] for r in results}
+        }
     for r in results:
-        pid = r["paper_id"]
-        if pid not in papers:
-            papers[pid] = reg.get_paper(pid) or {}
-        paper = papers[pid]
+        paper = papers[r["paper_id"]]
         for m in r.get("matches", [r]):
             m["section"] = m.get("section") or sections.get(m["chunk_id"])
             m["text"] = search_index.excerpt(m["text"], rarity)
