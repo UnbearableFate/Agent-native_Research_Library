@@ -25,7 +25,9 @@
 
 - 工作模型属于anthropic家族时,review时应当开启pi,指定model/effort : gpt-6.3-astra/xhigh
 
-- 每一轮最多允许2次review回合,直到所有中等以上问题解决,或编写者一方认为没必要review为止. 需要新一轮reivew时,应当复用当前已经存在的review agnet窗口, 使用`/new`刷新reviewer的上下文并请求review.
+- 每一轮最多允许2次review回合,直到所有中等以上问题解决,或编写者一方认为没必要review为止. 未经用户同意不得连续开启多轮review
+
+- 需要新一轮reivew时,应当复用当前已经存在的review agent窗口, 使用`/new`刷新reviewer的上下文并请求review.
 
 
 ## Research language policy
