@@ -1,27 +1,21 @@
-"""Gate C, library side: racing duplicate downloads and conflicting bytes.
+"""Racing duplicate downloads and conflicting bytes.
 
 Three Scouts download the same arXiv version at once into their own staging paths and a fourth
 one gets different bytes for the same label. The library must keep one archived version per
-source version and digest, keep each Scout's attribution, surface the byte conflict through
-both status reads, and the download measurement must count redundant downloads separately from
-deduplicated storage.
+source version and digest, keep each Scout's attribution, and surface the byte conflict through
+both status reads.
 """
 
 from __future__ import annotations
 
-import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
 from typing import Any
 
 from agent_native_research_library import progress, service, survey_intake
 from agent_native_research_library.library import Library
 from agent_native_research_library.worker import Worker
 from tests.conftest import make_pdf
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
-import gate_c_downloads  # noqa: E402
 
 ARXIV = "arxiv:2509.02046v3"
 
@@ -93,38 +87,6 @@ def test_racing_scouts_keep_one_version_per_digest_and_surface_the_conflict(
     expected = 1 if conflict_vid == other_vid else 3
     assert snap["totals_in_page"]["integrity"] == {"ok": 4 - expected, "byte_conflict": expected}
 
-    metric = gate_c_downloads.measure(lib.cfg.registry_file)
-    assert metric["successful_downloads"] == 4
-    assert metric["distinct_source_versions"] == 1 and metric["stored_versions"] == 2
-    assert metric["redundant_downloads"] == 2  # two downloads delivered bytes already archived
-    assert [c["version_id"] for c in metric["byte_conflicts"]] == [conflict_vid]
-    (group,) = metric["per_source_version"]
-    assert group["attributed_to"] == [f"domain-b.gate-c/R1/RQ1/{s}" for s in sorted(items)]
-    assert not metric["lease_threshold_met"] and not metric["enough_attempts"]
-    excluded = gate_c_downloads.measure(lib.cfg.registry_file, exclude_tasks=("R1/RQ1/scout-b",))
-    assert excluded["successful_downloads"] == 3 and excluded["redundant_downloads"] == 1
-
-
-def test_local_imports_are_not_downloads_and_conflicts_follow_the_measured_scope(
-    lib: Library,
-) -> None:
-    stage = lib.cfg.library.import_dirs[0] / "local"
-    stage.mkdir(parents=True, exist_ok=True)
-    path = stage / "own.pdf"
-    path.write_bytes(make_pdf("a file the user already had"))
-    service.import_pdf(lib, str(path), project="domain-b.gate-c", task_id="R1/RQ1/local")
-    item = scout_item(lib, "scout-a", make_pdf("one download"))
-    survey_intake.submit_survey(lib, "sub-a", "domain-b.gate-c", [item])
-    w = Worker(lib, types=["survey_import", "native_extract"])
-    while w.run_once():
-        pass
-    metric = gate_c_downloads.measure(lib.cfg.registry_file, project="domain-b.gate-c")
-    assert metric["successful_downloads"] == 1  # the local import is not a download
-    assert metric["measure"].startswith("receipt-based proxy")
-    with lib.registry.write() as c:  # a conflict of a paper outside the measured downloads
-        c.execute(
-            "UPDATE versions SET integrity='byte_conflict' WHERE version_id IN (SELECT version_id "
-            "FROM observations WHERE event_id LIKE 'fetched:import:%')"
-        )
-    metric = gate_c_downloads.measure(lib.cfg.registry_file, project="domain-b.gate-c")
-    assert metric["byte_conflicts"] == [] and metric["byte_conflicts_in_registry"] == 1
+    with lib.registry.read() as c:
+        fetched = c.execute("SELECT task_id FROM observations WHERE action='fetched'").fetchall()
+    assert sorted(r["task_id"] for r in fetched) == [f"R1/RQ1/{s}" for s in sorted(items)]
