@@ -140,15 +140,13 @@ def record_many(lib: Library, project: str, receipts: list[Any]) -> dict[str, An
         rid = item.get("receipt_id") if isinstance(item, dict) else None
         base: dict[str, Any] = {"index": i, "receipt_id": rid if isinstance(rid, str) else None}
         try:
-            receipt = (
-                item if isinstance(item, SearchReceipt) else SearchReceipt.model_validate(item)
-            )
+            receipt = SearchReceipt.model_validate(item)
             out = record(lib, proj, receipt)
         except ValidationError as e:
-            errors = e.errors()
-            where = ".".join(map(str, errors[0]["loc"])) if errors else ""
-            msg = errors[0]["msg"] if errors else "invalid receipt"
-            if errors and errors[0]["loc"][:1] == ("hits",) and errors[0]["type"] == "string_type":
+            first = e.errors()[0]
+            where = ".".join(map(str, first["loc"]))
+            msg = first["msg"]
+            if first["loc"][:1] == ("hits",) and first["type"] == "string_type":
                 msg = 'Use strings, e.g. "hits": ["arxiv:2401.12345v1"], not result objects'
             results.append(
                 {
