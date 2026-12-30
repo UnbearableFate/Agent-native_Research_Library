@@ -6,14 +6,13 @@ from typing import Annotated
 import typer
 
 from agent_native_research_library import cli
-from agent_native_research_library.cli import JsonOpt, _emit, _guard, _novelty_project
+from agent_native_research_library.cli import JsonOpt, _command, _emit
 from scripts import novelty_import as legacy
 
 novelty_app = typer.Typer()
 
 
-@novelty_app.command("import")
-@_guard
+@_command(novelty_app, "import")
 def novelty_import(
     path: Annotated[Path, typer.Argument(help="a legacy .novelty directory")],
     project: Annotated[str | None, typer.Option(help="project label (default: default)")] = None,
@@ -37,8 +36,7 @@ def novelty_import(
     _emit(out, json_out, human)
 
 
-@novelty_app.command("adopt")
-@_guard
+@_command(novelty_app, "adopt")
 def novelty_adopt(
     label: Annotated[str, typer.Argument(help="exact claim label of the imported rows")],
     claim: Annotated[str, typer.Argument(help="claim id to attach them to, e.g. C1")],
@@ -47,10 +45,7 @@ def novelty_adopt(
 ) -> None:
     """Attach imported evidence rows (by their old claim label) to a claim of the project."""
 
-    _emit(
-        legacy.adopt_imported_evidence(cli._lib(), _novelty_project(project), label, claim),
-        json_out,
-    )
+    _emit(legacy.adopt_imported_evidence(cli._lib(), project or "default", label, claim), json_out)
 
 
 if __name__ == "__main__":
