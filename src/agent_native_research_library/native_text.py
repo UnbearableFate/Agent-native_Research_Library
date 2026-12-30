@@ -50,7 +50,7 @@ from .errors import LibraryError
 from .library import Library
 from .native_child import GAP_MIN_CHARS, NORMALIZATION, write_all
 from .schemas import JobState, utcnow
-from .storage import _fsync_path, data_dir, shared
+from .storage import DIGEST_RE, _fsync_path, data_dir, shared
 
 log = logging.getLogger("research_library.native")
 
@@ -58,7 +58,6 @@ ENGINE = "pypdfium2"
 JOB_TYPE = "native_extract"
 FORMAT = 2  # 2: per-page layout region starts (``breaks``)
 _GEN = re.compile(r"^[0-9a-f]{16}$")
-_DIGEST = re.compile(r"^[0-9a-f]{64}$")
 USABLE_GAPS = (None, "truncated")  # a truncated page still delivers text (partially)
 MAX_GAPS = 100  # gap pages one answer lists; ``gap_pages_more`` counts the others
 
@@ -115,7 +114,7 @@ def _root(lib: Library) -> Path:
 
 
 def _digest_dir(lib: Library, digest: str) -> Path:
-    if not _DIGEST.fullmatch(digest):
+    if not DIGEST_RE.fullmatch(digest):
         raise ValueError("invalid digest")
     return _root(lib) / digest[:2] / digest
 
@@ -252,7 +251,7 @@ def _load_generation(path: Path, digest: str, gen: str, current: str) -> NativeT
 def candidates(lib: Library, digest: str | None) -> list[NativeText]:
     """Entries of these bytes whose manifest passes the cheap checks, best first (the current
     build, then the newest). Their page files are verified only when read."""
-    if not digest or not _DIGEST.fullmatch(digest):
+    if not digest or not DIGEST_RE.fullmatch(digest):
         return []
     base = _digest_dir(lib, digest)
     current = generation(lib)
@@ -732,7 +731,7 @@ def backfill(
 def revoke(lib: Library, digest: str) -> dict[str, Any]:
     """Stop serving every entry of these bytes (renamed aside, kept for inspection). Stored
     evidence is not touched; checks that need the text are pending until a backfill runs."""
-    if not _DIGEST.fullmatch(digest or ""):
+    if not DIGEST_RE.fullmatch(digest or ""):
         raise LibraryError("invalid_argument", "digest must be a BLAKE2b-256 hex digest")
     base = _digest_dir(lib, digest)
     moved = []
@@ -779,7 +778,7 @@ def served(lib: Library, digest: str, gen: str, publication: str | None) -> bool
     """Whether the publication a check used is still the one served at ``<digest>/<gen>``: not
     revoked, not replaced by a republication, and a manifest whose body matches its ``check``.
     Reads one manifest."""
-    if not publication or not _DIGEST.fullmatch(digest or "") or not _GEN.fullmatch(gen or ""):
+    if not publication or not DIGEST_RE.fullmatch(digest or "") or not _GEN.fullmatch(gen or ""):
         return False
     try:
         manifest = json.loads((_digest_dir(lib, digest) / gen / "manifest.json").read_text())
