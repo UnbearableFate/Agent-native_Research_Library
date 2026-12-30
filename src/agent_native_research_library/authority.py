@@ -2,6 +2,7 @@
 
 import os
 import stat
+from functools import lru_cache
 from pathlib import Path
 
 import yaml
@@ -9,6 +10,9 @@ import yaml
 from .config import Config, personal_file
 from .errors import LibraryError
 from .settings import parse
+
+# the checks of the files are due on each use, the parsing only of new contents
+_parsed = lru_cache(maxsize=4)(parse)
 
 
 def _read(path: Path, *, personal: bool) -> dict:
@@ -29,7 +33,7 @@ def _read(path: Path, *, personal: bool) -> dict:
                 or (info.st_mode & 0o022 and not (info.st_uid == 0 and info.st_mode & stat.S_ISVTX))
             ):
                 raise LibraryError("unsafe_policy", "Unsafe settings directory")
-        return parse(f.read(65537))
+        return _parsed(f.read(65537))
 
 
 def snapshot(cfg: Config) -> Config:

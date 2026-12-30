@@ -169,9 +169,8 @@ def breadth(rows: list[dict[str, Any]]) -> dict[str, int]:
         if row["paper"]:
             keys.append(("paper", row["paper"]))
         if row.get("title") and row.get("author") and row.get("year"):
-            keys.extend(
-                (norm(row["title"]), norm(row["author"]), y) for y in (row["year"], row["year"] + 1)
-            )
+            name = norm(row["title"]), norm(row["author"])
+            keys.extend((*name, y) for y in (row["year"], row["year"] + 1))
         for key in keys:
             prior = seen.setdefault(key, i)
             if root(i) != root(prior):
