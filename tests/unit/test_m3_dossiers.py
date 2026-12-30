@@ -258,7 +258,7 @@ def test_an_older_edition_archived_later_is_no_newer_version(
         for e in novelty.get_novelty_state(lib, "demo")["evidence"]
     }
     assert flagged == {"v1": True, "v2": False}
-    assert audit._paper_facts(lib, pid)["latest_version_id"] == vids["v2"]
+    assert audit._paper_facts(lib, lib.registry.get_paper(pid))["latest_version_id"] == vids["v2"]
 
 
 def test_the_authors_searches_are_shown_to_every_member(

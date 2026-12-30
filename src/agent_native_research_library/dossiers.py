@@ -433,20 +433,13 @@ def save_pair(
             state = pair_state(c, again[1])[0]
             out = _pair_out(again[0], again[1], state, True, True, None, None, links)
             return _commit(c, out) if _commit else out
-    resolver = audit._Resolver(lib)
-    cache = IndexCache(
-        lib,
-        mode=mode,
-        deadline_s=CHECKPOINT_DEADLINE_S if checkpoint else None,
-        checkpoint=checkpoint,
-    )
+    cache = audit.text_sources(lib, mode, checkpoint)
     results = [
         audit.audit_text(
             lib,
             text,
             name=f"{lab}/{kind}",
             project=lab,
-            resolver=resolver,
             cache=cache,
             evidence_mode=mode,
             checkpoint=checkpoint,

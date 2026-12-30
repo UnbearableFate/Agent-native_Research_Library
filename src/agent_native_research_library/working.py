@@ -13,7 +13,6 @@ from .autonomy import Strict, digest, require
 from .draft_ops import Row, Target, check_target, lookup, record
 from .errors import LibraryError
 from .library import Library
-from .quotes import CHECKPOINT_DEADLINE_S, IndexCache
 from .storage import hash_file
 
 RULE = 2
@@ -480,9 +479,7 @@ def validate(lib: Library, t: Validation) -> Row:
         )
         value, _ = brief(c, lib, t)
         require(lookup(c, t, "brief", t.run, digest(value)), "brief_required")
-    cache = IndexCache(
-        lib, mode="available_index", deadline_s=CHECKPOINT_DEADLINE_S, checkpoint=True
-    )
+    cache = audit.text_sources(lib, "available_index", checkpoint=True)
     results = [
         audit.audit_text(
             lib, r["text"], name=r["kind"], project=t.label, cache=cache, checkpoint=True
