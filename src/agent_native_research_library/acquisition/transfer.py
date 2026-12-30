@@ -79,6 +79,15 @@ def searches(runs: str) -> str:
     )
 
 
+def accepted(runs: str) -> str:
+    """SQL: run and work of each metadata-only record of these runs that the intake has taken.
+    One pass over the events as well."""
+    return (
+        "(SELECT run,json_extract(payload,'$.key') FROM events "  # noqa: S608
+        f"WHERE run IN ({runs}) AND kind='metadata_accepted')"
+    )
+
+
 def lookup(
     lib: Library, run: str, key: str, mode: str
 ) -> tuple[dict[str, Any], Stored, dict[str, Any]]:

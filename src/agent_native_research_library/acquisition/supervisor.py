@@ -228,6 +228,7 @@ def pending(lib: Library) -> list[str]:
         c.create_function("source", 1, lambda i: sources.source_of(parse_identifier(i)))
         c.create_function("substitutable", 1, lambda code: code in transfer.SUBSTITUTABLE)
         searched = transfer.searches("SELECT id FROM runs WHERE state='running'")
+        accepted = transfer.accepted("SELECT id FROM runs WHERE state IN ('running','finished')")
         return [
             r[0]
             for r in c.execute(
@@ -244,9 +245,8 @@ def pending(lib: Library) -> list[str]:
             AND (w.state IN ('active','pending','retry_wait') OR
                  (w.state='verified' AND w.intake IN ('pending','accepted')) OR
                  ({transfer.METADATA_ELIGIBLE} AND EXISTS (SELECT 1 FROM json_each(r.spec,'$.providers')
-                    WHERE value=source(json_extract(w.metadata,'$.identifier'))) AND NOT EXISTS
-                   (SELECT 1 FROM events WHERE run=r.id AND kind='metadata_accepted'
-                    AND json_extract(payload,'$.key')=w.id)) OR
+                    WHERE value=source(json_extract(w.metadata,'$.identifier')))
+                    AND (w.run,w.id) NOT IN {accepted}) OR
                  (w.state='unavailable' AND substitutable(w.error)
                     AND r.state='running' AND r.account IN (SELECT id FROM accounts
                         WHERE closed IS NULL AND spent+estimated<?)

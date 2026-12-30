@@ -381,9 +381,9 @@ def sync_vectors(lib: Library, limit: int | None = None) -> dict[str, int]:
             for r in conn.execute("SELECT paper_id, stamp, fingerprint FROM vectors")
         }
         need = [
-            (pid, _stamp(PAPER_FORMAT, *v), paper_document(*v))
+            (pid, stamp, paper_document(*v))
             for pid, v in sorted(papers.items())
-            if any(v) and have.get(pid) != (_stamp(PAPER_FORMAT, *v), fingerprint)
+            if any(v) and have.get(pid) != ((stamp := _stamp(PAPER_FORMAT, *v)), fingerprint)
         ]
         todo = need if limit is None else need[:limit]
         for i in range(0, len(todo), EMBED_BATCH):
@@ -425,13 +425,14 @@ def sections(texts: list[str]) -> list[str | None]:
     return out
 
 
-def _indexed_documents(lib: Library) -> list[dict[str, Any]]:
+def _indexed_documents(lib: Library, doc_id: str | None = None) -> list[dict[str, Any]]:
     with lib.registry.read() as c:
         rows = c.execute(
             "SELECT d.ragflow_doc_id, d.dataset_name, d.chunk_count, v.digest, p.title "
             "FROM index_documents d JOIN versions v ON v.version_id=d.version_id "
-            "JOIN papers p ON p.paper_id=v.paper_id "
-            "WHERE d.state='indexed' AND d.ragflow_doc_id IS NOT NULL ORDER BY d.id"
+            "JOIN papers p ON p.paper_id=v.paper_id WHERE d.state='indexed' "
+            "AND d.ragflow_doc_id IS NOT NULL AND (?1 IS NULL OR d.ragflow_doc_id=?1) ORDER BY d.id",
+            (doc_id,),
         ).fetchall()
     return [dict(r) for r in rows]
 
@@ -668,7 +669,13 @@ def sync_native(lib: Library, limit: int | None = None) -> dict[str, int]:
     hold. ``failed`` counts the entries this pass could not index, ``partial`` those the index
     holds with pages that failed their check."""
     with _writer(lib) as conn:
-        have = _stamps(conn, "native")  # the index first: a source added meanwhile is no orphan
+        # the index first: a source added meanwhile is no orphan
+        have = {
+            key: (stamp, skipped)
+            for key, stamp, skipped in conn.execute(
+                "SELECT key, stamp, skipped_pages FROM sources WHERE kind='native'"
+            )
+        }
         titles, indexed = _pdfs(lib)
         covered = indexed if lib.cfg.ragflow.enabled else set()
         want = {d: t for d, t in titles.items() if d not in covered}
@@ -683,6 +690,10 @@ def sync_native(lib: Library, limit: int | None = None) -> dict[str, int]:
             pending += 1
             continue
         try:
+            if digest in have:  # nearly always complete: no write lock to find that out
+                stamp = f"{publication_of(lib, digest)}\n{_stamp(title)}"
+                if have[digest] == (stamp, 0):
+                    continue
             if index_native(lib, digest, title) in ("indexed", "removed"):
                 done += 1
         except Exception as e:  # noqa: BLE001 -- one unreadable entry must not stop the rest
@@ -712,10 +723,8 @@ def add_native(lib: Library, digest: str) -> str:
 def add_document(lib: Library, doc_id: str) -> str:
     """``index_document`` for the index job. Never raises: a sync makes up for a failure."""
     try:
-        for doc in _indexed_documents(lib):
-            if doc["ragflow_doc_id"] == doc_id:
-                return index_document(lib, doc)
-        return "not_indexed"
+        docs = _indexed_documents(lib, doc_id)
+        return index_document(lib, docs[0]) if docs else "not_indexed"
     except Exception as e:  # noqa: BLE001 -- the job itself succeeded
         log.warning("chunks of %s not indexed locally: %s", doc_id, e)
         return "error"

@@ -4,6 +4,7 @@ import sqlite3
 import threading
 import time
 from contextlib import closing, nullcontext
+from copy import copy
 from functools import partial
 from importlib import resources
 from pathlib import Path
@@ -142,6 +143,48 @@ def test_unknown_migration_fences_existing_and_new_writers(reg: Registry) -> Non
     assert exc.value.code == "schema_mismatch"
     with reg.read() as c:
         assert not c.execute("SELECT 1 FROM observations").fetchone()
+
+
+def test_reads_within_a_read_share_its_connection_and_see_new_commits(reg: Registry) -> None:
+    with reg.read() as outer:
+        assert reg.resolve_paper("arxiv", "2401.00001") is None
+        reg.upsert_paper(rec((Namespace.ARXIV, "2401.00001")), "test")
+        assert reg.resolve_paper("arxiv", "2401.00001")
+        with reg.read() as inner:
+            assert inner is outer
+            inner.execute("BEGIN")
+            inner.execute("SELECT 1 FROM papers").fetchone()
+            with reg.read() as newer:  # a snapshot is never handed to another reader
+                assert newer is not inner
+        assert not outer.in_transaction  # and ends with the read that took it
+        elsewhere: list[sqlite3.Connection] = []
+
+        def read_in_another_thread() -> None:
+            with reg.read() as c:
+                elsewhere.append(c)
+
+        thread = threading.Thread(target=read_in_another_thread)
+        thread.start()
+        thread.join()
+        assert elsewhere and elsewhere[0] is not outer
+    with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+        outer.execute("SELECT 1")
+    with reg.read() as c:
+        assert c.execute("SELECT 1").fetchone()[0] == 1
+
+
+def test_a_registry_that_acts_for_another_user_never_borrows_a_connection(reg: Registry) -> None:
+    other = copy(reg)
+    other.actor_uid = reg.actor_uid + 1
+    for outer, inner in ((reg, other), (other, reg)):
+        with outer.read(), inner.read() as c:
+            assert c.execute("SELECT anrl_uid()").fetchone()[0] == inner.actor_uid
+            with outer.read() as c:
+                assert c.execute("SELECT anrl_uid()").fetchone()[0] == outer.actor_uid
+    with reg.read(), reg.read(other.actor_uid) as c:
+        assert c.execute("SELECT anrl_uid()").fetchone()[0] == other.actor_uid
+        with reg.read() as c:
+            assert c.execute("SELECT anrl_uid()").fetchone()[0] == reg.actor_uid
 
 
 def test_event_retry_after_paper_resolution(reg: Registry) -> None:

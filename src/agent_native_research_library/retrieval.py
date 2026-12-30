@@ -117,7 +117,7 @@ def search_local(
     # Explicit secondary datasets have no snapshot, native or title-and-abstract index.
     text_hits: list[dict[str, Any]] = []
     with reg.read() as c:
-        c.execute("BEGIN")  # one snapshot of the scope; closing the connection ends it
+        c.execute("BEGIN")  # one snapshot of the scope, until this block ends
         docs = _documents(c, name, filters)
         eligible = _native_scope(c, filters) if primary else []
         papers = _paper_ids(c, filters) if primary else set()

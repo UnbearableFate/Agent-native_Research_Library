@@ -197,7 +197,7 @@ class Registry:
         written since: what was checked and copied is what changes."""
         self.actor_uid = os.getuid()
         self.path = path
-        self._reading = threading.local()  # .conn: the connection of the outermost ``read``
+        self._reading = threading.local()  # .outer: whose outermost ``read``, and its connection
         if upgrade is None:
             path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             check_registry(path)
@@ -258,8 +258,9 @@ class Registry:
         """A connection for queries, each of which sees what is committed by then. A ``read``
         within another one of the same thread shares its connection, unless that one holds a
         snapshot (``BEGIN``): wrap an operation of many reads in one to open the file once."""
-        outer = getattr(self._reading, "conn", None)
-        if owner_uid is None and outer is not None and not outer.in_transaction:
+        by, outer = getattr(self._reading, "outer", (None, None))
+        # ``by``: a copy of this registry may act for another user, whom its connection names
+        if owner_uid is None and by is self and outer and not outer.in_transaction:
             try:
                 yield outer
             finally:
@@ -270,12 +271,11 @@ class Registry:
             if owner_uid is not None:
                 conn.execute("PRAGMA query_only=ON")
                 conn.create_function("anrl_uid", 0, lambda: owner_uid)
-            elif outer is None:
-                self._reading.conn = conn
+            else:
+                self._reading.outer = (self, conn)
             yield conn
         finally:
-            if getattr(self._reading, "conn", None) is conn:
-                self._reading.conn = None
+            self._reading.outer = (by, outer)
             conn.close()
 
     @contextmanager

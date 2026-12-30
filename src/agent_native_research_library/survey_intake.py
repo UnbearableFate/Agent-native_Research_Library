@@ -404,11 +404,19 @@ def get_survey_status(
             "WHERE s.owner_uid=anrl_uid() AND s.submission_id=? ORDER BY s.rowid",
             (submission_id,),
         ).fetchall()
+        results = [json.loads(row["result_json"] or "{}") for row in rows]
+        follow_ups = [r[k] for r in results for k in ("index_job_id", "native_job_id") if r.get(k)]
+        jobs = {
+            job["job_id"]: job
+            for job in conn.execute(
+                "SELECT job_id,state,error FROM jobs WHERE job_id IN "
+                "(SELECT value FROM json_each(?))",
+                (_json(follow_ups),),
+            )
+        }
     items = []
-    for row in rows:
-        result = json.loads(row["result_json"] or "{}")
-        child = lib.registry.get_job(result["index_job_id"]) if result.get("index_job_id") else None
-        nat = lib.registry.get_job(result["native_job_id"]) if result.get("native_job_id") else None
+    for row, result in zip(rows, results, strict=True):
+        child, nat = (jobs.get(result.get(k)) for k in ("index_job_id", "native_job_id"))
         payload = json.loads(row["payload_json"])
         items.append(
             {
