@@ -27,9 +27,10 @@ import yaml
 
 from agent_native_research_library.library import Library
 from agent_native_research_library.schemas import utcnow
+from agent_native_research_library.storage import hash_file
 
 from .bibtex import render_bibtex
-from .fileio import blake2b_hex, write_text_atomic
+from .fileio import write_text_atomic
 from .model import (
     Candidate,
     ExportError,
@@ -177,7 +178,7 @@ def _build_entry(
         if version.get("integrity") != "ok":
             warnings.append(f"archived file integrity is {version.get('integrity')!r}")
     else:
-        entry["source_pointer"] = public_pointer(paper)[0]
+        entry["source_pointer"] = public_pointer(paper)
         entry["source_acquired"] = False
 
     venue = clean_line(paper.get("venue"))
@@ -225,10 +226,6 @@ def render_yaml(data: Any) -> str:
     )
 
 
-def passport_document(entries: list[dict[str, Any]]) -> dict[str, Any]:
-    return {"literature_corpus": entries}
-
-
 def rejection_document(
     rejected: list[Omission], *, exported_at: str, total_input: int, accepted: int, source: str
 ) -> dict[str, Any]:
@@ -262,12 +259,6 @@ class ExportResult:
     directory: Path
     manifest: dict[str, Any]
     files: dict[str, Path]
-
-
-def _reserve_dir(root: Path) -> Path:
-    """A fresh private staging directory next to the final location."""
-    root.mkdir(parents=True, exist_ok=True)
-    return Path(tempfile.mkdtemp(dir=root, prefix=".staging-"))
 
 
 def _free_name(root: Path, stem: str) -> str:
@@ -325,7 +316,8 @@ def export_passport(
     stem = re.sub(r"[^A-Za-z0-9_]+", "-", exported_at.replace(":", "").replace("-", "")) + (
         "-" + re.sub(r"[^A-Za-z0-9_]+", "-", params.mode)
     )
-    staging = _reserve_dir(root)
+    root.mkdir(parents=True, exist_ok=True)
+    staging = Path(tempfile.mkdtemp(dir=root, prefix=".staging-"))
     export_id = _free_name(root, stem)
     files = {
         "passport": staging / "passport.yaml",
@@ -333,7 +325,7 @@ def export_passport(
         "manifest": staging / "export_manifest.json",
     }
     try:
-        write_text_atomic(files["passport"], render_yaml(passport_document(rec.entries)))
+        write_text_atomic(files["passport"], render_yaml({"literature_corpus": rec.entries}))
         write_text_atomic(
             files["rejection_log"],
             render_yaml(
@@ -348,7 +340,7 @@ def export_passport(
         )
         if bibtex:
             bib_path = staging / "references.bib"
-            write_text_atomic(bib_path, render_bibtex(lib, sel, rec.keys)[0])
+            write_text_atomic(bib_path, render_bibtex(sel, rec.keys)[0])
             files["bibtex"] = bib_path
 
         validation: dict[str, Any]
@@ -385,10 +377,10 @@ def export_passport(
             warnings.append("the passport is empty (no eligible papers)")
 
         manifest = _manifest(
-            lib, params, sel, rec, omissions, exported_at, include_abstract, warnings, validation
+            lib, sel, rec, omissions, exported_at, include_abstract, warnings, validation
         )
         manifest["files"] = {
-            name: {"name": p.name, "blake2b": blake2b_hex(p.read_bytes())}
+            name: {"name": p.name, "blake2b": hash_file(p)}
             for name, p in files.items()
             if name != "manifest"
         }
@@ -417,7 +409,6 @@ def export_passport(
 
 def _manifest(
     lib: Library,
-    params: SelectionParams,
     sel: Selection,
     rec: Records,
     omissions: list[Omission],
@@ -426,7 +417,8 @@ def _manifest(
     warnings: list[str],
     validation: dict[str, Any],
 ) -> dict[str, Any]:
-    included = sorted(e["paper_id"] for e in rec.candidate_meta if e["included"])
+    params = sel.params
+    keys = {e["paper_id"]: e["citation_key"] for e in rec.candidate_meta if e["included"]}
     return {
         "manifest_version": MANIFEST_VERSION,
         "exported_at": exported_at,
@@ -456,9 +448,9 @@ def _manifest(
         "dataset": sel.dataset,
         "registry": {"home": str(lib.cfg.home)},
         "candidates": rec.candidate_meta,
-        "included_paper_ids": included,
+        "included_paper_ids": sorted(keys),
         "omitted": [o.as_manifest() for o in omissions],
-        "citation_keys": {pid: k for pid, k in sorted(rec.keys.items()) if pid in set(included)},
+        "citation_keys": keys,
         "warnings": warnings,
         "validation": validation,
         "notes": [

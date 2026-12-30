@@ -14,9 +14,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from agent_native_research_library.library import Library
-
-from .model import Basis, Candidate, Selection, clean_line, evaluate, normalize_doi, valid_arxiv
+from .model import Basis, Selection, clean_line, evaluate, normalize_doi, valid_arxiv
 
 _PROCEEDINGS_RE = re.compile(
     r"\b(proceedings|proc\.|conference|workshop|symposium|congress|colloquium|"
@@ -128,14 +126,10 @@ def bibtex_entry(paper: dict[str, Any], basis: Basis, key: str) -> str:
     return f"@{etype}{{{key},\n{body}\n}}\n"
 
 
-def render_bibtex(
-    lib: Library, sel: Selection, keys: dict[str, str]
-) -> tuple[str, list[dict[str, Any]]]:
+def render_bibtex(sel: Selection, keys: dict[str, str]) -> tuple[str, list[dict[str, Any]]]:
     """Return (``.bib`` text sorted by key, skipped papers with reasons)."""
-    del lib  # registry metadata is already on the candidates
     entries: list[tuple[str, str]] = []
     skipped: list[dict[str, Any]] = []
-    cand: Candidate
     for cand in sel.candidates:
         paper = cand.paper
         basis = evaluate(paper.get("title"), paper.get("authors") or [], paper.get("year"))

@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, NoReturn
 
 import typer
 
@@ -21,7 +21,7 @@ from agent_native_research_library.security import redact
 from .bibtex import render_bibtex
 from .fileio import write_new_file_atomic
 from .model import ExportError, SelectionParams, assign_citation_keys, select_candidates
-from .passport import ExportValidationError, export_passport
+from .passport import export_passport
 from .pdfs import export_pdfs
 
 app = typer.Typer(
@@ -80,7 +80,7 @@ def _params(
     )
 
 
-def _fail(e: Exception) -> None:
+def _fail(e: Exception) -> NoReturn:
     if isinstance(e, ExportError | LibraryError):
         code, msg = e.code, e.message
     elif isinstance(e, RagflowError):
@@ -167,12 +167,8 @@ def passport(
             bibtex=bibtex,
             timeout_s=timeout,
         )
-    except ExportValidationError as e:
-        typer.echo(f"error [{e.code}]: {redact(e.message)}", err=True)
-        raise typer.Exit(1) from e
     except Exception as e:  # noqa: BLE001
         _fail(e)
-        return
     m = res.manifest
     summary: dict[str, Any] = {
         "directory": str(res.directory),
@@ -218,7 +214,7 @@ def bibtex(
             observed_until, cap, dataset,
         )  # fmt: skip
         sel = select_candidates(lib, params)
-        text, skipped = render_bibtex(lib, sel, assign_citation_keys(lib))
+        text, skipped = render_bibtex(sel, assign_citation_keys(lib))
         if out is None:
             typer.echo(text, nl=False)
         else:
@@ -228,7 +224,6 @@ def bibtex(
         raise typer.Exit(1) from e
     except Exception as e:  # noqa: BLE001
         _fail(e)
-        return
     for s in skipped:
         typer.echo(
             f"skipped {s['paper_id']}: {s['reason']} (missing: {', '.join(s['missing_fields'])})",
@@ -274,7 +269,6 @@ def pdfs(
         report = export_pdfs(lib, select_candidates(lib, params), dest, prune=prune)
     except Exception as e:  # noqa: BLE001
         _fail(e)
-        return
     if json_out:
         typer.echo(json.dumps(report, indent=1, default=str))
     else:

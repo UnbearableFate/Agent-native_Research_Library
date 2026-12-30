@@ -27,7 +27,7 @@ runner = CliRunner()
 
 
 def inventory_of(survey: str, label: str = LABEL, extra: str = "") -> str:
-    return f"Base survey: {label} {dossiers._digest(survey)}\n\n# Inventory\n\nP01 exploratory.\n{extra}"
+    return f"Base survey: {label} {audit.text_digest(survey)}\n\n# Inventory\n\nP01 exploratory.\n{extra}"
 
 
 def save(lib: Library, survey: str = SURVEY, inventory: str | None = None, **kw: Any) -> Any:
@@ -86,7 +86,7 @@ def test_a_replay_needs_the_pin_to_name_the_stored_survey_row(lib: Library) -> N
 def test_a_failure_in_the_second_row_rolls_back_the_first(
     lib: Library, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    rid = review(lib, dossiers._digest(SURVEY))["review_id"]
+    rid = review(lib, audit.text_digest(SURVEY))["review_id"]
     before = counts(lib)
     real = dossiers._pinned_survey
 
@@ -103,7 +103,7 @@ def test_a_failure_in_the_second_row_rolls_back_the_first(
 def test_a_failure_in_the_second_review_link_rolls_back_everything(
     lib: Library, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    rid = review(lib, dossiers._digest(SURVEY))["review_id"]
+    rid = review(lib, audit.text_digest(SURVEY))["review_id"]
     before = counts(lib)
     real = dossiers._link
     calls: list[str] = []
@@ -174,7 +174,7 @@ def test_a_reused_survey_whose_fresh_checkpoint_fails_refuses_the_pair(
 
 
 def test_the_base_declaration_is_exact(lib: Library) -> None:
-    sd = dossiers._digest(SURVEY)
+    sd = audit.text_digest(SURVEY)
     body = "# Inventory\n\nP01.\n"
     cases = {
         body: "base_survey_undeclared",
@@ -214,10 +214,10 @@ def test_a_review_is_linked_to_both_rows(lib: Library) -> None:
     inv = inventory_of(SURVEY)
     rid = review(
         lib,
-        dossiers._digest(SURVEY),
+        audit.text_digest(SURVEY),
         inputs=[
-            {"name": "survey.md", "digest": dossiers._digest(SURVEY)},
-            {"name": "problem_inventory.md", "digest": dossiers._digest(inv)},
+            {"name": "survey.md", "digest": audit.text_digest(SURVEY)},
+            {"name": "problem_inventory.md", "digest": audit.text_digest(inv)},
         ],
     )["review_id"]
     out = save(lib, review_id=rid)
@@ -285,7 +285,9 @@ def test_the_cli_saves_canonical_text_and_refuses_invalid_utf8(
     res = runner.invoke(cli.app, base)
     assert res.exit_code == 0, res.output
     out = json.loads(res.output)
-    assert out["survey"]["digest"] == dossiers._digest(SURVEY) and out["inventory"]["revision"] == 1
+    assert (
+        out["survey"]["digest"] == audit.text_digest(SURVEY) and out["inventory"]["revision"] == 1
+    )
     again = runner.invoke(cli.app, base)
     assert again.exit_code == 0 and json.loads(again.output)["duplicate"]
     s.write_bytes(b"# Survey\n\n\xff broken\n")

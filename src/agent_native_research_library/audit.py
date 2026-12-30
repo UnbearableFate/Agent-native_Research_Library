@@ -24,6 +24,7 @@ import re
 import time
 import unicodedata
 from bisect import bisect_left, bisect_right
+from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -150,12 +151,9 @@ def reference_lines(text: str) -> list[dict[str, Any]]:
     identifier or a link (so wrapped prose that starts with ``[4]`` is not a reference)."""
     out: list[dict[str, Any]] = []
     in_refs: int | None = None  # heading level of the open references section
-    pos = 0
     current: dict[str, Any] | None = None  # the entry the next lines may continue
     lines = text.split("\n")
     for n, line in enumerate(lines, start=1):
-        start = pos
-        pos += len(line) + 1
         h = _HEADING.match(line)
         nxt = lines[n] if n < len(lines) else ""
         if h:
@@ -193,7 +191,6 @@ def reference_lines(text: str) -> list[dict[str, Any]]:
                 "end_line": n,
                 "marker": f"[{m.group(1)}]",
                 "text": m.group(2),
-                "pos": start,
                 "indent": indent,
             }
             out.append(current)
@@ -211,7 +208,6 @@ def reference_lines(text: str) -> list[dict[str, Any]]:
                 "end_line": n,
                 "marker": None,
                 "text": m.group(1),
-                "pos": start,
                 "indent": indent,
             }
             out.append(current)
@@ -271,30 +267,7 @@ def _surname(author: str) -> str | None:
     return toks[-1] if toks else None
 
 
-# -- resolution ---------------------------------------------------------------------------------
-class _Resolver:
-    """The canonical paper of an identifier (``namespace:value``), separately from any version
-    the citation pins."""
-
-    def __init__(self, lib: Library) -> None:
-        self.lib = lib
-        self.memo: dict[str, dict[str, Any]] = {}
-
-    def __call__(self, ident: PaperIdentifier) -> dict[str, Any]:
-        key = _key(ident)
-        if key in self.memo:
-            return self.memo[key]
-        reg = self.lib.registry
-        pid = reg.resolve_paper(ident.namespace.value, ident.value)
-        out: dict[str, Any] = {
-            "ref": key,
-            "paper_id": pid,
-            "resolved_by": "registry" if pid else None,
-        }
-        self.memo[key] = out
-        return out
-
-
+# -- selectors ----------------------------------------------------------------------------------
 def _pins(segment: str, prose: bool = False) -> list[str]:
     """The explicit version pins written in one segment, as written (lower case, in order; a
     sentence's closing punctuation is not part of a pin). ``prose``: not in a citation bracket."""
@@ -344,15 +317,15 @@ def _selector_key(ident: PaperIdentifier, pins: list[str]) -> str:
     return key
 
 
-def _pin(lib: Library, pid: str, ident: PaperIdentifier, pins: list[str]) -> dict[str, Any]:
+def _pin(
+    lib: Library, paper: dict[str, Any], ident: PaperIdentifier, pins: list[str]
+) -> dict[str, Any]:
     """The version a selector names (never a substitute): an explicit ``version_id`` pin, else
     an arXiv ``vN`` label among the archived **arXiv** versions (a DOI edition labelled ``v1``
     is not arXiv v1), else (no pin written) the newest archived edition. A malformed pin or two
     different pins are errors, never "no pin"."""
-    reg = lib.registry
     label = ident.version if ident.namespace is Namespace.ARXIV else None
-    paper = reg.get_paper(pid) or {}
-    archived = [v for v in paper.get("versions", []) if v.get("digest")]
+    archived = [v for v in paper["versions"] if v.get("digest")]
     token = pins[0] if pins else None
     out: dict[str, Any] = {
         "pin": {"label": label, "version_id": token, "written": pins} if (label or pins) else None,
@@ -362,11 +335,11 @@ def _pin(lib: Library, pid: str, ident: PaperIdentifier, pins: list[str]) -> dic
     if len(pins) > 1:
         return {**out, "error": "conflicting_pins"}
     if token:
-        v = reg.get_version(token)
+        v = next((v for v in paper["versions"] if v["version_id"] == token), None)
         if v is None:
-            return {**out, "error": "unknown_version"}
-        if v["paper_id"] != pid:
-            return {**out, "error": "foreign_version"}
+            other = lib.registry.get_version(token)
+            foreign = other is not None and other["paper_id"] != paper["paper_id"]
+            return {**out, "error": "foreign_version" if foreign else "unknown_version"}
         if not v.get("digest"):
             return {**out, "error": "pinned_version_not_archived"}
         if label and (v["version_label"], v.get("source")) != (label, "arxiv"):
@@ -391,17 +364,15 @@ def _pin(lib: Library, pid: str, ident: PaperIdentifier, pins: list[str]) -> dic
 
 
 # -- per-paper facts ----------------------------------------------------------------------------
-def _paper_facts(lib: Library, pid: str) -> dict[str, Any]:
-    reg = lib.registry
-    p = reg.get_paper(pid) or {}
-    archived = [v for v in p.get("versions", []) if v.get("digest")]
+def _paper_facts(lib: Library, paper: dict[str, Any]) -> dict[str, Any]:
+    archived = [v for v in paper["versions"] if v.get("digest")]
     newest = edition_order(archived)[-1] if archived else None
     return {
-        "paper_id": pid,
-        "title": p.get("title"),
-        "first_author": (p.get("authors") or [None])[0],
-        "year": p.get("year"),
-        "first_public_date": p.get("first_public_date"),
+        "paper_id": paper["paper_id"],
+        "title": paper["title"],
+        "first_author": (paper["authors"] or [None])[0],
+        "year": paper["year"],
+        "first_public_date": paper["first_public_date"],
         "archived_versions": len(archived),
         "indexed": newest is not None
         and (
@@ -409,8 +380,8 @@ def _paper_facts(lib: Library, pid: str) -> dict[str, Any]:
             or retrieval.indexed_document(lib, newest["version_id"]) is not None
         ),
         "latest_version_id": newest and newest["version_id"],
-        "has_abstract": bool(p.get("abstract")),
-        "withdrawn": reg.withdrawn(pid),
+        "has_abstract": bool(paper["abstract"]),
+        "withdrawn": paper["withdrawn"],
     }
 
 
@@ -525,6 +496,16 @@ def resolution_facts(c: Any, keys: list[list[str]]) -> dict[str, Any]:
 
 
 # -- the audit ----------------------------------------------------------------------------------
+def text_sources(lib: Library, mode: str, checkpoint: bool) -> IndexCache:
+    """What one audit run reads its texts from; a checkpoint shares one deadline."""
+    return IndexCache(
+        lib,
+        mode=mode,
+        deadline_s=CHECKPOINT_DEADLINE_S if checkpoint else None,
+        checkpoint=checkpoint,
+    )
+
+
 def _unchecked_quotes(
     text: str, checked: list[tuple[int, int]], mentions: list[tuple[PaperIdentifier, int, int]]
 ) -> list[tuple[int, str, list[str]]]:
@@ -577,7 +558,6 @@ def audit_text(
     *,
     name: str = "<text>",
     project: str | None = None,
-    resolver: _Resolver | None = None,
     cache: IndexCache | None = None,
     evidence_mode: str = "available_index",
     checkpoint: bool = False,
@@ -595,13 +575,7 @@ def audit_text(
         raise LibraryError(
             "invalid_argument", "a checkpoint audit needs evidence_mode=available_index"
         )
-    resolve = resolver or _Resolver(lib)
-    cache = cache or IndexCache(
-        lib,
-        mode=evidence_mode,
-        deadline_s=CHECKPOINT_DEADLINE_S if checkpoint else None,
-        checkpoint=checkpoint,
-    )
+    cache = cache or text_sources(lib, evidence_mode, checkpoint)
     problems: list[dict[str, Any]] = []
 
     def problem(kind: str, line: int, **detail: Any) -> None:
@@ -637,12 +611,11 @@ def audit_text(
         for ident, pins in cited
     ]
     seen = [(ident, line) for ident, _, line in mentions] + [(i, n) for i, n, _, _ in references]
-    keys = sorted({(i.namespace.value, i.value) for i, _ in seen})
-    with lib.registry.read() as c:  # before anything is resolved: a later change is detectable
-        resolution = {
-            "keys": [list(k) for k in keys],
-            **resolution_facts(c, [list(k) for k in keys]),
-        }
+    cited_ids = [i for i, _ in seen] + [i for _, sources in quote_matches for i, _ in sources]
+    keys = [list(k) for k in sorted({(i.namespace.value, i.value) for i in cited_ids})]
+    with lib.registry.read() as c:  # what the audit resolves from: a later change is detectable
+        resolution = {"keys": keys, **resolution_facts(c, keys)}
+    records = {pid: lib.registry.get_paper(pid) or {} for pid in resolution["papers"]}
     # selector occurrences: an identifier inside a quote's bracket or a reference entry belongs
     # to that citation (with its version token), not to a separate prose mention
     occurrences = [
@@ -654,12 +627,19 @@ def audit_text(
     for ident, line in sorted(seen, key=lambda f: f[1]):
         key = _key(ident)
         if key not in idents:
-            r = resolve(ident)
-            idents[key] = {**r, "first_line": line}
-            if r["paper_id"] is None:
+            pid = resolution["ids"][key]
+            idents[key] = {
+                "ref": key,
+                "paper_id": pid,
+                "resolved_by": "registry" if pid else None,
+                "first_line": line,
+            }
+            if pid is None:
                 problem("unresolved_identifier", line, ref=key)
     papers = {
-        r["paper_id"]: _paper_facts(lib, r["paper_id"]) for r in idents.values() if r["paper_id"]
+        r["paper_id"]: _paper_facts(lib, records[r["paper_id"]])
+        for r in idents.values()
+        if r["paper_id"]
     }
     for key, r in idents.items():
         if r["paper_id"] and (reason := papers[r["paper_id"]]["withdrawn"]):
@@ -670,10 +650,10 @@ def audit_text(
         key = _selector_key(ident, pins)
         sel = selectors.get(key)
         if sel is None:
-            pid = (idents.get(_key(ident)) or resolve(ident))["paper_id"]
+            pid = resolution["ids"][_key(ident)]
             sel = {"selector": key, "ref": _key(ident), "paper_id": pid, "occurrences": []}
             if pid is not None:
-                pin = _pin(lib, pid, ident, pins)
+                pin = _pin(lib, records[pid], ident, pins)
                 v = pin.pop("version", None)
                 sel.update(pin)
                 sel.update(
@@ -684,6 +664,8 @@ def audit_text(
                     digest=v["digest"] if v else None,
                     integrity=v["integrity"] if v else None,
                 )
+                if v is not None:  # the row a quote is checked against needs no second read
+                    cache.versions.setdefault(v["version_id"], v)
                 if project is not None and v is not None:
                     sel["read_scope"] = _version_scope(lib, pid, v["version_id"], project)
                 if sel["error"] in PIN_INVALID:
@@ -699,10 +681,7 @@ def audit_text(
         selector(ident, pins, line, kind)
 
     def record_of(ref: str) -> dict[str, Any] | None:
-        r = idents.get(ref) or {}
-        if r.get("paper_id"):
-            return papers[r["paper_id"]]
-        return None
+        return papers.get(idents[ref]["paper_id"]) if ref in idents else None
 
     # reference lines
     refs: list[dict[str, Any]] = []
@@ -728,7 +707,7 @@ def audit_text(
         entry["selector"] = _selector_key(*cited[0])
         rec = record_of(entry["identifier"])
         if rec is not None:
-            entry["paper_id"] = idents[entry["identifier"]].get("paper_id")
+            entry["paper_id"] = rec["paper_id"]
             entry["recorded_title"] = rec["title"]
             matches = {title_match(t, rec["title"]): t for t in reversed(parsed["titles"])}
             entry["title"] = next(
@@ -775,7 +754,6 @@ def audit_text(
 
     # quotes
     quotes: list[dict[str, Any]] = []
-    abstracts: dict[str, str | None] = {}
     for m, sources in quote_matches:
         excerpt = " ".join((m.group(1) or m.group(2)).split())
         bracket = m["cite"]
@@ -809,10 +787,8 @@ def audit_text(
         if not sel.get("paper_id"):
             q["state"], q["detail"] = "unresolved", {}
         else:
-            pid = sel["paper_id"]
-            if pid not in abstracts:
-                abstracts[pid] = (lib.registry.get_paper(pid) or {}).get("abstract")
-            q["state"], q["detail"] = _check_quote(excerpt, page, sel, abstracts[pid], cache)
+            abstract = records[sel["paper_id"]]["abstract"]
+            q["state"], q["detail"] = _check_quote(excerpt, page, sel, abstract, cache)
         d = q["detail"]
         examined = d.get("examined") or []
         # checked only when a source actually searched this version's text (not when it was
@@ -916,12 +892,7 @@ def audit_text(
 
 
 def _count(items: list[dict[str, Any]], field: str) -> dict[str, int]:
-    out: dict[str, int] = {}
-    for i in items:
-        v = i.get(field)
-        if v is not None:
-            out[str(v)] = out.get(str(v), 0) + 1
-    return out
+    return dict(Counter(i[field] for i in items if i.get(field) is not None))
 
 
 def _summary(
@@ -982,13 +953,7 @@ def audit_files(
     """Audit files; one cache (and, for a checkpoint, one deadline) for all of them. Each file
     reports the digest ``dossier save`` would store for its text, so a checkpoint is bound to
     the exact bytes."""
-    resolver = _Resolver(lib)
-    cache = IndexCache(
-        lib,
-        mode=check_mode(evidence_mode),
-        deadline_s=CHECKPOINT_DEADLINE_S if checkpoint else None,
-        checkpoint=checkpoint,
-    )
+    cache = text_sources(lib, evidence_mode, checkpoint)
     files = []
     for path in paths:
         raw = path.read_bytes()
@@ -1001,7 +966,6 @@ def audit_files(
             text,
             name=str(path),
             project=project,
-            resolver=resolver,
             cache=cache,
             evidence_mode=evidence_mode,
             checkpoint=checkpoint,
@@ -1017,6 +981,3 @@ def audit_files(
         "draft_only": evidence_mode == "local_only",
         "checkpoint": checkpoint,
     }
-
-
-__all__ = ["audit_files", "audit_text", "parse_reference", "reference_lines", "title_match"]

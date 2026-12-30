@@ -13,7 +13,6 @@ from .autonomy import Strict, digest, require
 from .draft_ops import Row, Target, check_target, lookup, record
 from .errors import LibraryError
 from .library import Library
-from .quotes import CHECKPOINT_DEADLINE_S, IndexCache
 from .storage import hash_file
 
 RULE = 2
@@ -66,7 +65,7 @@ def pair(c: Connection, t: Selection, iid: str, heads: bool = False) -> tuple[Ro
         (iid, t.label),
     ).fetchone()
     require(row, "missing_inventory")
-    state, base = ds.pair_state(c, dict(row))
+    state, base = ds.pair_state(c, row)
     require(base and state not in ("invalid_pin", "legacy_unpaired"), "invalid_pin")
     assert base is not None
     s = ds._row(c, t.label, "survey", base["revision"])
@@ -75,7 +74,7 @@ def pair(c: Connection, t: Selection, iid: str, heads: bool = False) -> tuple[Ro
     rows = [s, dict(row)]
     for r in rows:
         require(
-            r["project"] == t.project and r["digest"] == ds._digest(r["text"]),
+            r["project"] == t.project and r["digest"] == audit.text_digest(r["text"]),
             "invalid_project_or_digest",
         )
         if heads:
@@ -131,7 +130,7 @@ def observation(c: Connection, t: Selection, pid: str, vid: str) -> str | None:
 
 
 def dependencies(
-    lib: Library, c: Connection, t: Validation, results: list[Row], rows: list[Row]
+    c: Connection, t: Validation, results: list[Row], rows: list[Row]
 ) -> tuple[list[Row], set[str]]:
     errors: set[str] = set()
     selectors = {}
@@ -171,7 +170,7 @@ def dependencies(
             dict(
                 versions=versions,
                 ids=r["resolution_observed"]["ids"],
-                native=r.get("native_observed") or [],
+                native=r["native_observed"],
                 indexes=r["index_observed"],
             )
         )
@@ -270,7 +269,7 @@ def select(lib: Library, c: Connection, t: Selection) -> Row:
         "SELECT * FROM dossiers WHERE project=? AND label=? AND kind='problem_inventory' AND confirmed=1 AND cutoff_date<=? ORDER BY revision DESC",
         (t.project, t.label, t.cutoff_date),
     ):
-        if ds.pair_state(c, dict(r))[0] == "confirmed_pair":
+        if ds.pair_state(c, r)[0] == "confirmed_pair":
             try:
                 result["seed"] = pair(c, t, r["dossier_id"])[0]
             except LibraryError as exc:
@@ -480,9 +479,7 @@ def validate(lib: Library, t: Validation) -> Row:
         )
         value, _ = brief(c, lib, t)
         require(lookup(c, t, "brief", t.run, digest(value)), "brief_required")
-    cache = IndexCache(
-        lib, mode="available_index", deadline_s=CHECKPOINT_DEADLINE_S, checkpoint=True
-    )
+    cache = audit.text_sources(lib, "available_index", checkpoint=True)
     results = [
         audit.audit_text(
             lib, r["text"], name=r["kind"], project=t.label, cache=cache, checkpoint=True
@@ -490,7 +487,7 @@ def validate(lib: Library, t: Validation) -> Row:
         for r in rows
     ]
     with lib.registry.read() as c:
-        deps, errors = dependencies(lib, c, t, results, rows)
+        deps, errors = dependencies(c, t, results, rows)
         if not intact(lib, c, t, deps, True):
             errors.add("archive_changed")
     with lib.registry.write() if t.commit else lib.registry.read() as c:

@@ -691,7 +691,7 @@ def test_bibtex_from_registry_only_with_passport_keys(
 ) -> None:
     sel = select_candidates(lib, SelectionParams(paper_ids=[papers[k] for k in "ABCDEF"]))
     keys = assign_citation_keys(lib)
-    text, skipped = render_bibtex(lib, sel, keys)
+    text, skipped = render_bibtex(sel, keys)
     assert {s["paper_id"] for s in skipped} == {papers["D"], papers["E"]}
     entries = re.findall(r"^@(\w+)\{([^,]+),", text, flags=re.M)
     assert sorted(k for _, k in entries) == sorted(keys[papers[k]] for k in "ABCF")

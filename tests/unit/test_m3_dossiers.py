@@ -240,7 +240,7 @@ def test_an_older_edition_archived_later_is_no_newer_version(
         for e in novelty.get_novelty_state(lib, "demo")["evidence"]
     }
     assert flagged == {"v1": True, "v2": False}
-    assert audit._paper_facts(lib, pid)["latest_version_id"] == vids["v2"]
+    assert audit._paper_facts(lib, lib.registry.get_paper(pid))["latest_version_id"] == vids["v2"]
 
 
 def test_the_authors_searches_are_shown_to_every_member(
@@ -271,7 +271,7 @@ def test_the_authors_searches_are_shown_to_every_member(
 def test_a_review_of_the_same_bytes_in_another_project(lib: Library, named: bool) -> None:
     """It read this text as a draft nobody had saved, or it names the other project's document."""
     text, other = "# Survey\n", "another.label"
-    digest = dossiers._digest(text)
+    digest = audit.text_digest(text)
     save(lib, text)
     dossiers.save_dossier(lib, other, "survey", text, cutoff_date="2026-12-01")
     read = {"name": "survey", "digest": digest}
@@ -293,7 +293,7 @@ def test_a_review_of_a_named_document_is_none_of_its_copy(lib: Library) -> None:
     save(lib, text, project="repo")
     dossiers.save_dossier(lib, copy, "survey", text, cutoff_date="2026-12-01", project="repo")
     read = dict(
-        name="survey", digest=dossiers._digest(text), label=LABEL, kind="survey", revision=1
+        name="survey", digest=audit.text_digest(text), label=LABEL, kind="survey", revision=1
     )
     rid = review(lib, read["digest"], project="repo", inputs=[read])["review_id"]
     for label, relation, state in (
@@ -310,14 +310,14 @@ def test_a_review_of_something_else_does_not_count(lib: Library) -> None:
     foreign = review(lib, "a" * 64, project="another.label")["review_id"]
     with pytest.raises(LibraryError, match="belongs to project another.label"):
         research_reviews.link_review(lib, foreign, LABEL, "survey", 1)
-    only_survey = review(lib, dossiers._digest(text), project=LABEL)["review_id"]
+    only_survey = review(lib, audit.text_digest(text), project=LABEL)["review_id"]
     dossiers.save_dossier(
         lib,
         LABEL,
         "problem_inventory",
-        f"Base survey: {LABEL} {dossiers._digest(text)}\n\nP01.\n",
+        f"Base survey: {LABEL} {audit.text_digest(text)}\n\nP01.\n",
         cutoff_date="2026-12-01",
-        base_survey=f"1:{dossiers._digest(text)}",
+        base_survey=f"1:{audit.text_digest(text)}",
         review_id=only_survey,
     )
     got = dossiers.get_dossier(lib, LABEL, "problem_inventory")["reviews"]

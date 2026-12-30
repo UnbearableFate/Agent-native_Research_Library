@@ -253,7 +253,7 @@ def test_the_edition_whose_file_came_last_is_the_newest(
         lib, paper_id=pid, kind="summary", content=summary, basis="fulltext", model="m"
     )
     assert note["version_id"] == revised
-    assert audit._paper_facts(lib, pid)["latest_version_id"] == revised
+    assert audit._paper_facts(lib, lib.registry.get_paper(pid))["latest_version_id"] == revised
 
 
 # -- M3 + L1 + L2: the verification state machine ------------------------------------------------------------

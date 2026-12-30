@@ -13,7 +13,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from .fileio import blake2b_hex
+from agent_native_research_library.storage import hash_file
+
 from .model import ExportError
 
 VALIDATOR_REL = Path("scripts/check_literature_corpus_schema.py")
@@ -27,7 +28,7 @@ DEFAULT_TIMEOUT_S = 120.0
 _OUT_LIMIT = 6000
 
 
-def _clean_env() -> dict[str, str]:
+def _run(argv: list[str], cwd: Path, timeout: float) -> subprocess.CompletedProcess[str]:
     env = {
         "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
         "PYTHONDONTWRITEBYTECODE": "1",
@@ -37,14 +38,10 @@ def _clean_env() -> dict[str, str]:
         "GIT_CONFIG_GLOBAL": os.devnull,
         "GIT_TERMINAL_PROMPT": "0",
     }
-    return env
-
-
-def _run(argv: list[str], cwd: Path, timeout: float) -> subprocess.CompletedProcess[str]:
     return subprocess.run(  # noqa: S603
         argv,
         cwd=cwd,
-        env=_clean_env(),
+        env=env,
         capture_output=True,
         text=True,
         timeout=timeout,
@@ -71,18 +68,14 @@ def inspect_upstream(root: Path, workdir: Path) -> dict[str, Any]:
         p = root / rel
         if not p.is_file():
             raise ExportError("ars_root_invalid", f"{p} not found")
-        info["schemas_blake2b"][name] = blake2b_hex(p.read_bytes())
+        info["schemas_blake2b"][name] = hash_file(p)
     try:
         cp = _run(["git", "-C", str(root), "rev-parse", "HEAD"], workdir, 15)
         if cp.returncode == 0 and len(cp.stdout.strip()) == 40:
             info["commit"] = cp.stdout.strip()
     except (OSError, subprocess.SubprocessError):
         pass
-    top = root
-    for parent in (root, *root.parents):
-        if (parent / ".git").exists():
-            top = parent
-            break
+    top = next((d for d in (root, *root.parents) if (d / ".git").exists()), root)
     version_file = top / "VERSION"
     if version_file.is_file() and version_file.stat().st_size < 256:
         info["version"] = version_file.read_text(encoding="utf-8", errors="replace").strip()

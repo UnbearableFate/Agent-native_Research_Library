@@ -10,6 +10,7 @@ from typing import Any, Literal
 from pydantic import Field
 
 from . import dossiers
+from .audit import text_digest
 from .autonomy import Strict, digest, require
 from .library import Library
 
@@ -95,9 +96,7 @@ def stage(lib: Library, t: Target, session: str, role: str, text: str) -> Row:
             (t.library_id, t.project, str(lib.actor_uid), session, role),
             text,
         )
-    return dict(
-        handle=handle, digest=dossiers._digest(text), library_id=t.library_id, expires_in=900
-    )
+    return dict(handle=handle, digest=text_digest(text), library_id=t.library_id, expires_in=900)
 
 
 def receipt(lib: Library, t: Target, operation_id: str) -> Row:
@@ -125,7 +124,7 @@ def save(lib: Library, t: Save, session: str) -> Row:
                     v
                     and v[0] > time.monotonic()
                     and v[2] == (t.library_id, t.project, str(lib.actor_uid), session, role)
-                    and dossiers._digest(v[3]) == part.digest,
+                    and text_digest(v[3]) == part.digest,
                     "invalid_stage",
                 )
                 assert v is not None

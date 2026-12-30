@@ -518,7 +518,7 @@ def test_missing_ambiguous_contradictory_and_unpinned_selectors(
     assert ("quote_version_unpinned", 2, False) in kinds
     assert ("citation_pin_invalid", 3, True) in kinds and ("citation_pin_invalid", 4, True) in kinds
     assert "quote_not_found" not in [k for k, _, _ in kinds]  # never strict on an older version
-    facts = audit._paper_facts(lib, a["paper_id"])
+    facts = audit._paper_facts(lib, lib.registry.get_paper(a["paper_id"]))
     assert facts["latest_version_id"] == b["version_id"] and not facts["indexed"]
     # a second archive under the label v3 with other bytes makes the label ambiguous
     ingest(lib, F.image_only_pdf(), f"{ARX}v3", extract=False)

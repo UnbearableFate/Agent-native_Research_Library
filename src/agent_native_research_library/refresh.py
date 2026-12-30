@@ -70,10 +70,7 @@ def plan(
     c2 = _cutoff(cutoff_date)
     with lib.registry.read() as c:
         c.execute("BEGIN")  # one snapshot for every read below
-        try:
-            return _plan(c, lab, run, c2, project, extra)
-        finally:
-            c.execute("COMMIT")
+        return _plan(c, lab, run, c2, project, extra)
 
 
 def _plan(
@@ -193,7 +190,7 @@ def _attempts(
 
 
 def _lineage(task_id: str) -> str:
-    return task_id.split("/", 1)[1] if "/" in task_id else task_id
+    return task_id.split("/", 1)[-1]
 
 
 def _covered_through(ok: list[dict[str, Any]]) -> int | None:
@@ -332,16 +329,14 @@ def _origin(a: dict[str, Any]) -> dict[str, Any]:
 def _new_run_receipts(c: Any, project: str, run: str) -> list[dict[str, Any]]:
     """Receipts of the new run (by task id: status is matched by request fields) and receipts
     holding an id under the run (attempt numbers and conflicts), whatever their request."""
-    out = []
     n, prefix = len(run) + 1, f"{run}/"
-    for r in c.execute(
-        "SELECT receipt_id, top_hits_json, created_at FROM search_runs "
+    rows = c.execute(
+        "SELECT receipt_id, top_hits_json FROM search_runs "
         "WHERE owner_uid=anrl_uid() AND project=? AND mode='host' AND (substr(receipt_id, 1, ?)=? OR substr(task_id, 1, ?)=?) "
         "ORDER BY created_at, rowid",
         (project, n, prefix, n, prefix),
-    ):
-        out.append({"receipt_id": r["receipt_id"], **json.loads(r["top_hits_json"])})
-    return out
+    )
+    return [{"receipt_id": r["receipt_id"], **json.loads(r["top_hits_json"])} for r in rows]
 
 
 def _status(
@@ -423,11 +418,7 @@ def _cited_versions(c: Any, pair: dict[str, Any]) -> list[dict[str, Any]]:
         detail = json.loads(r["detail_json"] or "{}")
         p = papers.setdefault(r["paper_id"], {"refs": set(), "pins": {}, "unpinned": {}})
         p["refs"].add(r["ref"])
-        if "pinned" not in detail:  # a row stored before selectors were recorded
-            obs = {"selector": r["ref"], "version_id": r["version_id"],
-                   "selection_reason": "legacy_row"}  # fmt: skip
-            observe(p["unpinned"], obs, who)
-        elif detail["pinned"]:
+        if detail.get("pinned"):
             pin = detail.get("pin") or {}
             obs = {
                 "selector": r["ref"],
@@ -437,9 +428,9 @@ def _cited_versions(c: Any, pair: dict[str, Any]) -> list[dict[str, Any]]:
                 "error": detail.get("pin_error"),
             }
             observe(p["pins"], obs, who)
-        else:
-            obs = {"selector": r["ref"], "version_id": r["version_id"],
-                   "selection_reason": detail.get("selection_reason")}  # fmt: skip
+        else:  # a row stored before selectors were recorded says nothing about its selection
+            why = detail.get("selection_reason") if "pinned" in detail else "legacy_row"
+            obs = {"selector": r["ref"], "version_id": r["version_id"], "selection_reason": why}
             observe(p["unpinned"], obs, who)
     out: list[dict[str, Any]] = []
     for pid in sorted(papers):
@@ -507,6 +498,3 @@ def _cited_versions(c: Any, pair: dict[str, Any]) -> list[dict[str, Any]]:
             {"paper_id": None, "refs": [ref], "unresolved": True, "in": sorted(unresolved[ref])}
         )
     return out
-
-
-__all__ = ["plan"]
