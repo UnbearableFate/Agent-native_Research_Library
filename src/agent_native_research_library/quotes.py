@@ -487,7 +487,6 @@ INDEX_UNREAD = (
     "chunk_list_incomplete",
     "deadline_exhausted",
 )
-_NATIVE_WAIT = ("native_text_not_ready",)
 _NEXT = {
     "native_miss": "read the pinned page (the native text may break the passage differently); "
     "a complete index of this version can settle it",
@@ -552,7 +551,7 @@ class IndexCache:
         # two versions may share bytes and read different publications if one is replaced
         # between their reads, so an observation is never overwritten (the save fences each)
         self.native_observed: list[dict[str, Any]] = []
-        self._versions: dict[str, dict[str, Any] | None] = {}
+        self.versions: dict[str, dict[str, Any] | None] = {}  # the rows read so far
         # the index rows each looked-up PDF version had when it was checked (stale-clearance test)
         self.observed: dict[str, list[list[Any]]] = {}
         # per version and source: reading orders and token streams, least recently used dropped
@@ -574,9 +573,9 @@ class IndexCache:
         return memo
 
     def version(self, version_id: str) -> dict[str, Any] | None:
-        if version_id not in self._versions:
-            self._versions[version_id] = self.lib.registry.get_version(version_id)
-        return self._versions[version_id]
+        if version_id not in self.versions:
+            self.versions[version_id] = self.lib.registry.get_version(version_id)
+        return self.versions[version_id]
 
     def snapshot(self, version: dict[str, Any]) -> tuple[str, Any]:
         vid = version["version_id"]
@@ -656,7 +655,7 @@ class IndexCache:
                 self.down = "deadline exhausted"
                 return "down", self.down
             except RagflowError as e:
-                if getattr(e, "retryable", True):
+                if e.retryable:
                     self.down = str(e)[:120]
                     return "down", self.down
                 out = "error", str(e)[:120]  # this document only (e.g. its dataset is unknown)
@@ -736,7 +735,7 @@ def _pending_reason(native: str | None, index: str | None) -> str:
         )
     if index in INDEX_UNREAD:
         return index
-    if native in _NATIVE_WAIT:
+    if native == "native_text_not_ready":
         return native
     if native in _NATIVE_BROKEN and index in (
         None,
@@ -824,15 +823,7 @@ def check_in_version(
             positive = {**d, "source": "native", "against": "native text", "extraction": prov}
         else:
             native_said = "miss"
-            sources.append(
-                {
-                    "source": "native",
-                    "result": "miss",
-                    "generation": prov["generation"],
-                    "build_current": prov["build_current"],
-                    "gap_pages": prov["gap_pages"],
-                }
-            )
+            sources.append({**examined[-1], "gap_pages": prov["gap_pages"]})
     elif nkind in ("not_ready", "corrupt"):
         native_said = npay.get("reason")
         sources.append({"source": "native", "result": native_said, "state": npay.get("state")})
@@ -846,7 +837,7 @@ def check_in_version(
         examined.append(
             {
                 "source": "index",
-                "result": {"verified": "match", "not_found": "miss"}.get(st, "miss"),
+                "result": "match" if st == "verified" else "miss",
                 "complete": complete,
                 "chunks": len(chunks),
             }

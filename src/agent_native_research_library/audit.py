@@ -24,6 +24,7 @@ import re
 import time
 import unicodedata
 from bisect import bisect_left, bisect_right
+from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -150,12 +151,9 @@ def reference_lines(text: str) -> list[dict[str, Any]]:
     identifier or a link (so wrapped prose that starts with ``[4]`` is not a reference)."""
     out: list[dict[str, Any]] = []
     in_refs: int | None = None  # heading level of the open references section
-    pos = 0
     current: dict[str, Any] | None = None  # the entry the next lines may continue
     lines = text.split("\n")
     for n, line in enumerate(lines, start=1):
-        start = pos
-        pos += len(line) + 1
         h = _HEADING.match(line)
         nxt = lines[n] if n < len(lines) else ""
         if h:
@@ -193,7 +191,6 @@ def reference_lines(text: str) -> list[dict[str, Any]]:
                 "end_line": n,
                 "marker": f"[{m.group(1)}]",
                 "text": m.group(2),
-                "pos": start,
                 "indent": indent,
             }
             out.append(current)
@@ -211,7 +208,6 @@ def reference_lines(text: str) -> list[dict[str, Any]]:
                 "end_line": n,
                 "marker": None,
                 "text": m.group(1),
-                "pos": start,
                 "indent": indent,
             }
             out.append(current)
@@ -339,11 +335,11 @@ def _pin(
     if len(pins) > 1:
         return {**out, "error": "conflicting_pins"}
     if token:
-        v = lib.registry.get_version(token)
+        v = next((v for v in paper["versions"] if v["version_id"] == token), None)
         if v is None:
-            return {**out, "error": "unknown_version"}
-        if v["paper_id"] != paper["paper_id"]:
-            return {**out, "error": "foreign_version"}
+            other = lib.registry.get_version(token)
+            foreign = other is not None and other["paper_id"] != paper["paper_id"]
+            return {**out, "error": "foreign_version" if foreign else "unknown_version"}
         if not v.get("digest"):
             return {**out, "error": "pinned_version_not_archived"}
         if label and (v["version_label"], v.get("source")) != (label, "arxiv"):
@@ -668,6 +664,8 @@ def audit_text(
                     digest=v["digest"] if v else None,
                     integrity=v["integrity"] if v else None,
                 )
+                if v is not None:  # the row a quote is checked against needs no second read
+                    cache.versions.setdefault(v["version_id"], v)
                 if project is not None and v is not None:
                     sel["read_scope"] = _version_scope(lib, pid, v["version_id"], project)
                 if sel["error"] in PIN_INVALID:
@@ -894,12 +892,7 @@ def audit_text(
 
 
 def _count(items: list[dict[str, Any]], field: str) -> dict[str, int]:
-    out: dict[str, int] = {}
-    for i in items:
-        v = i.get(field)
-        if v is not None:
-            out[str(v)] = out.get(str(v), 0) + 1
-    return out
+    return dict(Counter(i[field] for i in items if i.get(field) is not None))
 
 
 def _summary(
