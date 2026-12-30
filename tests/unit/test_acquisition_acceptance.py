@@ -116,12 +116,9 @@ def test_actual_gate(lib, run, request):
 
         def crossing(g):
             pid = start(g)
-            msg = dict(
-                role="assistant",
-                id="physical",
-                usage=dict(input_tokens=10, output_tokens=11, cache_read_input_tokens=980),
-            )
-            host.account_reports(lib, run, "main", [msg, msg])
+            report = dict(input_tokens=10, output_tokens=11, cache_read_input_tokens=980)
+            for _ in range(2):
+                l.observe(lib, run, "claude:physical", "main", l.Usage.claude(report))
             return pid
 
         with pytest.raises(LibraryError, match="budget"):
