@@ -3,6 +3,7 @@ from __future__ import annotations
 import sqlite3
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, nullcontext
 from copy import copy
 from functools import partial
@@ -145,46 +146,65 @@ def test_unknown_migration_fences_existing_and_new_writers(reg: Registry) -> Non
         assert not c.execute("SELECT 1 FROM observations").fetchone()
 
 
-def test_reads_within_a_read_share_its_connection_and_see_new_commits(reg: Registry) -> None:
-    with reg.read() as outer:
-        assert reg.resolve_paper("arxiv", "2401.00001") is None
-        reg.upsert_paper(rec((Namespace.ARXIV, "2401.00001")), "test")
+def test_kept_connections_serve_one_read_at_a_time_and_show_new_commits(reg: Registry) -> None:
+    def seen(c: sqlite3.Connection) -> int:
+        return int(c.execute("SELECT COUNT(*) FROM papers").fetchone()[0])
+
+    with reg.keep():
+        with reg.read() as first, reg.read() as second:
+            assert first is not second
+            first.execute("BEGIN")
+            assert seen(first) == 0
+            reg.upsert_paper(rec((Namespace.ARXIV, "2401.00001")), "test")
+            assert (seen(first), seen(second)) == (0, 1)
+        with reg.read() as again, reg.keep(), reg.read() as other:
+            assert {again, other} == {first, second}
+            assert seen(again) == seen(other) == 1  # the snapshot ended with its read
+            unread = again.execute("SELECT version FROM schema_migrations")
+            unread.fetchone()
+        with reg.read() as c, reg.read() as d:
+            assert again not in (c, d)  # it would still show the time of the unread query
+        with ThreadPoolExecutor(1) as pool:
+
+            def elsewhere() -> bool:
+                with reg.read() as c:
+                    return c in (first, second)
+
+            assert not pool.submit(elsewhere).result()
+    for c in (first, second):
+        with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+            c.execute("SELECT 1")
+
+
+def test_a_kept_connection_is_not_used_after_the_file_was_replaced(
+    reg: Registry, tmp_path: Path
+) -> None:
+    older = tmp_path / "older.sqlite3"
+    reg.backup_to(older)
+    reg.upsert_paper(rec((Namespace.ARXIV, "2401.00001")), "test")
+    with reg.keep():
         assert reg.resolve_paper("arxiv", "2401.00001")
-        with reg.read() as inner:
-            assert inner is outer
-            inner.execute("BEGIN")
-            inner.execute("SELECT 1 FROM papers").fetchone()
-            with reg.read() as newer:  # a snapshot is never handed to another reader
-                assert newer is not inner
-        assert not outer.in_transaction  # and ends with the read that took it
-        elsewhere: list[sqlite3.Connection] = []
-
-        def read_in_another_thread() -> None:
-            with reg.read() as c:
-                elsewhere.append(c)
-
-        thread = threading.Thread(target=read_in_another_thread)
-        thread.start()
-        thread.join()
-        assert elsewhere and elsewhere[0] is not outer
-    with pytest.raises(sqlite3.ProgrammingError, match="closed"):
-        outer.execute("SELECT 1")
-    with reg.read() as c:
-        assert c.execute("SELECT 1").fetchone()[0] == 1
+        for tail in ("-wal", "-shm"):
+            Path(f"{reg.path}{tail}").unlink(missing_ok=True)
+        older.replace(reg.path)
+        assert reg.resolve_paper("arxiv", "2401.00001") is None
 
 
 def test_a_registry_that_acts_for_another_user_never_borrows_a_connection(reg: Registry) -> None:
+    def uid(registry: Registry, owner: int | None = None) -> int:
+        with registry.read(owner) as c:
+            return int(c.execute("SELECT anrl_uid()").fetchone()[0])
+
     other = copy(reg)
     other.actor_uid = reg.actor_uid + 1
     for outer, inner in ((reg, other), (other, reg)):
-        with outer.read(), inner.read() as c:
-            assert c.execute("SELECT anrl_uid()").fetchone()[0] == inner.actor_uid
-            with outer.read() as c:
-                assert c.execute("SELECT anrl_uid()").fetchone()[0] == outer.actor_uid
-    with reg.read(), reg.read(other.actor_uid) as c:
-        assert c.execute("SELECT anrl_uid()").fetchone()[0] == other.actor_uid
-        with reg.read() as c:
-            assert c.execute("SELECT anrl_uid()").fetchone()[0] == reg.actor_uid
+        with outer.keep():
+            assert (uid(outer), uid(inner)) == (outer.actor_uid, inner.actor_uid)
+            with inner.keep():
+                assert (uid(outer), uid(inner)) == (outer.actor_uid, inner.actor_uid)
+            assert uid(outer) == outer.actor_uid
+    with reg.keep():
+        assert (uid(reg, other.actor_uid), uid(reg)) == (other.actor_uid, reg.actor_uid)
 
 
 def test_event_retry_after_paper_resolution(reg: Registry) -> None:

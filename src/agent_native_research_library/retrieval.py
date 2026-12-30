@@ -22,7 +22,8 @@ import threading
 import time
 import uuid
 from collections.abc import Callable, Iterable
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor, wait
+from functools import partial
 from itertools import zip_longest
 from typing import Any
 
@@ -146,6 +147,15 @@ def search_local(
     }
     limit = max(500 if level == "paper" else 200, top_k * 10)
     per_source = max(1, per_paper_cap)
+    ranking = partial(
+        search_index.lexical,
+        lib,
+        terms,
+        allowed,
+        limit=limit,
+        per_source=per_source,
+        weights=PASSAGE_WEIGHTS if level == "passage" else PAPER_WEIGHTS,
+    )
     remote: dict[str, Future[Any]] = {}
     answers: dict[str, Any] = {}
     remote_error: Exception | None = None
@@ -169,14 +179,11 @@ def search_local(
                     _nearest, lib, query, papers, limit=max(MAX_CANDIDATES_PER_LEG, cand)
                 )
         try:
-            rows, held, rarity = search_index.lexical(
-                lib,
-                terms,
-                allowed,
-                limit=limit,
-                per_source=per_source,
-                weights=PASSAGE_WEIGHTS if level == "passage" else PAPER_WEIGHTS,
-            )
+            with search_index.changes(lib) as changed:
+                rows, held, rarity = ranking()
+                wait(remote.values())
+                if remote and changed():  # what was removed meanwhile must not be served
+                    rows, held, rarity = ranking()
         except search_index.Unavailable as e:
             rows, held, rarity = [], {}, {}
             legs["lexical"] = {"status": "unavailable", "reason": e.reason}
@@ -191,9 +198,12 @@ def search_local(
                 legs[leg] = {"status": "error", "error": redact(str(exc))}
             except search_index.Unavailable as exc:
                 legs[leg] = {"status": "unavailable", "reason": exc.reason}
-    dense_hits: list[dict[str, Any]] = answers.get("dense", [])
+    dense_hits: list[dict[str, Any]] = []
     if "dense" in answers:
+        fingerprint_id, dense_hits = answers["dense"]
         legs["dense"]["count"] = len(dense_hits)
+    else:
+        fingerprint_id = (reg.get_dataset(name) or {}).get("fingerprint_id")
     by_vector: list[tuple[str, float]] = []
     if "paper_vectors" in answers:
         by_vector, missing = answers["paper_vectors"]
@@ -263,7 +273,7 @@ def search_local(
         found = len(set().union(*ranks.values()))
     if not results and not local_only and legs["dense"]["status"] == "skipped":
         note = "no indexed documents match filters"
-    out = _envelope(lib, name, query, level, results, legs, rarity, note=note)
+    out = _envelope(lib, name, fingerprint_id, query, level, results, legs, rarity, note=note)
     if level == "paper":
         out["truncated"] = found > len(results)  # more papers matched than top_k
     return out
@@ -295,7 +305,7 @@ def similar_papers(
     except search_index.Unavailable as e:
         raise LibraryError("not_indexed", f"the search index is unavailable ({e.reason})") from e
     results = [{"paper_id": p, "score": round(s, 4), "matches": []} for p, s in near]
-    env = _envelope(lib, lib.cfg.ragflow.primary_dataset, "", "paper", results, {}, {})
+    env = _envelope(lib, lib.cfg.ragflow.primary_dataset, None, "", "paper", results, {}, {})
     return {
         "paper_id": pid,
         "title": paper.get("title"),
@@ -379,15 +389,15 @@ def _dense(
     cand: int,
     *,
     restricted: bool,
-) -> list[dict[str, Any]]:
-    """The chunk vector ranking of RAGFlow among ``docs``."""
-    dataset_id = lib.ensure_dataset(name)["ragflow_id"]
+) -> tuple[str | None, list[dict[str, Any]]]:
+    """The fingerprint of the dataset, and the chunk vector ranking of RAGFlow among ``docs``."""
+    dataset = lib.ensure_dataset(name)
     # RAGFlow refuses a window below the page size with code 102. A larger one only costs time in
     # the whole dataset; among a few documents its approximate search misses hits below 64.
     window = max(RERANK_CANDIDATES, cand) if restricted else cand
     data = lib.ragflow().retrieve(
         dense_question(query),
-        [dataset_id],
+        [dataset["ragflow_id"]],
         page_size=cand,
         keywords_similarity_weight=0.0,
         document_ids=list(docs) if restricted else None,
@@ -412,7 +422,7 @@ def _dense(
                 "legs": {"dense": {"rank": rank, "similarity": c.get("vector_similarity")}},
             }
         )
-    return hits
+    return dataset["fingerprint_id"], hits
 
 
 def _nearest(
@@ -605,6 +615,7 @@ def _paper_results(
 def _envelope(
     lib: Library,
     name: str,
+    fingerprint_id: str | None,
     query: str,
     level: str,
     results: list[dict[str, Any]],
@@ -617,8 +628,7 @@ def _envelope(
     shown = [m for r in results for m in r.get("matches", [r])]
     unlabelled = [m["chunk_id"] for m in shown if m.get("dataset") and not m["section"]]
     sections = search_index.chunk_sections(lib, unlabelled) if unlabelled else {}
-    with lib.registry.read():
-        ds = lib.registry.get_dataset(name) or {}
+    with lib.registry.keep():
         papers = {
             pid: lib.registry.get_paper(pid) or {} for pid in {r["paper_id"] for r in results}
         }
@@ -653,7 +663,7 @@ def _envelope(
         "level": level,
         "dataset": name,
         "model": MODEL_ID if lib.cfg.ragflow.enabled else None,
-        "fingerprint_id": ds.get("fingerprint_id") if lib.cfg.ragflow.enabled else None,
+        "fingerprint_id": fingerprint_id if lib.cfg.ragflow.enabled else None,
         "method": "reciprocal rank fusion of SPECTER3 vector and local BM25 ranks"
         if lib.cfg.ragflow.enabled
         else "local BM25 rank",

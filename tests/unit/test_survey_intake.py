@@ -7,7 +7,13 @@ from typing import Any
 
 import pytest
 
-from agent_native_research_library import annotations, progress, service, survey_intake
+from agent_native_research_library import (
+    annotations,
+    maintenance,
+    progress,
+    service,
+    survey_intake,
+)
 from agent_native_research_library.library import Library
 from agent_native_research_library.worker import Worker
 from tests.conftest import FakeRagflow, make_pdf
@@ -141,6 +147,22 @@ def test_racing_duplicate_submissions_and_project_attribution(lib: Library) -> N
             "first",
             "second",
         }
+
+
+def test_an_accepted_original_survives_a_submission_within_an_unread_query(
+    lib: Library, fake_rf: FakeRagflow
+) -> None:
+    doc = item(lib)
+    later = dict(doc, item_id="later", path=None, media_type=None, note=None)
+    with lib.registry.read() as c, ThreadPoolExecutor(1) as pool:
+        unread = c.execute("SELECT version FROM schema_migrations")  # shows the state of now
+        unread.fetchone()
+        accepted = pool.submit(survey_intake.submit_survey, lib, "S1", "p", [doc]).result()
+        assert accepted["items"][0]["status"] == "accepted"
+        Path(doc["path"]).unlink()
+        survey_intake.submit_survey(lib, "S2", "p", [later])
+        unread.close()
+    assert maintenance.verify_archive(lib)["ok"]
 
 
 def test_quota_counts_pending_bytes_and_refuses_symlink_escape(

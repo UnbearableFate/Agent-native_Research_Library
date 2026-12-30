@@ -353,8 +353,8 @@ def submit_survey(
     notes._plain("project", project, required=True)
     if not 1 <= len(items) <= 250:
         raise LibraryError("invalid_argument", "submit between 1 and 250 items")
-    with lib.registry.read() as conn:  # open for all items: no checkpoint after each of them
-        with _inbox(lib) as inbox:
+    with lib.registry.keep():
+        with _inbox(lib) as inbox, lib.registry.read() as conn:
             _collect(inbox, conn)
         receipts = [_receive(lib, submission_id, project, raw) for raw in items]
     return {"submission_id": submission_id, "items": receipts}

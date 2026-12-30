@@ -88,5 +88,10 @@ def test_racing_scouts_keep_one_version_per_digest_and_surface_the_conflict(
     assert snap["totals_in_page"]["integrity"] == {"ok": 4 - expected, "byte_conflict": expected}
 
     with lib.registry.read() as c:
-        fetched = c.execute("SELECT task_id FROM observations WHERE action='fetched'").fetchall()
-    assert sorted(r["task_id"] for r in fetched) == [f"R1/RQ1/{s}" for s in sorted(items)]
+        fetched = c.execute(
+            "SELECT o.project, o.task_id, v.version_id FROM observations o JOIN versions v "
+            "USING(version_id) WHERE o.action='fetched' AND v.digest IS NOT NULL"
+        ).fetchall()
+    assert sorted(map(tuple, fetched)) == [
+        ("domain-b.gate-c", f"R1/RQ1/{s}", status[s]["version_id"]) for s in sorted(items)
+    ]

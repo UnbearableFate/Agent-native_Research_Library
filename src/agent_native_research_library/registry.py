@@ -197,7 +197,7 @@ class Registry:
         written since: what was checked and copied is what changes."""
         self.actor_uid = os.getuid()
         self.path = path
-        self._reading = threading.local()  # .outer: whose outermost ``read``, and its connection
+        self._kept = threading.local()  # .value: whose ``keep``, of which file, idle connections
         if upgrade is None:
             path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             check_registry(path)
@@ -234,28 +234,59 @@ class Registry:
 
     @contextmanager
     def read(self, owner_uid: int | None = None) -> Iterator[sqlite3.Connection]:
-        """A connection for queries, each of which sees what is committed by then. A ``read``
-        within another one of the same thread shares its connection, unless that one holds a
-        snapshot (``BEGIN``): wrap an operation of many reads in one to open the file once."""
-        by, outer = getattr(self._reading, "outer", (None, None))
-        # ``by``: a copy of this registry may act for another user, whom its connection names
-        if owner_uid is None and by is self and outer and not outer.in_transaction:
-            try:
-                yield outer
-            finally:
-                outer.rollback()  # a snapshot taken by this read ends with it
-            return
-        conn = self._connect()
+        """A connection for queries, each of which sees what is committed by then."""
+        by, file, idle = getattr(self._kept, "value", None) or (None, None, None)
+        # a copy of this registry may act for another user, whom its connections name
+        if by is not self or owner_uid is not None or self._file() != file:
+            idle = None
+        conn = idle.pop() if idle else self._connect()
         try:
             if owner_uid is not None:
                 conn.execute("PRAGMA query_only=ON")
                 conn.create_function("anrl_uid", 0, lambda: owner_uid)
-            else:
-                self._reading.outer = (self, conn)
             yield conn
         finally:
-            self._reading.outer = (by, outer)
-            conn.close()
+            if idle is not None and self._finished(conn):
+                idle.append(conn)
+            else:
+                conn.close()
+
+    @contextmanager
+    def keep(self) -> Iterator[None]:
+        """Leave the connections of this thread's reads open until the block ends. Later reads
+        take them over, one read at a time, so an operation of many reads opens the file once.
+        Its writes also cost less: SQLite makes a checkpoint, with an fsync, whenever the last
+        connection to a WAL database closes."""
+        before = getattr(self._kept, "value", None)
+        if before and before[0] is self:
+            yield
+            return
+        file, idle = self._file(), [self._connect()]
+        self._kept.value = (self, file, idle)
+        try:
+            yield
+        finally:
+            self._kept.value = before
+            for conn in idle:
+                conn.close()
+
+    def _file(self) -> tuple[int, int] | None:
+        """Which file the path names now: a restored registry is another one."""
+        try:
+            found = os.stat(self.path)
+        except FileNotFoundError:
+            return None
+        return found.st_dev, found.st_ino
+
+    def _finished(self, conn: sqlite3.Connection) -> bool:
+        """End the transaction of a connection, and tell whether its queries are done too. One
+        that is not read to its end holds the state of the time it began."""
+        conn.rollback()
+        try:  # SQLite refuses to replace a function while a query is open
+            conn.create_function("anrl_uid", 0, lambda: self.actor_uid)
+        except sqlite3.OperationalError:
+            return False
+        return True
 
     @contextmanager
     def write(
@@ -398,11 +429,15 @@ class Registry:
     def withdrawn(self, paper_id: str) -> str | None:
         """Why a source says this paper is withdrawn; None while it stands."""
         with self.read() as c:
-            r = c.execute(
-                "SELECT x.reason FROM identifiers i JOIN withdrawals x USING(namespace,value) "
-                "WHERE i.paper_id=? ORDER BY x.observed_at,x.namespace,x.value",
-                (paper_id,),
-            ).fetchone()
+            return self._withdrawn(c, paper_id)
+
+    @staticmethod
+    def _withdrawn(c: sqlite3.Connection, paper_id: str) -> str | None:
+        r = c.execute(
+            "SELECT x.reason FROM identifiers i JOIN withdrawals x USING(namespace,value) "
+            "WHERE i.paper_id=? ORDER BY x.observed_at,x.namespace,x.value",
+            (paper_id,),
+        ).fetchone()
         return str(r[0]) if r else None
 
     @staticmethod
@@ -750,7 +785,7 @@ class Registry:
                 (paper_id,),
             ).fetchall()
             cleared = self._standing(c, (f"{r['namespace']}:{r['value']}" for r in idents))
-            withdrawn = self.withdrawn(paper_id)
+            withdrawn = self._withdrawn(c, paper_id)
         d = dict(p)
         d["dates"] = [dict(r) for r in date_rows]
         d["authors"] = json.loads(d.pop("authors_json") or "[]")

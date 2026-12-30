@@ -276,7 +276,7 @@ def cycle(lib: Library) -> None:
         return
     for run in scheduled:
         try:
-            with lib.registry.read():  # shared by the many reads of a turn
+            with lib.registry.keep():
                 attach(lib, run)[0].tick()
         except Exception as exc:
             # Never log private handles, queries, paths or credential-bearing exception text.

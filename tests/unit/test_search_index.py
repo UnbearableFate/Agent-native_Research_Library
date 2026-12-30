@@ -9,6 +9,7 @@ import contextlib
 import hashlib
 import json
 import sqlite3
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -368,6 +369,40 @@ def test_a_document_no_longer_indexed_is_never_served_and_is_dropped(
     assert result["paper_id"]
 
 
+@pytest.mark.parametrize("answer", ["nothing", "outage"])
+def test_text_removed_while_ragflow_answers_is_not_served(
+    lib: Library, fake_rf: FakeRagflow, monkeypatch: pytest.MonkeyPatch, answer: str
+) -> None:
+    result = indexed(lib, pdf_of("Text."), "arxiv:2402.10005v1")
+    local, removed = search_index.lexical, threading.Event()
+    ranked = threading.Event()
+
+    def ranking(*a: Any, **k: Any) -> Any:
+        found = local(*a, **k)
+        ranked.set()
+        return found
+
+    def retrieve(*a: Any, **k: Any) -> dict[str, Any]:
+        assert ranked.wait(10)
+        [row] = lib.registry.index_documents_for_version(result["version_id"])
+        lib.registry.drop_index_documents([row["id"]])
+        assert search_index.sync(lib, vectors=False)["documents"]["removed"] == 1
+        removed.set()
+        if answer == "outage":
+            raise RagflowError("offline", retryable=True)
+        return {"chunks": []}
+
+    monkeypatch.setattr(search_index, "lexical", ranking)
+    monkeypatch.setattr(fake_rf, "retrieve", retrieve)
+    if answer == "outage":  # nothing local is left to serve instead
+        with pytest.raises(LibraryError) as e:
+            retrieval.search_local(lib, "chunk")
+        assert e.value.code == "ragflow_unavailable"
+    else:
+        assert retrieval.search_local(lib, "chunk")["results"] == []
+    assert removed.is_set()
+
+
 def test_backfill_never_caches_chunks_of_a_dataset_that_is_not_ours(
     lib: Library, fake_rf: FakeRagflow
 ) -> None:
@@ -657,6 +692,23 @@ def test_a_writer_whose_entry_changes_meanwhile_indexes_the_new_one(
     monkeypatch.setattr(search_index, "publication_of", changing)
     assert search_index.index_native(lib, digest, "t") == "indexed"
     assert len(seen) == 2 and rows(lib) == 1  # rolled back once, then committed
+
+
+def test_a_sync_reports_what_another_one_removed_meanwhile(
+    lib: Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ingest(lib, pdf_of("The quillwort line."), "arxiv:2402.10011v1")
+    real, reset = search_index.publication_of, []
+
+    def slow(lib_: Library, digest: str) -> str | None:
+        if not reset:
+            reset.append(digest)
+            search_index.sync(lib, rebuild=True, limit=0)
+        return real(lib_, digest)
+
+    monkeypatch.setattr(search_index, "publication_of", slow)
+    assert search_index.sync(lib)["native"]["pending"] == 1 and rows(lib) == 0
+    assert search_index.sync(lib)["native"]["updated"] == 1 and rows(lib) == 1
 
 
 def test_a_partial_entry_is_repaired_by_ordinary_sync(lib: Library) -> None:
