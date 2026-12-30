@@ -255,11 +255,7 @@ def save_claims(
             )
         proposal_rev: int | None = None
         if prop is not None:
-            last = c.execute(
-                "SELECT revision, text FROM novelty_proposals WHERE owner_uid=anrl_uid() AND project=? AND proposal_id=? "
-                "ORDER BY revision DESC LIMIT 1",
-                (proj, pid),
-            ).fetchone()
+            last = _latest_proposal(c, proj, pid)
             if last is not None and last["text"] == prop:
                 proposal_rev = last["revision"]
             else:
@@ -275,6 +271,14 @@ def save_claims(
         "claims": results,
         "proposal_revision": proposal_rev,
     }
+
+
+def _latest_proposal(c: Any, project: str, pid: str) -> Any:
+    return c.execute(
+        "SELECT revision, text, created_at FROM novelty_proposals WHERE owner_uid=anrl_uid() AND project=? "
+        "AND proposal_id=? ORDER BY revision DESC LIMIT 1",
+        (project, pid),
+    ).fetchone()
 
 
 def _latest_claims(
@@ -354,19 +358,12 @@ def _locator(value: Any, basis: str) -> dict[str, Any]:
     return out
 
 
-def _fulltext_version(
-    lib: Library, paper: dict[str, Any], version_id: str | None
-) -> tuple[str, str]:
+def _fulltext_version(paper: dict[str, Any], version_id: str | None) -> tuple[str, str]:
     """The version a ``fulltext`` excerpt belongs to, with the reason: the one given
     (``pinned``), else the one an unpinned ``read_paper`` reads (the newest archived edition)."""
-    versions = {v["version_id"]: v for v in paper["versions"]}
     archived = [v for v in paper["versions"] if v.get("digest")]
     if version_id is not None:
-        if version_id not in versions:
-            raise LibraryError(
-                "not_found", f"version {version_id} does not belong to paper {paper['paper_id']}"
-            )
-        if not versions[version_id].get("digest"):
+        if version_id not in {v["version_id"] for v in archived}:
             raise LibraryError(
                 "basis_unsupported",
                 f"version {version_id} has no archived PDF; basis=fulltext is not possible",
@@ -429,9 +426,7 @@ def save_evidence(
         _check_claim_revision(c, proj, cid, expected_claim_revision)
     if version_id is not None and version_id not in {v["version_id"] for v in paper["versions"]}:
         raise LibraryError("not_found", f"version {version_id} does not belong to paper {pid}")
-    vid, selection = (
-        _fulltext_version(lib, paper, version_id) if basis == "fulltext" else (None, None)
-    )
+    vid, selection = _fulltext_version(paper, version_id) if basis == "fulltext" else (None, None)
 
     state = "not_applicable" if form == "paraphrase" else "pending"
     with reg.write() as c:  # find-or-insert in one transaction: a retry never duplicates the row
@@ -468,9 +463,7 @@ def save_evidence(
                 ),
             )
     if form == "verbatim":  # never raises: a failed check leaves it pending
-        cache = IndexCache(
-            lib, mode=mode, deadline_s=None if mode == "local_only" else CHECKPOINT_DEADLINE_S
-        )
+        cache = IndexCache(lib, mode=mode, deadline_s=CHECKPOINT_DEADLINE_S)
         verify_evidence_row(lib, evidence_id, cache=cache)
     row = _evidence_row(lib, evidence_id)
     out = {
@@ -657,13 +650,12 @@ def verify_pending(
     (after native text is published) and only a match changes them. ``evidence_mode`` and
     ``deadline_s`` are those of ``IndexCache``. Verified rows are never checked again."""
     mode = check_mode(evidence_mode)
-    wanted = [st for st in states if st in ("pending", "not_found")] or ["pending"]
     sql = (
         "SELECT evidence_id, COALESCE(version_id,'') AS vkey, created_at, quote_checked_at, "  # noqa: S608 -- placeholders only
-        f"quote_detail_json FROM novelty_evidence WHERE quote_state IN ({','.join('?' * len(wanted))}) "
+        f"quote_detail_json FROM novelty_evidence WHERE quote_state IN ({','.join('?' * len(states))}) "
         "AND form='verbatim' AND (quote_state='pending' OR basis='fulltext')"
     )
-    args: list[Any] = list(wanted)
+    args: list[Any] = list(states)
     if project:
         sql += " AND owner_uid=anrl_uid() AND project=?"
         args.append(project_label(project))
@@ -671,8 +663,8 @@ def verify_pending(
         sql += " AND version_id=?"
         args.append(version_id)
     if claim_ids is not None:
-        sql += f" AND claim_id IN ({','.join('?' * len(claim_ids))})" if claim_ids else " AND 0"
-        args += list(claim_ids)
+        sql += f" AND claim_id IN ({','.join('?' * len(claim_ids))})"
+        args += claim_ids
     cursor = _cursor(after)
     cap = None if limit is None else max(1, min(int(limit), 100_000))
     counts: dict[str, int] = {}
@@ -753,19 +745,13 @@ def _recheck(
             claim_ids=claim_ids,
             backoff_s=RECHECK_BACKOFF_S,
             evidence_mode=mode,
-            deadline_s=None if mode == "local_only" else CHECKPOINT_DEADLINE_S,
+            deadline_s=CHECKPOINT_DEADLINE_S,
         )
     except Exception:  # noqa: BLE001
         log.warning("re-check of pending evidence failed", exc_info=True)
 
 
 # -- assessments & reviews -------------------------------------------------------------------------------
-def _bounds(value: str, precision: str) -> tuple[str, str]:
-    """The first and last day a (possibly partial) date can stand for."""
-    first = {"year": f"{value}-01-01", "month": f"{value}-01"}.get(precision, value)
-    return first, latest_possible(value, precision)
-
-
 def _elided(detail_json: str | None) -> bool:
     """Whether a verified quote matched only as separate parts (it contains an ellipsis)."""
     return bool((json.loads(detail_json or "null") or {}).get("elided_parts"))
@@ -777,15 +763,14 @@ def _assessment_warnings(
     cid: str,
     claim_revision: int,
     verdict: str,
-    closest: str | None,
+    closest: dict[str, Any] | None,
     cutoff: str,
     owner_uid: int | None = None,
 ) -> list[str]:
     """What the facts recorded by the owner of the assessment do not support for this verdict.
     Computed from the records (windows, source status, claim revision, quote checks, dates),
-    never from labels."""
-    reg = lib.registry
-    with reg.read(owner_uid) as c:
+    never from labels. ``closest`` is the record of the closest paper."""
+    with lib.registry.read(owner_uid) as c:
         ev = c.execute(
             "SELECT basis, form, quote_state, quote_detail_json, paper_id, claim_revision, "
             "legacy_key FROM novelty_evidence WHERE owner_uid=anrl_uid() AND project=? AND claim_id=?",
@@ -805,15 +790,16 @@ def _assessment_warnings(
             else []
         )
     # imported rows are unverified paraphrases and rows of an older revision describe another claim
-    mine_all = [e for e in ev if e["paper_id"] == closest] if closest else []
     current = [e for e in ev if e["legacy_key"] is None and e["claim_revision"] == claim_revision]
     warnings: list[str] = []
     if verdict in ("prior_art", "partial_overlap") and closest:
-        mine = [e for e in current if e["paper_id"] == closest]
+        pid = closest["paper_id"]
+        mine = [e for e in current if e["paper_id"] == pid]
         if not mine:
+            others = any(e["paper_id"] == pid for e in ev)
             warnings.append(
                 "no recorded evidence for the closest paper on this claim revision"
-                + (" (only imported rows or rows of an earlier revision exist)" if mine_all else "")
+                + (" (only imported rows or rows of an earlier revision exist)" if others else "")
             )
         else:
             if all(e["basis"] == "abstract" for e in mine):
@@ -834,53 +820,47 @@ def _assessment_warnings(
                 warnings.append(
                     "some excerpts of the closest paper were not found in its parsed text"
                 )
-        if reason := reg.withdrawn(closest):
-            warnings.append(f"the closest paper is withdrawn: {reason}")
-        paper = reg.get_paper(closest) or {}
-        fp = paper.get("first_public_date")
+        if closest["withdrawn"]:
+            warnings.append(f"the closest paper is withdrawn: {closest['withdrawn']}")
+        fp = closest["first_public_date"]
         if not fp:
             warnings.append(
                 "the closest paper's first public date is unknown; it cannot be shown to precede "
                 f"the cut-off {cutoff}"
             )
         else:
-            prec = paper.get("first_public_precision") or "day"
-            earliest, latest = _bounds(fp, prec)
+            prec = closest["first_public_precision"] or "day"
+            earliest = {"year": f"{fp}-01-01", "month": f"{fp}-01"}.get(prec, fp)
             if earliest > cutoff:
                 warnings.append(
                     f"the closest paper's first public date ({fp}) is after the cut-off {cutoff}"
                 )
-            elif latest > cutoff:
+            elif latest_possible(fp, prec) > cutoff:
                 warnings.append(
                     f"the closest paper's first public date ({fp}, {prec} precision) may fall "
                     f"after the cut-off {cutoff}"
                 )
     if verdict == "no_equivalent_found":
         answered = [r for r in runs if r["sources_ok"]]
-        host = [r for r in runs if r["mode"] == "host"]
-        if host:
-            answered = [r for r in host if r["sources_ok"]]
-            if any(r["sources_failed"] for r in host):
-                warnings.append(
-                    "host search failed or not run for one or more sources; check receipts"
-                )
-            year = int(cutoff[:4])
-            if not any(
-                r["last_purpose"] == "window"
-                and r["window_from"] is not None
-                and r["window_from"] <= year - 1
-                and (r["window_to"] or year) == year
-                for r in answered
-            ):
-                warnings.append("no answered recent two-year window reaching the cut-off")
+        year = int(cutoff[:4])
+        if any(r["sources_failed"] for r in runs):
+            warnings.append("host search failed or not run for one or more sources; check receipts")
+        if runs and not any(
+            r["last_purpose"] == "window"
+            and r["window_from"] is not None
+            and r["window_from"] <= year - 1
+            and (r["window_to"] or year) == year
+            for r in answered
+        ):
+            warnings.append("no answered recent two-year window reaching the cut-off")
         if not answered:
             warnings.append(
                 "no online search in which at least one source answered is recorded for this claim"
             )
         elif not any(
-            (r["mode"] != "host" or r["last_purpose"] == "unbounded")
+            r["last_purpose"] == "unbounded"
             and r["window_from"] is None
-            and (r["window_to"] is None or r["window_to"] >= int(cutoff[:4]))
+            and (r["window_to"] is None or r["window_to"] >= year)
             for r in answered
         ):
             warnings.append(
@@ -922,13 +902,9 @@ def save_assessment(
     with reg.read() as c:
         _check_claim_revision(c, proj, cid, expected_claim_revision)
     closest = lib.resolve_paper_id(closest_paper_id) if closest_paper_id else None
-    if closest and reg.get_paper(closest) is None:
-        raise LibraryError("not_found", f"unknown paper {closest_paper_id}")
     if verdict in ("prior_art", "partial_overlap") and closest is None:
         raise LibraryError("invalid_argument", f"verdict {verdict} needs closest_paper_id")
-    loc: dict[str, Any] = {}
-    if locator:
-        loc = _locator(locator, "abstract")
+    loc = _locator(locator or None, "abstract")
     cov = _strings("covered", covered, max_items=20, max_len=500)
     rem = _strings("remaining", remaining, max_items=20, max_len=500)
     unk = _strings("unknown", unknown, max_items=20, max_len=500)
@@ -936,22 +912,16 @@ def save_assessment(
     gaps = _text("coverage_gaps", coverage_gaps, max_len=2000, required=False)
 
     _recheck(lib, proj, [cid], mode)  # quotes that were waiting for text are checked first
-    warnings = _assessment_warnings(
-        lib, proj, cid, expected_claim_revision, verdict, closest, cutoff
-    )
+    paper = reg.get_paper(closest) if closest else None
+    warnings = _assessment_warnings(lib, proj, cid, expected_claim_revision, verdict, paper, cutoff)
 
     aid = new_id()
     with reg.write() as c:
         _check_claim_revision(c, proj, cid, expected_claim_revision)
-        rev = (
-            (
-                c.execute(
-                    "SELECT COALESCE(MAX(revision),0) FROM novelty_assessments WHERE owner_uid=anrl_uid() AND project=? AND claim_id=?",
-                    (proj, cid),
-                ).fetchone()[0]
-            )
-            + 1
-        )
+        rev = c.execute(
+            "SELECT COALESCE(MAX(revision),0)+1 FROM novelty_assessments WHERE owner_uid=anrl_uid() AND project=? AND claim_id=?",
+            (proj, cid),
+        ).fetchone()[0]
         c.execute(
             "INSERT INTO novelty_assessments (assessment_id,project,claim_id,claim_revision,revision,"
             "verdict,closest_paper_id,locator_json,covered_json,remaining_json,unknown_json,"
@@ -986,6 +956,17 @@ def save_assessment(
         "verdict": verdict,
         "warnings": warnings,
     }
+
+
+def _latest_assessments(c: Any, project: str, claim_ids: list[str]) -> list[dict[str, Any]]:
+    marks = ",".join("?" * len(claim_ids))
+    rows = c.execute(
+        f"SELECT * FROM novelty_assessments a WHERE owner_uid=anrl_uid() AND project=? AND claim_id IN ({marks}) "  # noqa: S608
+        "AND revision=(SELECT MAX(revision) FROM novelty_assessments x WHERE x.owner_uid=a.owner_uid "
+        "AND x.project=a.project AND x.claim_id=a.claim_id) ORDER BY claim_id",
+        (project, *claim_ids),
+    )
+    return [dict(r) for r in rows]
 
 
 def _family(name: str | None, field: str) -> str | None:
@@ -1170,15 +1151,9 @@ def _proposal_index(c: Any, project: str) -> list[dict[str, Any]]:
         rev = scope["proposal_revision"] or None
         claim_ids = list(scope["claim_revisions"])
         verdicts = {
-            r["claim_id"]: r["verdict"]
-            for r in c.execute(
-                "SELECT a.claim_id, a.verdict, a.claim_revision FROM novelty_assessments a WHERE a.owner_uid=anrl_uid() AND a.project=? AND "
-                "a.claim_id IN (SELECT claim_id FROM novelty_claims WHERE owner_uid=anrl_uid() AND project=? AND "
-                "proposal_id=?) AND a.revision=(SELECT MAX(revision) FROM novelty_assessments x "
-                "WHERE x.owner_uid=a.owner_uid AND x.project=a.project AND x.claim_id=a.claim_id)",
-                (project, project, pid),
-            )
-            if r["claim_revision"] == scope["claim_revisions"].get(r["claim_id"])
+            a["claim_id"]: a["verdict"]
+            for a in _latest_assessments(c, project, claim_ids)
+            if a["claim_revision"] == scope["claim_revisions"][a["claim_id"]]
         }
         reviews, _ = _review_history(c, project, pid, scope)
         review = next((r for r in reviews if r["stands"]), None)
@@ -1229,38 +1204,24 @@ def get_novelty_state(
         claims = _latest_claims(c, proj, pid)
         ids = sorted(claims)
         marks = ",".join("?" * len(ids))
-        in_claims = f"claim_id IN ({marks})" if ids else "0"
-        prop = c.execute(
-            "SELECT revision, text, created_at FROM novelty_proposals WHERE owner_uid=anrl_uid() AND project=? "
-            "AND proposal_id=? ORDER BY revision DESC LIMIT 1",
-            (proj, pid),
-        ).fetchone()
+        prop = _latest_proposal(c, proj, pid)
         ev_rows = [
             dict(r)
             for r in c.execute(
-                f"SELECT * FROM novelty_evidence WHERE owner_uid=anrl_uid() AND project=? AND ({in_claims} OR "  # noqa: S608
+                f"SELECT * FROM novelty_evidence WHERE owner_uid=anrl_uid() AND project=? AND (claim_id IN ({marks}) OR "  # noqa: S608
                 "(claim_id IS NULL AND ?='')) ORDER BY created_at, rowid",
                 (proj, *ids, pid),
             )
         ]
-        ass = [
-            dict(r)
-            for r in c.execute(
-                f"SELECT * FROM novelty_assessments WHERE owner_uid=anrl_uid() AND project=? AND {in_claims} AND revision=("  # noqa: S608
-                "SELECT MAX(revision) FROM novelty_assessments x WHERE x.owner_uid=anrl_uid() AND x.project=novelty_assessments.project "
-                "AND x.claim_id=novelty_assessments.claim_id) ORDER BY claim_id",
-                (proj, *ids),
-            )
-        ]
+        ass = _latest_assessments(c, proj, ids)
         queries = query_ledger(c, proj, claim_ids=set(ids), include_unattributed=pid == "")
         index = _proposal_index(c, proj)
         reviews, review_issues = _review_history(c, proj, pid, _review_scope(c, proj, pid))
     evidence: list[dict[str, Any]] = []
     unattached: dict[str, dict[str, Any]] = {}
-    papers: dict[str, dict[str, Any]] = {}
+    named = {e["paper_id"] for e in ev_rows} | {a["closest_paper_id"] for a in ass}
+    papers = {x: reg.get_paper(x) or {} for x in named if x}
     for e in ev_rows:
-        if e["paper_id"] not in papers:
-            papers[e["paper_id"]] = reg.get_paper(e["paper_id"]) or {}
         paper = papers[e["paper_id"]]
         if e["legacy_key"] and e["claim_id"] is None:
             # imported rows that belong to no claim yet are summarised: one line per paper
@@ -1288,7 +1249,7 @@ def get_novelty_state(
             continue
         archived = edition_order([v for v in paper.get("versions", []) if v.get("digest")])
         flags: list[str] = []
-        latest = claims.get(e["claim_id"]) if e["claim_id"] else None
+        latest = claims.get(e["claim_id"])
         if (
             latest is not None
             and e["claim_revision"] is not None
@@ -1382,14 +1343,12 @@ def get_novelty_state(
                     a["claim_id"],
                     a["claim_revision"],
                     a["verdict"],
-                    a["closest_paper_id"],
+                    papers.get(a["closest_paper_id"]),
                     a["cutoff_date"],
                     owner_uid,
-                )
-                if a["claim_id"] in claims
-                else json.loads(a["warnings_json"]),
+                ),
                 "warnings_at_save": json.loads(a["warnings_json"]),
-                "stale": (claims.get(a["claim_id"]) or {}).get("revision", 0) > a["claim_revision"],
+                "stale": claims[a["claim_id"]]["revision"] > a["claim_revision"],
             }
             for a in ass
         ],
@@ -1503,11 +1462,7 @@ def export_review_packet(
     _recheck(lib, proj, own_ids, mode)
     with reg.read() as c:
         claims = _latest_claims(c, proj, pid)
-        prop = c.execute(
-            "SELECT text, revision FROM novelty_proposals WHERE owner_uid=anrl_uid() AND project=? AND proposal_id=? "
-            "ORDER BY revision DESC LIMIT 1",
-            (proj, pid),
-        ).fetchone()
+        prop = _latest_proposal(c, proj, pid)
         ev = [
             dict(r)
             for r in c.execute(
@@ -1546,10 +1501,7 @@ def export_review_packet(
         for cond in cl["conditions"]:
             lines.append(f"  - condition: {cond}")
     lines += ["", "## Candidate papers and evidence"]
-    papers: dict[str, dict[str, Any]] = {}
-    for e in ev:
-        if e["claim_id"] in claims:
-            papers.setdefault(e["paper_id"], reg.get_paper(e["paper_id"]) or {})
+    papers = {x: reg.get_paper(x) or {} for x in dict.fromkeys(e["paper_id"] for e in ev)}
     for p in papers.values():
         lines.append(f"- {_paper_line(p)}")
     for cid in claims:
@@ -1558,7 +1510,7 @@ def export_review_packet(
         if not mine:
             lines.append("(none recorded)")
         for e in mine:
-            p = papers.get(e["paper_id"], {})
+            p = papers[e["paper_id"]]
             loc = (
                 ", ".join(f"{k} {v}" for k, v in json.loads(e["locator_json"]).items())
                 or "no location"
@@ -1588,7 +1540,7 @@ def export_review_packet(
         "proposal_id": pid,
         "claims": len(claims),
         "papers": len(papers),
-        "evidence": sum(1 for e in ev if e["claim_id"] in claims),
+        "evidence": len(ev),
         "excludes": "verdicts, session conclusions and model-written notes"
         + ("" if include_proposal else "; the proposal text"),
         "contains_proposal": bool(prop) and include_proposal,
@@ -1635,18 +1587,10 @@ def _report_part(lib: Library, proj: str, pid: str, mode: str) -> dict[str, Any]
     """Table rows, coverage lines and warnings of one proposal, from the records only."""
     state = get_novelty_state(lib, proj, pid, evidence_mode=mode)
     reg = lib.registry
-    ids = [cl["claim_id"] for cl in state["claims"]]
     with reg.read() as c:
-        ass = {
-            a["claim_id"]: dict(a)
-            for a in c.execute(
-                f"SELECT * FROM novelty_assessments WHERE owner_uid=anrl_uid() AND project=? AND claim_id IN "  # noqa: S608
-                f"({','.join('?' * len(ids))}) AND revision=(SELECT MAX(revision) "
-                "FROM novelty_assessments x WHERE x.owner_uid=anrl_uid() AND x.project=novelty_assessments.project AND "
-                "x.claim_id=novelty_assessments.claim_id)",
-                (proj, *ids),
-            )
-        }
+        latest = _latest_assessments(c, proj, [cl["claim_id"] for cl in state["claims"]])
+    ass = {a["claim_id"]: a for a in latest}
+    warned = {a["claim_id"]: a["warnings"] for a in state["assessments"]}
     rows: list[list[str]] = []
     warnings: list[str] = []
     for cl in state["claims"]:
@@ -1670,8 +1614,7 @@ def _report_part(lib: Library, proj: str, pid: str, mode: str) -> dict[str, Any]
         rows.append(
             [cl["claim_id"], a["verdict"], _paper_line(paper) if paper else "", loc, cov, rem]
         )
-        current = next((x for x in state["assessments"] if x["claim_id"] == cl["claim_id"]), None)
-        for w in current["warnings"] if current else json.loads(a["warnings_json"]):
+        for w in warned.get(cl["claim_id"], json.loads(a["warnings_json"])):
             warnings.append(f"{cl['claim_id']}: {w}")
     revisions = {cl["claim_id"]: cl["revision"] for cl in state["claims"]}
     ass = {k: a for k, a in ass.items() if a["claim_revision"] == revisions[k]}
@@ -1747,7 +1690,7 @@ def _report_part(lib: Library, proj: str, pid: str, mode: str) -> dict[str, Any]
             + ")"
         )
     warnings += [f"search failed, not searched there: {f}" for f in failed]
-    return {"rows": rows, "coverage": lines, "warnings": warnings, "index": state["proposals"]}
+    return {"rows": rows, "coverage": lines, "warnings": warnings}
 
 
 def _cell(text: str) -> str:
