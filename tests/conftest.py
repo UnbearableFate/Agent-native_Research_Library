@@ -269,7 +269,7 @@ def _no_service_config(
 @pytest.fixture(autouse=True)
 def _no_real_network(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
     """Unit/contract tests must never reach the internet (respx intercepts above the socket)."""
-    if request.node.get_closest_marker("live") or request.node.get_closest_marker("gpu"):
+    if request.node.get_closest_marker("live"):
         return
     import ipaddress
     import socket
