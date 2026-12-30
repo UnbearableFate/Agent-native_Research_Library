@@ -20,12 +20,12 @@ The report is `gpt-6.3-astra_b1bbc3f_261230-1720.md`. The fixes are in `84f10f1`
 
 | Finding | Answer |
 |---|---|
-| 1. Kept file identity | Fixed for the inbox: `_collect` always asks a new connection opened under the lock. Two switches of the file within one open can still give another read the wrong file until the block ends. |
+| 1. Kept file identity | Fixed in part, for the inbox: `_collect` always asks a new connection opened under the lock. Two switches of the file within one open can still give another read the wrong file until the block ends. |
 | 2, 3. Index deleted, replaced or rebuilt during a search | Fixed. All of these lead to a second ranking. |
 | 4. Fingerprint in an outage | Fixed. It comes from the snapshot that chose the scope. |
 | 5. Late dense hit of a removed document | Older than this work, not changed. |
 | 6. `UnboundLocalError` | Older than this work, fixed. |
-| 7. Native sync | The stamps are compared now. A source removed after this sync indexed it is older than this work, not changed. |
+| 7. Native sync | Fixed in part. The stamps are compared now. A source removed after this sync indexed it is older than this work, not changed. |
 | 8. Read that outlasts the keep | Fixed, with a test. |
 | 9. `limit=0` | Fixed. |
 | 10. Test item | Fixed. |

@@ -49,6 +49,7 @@ One round of the native text job took 736 ms after the change and one 342 ms bef
 | Intake worker | 82.1 (81.0–82.9) | 78.4 (77.2–79.1) | −5% |
 | Eight agents | 62.2 (61.9–62.6) | 63.0 (62.2–63.0) | +1% |
 | Idle index sync | 78.8 (78.5–79.3) | 79.6 (79.3–79.9) | +1% |
+| Idle index sync without RAGFlow | 62.2 (61.1–63.0) | 62.6 (61.9–63.0) | +1% |
 | Acquisition ledger | 72.6 (71.9–73.1) | 72.8 (72.4–72.9) | +0% |
 
 ## Results on the copy of the production library
@@ -63,7 +64,7 @@ All 60 queries gave the same results in the same order with the same scores.
 
 ## What changed
 
-- **Search.** RAGFlow, the embedding service and the local index are asked at the same time. The local ranking runs again when the index changed before the services answered, so removed text is not served. The full-text query ranks a bounded number of best hits before it reads their rows. The window sent to RAGFlow is the page size for a search of the whole dataset (290 of 290 answers unchanged). It stays at 64 for a restricted search, where a smaller one changed 8 of 30 answers. Each vector is held once in memory, and ranking no longer copies the matrix.
+- **Search.** RAGFlow, the embedding service and the local index are asked at the same time. The local ranking runs again when the index changed before the services answered, so it serves no text that was removed meanwhile. The query now reaches the library's own embedding service before the ownership of the dataset is checked; an ownership error is the same as before and comes later. The full-text query ranks a bounded number of best hits before it reads their rows. The window sent to RAGFlow is the page size for a search of the whole dataset (290 of 290 answers unchanged). It stays at 64 for a restricted search, where a smaller one changed 8 of 30 answers. Each vector is held once in memory, and ranking no longer copies the matrix.
 - **Registry connections.** SQLite makes a checkpoint with an fsync whenever the last connection to a WAL database closes. `Registry.keep` leaves the connections of a job, a submission, an MCP call or a host turn open and lends each to one read at a time.
 - **Index sync and status.** Unchanged sources are recognised without a write lock. The survey status reads its jobs in one query.
 - **Acquisition.** The settings files are checked on each use but parsed only when their contents change. Identifiers are parsed once. The query for accepted works makes one pass over the events.
@@ -84,10 +85,12 @@ Removed were helpers and branches that nothing reached, repeated wrappers of the
 
 - 1,897 tests pass, with the type check, the linter and the formatter. Combined line and branch coverage of `src` is 91.0% (90.6% before). Both numbers come from runs in which two tests with time limits failed because of the tracing, on both trees.
 - One MCP session of 59 calls gave the same answers on both trees after ids and times were normalised, the list of tools with their schemas included. The options, defaults and help of all commands are the same.
-- A second agent (Claude Sonnet) worked through 12 steps on an empty library and on the copy of the production library. It reported two failures. An invented quote stays `pending` when no parsed index exists, which is the documented rule. The other step asked for an argument that the tool does not have.
-- Two rounds of review by GPT-6.3 Astra: `code_review/gpt-6.3-astra_64a4a9b_261230-1550.md`, `code_review/response_64a4a9b.md` and `code_review/gpt-6.3-astra_b1bbc3f_261230-1720.md`. The first found that an accepted file could be deleted from the inbox. That was fixed before the release of any of this work. The fixes after the second round were checked by tests, not by another review.
+- A second agent (Claude Sonnet) worked through 12 steps on an empty library and on the copy of the production library. It reported two failures. An invented quote stays `pending` when no parsed index exists, which is the documented rule. The other step asked for an argument that the tool does not have. It also listed nine observations, among them that the status of a submission whose items were all rejected looks like that of an unknown one, and that an audit shows a paper as read only under the label it was read for. The 59 calls above include both cases, and the answers are those of the old code.
+- Two rounds of review by GPT-6.3 Astra: `code_review/gpt-6.3-astra_64a4a9b_261230-1550.md`, `code_review/response_64a4a9b.md` and `code_review/gpt-6.3-astra_b1bbc3f_261230-1720.md`. The first found that an accepted file could be deleted from the inbox. That was fixed before the release of any of this work. The second confirmed ten findings. Seven are fixed, two in part and one is unchanged (`code_review/response_64a4a9b.md`). These last fixes were checked by tests, not by another review.
 
 ## Left as before
+
+Python functions inside the package are not treated as an interface. Several changed or went away, `reindex(verify_remote=…)` and the re-exports of `export` among them. No caller was found outside the repository, in a search that did not cover three folders.
 
 Two findings of the second review are older than this work and were not changed. A RAGFlow answer that names a document removed during the search is still served once. A sync does not notice when another process removes a source that this sync has just indexed; the next sync repairs it.
 
@@ -102,7 +105,7 @@ Two findings of the second review are older than this work and were not changed.
 
 ## Left for the owner
 
-- `acquisition/cache.py` and `Bridge.session` (359 source lines, 193 test lines) have no caller. A design decision names this query cache, so it stayed. `git revert 963cfb8` removes it.
+- `acquisition/cache.py` and `Bridge.session` (370 source lines, 193 test lines) have no caller. A design decision names this query cache, so it stayed. `git revert 963cfb8` removes it.
 - One-time upgrades and repairs: ledger 3 to 4 (`upgrade-ledger`), `supervisor.review_refusals`, `edition_required`, `refresh.legacy_row`.
 - Scripts of finished work: `p0_model_gate.py`, `native_gate_muon.py`, `bench_locator_audit.py`, `check_scout_trace.py`, `tests/scenarios/host_smoke.py`. The documented command of `check_scout_trace.py` fails with "exceeds capacity 0".
 - `embedding/*` was not touched. Any edit there changes the digest of the deployed adapter.
