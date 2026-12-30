@@ -8,12 +8,13 @@ Destructive maintenance (forced restarts, deletes, backups) is deliberately not 
 from __future__ import annotations
 
 import argparse
+import functools
 import logging
 import socket
 from collections.abc import Callable, Iterable
 from typing import Annotated, Any
 
-from fastmcp import FastMCP
+from fastmcp import Context, FastMCP
 from fastmcp.exceptions import ToolError
 from fastmcp.server.dependencies import get_context
 from pydantic import Field, SkipValidation, StrictBool, StrictInt
@@ -34,7 +35,7 @@ from . import (
 )
 from .acquisition import api as acquisition_api
 from .acquisition import policy as acquisition_policy
-from .config import load_config
+from .config import AgentsConfig, load_config
 from .library import Library, LibraryError, unix_uid
 from .ragflow import RagflowError
 from .retrieval import read_paper, search_local, similar_papers
@@ -50,8 +51,16 @@ _groups: dict[str, dict[str, Callable[..., Any]]] = {
 
 
 def _tool(group: str, name: str | None = None) -> Callable[..., Any]:
+    """Stable ``code: message`` errors for every tool; internals never leak."""
+
     def register(fn: Callable[..., Any]) -> Callable[..., Any]:
-        wrapped = _wrap(fn)
+        @functools.wraps(fn)
+        def wrapped(*a: Any, **kw: Any) -> Any:
+            try:
+                return fn(*a, **kw)
+            except Exception as e:  # noqa: BLE001
+                raise _mask(fn.__name__, e) from None
+
         _groups[group][name or fn.__name__] = wrapped
         return wrapped
 
@@ -70,8 +79,6 @@ def lib() -> Library:
 
 
 def _mask(fn_name: str, e: BaseException) -> ToolError:
-    if isinstance(e, ToolError):
-        return e
     if isinstance(e, LibraryError):
         return ToolError(f"{e.code}: {redact(e.message)}")
     if isinstance(e, RagflowError):
@@ -80,45 +87,20 @@ def _mask(fn_name: str, e: BaseException) -> ToolError:
     return ToolError(f"internal_error: {type(e).__name__} (details in the server log)")
 
 
-def _wrap(fn: Callable[..., Any]) -> Callable[..., Any]:
-    """Stable ``code: message`` errors for every tool, sync or async; internals never leak."""
-    import functools
-    import inspect
-
-    if inspect.iscoroutinefunction(fn):
-
-        @functools.wraps(fn)
-        async def ainner(*a: Any, **kw: Any) -> Any:
-            try:
-                return await fn(*a, **kw)
-            except Exception as e:  # noqa: BLE001
-                raise _mask(fn.__name__, e) from None
-
-        return ainner
-
-    @functools.wraps(fn)
-    def inner(*a: Any, **kw: Any) -> Any:
-        try:
-            return fn(*a, **kw)
-        except Exception as e:  # noqa: BLE001
-            raise _mask(fn.__name__, e) from None
-
-    return inner
+def _session(ctx: Context) -> bool:
+    """Whether the client has a session of its own, as over stdio, to stage a draft in."""
+    return (
+        not ctx._is_modern_protocol()
+        and ctx.request_context is not None
+        and ctx.request_context.request is None
+    )
 
 
 @_tool("research")
 def get_research_policy(main_model: str, workflow: research_policy.Workflow) -> dict[str, Any]:
     """Host dispatch hints, cross-family first. Verify permissions and actual models before use.
     Shared task slots require host admission. No launch or packet sent."""
-    from .authority import snapshot
-    from .config import AgentsConfig, Config
-
-    settings: Config | LibraryError
-    try:
-        settings = snapshot(lib().cfg)
-    except LibraryError as exc:
-        settings = exc
-    managed = acquisition_policy.capabilities(lib(), settings)
+    managed = acquisition_policy.capabilities(lib())
     if "agents" in managed:
         agents = AgentsConfig.model_validate(managed["agents"])
     else:
@@ -129,11 +111,7 @@ def get_research_policy(main_model: str, workflow: research_policy.Workflow) -> 
         agents.scout.max_parallel = 0
     supported = ["audit_dossier", "plan_refresh", "select_working_pair", "plan_working_refresh"]
     ctx = get_context()
-    isolated = (
-        not ctx._is_modern_protocol()
-        and ctx.request_context is not None
-        and ctx.request_context.request is None
-    )
+    isolated = _session(ctx)
     writes = "dossier-write" in getattr(ctx.fastmcp, "research_profiles", ())
     if writes:
         supported += ["freeze_working_brief", "validate_working_pair"]
@@ -266,7 +244,7 @@ def search_local_tool(
     )
 
 
-@_tool("core", "find_similar_papers")
+@_tool("core")
 def find_similar_papers(
     paper_id: str, top_k: int = 10, project: str | None = None
 ) -> dict[str, Any]:
@@ -796,12 +774,7 @@ def record_access(
 def stage_dossier(target: draft_ops.Target, role: str, text: str) -> dict[str, Any]:
     """Stage survey then inventory in this session. Handles expire after 900 seconds."""
     ctx = get_context()
-    autonomy.require(
-        not ctx._is_modern_protocol()
-        and ctx.request_context is not None
-        and ctx.request_context.request is None,
-        "session_required",
-    )
+    autonomy.require(_session(ctx), "session_required")
     return draft_ops.stage(lib(), target, ctx.session_id, role, text)
 
 

@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import functools
 import json
 import logging
 import sys
+from collections import Counter
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -12,7 +15,20 @@ from typing import Annotated, Any, Literal
 import httpx
 import typer
 
-from . import PROTOCOL, service
+from . import (
+    PROTOCOL,
+    capture,
+    dossiers,
+    maintenance,
+    native_text,
+    novelty,
+    refresh,
+    research_reviews,
+    search_index,
+    service,
+)
+from . import annotations as notes
+from . import audit as audit_mod
 from .acquisition import api as acquisition_api
 from .acquisition import ledger as acquisition_ledger
 from .acquisition import openreview as openreview_api
@@ -20,7 +36,7 @@ from .acquisition import policy as acquisition_policy
 from .acquisition import provider as acquisition_provider
 from .acquisition import transfer as acquisition_transfer
 from .acquisition import withdrawals as acquisition_withdrawals
-from .config import Config, load_config
+from .config import load_config
 from .export import cli as export_cli
 from .library import Library, LibraryError, unix_uid
 from .ragflow import RagflowError
@@ -33,7 +49,7 @@ app = typer.Typer(
     no_args_is_help=True,
     help="Agent-native research library: shared paper archive + search.",
 )
-_state: dict[str, Any] = {"json": False, "config": None}
+_state: dict[str, Path | None] = {"config": None}
 app.add_typer(export_cli.app, name="export", help="ARS Material Passport and BibTeX export.")
 annotation_app = typer.Typer(
     no_args_is_help=True, help="Model-written paper notes (generated, not evidence)."
@@ -78,7 +94,7 @@ ModeOpt = Annotated[
 @app.callback()
 def _main(
     ctx: typer.Context,
-    config: Annotated[Path | None, typer.Option("--config", help="config.yaml")] = None,
+    config: Annotated[Path | None, typer.Option(help="config.yaml")] = None,
     verbose: Annotated[bool, typer.Option("--verbose")] = False,
 ) -> None:
     try:
@@ -93,8 +109,7 @@ def _main(
 
 
 def _lib() -> Library:
-    cfg: Config = load_config(_state["config"])
-    return Library(cfg)
+    return Library(load_config(_state["config"]))
 
 
 def _emit(obj: Any, as_json: bool, human: str | None = None) -> None:
@@ -104,13 +119,13 @@ def _emit(obj: Any, as_json: bool, human: str | None = None) -> None:
         typer.echo(human)
 
 
-def _fail(e: Exception, as_json: bool, code: str = "error") -> None:
+def _fail(e: Exception, as_json: bool) -> None:
     if isinstance(e, LibraryError):
         code, msg = e.code, e.message
     elif isinstance(e, RagflowError):
         code, msg = "ragflow_error", str(e)
     else:
-        msg = f"{type(e).__name__}: {e}"
+        code, msg = "error", f"{type(e).__name__}: {e}"
     msg = redact(msg)
     if as_json:
         typer.echo(json.dumps({"error": {"code": code, "message": msg}}), err=True)
@@ -119,24 +134,25 @@ def _fail(e: Exception, as_json: bool, code: str = "error") -> None:
     raise typer.Exit(1)
 
 
-def _guard(fn):  # type: ignore[no-untyped-def]
-    def wrapper(*a: Any, **kw: Any) -> Any:
-        try:
-            return fn(*a, **kw)
-        except typer.Exit:
-            raise
-        except Exception as e:  # noqa: BLE001
-            _fail(e, bool(kw.get("json_out")))
+def _command(group: typer.Typer, name: str | None = None) -> Callable[..., Any]:
+    """Register a command that reports every failure with ``_fail``."""
 
-    wrapper.__name__ = fn.__name__
-    wrapper.__doc__ = fn.__doc__
-    import functools
+    def register(fn: Callable[..., Any]) -> Callable[..., Any]:
+        @functools.wraps(fn)
+        def wrapper(*a: Any, **kw: Any) -> Any:
+            try:
+                return fn(*a, **kw)
+            except typer.Exit:
+                raise
+            except Exception as e:  # noqa: BLE001
+                _fail(e, bool(kw.get("json_out")))
 
-    return functools.wraps(fn)(wrapper)
+        return group.command(name)(wrapper)
+
+    return register
 
 
-@dossier_app.command("working")
-@_guard
+@_command(dossier_app, "working")
 def working_command(action: str, request: Path) -> None:
     """Run select, plan, freeze or validate with a JSON request matching the MCP schema."""
     from . import working as w
@@ -153,8 +169,7 @@ def working_command(action: str, request: Path) -> None:
     _emit(fn(_lib(), cls.model_validate_json(request.read_bytes())), True)
 
 
-@app.command()
-@_guard
+@_command(app)
 def doctor(json_out: JsonOpt = False) -> None:
     """Check registry, archive, disk, embedding model, RAGFlow, dataset fingerprint, queue."""
     r = service.doctor(_lib())
@@ -164,8 +179,7 @@ def doctor(json_out: JsonOpt = False) -> None:
         raise typer.Exit(1)
 
 
-@app.command()
-@_guard
+@_command(app)
 def search(
     query: str,
     top_k: int = 10,
@@ -185,28 +199,21 @@ def search(
     json_out: JsonOpt = False,
 ) -> None:
     """Search the local library. A hit is a lead: read the paper before relying on it."""
-    filters = {
-        key: value for key, value in (("project", project), ("source_kind", source_kind)) if value
-    }
-    out = {
-        "local": search_local(
-            _lib(), query, top_k=top_k, level=level, filters=filters, local_only=local_only
-        )
-    }
-    lines: list[str] = []
-    for r in (out.get("local") or {}).get("results", []):
-        loc = f"p.{r['page']}" if r.get("page") else "p.?"
-        if "matches" in r:
-            lines.append(f"{r['score']:.4f} {r.get('title') or r['paper_id']}")
-            continue
-        lines.append(
-            f"{r['score']:.4f} [{r.get('title') or r['paper_id'][:8]}] {loc}: {r['text'][:110]!r}"
-        )
-    _emit(out, json_out, "\n".join(lines) or "(no results)")
+    filters = {"project": project, "source_kind": source_kind}
+    out = search_local(
+        _lib(), query, top_k=top_k, level=level, filters=filters, local_only=local_only
+    )
+    lines = [
+        f"{r['score']:.4f} {r.get('title') or r['paper_id']}"
+        if "matches" in r
+        else f"{r['score']:.4f} [{r.get('title') or r['paper_id'][:8]}] "
+        f"p.{r.get('page') or '?'}: {r['text'][:110]!r}"
+        for r in out["results"]
+    ]
+    _emit({"local": out}, json_out, "\n".join(lines) or "(no results)")
 
 
-@app.command()
-@_guard
+@_command(app)
 def similar(
     paper_id: Annotated[str, typer.Argument(help="a paper id or identifier")],
     top_k: int = 10,
@@ -219,8 +226,7 @@ def similar(
     _emit(out, json_out, "\n".join(lines) or "(no results)")
 
 
-@index_app.command("sync")
-@_guard
+@_command(index_app, "sync")
 def search_index_sync(
     rebuild: Annotated[
         bool, typer.Option("--rebuild", help="clear the index first, then build it again")
@@ -230,26 +236,20 @@ def search_index_sync(
     """Bring the local search index up to date: titles and abstracts (with their vectors), the
     chunks of indexed documents and the native text of the other PDFs. A running worker does the
     same while idle."""
-    from . import search_index
-
     out = search_index.sync(_lib(), rebuild=rebuild)
-    _emit(out, json_out, json.dumps(out, ensure_ascii=False))
+    _emit(out, True)
     if search_index.failed(out):  # see the report: unavailable, damaged, refused or failed parts
         raise typer.Exit(1)
 
 
-@index_app.command("status")
-@_guard
+@_command(index_app, "status")
 def search_index_status(json_out: JsonOpt = False) -> None:
     """How many rows the local search index holds against the library's papers and documents."""
-    from . import search_index
-
     out = search_index.status(_lib())
-    _emit(out, json_out, json.dumps(out, ensure_ascii=False))
+    _emit(out, True)
 
 
-@app.command("import")
-@_guard
+@_command(app, "import")
 def import_cmd(
     path: str, project: str = "default", title: str | None = None, json_out: JsonOpt = False
 ) -> None:
@@ -257,15 +257,13 @@ def import_cmd(
     _emit(service.import_pdf(_lib(), path, project=project, title=title), json_out)
 
 
-@app.command()
-@_guard
+@_command(app)
 def status(job_or_version_id: str, json_out: JsonOpt = False) -> None:
     """Show job / version / index state."""
     _emit(service.status(_lib(), job_or_version_id), json_out)
 
 
-@app.command()
-@_guard
+@_command(app)
 def retry(
     job_id: str,
     force: Annotated[
@@ -277,15 +275,13 @@ def retry(
     _emit(service.retry_job(_lib(), job_id, force=force), json_out)
 
 
-@app.command()
-@_guard
+@_command(app)
 def get(id_or_alias: str, json_out: JsonOpt = False) -> None:
     """Canonical metadata, versions, index and observation summary for a paper."""
     _emit(service.get_paper(_lib(), id_or_alias), json_out)
 
 
-@app.command()
-@_guard
+@_command(app)
 def read(
     paper_id: str,
     version: str | None = None,
@@ -358,8 +354,7 @@ def _outline_text(r: dict[str, Any]) -> str:
     return "\n".join([*rows, f"[outline: navigation only, nothing recorded as read; {tail}]"])
 
 
-@app.command("record-access")
-@_guard
+@_command(app, "record-access")
 def record_access(
     event_id: str,
     identifier: str,
@@ -390,8 +385,7 @@ def record_access(
     )
 
 
-@app.command("reconcile")
-@_guard
+@_command(app, "reconcile")
 def reconcile(
     report_file: Annotated[Path, typer.Argument(help="agent report or bibliography (text)")],
     agent: str = "unknown",
@@ -400,8 +394,6 @@ def reconcile(
     json_out: JsonOpt = False,
 ) -> None:
     """Record 'cited' observations for identifiers found in a task report (scope stays unknown)."""
-    from . import capture
-
     text = report_file.read_text(encoding="utf-8", errors="replace")
     _emit(
         capture.reconcile_report(_lib(), text, agent=agent, task_id=task_id, project=project),
@@ -409,20 +401,16 @@ def reconcile(
     )
 
 
-@app.command("verify-archive")
-@_guard
+@_command(app, "verify-archive")
 def verify_archive_cmd(json_out: JsonOpt = False) -> None:
     """Re-hash every archived PDF against the registry (read-only)."""
-    from . import maintenance
-
     r = maintenance.verify_archive(_lib())
     _emit(r, json_out)
     if not r["ok"]:
         raise typer.Exit(1)
 
 
-@app.command()
-@_guard
+@_command(app)
 def backup(
     dest: Annotated[Path | None, typer.Argument(help="defaults to library.backup_dir")] = None,
     include_archive: Annotated[bool, typer.Option(help="also copy archived PDFs")] = False,
@@ -444,8 +432,6 @@ def backup(
     when the registry or an original is damaged. --keep concerns only backups of the kind just made,
     with or without the archive, and never deletes the only backup of an original. It takes the newer
     ones as they were found when they were made, and does not read all of them again."""
-    from . import maintenance
-
     lib = _lib()
     dest = dest or lib.cfg.library.backup_dir
     if dest is None:
@@ -462,8 +448,7 @@ def backup(
         raise typer.Exit(1)
 
 
-@app.command()
-@_guard
+@_command(app)
 def restore(
     source: Annotated[Path, typer.Argument(help="a backup directory")],
     home: Annotated[Path, typer.Option(help="target library home (absent or empty)")],
@@ -471,13 +456,10 @@ def restore(
 ) -> None:
     """Restore a backup into an absent or empty library home. It is built next to that directory,
     so the parent must be writable and have room for it."""
-    from . import maintenance
-
     _emit(maintenance.restore(source, home), json_out)
 
 
-@app.command("upgrade-registry")
-@_guard
+@_command(app, "upgrade-registry")
 def upgrade_registry(
     library_id: Annotated[
         str, typer.Argument(help="which library this is, from the operator's own records")
@@ -491,8 +473,6 @@ def upgrade_registry(
     """Give an existing registry the schema of this release, after a copy of it (library owner
     only). Stop the worker, the hosts and the agents first: programs of the previous release cannot
     write any more. Nothing else changes the schema of a registry; every other command refuses it."""
-    from . import maintenance
-
     cfg = load_config(_state["config"])
     dest = backup or cfg.library.backup_dir
     if dest is None:
@@ -500,8 +480,7 @@ def upgrade_registry(
     _emit(maintenance.upgrade_registry(cfg, library_id, dest.expanduser()), json_out)
 
 
-@app.command()
-@_guard
+@_command(app)
 def relocate(
     new_home: Annotated[
         Path | None, typer.Argument(help="the new library home (absent or empty)")
@@ -512,8 +491,6 @@ def relocate(
     """Move this library to NEW_HOME: running processes stop writing to the old home, the
     registry, archive, metadata and native cache are copied, the old home is marked as moved.
     Stop workers and writers first. Edits neither the config file nor the RAGFlow dataset."""
-    from . import maintenance
-
     if new_home is None and not cancel:
         raise LibraryError("invalid_argument", "give NEW_HOME, or --cancel")
     out = maintenance.relocate(_lib(), new_home or Path("."), cancel=cancel)
@@ -533,12 +510,9 @@ def relocate(
     _emit(out, json_out, human)
 
 
-@app.command("index-progress")
-@_guard
+@_command(app, "index-progress")
 def index_progress(json_out: JsonOpt = False) -> None:
     """Count archived PDF versions by primary semantic index state, without contacting services."""
-    from collections import Counter
-
     lib = _lib()
     with lib.registry.read() as c:
         ids = [
@@ -562,8 +536,7 @@ def index_progress(json_out: JsonOpt = False) -> None:
     )
 
 
-@app.command()
-@_guard
+@_command(app)
 def reindex(
     dataset: Annotated[str | None, typer.Option(help="default: configured primary dataset")] = None,
     limit: Annotated[
@@ -576,13 +549,10 @@ def reindex(
     json_out: JsonOpt = False,
 ) -> None:
     """Queue indexing of every archived paper missing from a dataset (rebuild from archive)."""
-    from . import maintenance
-
     _emit(maintenance.reindex(_lib(), dataset, limit=limit, retry_failed=retry_failed), json_out)
 
 
-@annotation_app.command("save")
-@_guard
+@_command(annotation_app, "save")
 def annotation_save(
     paper_id: str,
     kind: Annotated[str, typer.Option(help="summary")] = "summary",
@@ -591,7 +561,7 @@ def annotation_save(
     content_file: Annotated[
         str, typer.Option(help="JSON file with the note content, or - for stdin")
     ] = "-",
-    version: Annotated[str | None, typer.Option("--version")] = None,
+    version: str | None = None,
     basis_detail: str | None = None,
     agent: str | None = None,
     skill: str | None = None,
@@ -600,8 +570,6 @@ def annotation_save(
     json_out: JsonOpt = False,
 ) -> None:
     """Store a note (JSON content from a file or stdin). Same rules as the MCP tool."""
-    from . import annotations
-
     raw = (
         sys.stdin.read() if content_file == "-" else Path(content_file).read_text(encoding="utf-8")
     )
@@ -610,7 +578,7 @@ def annotation_save(
     except ValueError as e:
         raise LibraryError("content_invalid", f"content is not valid JSON: {e}") from None
     _emit(
-        annotations.save_annotation(
+        notes.save_annotation(
             _lib(),
             paper_id=paper_id,
             kind=kind,
@@ -628,8 +596,7 @@ def annotation_save(
     )
 
 
-@annotation_app.command("search")
-@_guard
+@_command(annotation_app, "search")
 def annotation_search(
     query: str,
     kind: str | None = None,
@@ -639,19 +606,12 @@ def annotation_search(
     json_out: JsonOpt = False,
 ) -> None:
     """Keyword search over saved notes."""
-    from . import annotations
-
     _emit(
-        annotations.search_annotations(
+        notes.search_annotations(
             _lib(), query, kind=kind, basis=basis, project=project, limit=limit
         ),
         json_out,
     )
-
-
-def _novelty_project(project: str | None) -> str:
-
-    return project or "default"
 
 
 ProposalOpt = Annotated[
@@ -659,8 +619,7 @@ ProposalOpt = Annotated[
 ]
 
 
-@app.command()
-@_guard
+@_command(app)
 def audit(
     files: Annotated[list[Path], typer.Argument(help="Markdown files to audit")],
     project: Annotated[
@@ -687,8 +646,6 @@ def audit(
 ) -> None:
     """Check the citations and quotes of agent-written documents against the library: facts,
     no grades. A local_only audit is draft_only: it can leave a misquote pending, never clear it."""
-    from . import audit as audit_mod
-
     if checkpoint and evidence_mode != "available_index":
         raise LibraryError("invalid_argument", "--checkpoint needs --evidence-mode available_index")
     strict = strict or checkpoint
@@ -743,8 +700,7 @@ def audit(
         raise typer.Exit(1)
 
 
-@novelty_app.command("state")
-@_guard
+@_command(novelty_app, "state")
 def novelty_state(
     project: Annotated[str | None, typer.Option(help="project label (default: default)")] = None,
     proposal_id: ProposalOpt = None,
@@ -752,10 +708,8 @@ def novelty_state(
     json_out: JsonOpt = False,
 ) -> None:
     """Claims, evidence flags, queries run and judgements of one proposal of a project."""
-    from . import novelty
-
     st = novelty.get_novelty_state(
-        _lib(), _novelty_project(project), proposal_id, evidence_mode=evidence_mode
+        _lib(), project or "default", proposal_id, evidence_mode=evidence_mode
     )
     human = (
         f"project {st['project']}, proposal {st['proposal_id'] or '(default)'}: "
@@ -771,10 +725,9 @@ def novelty_state(
     _emit(st, json_out, human)
 
 
-@novelty_app.command("packet")
-@_guard
+@_command(novelty_app, "packet")
 def novelty_packet(
-    project: Annotated[str | None, typer.Option()] = None,
+    project: str | None = None,
     claim: Annotated[list[str] | None, typer.Option(help="limit to these claims")] = None,
     proposal: Annotated[
         bool, typer.Option(help="include the proposal text (leave it out: --no-proposal)")
@@ -785,11 +738,9 @@ def novelty_packet(
 ) -> None:
     """The independent reviewer's material for one proposal (no verdicts, no model-written notes).
     Giving it to another provider's model sends it to that provider."""
-    from . import novelty
-
     out = novelty.export_review_packet(
         _lib(),
-        _novelty_project(project),
+        project or "default",
         claim,
         include_proposal=proposal,
         proposal_id=proposal_id,
@@ -798,25 +749,21 @@ def novelty_packet(
     _emit(out, json_out, out["text"])
 
 
-@novelty_app.command("report")
-@_guard
+@_command(novelty_app, "report")
 def novelty_report(
-    project: Annotated[str | None, typer.Option()] = None,
+    project: str | None = None,
     proposal_id: ProposalOpt = None,
     evidence_mode: ModeOpt = "available_index",
     json_out: JsonOpt = False,
 ) -> None:
     """Draft of the verdict table and the coverage block (every proposal, or --proposal-id)."""
-    from . import novelty
-
     out = novelty.export_novelty_report(
-        _lib(), _novelty_project(project), proposal_id, evidence_mode=evidence_mode
+        _lib(), project or "default", proposal_id, evidence_mode=evidence_mode
     )
     _emit(out, json_out, out["text"])
 
 
-@novelty_app.command("verify")
-@_guard
+@_command(novelty_app, "verify")
 def novelty_verify(
     project: Annotated[str | None, typer.Option(help="default: all projects")] = None,
     evidence_mode: ModeOpt = "available_index",
@@ -835,8 +782,6 @@ def novelty_verify(
 ) -> None:
     """Re-check evidence quotes that are still pending against the native text and the index
     (every candidate row, in batches; with --limit, print next_after to continue)."""
-    from . import novelty
-
     _emit(
         novelty.verify_pending(
             _lib(),
@@ -850,8 +795,7 @@ def novelty_verify(
     )
 
 
-@app.command()
-@_guard
+@_command(app)
 def worker(
     once: Annotated[bool, typer.Option(help="process due jobs then exit")] = False,
     type_: Annotated[
@@ -879,23 +823,25 @@ def worker(
 # -- dossiers (ADR 0011 D8) -----------------------------------------------------------------------
 KindOpt = Annotated[str, typer.Option("--kind", help="problem_inventory | survey")]
 RevOpt = Annotated[str, typer.Option("--revision", help="latest | confirmed | a number")]
+DomainArg = Annotated[str, typer.Argument(help="domain label, e.g. domain-b.video-world-models")]
+CutoffOpt = Annotated[str, typer.Option(help="search cut-off date YYYY-MM-DD")]
+RunProjectOpt = Annotated[str, typer.Option(help="project of the run that wrote it")]
 
 
-@dossier_app.command("save")
-@_guard
+@_command(dossier_app, "save")
 def dossier_save(
-    label: Annotated[str, typer.Argument(help="domain label, e.g. domain-b.video-world-models")],
+    label: DomainArg,
     kind: KindOpt,
-    file: Annotated[Path, typer.Option("--file", help="the Markdown text")],
-    cutoff: Annotated[str, typer.Option("--cutoff", help="search cut-off date YYYY-MM-DD")],
+    file: Annotated[Path, typer.Option(help="the Markdown text")],
+    cutoff: CutoffOpt,
     confirmed: Annotated[
         bool, typer.Option(help="declare that the owner confirmed this revision")
     ] = False,
-    note: Annotated[str | None, typer.Option()] = None,
-    agent: Annotated[str | None, typer.Option()] = None,
-    model: Annotated[str | None, typer.Option()] = None,
-    project: Annotated[str, typer.Option(help="project of the run that wrote it")] = "default",
-    task_id: Annotated[str | None, typer.Option("--task-id")] = None,
+    note: str | None = None,
+    agent: str | None = None,
+    model: str | None = None,
+    project: RunProjectOpt = "default",
+    task_id: str | None = None,
     strict: Annotated[
         bool, typer.Option(help="refuse to save when the strict audit fails")
     ] = False,
@@ -910,27 +856,20 @@ def dossier_save(
     base_survey: Annotated[
         str | None,
         typer.Option(
-            "--base-survey",
             help="REVISION:DIGEST of the survey a problem inventory is derived from (required "
-            "for an inventory)",
+            "for an inventory)"
         ),
     ] = None,
     expected_latest: Annotated[
         int | None,
-        typer.Option(
-            "--expected-latest",
-            help="required for team appends: latest revision of this kind (0: none yet)",
-        ),
+        typer.Option(help="required for team appends: latest revision of this kind (0: none yet)"),
     ] = None,
     review_id: Annotated[
-        str | None,
-        typer.Option("--review-id", help="link the new revision to this review record"),
+        str | None, typer.Option(help="link the new revision to this review record")
     ] = None,
     json_out: JsonOpt = False,
 ) -> None:
     """Store a new revision (the audit runs first and is kept with it)."""
-    from . import dossiers
-
     out = dossiers.save_dossier(
         _lib(),
         label,
@@ -963,34 +902,29 @@ def dossier_save(
     _emit(out, json_out, human)
 
 
-@dossier_app.command("save-pair")
-@_guard
+@_command(dossier_app, "save-pair")
 def dossier_save_pair(
-    label: Annotated[str, typer.Argument(help="domain label, e.g. domain-b.video-world-models")],
-    survey: Annotated[Path, typer.Option("--survey", help="the survey Markdown")],
+    label: DomainArg,
+    survey: Annotated[Path, typer.Option(help="the survey Markdown")],
     inventory: Annotated[
         Path,
         typer.Option(
-            "--inventory",
             help="the problem inventory Markdown; it names its survey in one line "
-            "'Base survey: <label> <survey digest>'",
+            "'Base survey: <label> <survey digest>'"
         ),
     ],
-    cutoff: Annotated[str, typer.Option("--cutoff", help="search cut-off date YYYY-MM-DD")],
+    cutoff: CutoffOpt,
     expected_survey: Annotated[
-        int, typer.Option("--expected-survey", help="the latest survey revision you read (0: none)")
+        int, typer.Option(help="the latest survey revision you read (0: none)")
     ],
     expected_inventory: Annotated[
-        int,
-        typer.Option(
-            "--expected-inventory", help="the latest inventory revision you read (0: none)"
-        ),
+        int, typer.Option(help="the latest inventory revision you read (0: none)")
     ],
-    note: Annotated[str | None, typer.Option()] = None,
-    agent: Annotated[str | None, typer.Option()] = None,
-    model: Annotated[str | None, typer.Option()] = None,
-    project: Annotated[str, typer.Option(help="project of the run that wrote it")] = "default",
-    task_id: Annotated[str | None, typer.Option("--task-id")] = None,
+    note: str | None = None,
+    agent: str | None = None,
+    model: str | None = None,
+    project: RunProjectOpt = "default",
+    task_id: str | None = None,
     strict: Annotated[bool, typer.Option(help="refuse to save when a strict audit fails")] = False,
     evidence_mode: ModeOpt = "available_index",
     checkpoint: Annotated[
@@ -998,16 +932,13 @@ def dossier_save_pair(
         typer.Option(help="run the strict available_index checkpoint on both texts (one deadline)"),
     ] = False,
     review_id: Annotated[
-        str | None,
-        typer.Option("--review-id", help="link both revisions to this review record"),
+        str | None, typer.Option(help="link both revisions to this review record")
     ] = None,
     json_out: JsonOpt = False,
 ) -> None:
     """Store an unconfirmed survey and its problem inventory together: both revisions or
     neither. Rerunning the same command after an interruption returns the stored pair.
     Confirmation stays two `dossier save --confirmed` calls."""
-    from . import dossiers
-
     out = dossiers.save_pair(
         _lib(),
         label,
@@ -1036,8 +967,7 @@ def dossier_save_pair(
     _emit(out, json_out, human)
 
 
-@dossier_app.command("show")
-@_guard
+@_command(dossier_app, "show")
 def dossier_show(
     label: str,
     kind: KindOpt,
@@ -1046,8 +976,6 @@ def dossier_show(
     json_out: JsonOpt = False,
 ) -> None:
     """Metadata, audit (at save time and now), ledger summary and staleness of a revision."""
-    from . import dossiers
-
     out = dossiers.get_dossier(
         _lib(), label, kind, revision, with_text=False, evidence_mode=evidence_mode
     )
@@ -1072,17 +1000,14 @@ def dossier_show(
     _emit(out, json_out, "\n".join(lines))
 
 
-@dossier_app.command("export")
-@_guard
+@_command(dossier_app, "export")
 def dossier_export(
     label: str,
     kind: KindOpt,
     revision: RevOpt = "latest",
-    out: Annotated[Path | None, typer.Option("--out", help="write here instead of stdout")] = None,
+    out: Annotated[Path | None, typer.Option(help="write here instead of stdout")] = None,
 ) -> None:
     """The Markdown text of a revision."""
-    from . import dossiers
-
     text = dossiers.dossier_text(_lib(), label, kind, revision)
     if out is None:
         typer.echo(text, nl=False)
@@ -1090,8 +1015,7 @@ def dossier_export(
         out.write_text(text, encoding="utf-8")
 
 
-@dossier_app.command("diff")
-@_guard
+@_command(dossier_app, "diff")
 def dossier_diff(
     label: str,
     kind: KindOpt,
@@ -1099,20 +1023,15 @@ def dossier_diff(
     b: Annotated[str, typer.Argument(help="newer revision")] = "latest",
 ) -> None:
     """Unified diff between two revisions."""
-    from . import dossiers
-
     typer.echo(dossiers.diff_dossier(_lib(), label, kind, a, b), nl=False)
 
 
-@dossier_app.command("list")
-@_guard
+@_command(dossier_app, "list")
 def dossier_list(
     prefix: Annotated[str | None, typer.Option(help="label prefix, e.g. domain-b.")] = None,
     json_out: JsonOpt = False,
 ) -> None:
     """Labels and kinds with their latest and latest confirmed revisions."""
-    from . import dossiers
-
     out = dossiers.list_dossiers(_lib(), prefix)
     lines = [
         f"{d['label']} {d['kind']}: latest {d['latest']['revision']} (cut-off "
@@ -1124,102 +1043,82 @@ def dossier_list(
         )
         for d in out["dossiers"]
     ]
-    seen: set[str] = set()
-    for d in out["dossiers"]:
-        if d["label"] in seen:
-            continue
-        seen.add(d["label"])
-        pair = d["latest_confirmed_pair"]
-        lines.append(
-            f"{d['label']} latest confirmed pair: "
-            + (
-                f"survey {pair['survey']['revision']} + inventory {pair['inventory']['revision']}"
-                if pair
-                else "none"
-            )
+    pairs = {d["label"]: d["latest_confirmed_pair"] for d in out["dossiers"]}
+    lines += [
+        f"{label} latest confirmed pair: "
+        + (
+            f"survey {pair['survey']['revision']} + inventory {pair['inventory']['revision']}"
+            if pair
+            else "none"
         )
+        for label, pair in pairs.items()
+    ]
     _emit(out, json_out, "\n".join(lines) or "(no dossiers)")
 
 
 # -- native text --------------------------------------------------------------------------------
-@native_app.command("backfill")
-@_guard
+@_command(native_app, "backfill")
 def native_backfill(
     limit: Annotated[int | None, typer.Option(help="queue at most this many versions")] = None,
     retry_failed: Annotated[
         bool, typer.Option("--retry-failed", help="requeue terminal failures of this build")
     ] = False,
     version: Annotated[
-        list[str] | None, typer.Option("--version", help="only these version ids (repeatable)")
+        list[str] | None, typer.Option(help="only these version ids (repeatable)")
     ] = None,
     json_out: JsonOpt = False,
 ) -> None:
     """Queue native extraction for archived PDFs without current native text (resumable: run it
     again to continue; a worker running native_extract does the work)."""
-    from . import native_text
-
     lib = _lib()
     out = native_text.backfill(lib, limit=limit, retry_failed=retry_failed, version_ids=version)
-    _emit(out, json_out, json.dumps(out, ensure_ascii=False))
+    _emit(out, True)
 
 
-@native_app.command("status")
-@_guard
+@_command(native_app, "status")
 def native_status(
     version_id: Annotated[str, typer.Argument(help="a version id")],
     json_out: JsonOpt = False,
 ) -> None:
     """Native-text state of one archived version."""
-    from . import native_text
-
     lib = _lib()
     v = lib.registry.get_version(version_id)
     if v is None:
         raise LibraryError("not_found", f"unknown version {version_id}")
     out = native_text.status(lib, v)
-    _emit(out, json_out, json.dumps(out, ensure_ascii=False))
+    _emit(out, True)
 
 
-@native_app.command("revoke")
-@_guard
+@_command(native_app, "revoke")
 def native_revoke(
     digest: Annotated[str, typer.Argument(help="the BLAKE2b digest of the archived PDF")],
     json_out: JsonOpt = False,
 ) -> None:
     """Withdraw the cached native text of a digest (kept aside, never served again; backfill
     extracts it anew). Verified evidence keeps its stored provenance."""
-    from . import native_text
-
     out = native_text.revoke(_lib(), digest)
-    _emit(out, json_out, json.dumps(out, ensure_ascii=False))
+    _emit(out, True)
 
 
 # -- refresh ------------------------------------------------------------------------------------
-@refresh_app.command("plan")
-@_guard
+@_command(refresh_app, "plan")
 def refresh_plan(
     label: Annotated[str, typer.Argument(help="domain label of the confirmed pair")],
-    run: Annotated[str, typer.Option("--run", help="the new run id (one segment)")],
-    cutoff: Annotated[str, typer.Option("--cutoff", help="the new cut-off date YYYY-MM-DD")],
+    run: Annotated[str, typer.Option(help="the new run id (one segment)")],
+    cutoff: Annotated[str, typer.Option(help="the new cut-off date YYYY-MM-DD")],
     project: Annotated[
         str | None, typer.Option(help="receipt project (default: the confirmed survey's)")
     ] = None,
     from_run: Annotated[
         list[str] | None,
-        typer.Option(
-            "--from-run", help="also a base run (repeatable; for pairs saved without task ids)"
-        ),
+        typer.Option(help="also a base run (repeatable; for pairs saved without task ids)"),
     ] = None,
-    out: Annotated[
-        Path | None, typer.Option("--out", help="also write the plan to this file")
-    ] = None,
+    out: Annotated[Path | None, typer.Option(help="also write the plan to this file")] = None,
     json_out: JsonOpt = False,
 ) -> None:
     """Which searches a refresh must run again (replay over the new interval, retry failures
     over their original windows), as receipt templates for the new run, and which cited arXiv
     papers to check for newer versions. Read-only: writes nothing, contacts nothing."""
-    from . import refresh
-
     result = refresh.plan(
         _lib(), label, run=run, cutoff_date=cutoff, project=project, from_runs=from_run
     )
@@ -1237,15 +1136,12 @@ def refresh_plan(
 
 
 # -- review records -----------------------------------------------------------------------------
-@review_app.command("record")
-@_guard
+@_command(review_app, "record")
 def review_record(
-    file: Annotated[Path, typer.Option("--file", help="a JSON object with the record fields")],
+    file: Annotated[Path, typer.Option(help="a JSON object with the record fields")],
     json_out: JsonOpt = False,
 ) -> None:
     """Store one review record (fields as the MCP tool record_research_review takes them)."""
-    from . import research_reviews
-
     body = json.loads(file.read_text(encoding="utf-8"))
     if not isinstance(body, dict):
         raise LibraryError("invalid_argument", "the file holds one JSON object")
@@ -1256,8 +1152,7 @@ def review_record(
     _emit(out, json_out, f"review {out['review_id']}: {out['status']} ({out['identity']})")
 
 
-@review_app.command("link")
-@_guard
+@_command(review_app, "link")
 def review_link(
     review_id: str,
     label: str,
@@ -1266,23 +1161,18 @@ def review_link(
     json_out: JsonOpt = False,
 ) -> None:
     """Link a saved dossier revision to a review (reviewed_input or author_resolved)."""
-    from . import research_reviews
-
     out = research_reviews.link_review(_lib(), review_id, label, kind, revision)
     _emit(out, json_out, f"{out['dossier_id']}: {out['relation']}")
 
 
-@review_app.command("show")
-@_guard
+@_command(review_app, "show")
 def review_show(
     project: Annotated[str, typer.Argument(help="domain label or project")],
-    review_id: Annotated[str | None, typer.Option("--review-id")] = None,
+    review_id: str | None = None,
     offset: int = 0,
     json_out: JsonOpt = False,
 ) -> None:
     """Review records of a project, with the revisions linked to each."""
-    from . import research_reviews
-
     out = research_reviews.get_reviews(_lib(), project, review_id=review_id, offset=offset)
     lines = [
         f"{r['review_id']} {r['created_at']}: {r['status']} ({r['identity']}), "
@@ -1313,22 +1203,19 @@ def acquisition_schema() -> None:
     )
 
 
-@acquisition_app.command("status")
-@_guard
+@_command(acquisition_app, "status")
 def acquisition_status(json_out: JsonOpt = False) -> None:
     _emit(acquisition_policy.capabilities(_lib()), json_out)
 
 
-@acquisition_app.command("install")
-@_guard
+@_command(acquisition_app, "install")
 def acquisition_install(library_id: str, json_out: JsonOpt = False) -> None:
     lib = _lib()
     acquisition_ledger.install(lib, library_id)
     _emit(acquisition_policy.capabilities(lib), json_out)
 
 
-@acquisition_app.command("open")
-@_guard
+@_command(acquisition_app, "open")
 def acquisition_open(
     issuer: str, task: str, request: str, scope: Path, json_out: JsonOpt = False
 ) -> None:
@@ -1337,53 +1224,46 @@ def acquisition_open(
     _emit(dict(run=acquisition_ledger.open_run(_lib(), issuer, task, request, spec)), json_out)
 
 
-@acquisition_app.command("apply")
-@_guard
+@_command(acquisition_app, "apply")
 def acquisition_apply(run: str, command: Path, json_out: JsonOpt = False) -> None:
     """Apply a JSON command. Use 'auto' only for bind; never write a run handle into a file."""
     spec = acquisition_api.commands.validate_json(command.read_bytes())
     _emit(acquisition_api.apply(_lib(), run, spec), json_out)
 
 
-@acquisition_app.command("route")
-@_guard
+@_command(acquisition_app, "route")
 def acquisition_route(run: str, route: Path, json_out: JsonOpt = False) -> None:
     """Host only: approve a public query and queue it. No external I/O."""
     spec = acquisition_provider.Route.model_validate_json(route.read_bytes())
     _emit(dict(key=acquisition_provider.enqueue(_lib(), run, spec)), json_out)
 
 
-@acquisition_app.command("dispatch")
-@_guard
+@_command(acquisition_app, "dispatch")
 def acquisition_dispatch(run: str, key: str, json_out: JsonOpt = False) -> None:
     """Host only: issue a previously authorized metadata page or reconcile its receipt."""
     _emit(acquisition_provider.execute(_lib(), run, key), json_out)
 
 
-@acquisition_app.command("pump")
-@_guard
+@_command(acquisition_app, "pump")
 def acquisition_pump(run: str, json_out: JsonOpt = False) -> None:
     """Host only: one pass of eligible deterministic transfers and durable handoffs."""
     _emit(acquisition_transfer.pump(_lib(), run), json_out)
 
 
-@acquisition_app.command("reconcile")
-@_guard
+@_command(acquisition_app, "reconcile")
 def acquisition_reconcile(run: str, json_out: JsonOpt = False) -> None:
     """Owner only: reconcile existing receipts and release staging even after rollback."""
     _emit(acquisition_transfer.reconcile(_lib(), run), json_out)
 
 
-@acquisition_app.command("extend")
-@_guard
+@_command(acquisition_app, "extend")
 def acquisition_extend(run: str, json_out: JsonOpt = False) -> None:
     """Owner only: explicitly resume after a policy budget increase."""
     acquisition_ledger.extend(_lib(), run)
     _emit(dict(extended=True), json_out)
 
 
-@acquisition_app.command("control")
-@_guard
+@_command(acquisition_app, "control")
 def acquisition_control(
     run: str, action: Literal["pause", "resume", "cancel"], json_out: JsonOpt = False
 ) -> None:
@@ -1396,12 +1276,10 @@ def acquisition_control(
     _emit(dict(action=action), json_out)
 
 
-@app.command()
-@_guard
+@_command(app)
 def deploy(
     deployment_config: Annotated[
-        Path | None,
-        typer.Option("--deployment-config", help="Site overrides for config/default.yaml"),
+        Path | None, typer.Option(help="Site overrides for config/default.yaml")
     ] = None,
     dry_run: Annotated[
         bool, typer.Option("--dry-run", help="Resolve and validate without applying changes")
@@ -1470,15 +1348,13 @@ def openreview_check(forum: str, json_out: JsonOpt = False) -> None:
     _emit(result, json_out)
 
 
-@withdrawals_app.command("list")
-@_guard
+@_command(withdrawals_app, "list")
 def withdrawals_list(json_out: JsonOpt = False) -> None:
     """Show which papers sources have withdrawn, and the notices an operator has cleared."""
     _emit(_lib().registry.withdrawals(), json_out)
 
 
-@withdrawals_app.command("clear")
-@_guard
+@_command(withdrawals_app, "clear")
 def withdrawals_clear(
     identifier: Annotated[str, typer.Argument(help="As `withdrawals list` shows it")],
     reason: Annotated[str, typer.Option(help="Why the notice is wrong; kept with it")],
@@ -1489,8 +1365,7 @@ def withdrawals_clear(
     _emit(acquisition_withdrawals.clear(_lib(), identifier, reason), json_out)
 
 
-@withdrawals_app.command("check")
-@_guard
+@_command(withdrawals_app, "check")
 def withdrawals_check(
     limit: Annotated[
         int, typer.Option(help="Stop after this many papers; the next run continues")

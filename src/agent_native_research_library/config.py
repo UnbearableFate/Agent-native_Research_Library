@@ -238,10 +238,6 @@ class Config(_Model):
         return self.home / "exports"
 
     @property
-    def logs_dir(self) -> Path:
-        return self.home / "logs"
-
-    @property
     def tmp_dir(self) -> Path:
         return self.home / "tmp"
 

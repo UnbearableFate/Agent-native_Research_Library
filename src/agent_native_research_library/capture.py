@@ -6,11 +6,9 @@ import hashlib
 from typing import Any
 
 from . import service
-from .identifiers import TEXT_ID_RE as _TEXT_ID
-from .identifiers import paper_identifier as _as_paper
+from .identifiers import TEXT_ID_RE, paper_identifier
 from .labels import optional_task_label
 from .library import Library
-from .schemas import PaperIdentifier
 
 
 def reconcile_report(
@@ -20,11 +18,11 @@ def reconcile_report(
 
     Read scope stays ``unknown``: a citation does not prove the paper was read.
     """
-    ids: dict[str, PaperIdentifier] = {}
-    for m in _TEXT_ID.findall(text[:2_000_000]):
-        ident = _as_paper(m)
-        if ident is not None:
-            ids.setdefault(f"{ident.namespace.value}:{ident.value}", ident)
+    ids = dict.fromkeys(
+        f"{ident.namespace.value}:{ident.value}"
+        for m in TEXT_ID_RE.findall(text[:2_000_000])
+        if (ident := paper_identifier(m)) is not None
+    )
     base = hashlib.blake2b(f"{agent}|{task_id}".encode(), digest_size=12).hexdigest()
     task_id = optional_task_label(task_id)
     new = known = 0
@@ -46,11 +44,10 @@ def reconcile_report(
         known += bool(r["resolved"])
         if not r["resolved"]:
             unresolved.append(ref)
-    out = {
+    return {
         "identifiers": len(ids),
         "newly_recorded": new,
         "already_in_library": known,
         "not_in_library": unresolved[:50],
         "note": "a citation records attribution; submit source files separately to archive them",
     }
-    return out

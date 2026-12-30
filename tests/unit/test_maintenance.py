@@ -479,15 +479,15 @@ def test_reindex_requeues_a_queue_verdict_failure_at_once(
 
 def _meanwhile(monkeypatch: pytest.MonkeyPatch, act: Any) -> None:
     """Run ``act`` right after ``reindex`` has judged the failed job, before it writes."""
-    real = maintenance._known_failure
+    real = maintenance.index_facts
 
-    def judged(*a: Any) -> bool:
+    def judged(*a: Any) -> dict[str, dict[str, Any]]:
         seen = real(*a)
-        monkeypatch.setattr(maintenance, "_known_failure", real)
+        monkeypatch.setattr(maintenance, "index_facts", real)
         act()
         return seen
 
-    monkeypatch.setattr(maintenance, "_known_failure", judged)
+    monkeypatch.setattr(maintenance, "index_facts", judged)
 
 
 def test_reindex_does_not_start_a_third_parse_on_a_stale_judgement(

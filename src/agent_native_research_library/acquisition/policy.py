@@ -30,7 +30,7 @@ def read(lib: Library) -> tuple[Policy, AgentsConfig]:
     return _check(snapshot(lib.cfg))
 
 
-def capabilities(lib: Library, settings: Config | LibraryError | None = None) -> dict[str, Any]:
+def capabilities(lib: Library) -> dict[str, Any]:
     result: dict[str, Any] = dict(
         build=BUILD,
         protocol=PROTOCOL,
@@ -41,9 +41,7 @@ def capabilities(lib: Library, settings: Config | LibraryError | None = None) ->
         limit_scope="host_task",
     )
     try:
-        if isinstance(settings, LibraryError):
-            raise settings
-        cfg = settings or snapshot(lib.cfg)
+        cfg = snapshot(lib.cfg)
         result["agents"] = cfg.agents.model_dump()
         p, a = _check(cfg)
     except LibraryError as exc:

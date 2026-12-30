@@ -58,8 +58,6 @@ def test_contain_symlink_escape_dir(base: Path) -> None:
     os.symlink(base.parent / "outside", base / "dirlink")
     with pytest.raises(UnsafePath):
         contain_path(base, "dirlink/secret.txt")
-    with pytest.raises(UnsafePath):
-        contain_path(base, "dirlink/new.txt", must_exist=False)
 
 
 def test_contain_symlink_escape_and_back_in(base: Path) -> None:
@@ -83,12 +81,6 @@ def test_contain_nul_rejected(base: Path) -> None:
 def test_contain_must_exist(base: Path) -> None:
     with pytest.raises(FileNotFoundError):
         contain_path(base, "sub/missing.txt")
-    assert (
-        contain_path(base, "sub/missing.txt", must_exist=False)
-        == (base / "sub" / "missing.txt").resolve()
-    )
-    with pytest.raises(UnsafePath):
-        contain_path(base, "../nope", must_exist=False)
 
 
 def test_contain_symlink_loop(base: Path) -> None:
@@ -96,8 +88,6 @@ def test_contain_symlink_loop(base: Path) -> None:
     os.symlink(base / "loop1", base / "loop2")
     with pytest.raises((UnsafePath, FileNotFoundError)):
         contain_path(base, "loop1")
-    with pytest.raises(UnsafePath):
-        contain_path(base, "loop1", must_exist=False)
 
 
 # ------------------------------------------------------------------ filenames

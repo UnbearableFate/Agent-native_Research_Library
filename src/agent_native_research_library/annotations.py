@@ -56,9 +56,6 @@ class SummaryContent(_Strict):
     language: str | None = Field(default=None, max_length=12)
 
 
-_MODELS: dict[str, type[_Strict]] = {"summary": SummaryContent}
-
-
 def validate_content(kind: str, content: dict[str, Any]) -> dict[str, Any]:
     """Validated, normalised content (control characters removed), or ``content_invalid``."""
     if kind not in KINDS:
@@ -68,17 +65,15 @@ def validate_content(kind: str, content: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(content, dict):
         raise LibraryError("content_invalid", "content must be a JSON object")
     try:
-        model = _MODELS[kind].model_validate(_strip_controls(content))
+        model = SummaryContent.model_validate(_strip_controls(content))
     except ValidationError as e:
         first = e.errors()[0]
         where = ".".join(str(p) for p in first["loc"]) or "content"
         raise LibraryError("content_invalid", f"{where}: {first['msg']}") from e
-    if kind == "summary":
-        for s in model.datasets_metrics:  # type: ignore[attr-defined]
-            if len(s) > 120:
-                raise LibraryError(
-                    "content_invalid", "datasets_metrics entries are limited to 120 characters"
-                )
+    if any(len(s) > 120 for s in model.datasets_metrics):
+        raise LibraryError(
+            "content_invalid", "datasets_metrics entries are limited to 120 characters"
+        )
     out = model.model_dump(mode="json", exclude_none=True)
     if len(_dumps(out).encode()) > MAX_CONTENT_BYTES:
         raise LibraryError("content_invalid", f"content exceeds {MAX_CONTENT_BYTES} bytes")
@@ -242,7 +237,7 @@ def save_annotation(
 
 
 # -- read / search -----------------------------------------------------------------------------
-def public_view(row: dict[str, Any], *, title: str | None = None) -> dict[str, Any]:
+def public_view(row: dict[str, Any]) -> dict[str, Any]:
     out = {
         "annotation_id": row["annotation_id"],
         "paper_id": row["paper_id"],
@@ -261,15 +256,13 @@ def public_view(row: dict[str, Any], *, title: str | None = None) -> dict[str, A
         "content": row["content"],
         "evidence_origins": row["evidence_origins"],
     }
-    if title is not None or "paper_title" in row:
-        out["paper_title"] = title if title is not None else row.get("paper_title")
+    if "paper_title" in row:
+        out["paper_title"] = row["paper_title"]
     return out
 
 
-def notes_for_paper(
-    lib: Library, paper_id: str, *, include_history: bool = False
-) -> dict[str, Any]:
-    rows = lib.registry.annotations_for_paper(paper_id, include_history=include_history)
+def notes_for_paper(lib: Library, paper_id: str) -> dict[str, Any]:
+    rows = lib.registry.annotations_for_paper(paper_id)
     return {"notice": GENERATED_NOTICE, "items": [public_view(r) for r in rows]}
 
 

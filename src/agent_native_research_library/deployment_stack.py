@@ -33,7 +33,7 @@ def run(*args: str | Path, env: dict[str, str] | None = None) -> None:
 def stack_settings(cfg: Plan) -> dict[str, str]:
     p, svc = cfg.paths, cfg.services
     rf = svc.ragflow
-    settings = dict(
+    return dict(
         RAGFLOW_STACK_DIR=p.stack,
         RESEARCH_LIBRARY_SECRETS=p.secrets,
         LIB_COMPOSE_ENV=p.compose_env,
@@ -55,7 +55,6 @@ def stack_settings(cfg: Plan) -> dict[str, str]:
         LIB_MINERU_WINDOW=str(svc.mineru.window),
         MEM_LIMIT=str(rf.memory_mb * 1024**2),
     )
-    return settings
 
 
 def ready(cfg: Plan) -> bool:

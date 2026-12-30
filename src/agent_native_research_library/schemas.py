@@ -48,7 +48,6 @@ class Action(enum.StrEnum):
 
 class AccessState(enum.StrEnum):
     METADATA_ONLY = "metadata_only"
-    ABSTRACT_AVAILABLE = "abstract_available"
     FULLTEXT_AVAILABLE = "fulltext_available"
 
 
