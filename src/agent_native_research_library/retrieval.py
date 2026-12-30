@@ -382,15 +382,16 @@ def _dense(
 ) -> list[dict[str, Any]]:
     """The chunk vector ranking of RAGFlow among ``docs``."""
     dataset_id = lib.ensure_dataset(name)["ragflow_id"]
-    # RAGFlow rejects page * page_size above the request's rerank_candidates_count (default 64)
-    # with code 102. Ask for the depth we need and raise the window to match.
+    # RAGFlow refuses a window below the page size with code 102. A larger one only costs time in
+    # the whole dataset; among a few documents its approximate search misses hits below 64.
+    window = max(RERANK_CANDIDATES, cand) if restricted else cand
     data = lib.ragflow().retrieve(
         dense_question(query),
         [dataset_id],
         page_size=cand,
         keywords_similarity_weight=0.0,
         document_ids=list(docs) if restricted else None,
-        rerank_candidates_count=cand if cand > RERANK_CANDIDATES else None,
+        rerank_candidates_count=window,
     )
     hits: list[dict[str, Any]] = []
     for c in data.get("chunks") or []:

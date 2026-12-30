@@ -163,8 +163,21 @@ class Worker:
 
     def _run_job(self, job: dict[str, Any]) -> None:
         reg = self.lib.registry
-        max_attempts = self.lib.cfg.library.max_attempts
         jid, attempts = job["job_id"], job["attempts"]
+        last = attempts >= self.lib.cfg.library.max_attempts
+
+        def failed(code: str, error: str, delay_s: float | None, outage: bool = False) -> None:
+            """Record the failure; without a delay it is final."""
+            reg.finish_job(
+                jid,
+                self.owner,
+                JobState.PERMANENT_FAILURE if delay_s is None else JobState.RETRY_WAIT,
+                error_code=code,
+                error=redact(error),
+                delay_s=delay_s or 0,
+                outage=outage,
+            )
+
         try:
             result = self.handlers[job["type"]](self.lib, job)
         except LibraryMoved:
@@ -179,67 +192,27 @@ class Worker:
             # counted in `outages`, not `attempts`: a long outage never spends the budget of the
             # job's own failures (migration 0009)
             outages = job.get("outages", 0) + 1
-            if outages >= self.lib.cfg.library.outage_max_attempts:
-                reg.finish_job(
-                    jid,
-                    self.owner,
-                    JobState.PERMANENT_FAILURE,
-                    error_code=o.code,
-                    error=redact(f"dependency still unavailable after {outages} outages: {o}"),
-                    outage=True,
-                )
-            else:
-                delay = min(OUTAGE_MAX_DELAY_S, o.delay_s * 2 ** min(outages - 1, 6))
-                reg.finish_job(
-                    jid,
-                    self.owner,
-                    JobState.RETRY_WAIT,
-                    error_code=o.code,
-                    error=redact(str(o)),
-                    delay_s=delay,
-                    outage=True,
-                )
+            spent = outages >= self.lib.cfg.library.outage_max_attempts
+            failed(
+                o.code,
+                f"dependency still unavailable after {outages} outages: {o}" if spent else str(o),
+                None if spent else min(OUTAGE_MAX_DELAY_S, o.delay_s * 2 ** min(outages - 1, 6)),
+                outage=True,
+            )
         except Retry as r:
-            if attempts >= max_attempts:
-                reg.finish_job(
-                    jid,
-                    self.owner,
-                    JobState.PERMANENT_FAILURE,
-                    error_code=r.code,
-                    error=redact(f"gave up after {attempts} attempts: {r}"),
-                )
-            else:
-                reg.finish_job(
-                    jid,
-                    self.owner,
-                    JobState.RETRY_WAIT,
-                    error_code=r.code,
-                    error=redact(str(r)),
-                    delay_s=max(r.delay_s, backoff(attempts)),
-                )
+            failed(
+                r.code,
+                f"gave up after {attempts} attempts: {r}" if last else str(r),
+                None if last else max(r.delay_s, backoff(attempts)),
+            )
         except Permanent as p:
-            reg.finish_job(
-                jid, self.owner, JobState.PERMANENT_FAILURE, error_code=p.code, error=redact(str(p))
-            )
+            failed(p.code, str(p), None)
         except LibraryError as e:
-            reg.finish_job(
-                jid,
-                self.owner,
-                JobState.RETRY_WAIT if attempts < max_attempts else JobState.PERMANENT_FAILURE,
-                error_code=e.code,
-                error=redact(e.message),
-                delay_s=backoff(attempts),
-            )
+            failed(e.code, e.message, None if last else backoff(attempts))
         except Exception as e:  # unknown bug or environment issue: bounded retries, then stop
             log.exception("job %s (%s) crashed", jid, job["type"])
-            state = JobState.RETRY_WAIT if attempts < max_attempts else JobState.PERMANENT_FAILURE
-            reg.finish_job(
-                jid,
-                self.owner,
-                state,
-                error_code="internal_error",
-                error=redact(f"{type(e).__name__}: {e}"),
-                delay_s=backoff(attempts),
+            failed(
+                "internal_error", f"{type(e).__name__}: {e}", None if last else backoff(attempts)
             )
         else:
             reg.finish_job(jid, self.owner, JobState.SUCCEEDED, result=result)
@@ -273,14 +246,13 @@ class Worker:
         watch = set(job_ids)
         while time.monotonic() < deadline:
             progressed = self.run_once(job_ids=sorted(watch))
-            rows = {j: self.lib.registry.get_job(j) for j in watch}
-            for row in list(rows.values()):  # follow follow-up jobs (import -> native, index)
-                child = (row or {}).get("result") or {}
-                if row and row["state"] == JobState.SUCCEEDED:
-                    for key in ("index_job_id", "native_job_id"):
-                        if child.get(key):
-                            watch.add(child[key])
-            rows = {j: self.lib.registry.get_job(j) for j in watch}
+            rows: dict[str, Any] = {}
+            while new := watch - rows.keys():  # with their follow-up jobs (native, index)
+                rows |= {j: self.lib.registry.get_job(j) for j in new}
+                for row in filter(None, rows.values()):
+                    if row["state"] == JobState.SUCCEEDED:
+                        done = row["result"] or {}
+                        watch |= {done[k] for k in ("index_job_id", "native_job_id") if done.get(k)}
             if all(
                 r and r["state"] in (JobState.SUCCEEDED, JobState.PERMANENT_FAILURE)
                 for r in rows.values()

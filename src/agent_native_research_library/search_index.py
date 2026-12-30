@@ -46,7 +46,7 @@ from .embedding.model import Role, paper_document
 from .errors import DEGRADABLE
 from .library import Library, LibraryError
 from .ragflow import RagflowError
-from .registry import NETWORK_FS, _refuse_if_moved, filesystem_type
+from .registry import NETWORK_FS, _refuse_if_moved, filesystem_type, set_journal_mode
 from .text_index import _TOKENS, _terms
 
 log = logging.getLogger(__name__)
@@ -188,16 +188,7 @@ def _writer(lib: Library) -> Iterator[sqlite3.Connection]:
     conn = _connect(lib)
     try:
         want = _journal(lib, path(lib).parent)
-        deadline = time.monotonic() + BUSY_TIMEOUT_MS / 1000
-        while True:  # switching to WAL needs a lock busy_timeout does not cover (as the registry)
-            try:
-                if conn.execute("PRAGMA journal_mode").fetchone()[0].upper() != want:
-                    conn.execute(f"PRAGMA journal_mode={want}")
-                break
-            except sqlite3.OperationalError as e:
-                if "locked" not in str(e) or time.monotonic() > deadline:
-                    raise
-                time.sleep(0.05)
+        set_journal_mode(conn, want)
         conn.execute("PRAGMA synchronous=NORMAL" if want == "WAL" else "PRAGMA synchronous=FULL")
         if not _schema_ok(conn):
             try:

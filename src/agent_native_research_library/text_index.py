@@ -13,7 +13,7 @@ from typing import Any
 
 from .errors import LibraryError
 from .library import Library
-from .registry import WITHDRAWN_PAPERS
+from .registry import WITHDRAWN_PAPERS, has_table
 from .schemas import utcnow
 
 TEXT_TYPES = frozenset({"text/markdown", "text/plain"})
@@ -36,22 +36,13 @@ def _terms(text: str) -> Iterator[str]:
             yield token
 
 
-def _has_fts(conn: sqlite3.Connection) -> bool:
-    return (
-        conn.execute("SELECT 1 FROM sqlite_master WHERE name='text_passages_fts'").fetchone()
-        is not None
-    )
-
-
 def _missing(conn: sqlite3.Connection) -> str:
     """SQL: the text of version ``v`` is not, or not completely, indexed."""
     passages = "SELECT 1 FROM text_passages t WHERE t.version_id=v.version_id"
     unsearchable = (
         f" OR EXISTS ({passages} AND NOT EXISTS (SELECT 1 FROM text_passages_fts WHERE rowid=t.id))"  # noqa: S608
     )
-    return (
-        f"(v.state<>'indexed' OR NOT EXISTS ({passages}){unsearchable if _has_fts(conn) else ''})"
-    )
+    return f"(v.state<>'indexed' OR NOT EXISTS ({passages}){unsearchable if has_table(conn, 'text_passages_fts') else ''})"
 
 
 def missing_versions(lib: Library) -> list[sqlite3.Row]:
@@ -98,7 +89,7 @@ def index_version(lib: Library, version_id: str) -> None:
         while batch:
             rest = list(islice(passages, BATCH))
             with lib.registry.write() as conn:
-                use_fts = _has_fts(conn)
+                use_fts = has_table(conn, "text_passages_fts")
                 if first:
                     if not conn.execute(
                         f"SELECT 1 FROM versions v WHERE v.version_id=? AND {_missing(conn)}",  # noqa: S608
@@ -168,7 +159,7 @@ def matches(
     text does not hide the others; with ``allowed`` only of these papers."""
     with lib.registry.read() as conn:
         conn.execute("BEGIN")  # one snapshot: a new build of a text uses passage numbers again
-        use_fts = _has_fts(conn)
+        use_fts = has_table(conn, "text_passages_fts")
         method = "fts5" if use_fts else "literal"
         if not terms:
             return [], method

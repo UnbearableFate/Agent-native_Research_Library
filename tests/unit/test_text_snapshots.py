@@ -239,7 +239,7 @@ def test_a_half_indexed_text_is_not_searched_and_starts_over(
         assert c.execute("SELECT count(*) FROM text_passages").fetchone()[0] == 3
         assert not text_index.in_scope(c, {})
     with monkeypatch.context() as m:
-        m.setattr(text_index, "_has_fts", lambda c: False)
+        m.setattr(text_index, "has_table", lambda c, name: False)
         assert text_index.matches(lib, ["optimizers"], {}, 5, per_version=3) == ([], "literal")
     text_index.index_version(lib, vid)
     assert [r["paper_id"] for r in retrieval.search_local(lib, "optimizers")["results"]][0] == pid
@@ -286,7 +286,7 @@ def test_a_search_keeps_to_its_paper_while_texts_are_indexed(
     inbox = tmp_path / "inbox"
     pid, _ = import_snapshot(lib, inbox, "about optimizers", "one", "https://example.org/a")
     if not use_fts:
-        monkeypatch.setattr(text_index, "_has_fts", lambda c: False)
+        monkeypatch.setattr(text_index, "has_table", lambda c, name: False)
     read, turns = lib.registry.read, []
 
     class Interrupted:

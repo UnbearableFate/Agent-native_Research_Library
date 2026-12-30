@@ -220,7 +220,7 @@ def import_pdf(
 
 
 def get_paper(lib: Library, id_or_alias: str) -> dict[str, Any]:
-    paper_id = _resolve_paper_id(lib, id_or_alias)
+    paper_id = lib.resolve_paper_id(id_or_alias)
     paper = lib.registry.get_paper(paper_id)
     if paper is None:
         raise LibraryError("not_found", f"unknown paper {id_or_alias}")
@@ -250,7 +250,6 @@ def get_paper(lib: Library, id_or_alias: str) -> dict[str, Any]:
                     )
     paper["annotations"] = notes.notes_for_paper(lib, paper_id)
     paper["dossiers"] = dossiers.dossiers_citing(lib, paper_id)  # references, never evidence
-    obs = lib.registry.observations_for(paper_id)
     paper["observations"] = [
         {
             k: o[k]
@@ -264,13 +263,9 @@ def get_paper(lib: Library, id_or_alias: str) -> dict[str, Any]:
                 "observed_at",
             )
         }
-        for o in obs
-    ][-20:]
+        for o in lib.registry.observations_for(paper_id)[-20:]
+    ]
     return paper
-
-
-def _resolve_paper_id(lib: Library, id_or_alias: str) -> str:
-    return lib.resolve_paper_id(id_or_alias)
 
 
 def status(lib: Library, job_or_version_id: str) -> dict[str, Any]:
@@ -497,8 +492,6 @@ def record_access(
         paper_id = lib.resolve_paper_id(identifier)
     except LibraryError:  # not in the library, or no identifier: kept as the caller wrote it
         paper_id = None
-    if act is Action.READ and sc is ReadScope.UNKNOWN and locator is None:
-        pass  # allowed: caller says "read" but cannot say how much; stays 'unknown'
     new = lib.registry.record_observation(
         event_id,
         action=act.value,

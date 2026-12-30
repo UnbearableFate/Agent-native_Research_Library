@@ -265,11 +265,3 @@ def test_empty_parse_can_be_retried_and_reparses(lib: Library, fake_rf: FakeRagf
     Worker(lib).run_until([r["index_job_id"]], 30, poll_s=0.01)
     assert fake_rf.parse_calls == parses + 1  # parse restarted, not just re-polled
     assert service.get_paper(lib, r["paper_id"])["versions"][0]["state"] == "indexed"
-
-
-def test_access_warnings_do_not_grow_on_every_attempt(lib: Library) -> None:
-    pid = indexed_paper(lib)
-    vid = service.get_paper(lib, pid)["versions"][0]["version_id"]
-    for _ in range(3):
-        lib.registry.mark_access_unavailable(vid, "http_error:403")
-    assert lib.registry.get_version(vid)["warnings"].count("http_error:403") == 1

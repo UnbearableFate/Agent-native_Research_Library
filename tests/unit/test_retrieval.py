@@ -187,8 +187,10 @@ def test_deep_requests_raise_ragflows_rerank_window_to_the_depth_they_ask_for(
         out = search_local(lib, "refresh interval", top_k=top_k)
         assert all(leg["status"] != "error" for leg in out["legs"].values()), (top_k, out["legs"])
     assert max(s for s, _ in calls) == 100 and min(s for s, _ in calls) == 30
-    assert all(w is None for s, w in calls if s <= 64)  # the common case is unchanged
-    assert all(w == s for s, w in calls if s > 64)
+    assert all(w == s for s, w in calls)
+    calls.clear()
+    search_local(lib, "refresh interval", top_k=1, filters={"source_kind": "paper"})
+    assert calls == [(30, 64)]  # a smaller window loses hits among a few documents
 
 
 def test_default_caps_passage_level_five_per_paper_paper_level_three_matches(

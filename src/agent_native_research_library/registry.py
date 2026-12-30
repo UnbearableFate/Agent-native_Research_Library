@@ -122,7 +122,7 @@ def pending_migrations(conn: sqlite3.Connection) -> dict[int, Traversable]:
     which is empty. Refuses a database of something else."""
     applied = (
         {r[0] for r in conn.execute("SELECT version FROM schema_migrations")}
-        if _has_table(conn, "schema_migrations")
+        if has_table(conn, "schema_migrations")
         else set()
     )
     if not applied and conn.execute("SELECT 1 FROM sqlite_master").fetchone():
@@ -212,7 +212,7 @@ class Registry:
         check_registry(self.path)
         data_file(self.path, 0o600)
         conn = self._open()
-        self._set_journal_mode(conn)
+        set_journal_mode(conn, self.journal_mode)
         conn.execute(
             "PRAGMA synchronous=FULL" if self.journal_mode != "WAL" else "PRAGMA synchronous=NORMAL"
         )
@@ -231,27 +231,6 @@ class Registry:
         conn.execute(f"PRAGMA busy_timeout={BUSY_TIMEOUT_MS}")
         conn.execute("PRAGMA foreign_keys=ON")
         return conn
-
-    def _set_journal_mode(self, conn: sqlite3.Connection) -> None:
-        """Switch the journal mode only when it differs, and wait out a concurrent switch.
-
-        Changing to WAL needs a lock that ``busy_timeout`` does not cover: two processes opening a
-        brand-new registry at once (two agents starting together) made the second fail at once with
-        "database is locked". Reading the current mode needs no lock, and the switch is retried
-        for as long as the normal busy timeout.
-        """
-        want = self.journal_mode
-        deadline = time.monotonic() + BUSY_TIMEOUT_MS / 1000
-        while True:
-            try:
-                if conn.execute("PRAGMA journal_mode").fetchone()[0].upper() == want:
-                    return
-                conn.execute(f"PRAGMA journal_mode={want}")
-                return
-            except sqlite3.OperationalError as e:
-                if "locked" not in str(e) or time.monotonic() > deadline:
-                    raise
-                time.sleep(0.05)
 
     @contextmanager
     def read(self, owner_uid: int | None = None) -> Iterator[sqlite3.Connection]:
@@ -748,6 +727,11 @@ class Registry:
             )
         return differences
 
+    def has_paper(self, paper_id: str) -> bool:
+        with self.read() as c:
+            row = c.execute("SELECT 1 FROM papers WHERE paper_id=?", (paper_id,)).fetchone()
+        return row is not None
+
     def get_paper(self, paper_id: str) -> dict[str, Any] | None:
         with self.read() as c:
             p = c.execute("SELECT * FROM papers WHERE paper_id=?", (paper_id,)).fetchone()
@@ -1024,23 +1008,6 @@ class Registry:
                 (state.value, utcnow(), version_id),
             )
 
-    def mark_access_unavailable(self, version_id: str, reason: str) -> None:
-        with self.write() as c:
-            c.execute(
-                "UPDATE versions SET state=?, access_state=?, updated_at=?, "
-                "warnings_json=CASE WHEN EXISTS (SELECT 1 FROM json_each(warnings_json) "
-                "WHERE value=?) THEN warnings_json ELSE json_insert(warnings_json,'$[#]',?) END "
-                "WHERE version_id=?",
-                (
-                    VersionState.ACCESS_UNAVAILABLE.value,
-                    AccessState.METADATA_ONLY.value,
-                    utcnow(),
-                    reason,
-                    reason,
-                    version_id,
-                ),
-            )
-
     # -- datasets ------------------------------------------------------------------
     def get_dataset(self, name: str) -> dict[str, Any] | None:
         with self.read() as c:
@@ -1175,16 +1142,6 @@ class Registry:
             ).fetchall()
         return [dict(r) for r in rows]
 
-    def index_document_by_remote(self, dataset: str, ragflow_doc_id: str) -> dict[str, Any] | None:
-        with self.read() as c:
-            r = c.execute(
-                "SELECT d.*, v.paper_id AS paper_id FROM index_documents d JOIN versions v "
-                "ON v.version_id=d.version_id WHERE d.dataset_name=? AND d.ragflow_doc_id=?",
-                (dataset, ragflow_doc_id),
-            ).fetchone()
-        return dict(r) if r else None
-
-    # -- jobs ------------------------------------------------------------------------
     def enqueue_job(
         self,
         type_: str,
@@ -1498,7 +1455,7 @@ class Registry:
                 f"INSERT INTO annotations ({cols}) VALUES ({','.join('?' * len(full))})",  # noqa: S608
                 tuple(full.values()),
             )
-            if _has_table(c, "annotations_fts"):
+            if has_table(c, "annotations_fts"):
                 c.execute(
                     "INSERT INTO annotations_fts (text, annotation_id, kind) VALUES (?,?,?)",
                     (fts_text, full["annotation_id"], row["kind"]),
@@ -1507,14 +1464,6 @@ class Registry:
                 "SELECT * FROM annotations WHERE annotation_id=?", (full["annotation_id"],)
             ).fetchone()
         return _annotation_dict(stored), True
-
-    def annotation_by_key(self, idempotency_key: str) -> dict[str, Any] | None:
-        with self.read() as c:
-            r = c.execute(
-                "SELECT * FROM annotations WHERE owner_uid=anrl_uid() AND idempotency_key=?",
-                (idempotency_key,),
-            ).fetchone()
-        return _annotation_dict(r) if r else None
 
     def annotations_for_paper(
         self,
@@ -1563,7 +1512,7 @@ class Registry:
             fargs.append(project)
         current = " AND NOT EXISTS (SELECT 1 FROM annotations b WHERE b.supersedes=a.annotation_id)"
         with self.read() as c:
-            use_fts = _has_table(c, "annotations_fts") and all(len(t) >= 3 for t in terms)
+            use_fts = has_table(c, "annotations_fts") and all(len(t) >= 3 for t in terms)
             if use_fts:
                 match = " ".join('"' + t.replace('"', '""') + '"' for t in terms)
                 rows = c.execute(
@@ -1744,7 +1693,27 @@ def _version_date(version: dict[str, Any], dates: list[dict[str, Any]]) -> dict[
     return None
 
 
-def _has_table(c: sqlite3.Connection, name: str) -> bool:
+def set_journal_mode(conn: sqlite3.Connection, want: str) -> None:
+    """Switch the journal mode only when it differs, and wait out a concurrent switch.
+
+    Changing to WAL needs a lock that ``busy_timeout`` does not cover: two processes opening a
+    brand-new database at once (two agents starting together) made the second fail at once with
+    "database is locked". Reading the current mode needs no lock, and the switch is retried
+    for as long as the connection's busy timeout.
+    """
+    deadline = time.monotonic() + conn.execute("PRAGMA busy_timeout").fetchone()[0] / 1000
+    while True:
+        try:
+            if conn.execute("PRAGMA journal_mode").fetchone()[0].upper() != want:
+                conn.execute(f"PRAGMA journal_mode={want}")
+            return
+        except sqlite3.OperationalError as e:
+            if "locked" not in str(e) or time.monotonic() > deadline:
+                raise
+            time.sleep(0.05)
+
+
+def has_table(c: sqlite3.Connection, name: str) -> bool:
     return c.execute("SELECT 1 FROM sqlite_master WHERE name=?", (name,)).fetchone() is not None
 
 

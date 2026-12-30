@@ -356,7 +356,7 @@ class Library:
         """A registry ``paper_id`` or any verified alias (arxiv:/doi:/openreview:/URL...)."""
         s = id_or_alias.strip()
         is_id = len(s) == 32 and all(c in "0123456789abcdef" for c in s)
-        if is_id and self.registry.get_paper(s) is not None:
+        if is_id and self.registry.has_paper(s):
             return s
         try:
             ident = parse_identifier(s)
