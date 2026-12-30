@@ -20,19 +20,8 @@ from pathlib import Path
 
 import httpx
 
+from agent_native_research_library.config import DEFAULT_SECRETS, load_env_file
 from agent_native_research_library.embedding.model import GOLDEN_INPUTS
-
-
-def api_key() -> str | None:
-    if os.environ.get("EMBED_API_KEY"):
-        return os.environ["EMBED_API_KEY"]
-    f = Path(os.environ.get("RESEARCH_LIBRARY_SECRETS", "~/.config/research-library/secrets.env"))
-    f = f.expanduser()
-    if f.is_file():
-        for line in f.read_text().splitlines():
-            if line.startswith("EMBED_API_KEY="):
-                return line.split("=", 1)[1].strip()
-    return None
 
 
 def main() -> int:
@@ -48,7 +37,8 @@ def main() -> int:
     if out.exists() and not a.force:
         print(f"{out} exists; refusing to overwrite without --force", file=sys.stderr)
         return 2
-    key = api_key()
+    load_env_file(Path(os.environ.get("RESEARCH_LIBRARY_SECRETS", DEFAULT_SECRETS)))
+    key = os.environ.get("EMBED_API_KEY")
     headers = {"Authorization": f"Bearer {key}"} if key else {}
     http = httpx.Client(timeout=60, trust_env=False)  # a proxy would see the key
     h = http.get(a.url.rstrip("/") + "/healthz").json()

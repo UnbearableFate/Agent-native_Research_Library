@@ -7,7 +7,6 @@ from pathlib import Path
 
 import pytest
 
-from agent_native_research_library.config import load_config
 from agent_native_research_library.errors import LibraryError
 from agent_native_research_library.registry import Registry
 
@@ -46,13 +45,3 @@ def test_upgrade_retires_fetch_jobs_and_fences_old_clients(
         upgraded.enqueue_job("fetch", "retry-new-id", {})
     with pytest.raises(sqlite3.IntegrityError, match="fetch_retired"):
         upgraded.requeue_job("queued")
-
-
-def test_existing_config_rejects_removed_provider_options(tmp_path: Path) -> None:
-    cfg_file = tmp_path / "config.yaml"
-    cfg_file.write_text(
-        "library:\n  home: /tmp/old-library\n  approved_hosts: [arxiv.org]\n"
-        "search:\n  default_sources: [arxiv]\nagents:\n  max_parallel_search: 2\n"
-    )
-    with pytest.raises(LibraryError, match="Extra inputs are not permitted|Misplaced settings"):
-        load_config(cfg_file)

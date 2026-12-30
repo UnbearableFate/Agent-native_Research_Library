@@ -73,9 +73,8 @@ asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 markers = [
     "live: needs the real pinned stack (RAGFlow, embedding server, network); opt in with -m live",
-    "gpu: needs a CUDA GPU and the downloaded SPECTER3 weights",
 ]
-addopts = "-m 'not live and not gpu'"
+addopts = "-m 'not live'"
 
 [tool.mypy]
 python_version = "3.13"

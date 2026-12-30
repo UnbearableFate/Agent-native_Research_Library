@@ -104,22 +104,6 @@ def test_unknown_remote_documents_are_dropped_not_attributed(
     assert out["results"] == []
 
 
-def test_per_paper_cap_and_paper_level_grouping(lib: Library, fake_rf: FakeRagflow) -> None:
-    _, doc = _indexed_paper(lib, fake_rf)
-    fake_rf.retrieve_results = [
-        {
-            "id": f"{doc}-{i}",
-            "document_id": doc,
-            "content": f"t{i}",
-            "positions": [[i + 1, 0, 1, 0, 1]],
-        }
-        for i in range(8)
-    ]
-    assert len(search_local(lib, "q", top_k=10, per_paper_cap=3)["results"]) == 3
-    paper_level = search_local(lib, "q", level="paper")
-    assert len(paper_level["results"]) == 1 and len(paper_level["results"][0]["matches"]) == 3
-
-
 def test_empty_query_and_bad_level_rejected(lib: Library) -> None:
     with pytest.raises(LibraryError):
         search_local(lib, "  ")
@@ -222,6 +206,7 @@ def test_default_caps_passage_level_five_per_paper_paper_level_three_matches(
         for i in range(8)
     ]
     assert len(search_local(lib, "q", top_k=10)["results"]) == 5
+    assert len(search_local(lib, "q", top_k=10, per_paper_cap=3)["results"]) == 3
     paper = search_local(lib, "q", top_k=10, level="paper")["results"]
     assert len(paper) == 1 and len(paper[0]["matches"]) == 3
 

@@ -152,11 +152,16 @@ def src_conn(lib: Library) -> sqlite3.Connection:
     return T.snapshot(lib.cfg.registry_file)  # type: ignore[no-any-return]
 
 
-def run_all(src: sqlite3.Connection, dest: Library, source: Library) -> dict[str, Any]:
+def index_papers(src: sqlite3.Connection, dest: Library, source: Library) -> None:
+    """All steps before the copy of the rows."""
     T.transfer_papers(src, dest, "transfer:test")
     T.transfer_versions(src, dest, 0, source_home=source.cfg.home)
     drain(dest)
     parsed_text(dest.ragflow())  # type: ignore[arg-type]
+
+
+def run_all(src: sqlite3.Connection, dest: Library, source: Library) -> dict[str, Any]:
+    index_papers(src, dest, source)
     return T.copy_rows(src, dest)  # type: ignore[no-any-return]
 
 
@@ -220,10 +225,7 @@ def test_a_second_run_copies_nothing(source: Library, dest: Library) -> None:
 
 def test_a_clash_stops_the_copy_before_anything_is_written(source: Library, dest: Library) -> None:
     src = src_conn(source)
-    T.transfer_papers(src, dest, "transfer:test")
-    T.transfer_versions(src, dest, 0, source_home=source.cfg.home)
-    drain(dest)
-    parsed_text(dest.ragflow())  # type: ignore[arg-type]
+    index_papers(src, dest, source)
     dossiers.save_dossier(dest, LABEL, "survey", "# Other\n", cutoff_date="2026-12-01")
     with dest.registry.read() as c:
         before = c.execute("SELECT COUNT(*) FROM observations").fetchone()[0]
@@ -236,10 +238,7 @@ def test_a_clash_stops_the_copy_before_anything_is_written(source: Library, dest
 
 def test_a_row_with_other_content_rolls_the_whole_copy_back(source: Library, dest: Library) -> None:
     src = src_conn(source)
-    T.transfer_papers(src, dest, "transfer:test")
-    T.transfer_versions(src, dest, 0, source_home=source.cfg.home)
-    drain(dest)
-    parsed_text(dest.ragflow())  # type: ignore[arg-type]
+    index_papers(src, dest, source)
     run_id = src.execute("SELECT run_id FROM search_runs").fetchone()[0]
     with dest.registry.write() as c:
         c.execute(
@@ -289,10 +288,7 @@ def test_dossiers_with_version_id_pins_stop_the_copy_before_anything_is_written(
     assert T.plan(src, dest.cfg.registry_file)["dossiers_with_version_id_pins"] == [
         {"label": "domain-b.pinned", "kind": "survey", "revision": 1, "pins": [vid]}
     ]
-    T.transfer_papers(src, dest, "transfer:test")
-    T.transfer_versions(src, dest, 0, source_home=source.cfg.home)
-    drain(dest)
-    parsed_text(dest.ragflow())  # type: ignore[arg-type]
+    index_papers(src, dest, source)
     with dest.registry.read() as c:
         before = c.execute("SELECT COUNT(*) FROM observations").fetchone()[0]
     with pytest.raises(T.TransferError, match="pin versions by version_id"):

@@ -236,6 +236,14 @@ def fake_encode(self: Library, texts: list[str], role: object) -> tuple[list[lis
 
 
 @pytest.fixture
+def indexed(lib: Library) -> tuple[Library, str]:
+    """The library with one indexed PDF, and its paper."""
+    r = submit_pdf(lib, "arxiv:2402.12345", wait=True, timeout=30)
+    assert r["version_state"] == "indexed"
+    return lib, r["paper_id"]
+
+
+@pytest.fixture
 def older_release(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> Callable[[int], AbstractContextManager[None]]:
@@ -269,7 +277,7 @@ def _no_service_config(
 @pytest.fixture(autouse=True)
 def _no_real_network(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
     """Unit/contract tests must never reach the internet (respx intercepts above the socket)."""
-    if request.node.get_closest_marker("live") or request.node.get_closest_marker("gpu"):
+    if request.node.get_closest_marker("live"):
         return
     import ipaddress
     import socket
@@ -288,6 +296,23 @@ def _no_real_network(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyP
         return real(self, address)  # type: ignore[arg-type]
 
     monkeypatch.setattr(socket.socket, "connect", guarded)
+
+
+def attach(
+    lib: Library, version_id: str, digest: str, *, retrieved_at: str = "2026-01-01T00:00:00Z"
+) -> str:
+    """Record an archived file for a version, without the file. The version that holds the digest."""
+    holder, _ = lib.registry.attach_artifact(
+        version_id,
+        digest=digest,
+        path="x",
+        size=1,
+        final_url="u",
+        retrieved_at=retrieved_at,
+        warnings=[],
+        license_=None,
+    )
+    return holder
 
 
 def submit_pdf(

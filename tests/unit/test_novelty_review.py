@@ -16,7 +16,7 @@ from agent_native_research_library.library import Library, LibraryError
 from agent_native_research_library.ragflow import RagflowError
 from agent_native_research_library.schemas import PaperDate
 from scripts import novelty_import
-from tests.conftest import FakeRagflow
+from tests.conftest import FakeRagflow, attach
 from tests.historical_search import record_search_run
 from tests.unit.test_novelty import (
     claim,
@@ -59,6 +59,12 @@ def run(
 def proj(lib: Library) -> str:
     novelty.save_claims(lib, "p", [claim("C1")])
     return "p"
+
+
+def assess(lib: Library, verdict: str, **over: Any) -> dict[str, Any]:
+    """Assess claim C1 of project p."""
+    args = {"project": "p", "claim_id": "C1", "expected_claim_revision": 1, **over}
+    return novelty.save_assessment(lib, verdict=verdict, **args)
 
 
 # -- H1: the ledger is per (claim, query, window) -----------------------------------------------------
@@ -107,28 +113,17 @@ def test_distinct_queries_count_once_per_text_across_windows(lib: Library, proj:
 
 
 # -- M1: warnings come from recorded facts ------------------------------------------------------------------
-def test_unbounded_label_with_a_window_does_not_satisfy_the_check(lib: Library, proj: str) -> None:
-    run(lib, "q", OK, "2026-12-01", purpose="unbounded", year_from=2025)  # label lies
-    r = novelty.save_assessment(
-        lib, project=proj, claim_id="C1", expected_claim_revision=1, verdict="no_equivalent_found"
-    )
-    assert any("no online search" in w for w in r["warnings"])
-
-
-def test_a_search_where_every_source_failed_counts_for_nothing(lib: Library, proj: str) -> None:
-    run(lib, "q", ALL_FAIL, "2026-12-01", purpose="unbounded", year_from=None)
-    r = novelty.save_assessment(
-        lib, project=proj, claim_id="C1", expected_claim_revision=1, verdict="no_equivalent_found"
-    )
+@pytest.mark.parametrize(
+    "sources, year_from",
+    [(OK, 2025), (ALL_FAIL, None), (ARXIV_FAIL, None)],
+    ids=["label-with-a-window", "every-source-failed", "answered"],
+)
+def test_no_historical_search_satisfies_the_check(
+    lib: Library, proj: str, sources: list[dict[str, Any]], year_from: int | None
+) -> None:
+    run(lib, "q", sources, "2026-12-01", purpose="unbounded", year_from=year_from)
+    r = assess(lib, "no_equivalent_found")
     assert any("no online search in which at least one source answered" in w for w in r["warnings"])
-
-
-def test_an_answered_historical_search_never_satisfies_the_check(lib: Library, proj: str) -> None:
-    run(lib, "q", ARXIV_FAIL, "2026-12-01", purpose="unbounded", year_from=None)
-    r = novelty.save_assessment(
-        lib, project=proj, claim_id="C1", expected_claim_revision=1, verdict="no_equivalent_found"
-    )
-    assert any("no online search" in w for w in r["warnings"])
 
 
 def test_evidence_for_an_older_claim_revision_does_not_count(
@@ -138,14 +133,7 @@ def test_evidence_for_an_older_claim_revision_does_not_count(
     index_version(lib, fake_rf, vid)
     ev(lib, pid, project="p")
     novelty.save_claims(lib, "p", [claim("C1", text="A different claim now")])  # revision 2
-    r = novelty.save_assessment(
-        lib,
-        project="p",
-        claim_id="C1",
-        expected_claim_revision=2,
-        verdict="prior_art",
-        closest_paper_id=pid,
-    )
+    r = assess(lib, "prior_art", expected_claim_revision=2, closest_paper_id=pid)
     assert any("revised and has no evidence" in w for w in r["warnings"])
     assert any("only imported rows or rows of an earlier revision" in w for w in r["warnings"])
 
@@ -161,14 +149,7 @@ def test_adopted_imported_rows_do_not_silence_the_warnings(lib: Library, tmp_pat
     novelty_import.import_legacy(lib, root, project="p", apply=True)
     novelty_import.adopt_imported_evidence(lib, "p", "C1", "C1")
     pid = lib.resolve_paper_id("arxiv:2401.00001")
-    r = novelty.save_assessment(
-        lib,
-        project="p",
-        claim_id="C1",
-        expected_claim_revision=1,
-        verdict="prior_art",
-        closest_paper_id=pid,
-    )
+    r = assess(lib, "prior_art", closest_paper_id=pid)
     assert any("no recorded evidence for the closest paper" in w for w in r["warnings"])
 
 
@@ -180,15 +161,7 @@ def test_cutoff_warnings_use_the_first_public_date(
     ev(lib, pid, project="p")
 
     def warnings(cutoff: str) -> list[str]:
-        return novelty.save_assessment(
-            lib,
-            expected_claim_revision=1,
-            project="p",
-            claim_id="C1",
-            verdict="prior_art",
-            closest_paper_id=pid,
-            cutoff_date=cutoff,
-        )["warnings"]
+        return assess(lib, "prior_art", closest_paper_id=pid, cutoff_date=cutoff)["warnings"]
 
     assert any("first public date is unknown" in w for w in warnings("2026-12-10"))
     lib.registry.record_dates(pid, "openalex", [PaperDate(kind="publication", value="2026-12")])
@@ -200,14 +173,7 @@ def test_cutoff_warnings_use_the_first_public_date(
 def test_no_verified_excerpt_is_warned(lib: Library, proj: str) -> None:
     pid, _ = make_paper(lib, first_public="2024-01-05")
     ev(lib, pid, project="p", form="paraphrase", basis="abstract", locator={})
-    r = novelty.save_assessment(
-        lib,
-        project="p",
-        claim_id="C1",
-        expected_claim_revision=1,
-        verdict="partial_overlap",
-        closest_paper_id=pid,
-    )
+    r = assess(lib, "partial_overlap", closest_paper_id=pid)
     assert any(
         "no verbatim excerpt of the closest paper has been verified" in w for w in r["warnings"]
     )
@@ -226,16 +192,7 @@ def test_what_names_no_version_means_the_newest_edition(
     ids = {}
     for label, digest in (("v10", "c"), ("v2", "d")):
         pending = lib.registry.ensure_pending_version(pid, "arxiv", label, None, {})
-        ids[label], _ = lib.registry.attach_artifact(
-            pending,
-            digest=digest * 64,
-            path="y",
-            size=1,
-            final_url="u",
-            retrieved_at="2026-02-01T00:00:00Z",
-            warnings=[],
-            license_=None,
-        )
+        ids[label] = attach(lib, pending, digest * 64)
     read = retrieval.read_paper(lib, pid, record=False)
     assert (read["version_id"], read["selection_reason"]) == (ids["v10"], "latest_archived")
     assert read["version_unpinned"] and read["text"] is None and read["pdf_path"]
@@ -272,33 +229,21 @@ def test_the_edition_whose_file_came_last_is_the_newest(
     pid, _ = make_paper(lib, archived=False)
     revised, early = (reg.ensure_pending_version(pid, "doi", x, None, {}) for x in ("b", "a"))
 
-    def attach(vid: str, digest: str) -> None:
-        reg.attach_artifact(
-            vid,
-            digest=digest * 64,
-            path="y",
-            size=1,
-            final_url="u",
-            retrieved_at="2026-02-01T00:00:00Z",
-            warnings=[],
-            license_=None,
-        )
-
     if overtaken:
         write, seconds = reg.write, iter(range(10, 60))
 
         def waiting(**kw: Any) -> Any:
             monkeypatch.setattr(reg, "write", write)
-            attach(early, "a")
+            attach(lib, early, "a" * 64)
             return write(**kw)
 
         with monkeypatch.context() as patch:
             patch.setattr(registry, "utcnow", lambda: f"2030-01-01T00:00:{next(seconds)}Z")
             monkeypatch.setattr(reg, "write", waiting)
-            attach(revised, "b")
+            attach(lib, revised, "b" * 64)
     else:  # within the same second
-        attach(early, "a")
-        attach(revised, "b")
+        attach(lib, early, "a" * 64)
+        attach(lib, revised, "b" * 64)
     index_version(lib, fake_rf, early)  # an index does not make it newer
     assert [v["version_id"] for v in reg.versions_of(pid) if v["digest"]] == [early, revised]
     assert retrieval.read_paper(lib, pid, record=False)["version_id"] == revised
@@ -486,9 +431,13 @@ def test_compound_hyphen_at_a_line_end_is_still_found(lib: Library, fake_rf: Fak
     assert out["quote_state"] == "verified"
 
 
-def test_a_word_split_by_a_line_end_hyphen_is_joined(lib: Library, fake_rf: FakeRagflow) -> None:
+@pytest.mark.parametrize("word", ["optimization", "opti-\nmization"])
+def test_a_word_split_by_a_line_end_hyphen_is_joined(
+    lib: Library, fake_rf: FakeRagflow, word: str
+) -> None:
+    """The quote may be wrapped too, and at another place."""
     text = "Better optimi-\nzation of the gate improves the final accuracy."
-    out = quote(lib, fake_rf, text, "Better optimization of the gate improves the final accuracy")
+    out = quote(lib, fake_rf, text, f"Better {word} of the gate improves the final accuracy")
     assert out["quote_state"] == "verified"
 
 
@@ -597,15 +546,7 @@ def test_library_exports_never_contain_novelty_or_annotation_text(
     pid, _ = make_paper(lib, first_public="2024-01-05")
     novelty.save_claims(lib, "p", [claim("C1", text=f"claim {sentinel}")], proposal=sentinel)
     ev(lib, pid, project="p", basis="abstract", locator={}, form="paraphrase", excerpt=sentinel)
-    novelty.save_assessment(
-        lib,
-        expected_claim_revision=1,
-        project="p",
-        claim_id="C1",
-        verdict="prior_art",
-        closest_paper_id=pid,
-        coverage_gaps=sentinel,
-    )
+    assess(lib, "prior_art", closest_paper_id=pid, coverage_gaps=sentinel)
     record_search_run(
         lib.registry,
         f"query {sentinel}",
@@ -967,16 +908,6 @@ def test_abstract_only_wording_wins_over_a_html_word_in_the_metadata(tmp_path: P
     assert p["basis"] == "abstract" and "basis_guessed" not in p
 
 
-def test_a_hyphen_wrapped_quote_matches_text_wrapped_elsewhere(
-    lib: Library, fake_rf: FakeRagflow
-) -> None:
-    text = "Better optimi-\nzation of the gate improves the final accuracy."
-    out = quote(
-        lib, fake_rf, text, "Better opti-\nmization of the gate improves the final accuracy"
-    )
-    assert out["quote_state"] == "verified"
-
-
 def test_a_completed_review_stands_beside_a_later_attempt(lib: Library, proj: str) -> None:
     def record(status: str, **over: Any) -> None:
         args = dict(
@@ -1014,15 +945,7 @@ def test_a_completed_review_stands_beside_a_later_attempt(lib: Library, proj: st
 def test_a_withdrawn_closest_paper_is_warned(lib: Library, proj: str) -> None:
     pid, _ = make_paper(lib, "2401.00001", first_public="2024-01-02")
     lib.registry.mark_withdrawn("arxiv", "2401.00001", "retracted: fabricated results")
-    saved = novelty.save_assessment(
-        lib,
-        project=proj,
-        claim_id="C1",
-        expected_claim_revision=1,
-        verdict="partial_overlap",
-        closest_paper_id=pid,
-        cutoff_date="2026-12-10",
-    )
+    saved = assess(lib, "partial_overlap", closest_paper_id=pid, cutoff_date="2026-12-10")
     assert any("withdrawn: retracted" in w for w in saved["warnings"])
 
 
@@ -1270,12 +1193,9 @@ def test_the_signs_of_a_formula_are_compared(printed: str, quoted: str, same: bo
 
 def test_a_pipe_or_a_line_break_stays_inside_its_table_cell(lib: Library) -> None:
     novelty.save_claims(lib, "p", [claim("C1")])
-    novelty.save_assessment(
+    assess(
         lib,
-        project="p",
-        claim_id="C1",
-        expected_claim_revision=1,
-        verdict="insufficient_evidence",
+        "insufficient_evidence",
         unknown=["whether the rate is\nbounded by |g| \\| 2 for every step"],
         cutoff_date="2026-12-10",
     )

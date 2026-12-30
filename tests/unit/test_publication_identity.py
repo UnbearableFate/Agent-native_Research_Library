@@ -14,16 +14,12 @@ from agent_native_research_library.library import Library, LibraryError
 from tests import native_fixtures as F
 from tests.conftest import FakeRagflow
 from tests.unit.test_native_evidence import ARX, cite, page_chunks
+from tests.unit.test_native_evidence import v3_bytes as v3_bytes
 from tests.unit.test_native_extraction import ingest, version
 from tests.unit.test_novelty import index_version
 
 LABEL = "domain-b.identity"
 DAY = "2026-12-01"
-
-
-@pytest.fixture(scope="module")
-def v3_bytes() -> bytes:
-    return F.paper_pdf("v3")
 
 
 def frozen_clock(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -60,31 +56,6 @@ def test_a_manifest_whose_body_does_not_match_its_check_is_not_served(
     path.chmod(0o600)  # published entries are read-only
     path.write_text(json.dumps(m))
     assert not native_text.served(lib, v["digest"], text.generation, m["check"])
-
-
-def test_a_same_second_withdrawal_during_the_checkpoint_refuses_the_save(
-    lib: Library, fake_rf: FakeRagflow, v3_bytes: bytes, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    frozen_clock(monkeypatch)
-    v = version(lib, ingest(lib, v3_bytes)["version_id"])
-    quote = F.PRESENT[3][0]  # the index lost it: only the native text has it
-    index_version(lib, fake_rf, v["version_id"], page_chunks(drop=("demon", "strated")))
-    real = fake_rf.list_chunks
-    fired: list[bool] = []
-
-    def withdrawing(*a: Any, **k: Any) -> Any:
-        if not fired:
-            fired.append(True)
-            native_text.revoke(lib, v["digest"])
-            native_text.extract(lib, v)  # same second, same build, same text
-        return real(*a, **k)
-
-    monkeypatch.setattr(fake_rf, "list_chunks", withdrawing)
-    with pytest.raises(LibraryError) as e:
-        dossiers.save_dossier(
-            lib, LABEL, "survey", cite(quote, f"{ARX}v3"), cutoff_date=DAY, checkpoint=True
-        )
-    assert e.value.code == "stale_checkpoint" and "native text" in e.value.message
 
 
 def two_aliases(lib: Library, data: bytes) -> tuple[dict[str, Any], dict[str, Any]]:

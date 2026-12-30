@@ -12,7 +12,6 @@ import socket
 import threading
 import time
 import tracemalloc
-from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -38,14 +37,16 @@ from agent_native_research_library.ragflow import RagflowClient, RagflowError
 from agent_native_research_library.worker import Worker
 from tests import native_fixtures as F
 from tests.conftest import FakeRagflow, submit_pdf
+from tests.local_servers import hung_server, local_server
 from tests.unit.test_native_evidence import (
     ARX,
     cite,
     claims,
     evidence,
-    hung_server,
     page_chunks,
 )
+from tests.unit.test_native_evidence import v1_bytes as v1_bytes
+from tests.unit.test_native_evidence import v3_bytes as v3_bytes
 from tests.unit.test_native_extraction import ingest, version
 from tests.unit.test_novelty import index_version, make_paper
 from tests.unit.test_release_b import review
@@ -54,16 +55,6 @@ LABEL = "domain-b.round1"
 DAY = "2026-12-01"
 runner = CliRunner()
 ROOT = Path(__file__).resolve().parents[2]
-
-
-@pytest.fixture(scope="module")
-def v3_bytes() -> bytes:
-    return F.paper_pdf("v3")
-
-
-@pytest.fixture(scope="module")
-def v1_bytes() -> bytes:
-    return F.paper_pdf("v1")
 
 
 def strict_kinds(out: dict[str, Any]) -> set[str]:
@@ -328,46 +319,20 @@ def test_callbacks_and_the_cli_reach_every_row_beyond_a_batch(
 
 
 # -- H7: wall-clock deadlines and the back-off -----------------------------------------------------------
-@contextlib.contextmanager
-def trickling_server() -> Iterator[str]:
+def trickling_server() -> contextlib.AbstractContextManager[str]:
     """Answers every request with headers, then one body byte every 50 ms (a read timeout per
     read never fires)."""
-    srv = socket.socket()
-    srv.bind(("127.0.0.1", 0))
-    srv.listen(16)
-    srv.settimeout(0.05)
-    stop = threading.Event()
 
-    def serve(conn: socket.socket) -> None:
-        with contextlib.suppress(OSError):
-            conn.recv(65536)
-            conn.sendall(
-                b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
-                b"Content-Length: 100000\r\n\r\n"
-            )
-            while not stop.is_set():
-                conn.sendall(b" ")
-                time.sleep(0.05)
-        conn.close()
-
-    def accept() -> None:
+    def answer(conn: socket.socket, stop: threading.Event) -> None:
+        conn.recv(65536)
+        conn.sendall(
+            b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100000\r\n\r\n"
+        )
         while not stop.is_set():
-            try:
-                conn = srv.accept()[0]
-            except TimeoutError:
-                continue
-            except OSError:
-                return
-            threading.Thread(target=serve, args=(conn,), daemon=True).start()
+            conn.sendall(b" ")
+            time.sleep(0.05)
 
-    t = threading.Thread(target=accept, daemon=True)
-    t.start()
-    try:
-        yield f"http://127.0.0.1:{srv.getsockname()[1]}"
-    finally:
-        stop.set()
-        t.join(2)
-        srv.close()
+    return local_server(answer)
 
 
 def test_a_trickling_listing_cannot_outlive_the_checkpoint_deadline(

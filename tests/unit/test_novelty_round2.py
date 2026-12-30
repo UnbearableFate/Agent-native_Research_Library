@@ -16,8 +16,9 @@ from agent_native_research_library.schemas import PaperDate
 from scripts import novelty_import
 from tests.conftest import FakeRagflow
 from tests.historical_search import record_search_run
-from tests.unit.test_novelty import claim, ev, index_version, make_paper
-from tests.unit.test_novelty_review import OK
+from tests.unit.test_novelty import ev, index_version, make_paper
+from tests.unit.test_novelty_review import OK, assess
+from tests.unit.test_novelty_review import proj as proj
 
 QUOTE = "The decoder halts retrieval when the score exceeds a learned threshold"
 LONG_PAPER = [
@@ -25,12 +26,6 @@ LONG_PAPER = [
     (2, "Background material about transformers and attention. " * 20),
     (9, "Limitations: the gate does not decide when to stop on long inputs."),
 ]
-
-
-@pytest.fixture
-def proj(lib: Library) -> str:
-    novelty.save_claims(lib, "p", [claim("C1")])
-    return "p"
 
 
 def save(lib: Library, pid: str, excerpt: str, **over: Any) -> dict[str, Any]:
@@ -77,24 +72,10 @@ def test_only_elided_verified_excerpts_do_not_satisfy_the_verified_excerpt_warni
     pid, vid = make_paper(lib, first_public="2024-01-01")
     index_version(lib, fake_rf, vid, LONG_PAPER)
     save(lib, pid, "Limitations: the gate does [...] decide when to stop on long inputs")
-    a = novelty.save_assessment(
-        lib,
-        project="p",
-        claim_id="C1",
-        expected_claim_revision=1,
-        verdict="prior_art",
-        closest_paper_id=pid,
-    )
+    a = assess(lib, "prior_art", closest_paper_id=pid)
     assert any("only verified excerpts" in w and "elided" in w for w in a["warnings"])
     save(lib, pid, "Limitations: the gate does not decide when to stop on long inputs")
-    b = novelty.save_assessment(
-        lib,
-        project="p",
-        claim_id="C1",
-        expected_claim_revision=1,
-        verdict="prior_art",
-        closest_paper_id=pid,
-    )
+    b = assess(lib, "prior_art", closest_paper_id=pid)
     assert not any("elided" in w or "no verbatim excerpt" in w for w in b["warnings"])
 
 
@@ -104,15 +85,7 @@ def test_assessment_warnings_are_recomputed_after_a_quote_is_verified(
 ) -> None:
     pid, vid = make_paper(lib, first_public="2024-01-01")
     save(lib, pid, QUOTE)  # no parsed text yet: pending
-    a = novelty.save_assessment(
-        lib,
-        expected_claim_revision=1,
-        project="p",
-        claim_id="C1",
-        verdict="prior_art",
-        closest_paper_id=pid,
-        cutoff_date="2026-12-10",
-    )
+    a = assess(lib, "prior_art", closest_paper_id=pid, cutoff_date="2026-12-10")
     assert any("no verbatim excerpt" in w for w in a["warnings"])
     index_version(lib, fake_rf, vid)
     novelty.verify_pending_for_version(lib, vid)
@@ -129,15 +102,7 @@ def test_a_quote_that_turns_out_not_to_be_in_the_text_reaches_the_warnings(
     pid, vid = make_paper(lib, first_public="2024-01-01")
     save(lib, pid, QUOTE)
     save(lib, pid, "a sentence that this paper does not contain at all")
-    novelty.save_assessment(
-        lib,
-        expected_claim_revision=1,
-        project="p",
-        claim_id="C1",
-        verdict="prior_art",
-        closest_paper_id=pid,
-        cutoff_date="2026-12-10",
-    )
+    assess(lib, "prior_art", closest_paper_id=pid, cutoff_date="2026-12-10")
     index_version(lib, fake_rf, vid)
     novelty.verify_pending_for_version(lib, vid)
     report = novelty.export_novelty_report(lib, "p")
@@ -150,15 +115,7 @@ def test_save_assessment_checks_pending_quotes_first(
     pid, vid = make_paper(lib, first_public="2024-01-01")
     save(lib, pid, QUOTE)  # pending
     index_version(lib, fake_rf, vid)  # indexed, but the hook has not run
-    a = novelty.save_assessment(
-        lib,
-        expected_claim_revision=1,
-        project="p",
-        claim_id="C1",
-        verdict="prior_art",
-        closest_paper_id=pid,
-        cutoff_date="2026-12-10",
-    )
+    a = assess(lib, "prior_art", closest_paper_id=pid, cutoff_date="2026-12-10")
     assert not any("no verbatim excerpt" in w for w in a["warnings"])
 
 
@@ -168,15 +125,7 @@ def test_a_date_that_arrives_later_changes_the_warnings(
     pid, vid = make_paper(lib)  # no first public date yet
     index_version(lib, fake_rf, vid)
     save(lib, pid, QUOTE)
-    a = novelty.save_assessment(
-        lib,
-        expected_claim_revision=1,
-        project="p",
-        claim_id="C1",
-        verdict="prior_art",
-        closest_paper_id=pid,
-        cutoff_date="2026-12-10",
-    )
+    a = assess(lib, "prior_art", closest_paper_id=pid, cutoff_date="2026-12-10")
     assert any("first public date is unknown" in w for w in a["warnings"])
     lib.registry.record_dates(pid, "openalex", [PaperDate(kind="publication", value="2027-03-01")])
     now = novelty.get_novelty_state(lib, "p")["assessments"][0]["warnings"]
@@ -344,14 +293,7 @@ def test_a_recorded_unbounded_run_that_ended_early_does_not_support_no_equivalen
             count=0,
         ),
     )
-    r = novelty.save_assessment(
-        lib,
-        project="p",
-        claim_id="C1",
-        expected_claim_revision=1,
-        verdict="no_equivalent_found",
-        cutoff_date="2026-12-10",
-    )
+    r = assess(lib, "no_equivalent_found", cutoff_date="2026-12-10")
     assert any("no unbounded search" in w for w in r["warnings"])
 
     record(
@@ -370,14 +312,7 @@ def test_a_recorded_unbounded_run_that_ended_early_does_not_support_no_equivalen
             count=0,
         ),
     )
-    r2 = novelty.save_assessment(
-        lib,
-        project="p",
-        claim_id="C1",
-        expected_claim_revision=1,
-        verdict="no_equivalent_found",
-        cutoff_date="2026-12-10",
-    )
+    r2 = assess(lib, "no_equivalent_found", cutoff_date="2026-12-10")
     assert not any("no unbounded search" in w for w in r2["warnings"])
 
 

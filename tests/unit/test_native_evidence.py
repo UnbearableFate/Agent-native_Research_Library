@@ -7,10 +7,8 @@ from __future__ import annotations
 import contextlib
 import json
 import shutil
-import socket
 import threading
 import time
-from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -32,6 +30,7 @@ from agent_native_research_library.ragflow import RagflowClient, RagflowError
 from agent_native_research_library.worker import Worker
 from tests import native_fixtures as F
 from tests.conftest import FakeRagflow
+from tests.local_servers import hung_server, refused_url
 from tests.unit.test_native_extraction import ingest, version
 from tests.unit.test_novelty import index_version
 
@@ -341,45 +340,6 @@ def test_a_genuinely_unindexed_pin_is_pending_not_strict_with_zero_remote_calls(
 
 
 # -- incomplete checkpoints ---------------------------------------------------------------------------
-@contextlib.contextmanager
-def hung_server() -> Iterator[str]:
-    """Accepts connections and never answers (an upload or listing that hangs)."""
-    srv = socket.socket()
-    srv.bind(("127.0.0.1", 0))
-    srv.listen(16)
-    srv.settimeout(0.05)
-    held: list[socket.socket] = []
-    stop = threading.Event()
-
-    def accept() -> None:
-        while not stop.is_set():
-            try:
-                held.append(srv.accept()[0])
-            except TimeoutError:
-                continue
-            except OSError:
-                return
-
-    t = threading.Thread(target=accept, daemon=True)
-    t.start()
-    try:
-        yield f"http://127.0.0.1:{srv.getsockname()[1]}"
-    finally:
-        stop.set()
-        t.join(2)
-        for s in held:
-            s.close()
-        srv.close()
-
-
-def refused_url() -> str:
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return f"http://127.0.0.1:{port}"
-
-
 def two_indexed_versions(lib: Library, fake_rf: FakeRagflow, v1: bytes, v3: bytes) -> str:
     a = ingest(lib, v1, f"{ARX}v1", extract=False)
     b = ingest(lib, v3, f"{ARX}v3", extract=False)

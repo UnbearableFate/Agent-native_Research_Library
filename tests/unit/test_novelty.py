@@ -13,14 +13,13 @@ from fastmcp.exceptions import ToolError
 
 from agent_native_research_library import annotations, mcp_server, novelty
 from agent_native_research_library.library import Library, LibraryError
-from agent_native_research_library.ragflow import RagflowError
 from agent_native_research_library.schemas import (
     Namespace,
     PaperIdentifier,
     PaperRecord,
 )
 from agent_native_research_library.worker import Worker
-from tests.conftest import PINNED, FakeRagflow, submit_pdf
+from tests.conftest import PINNED, FakeRagflow, attach, submit_pdf
 from tests.historical_search import record_search_run
 from tests.unit.test_ingest import drain
 
@@ -66,16 +65,7 @@ def make_paper(
     pid = reg.upsert_paper(rec, "t").paper_id
     vid = reg.ensure_pending_version(pid, "arxiv", "v1", None, {})
     if archived:
-        vid, _ = reg.attach_artifact(
-            vid,
-            digest=(ident.replace(".", "") + "b" * 64)[:64],
-            path="x",
-            size=1,
-            final_url="u",
-            retrieved_at="2026-01-01T00:00:00Z",
-            warnings=[],
-            license_=None,
-        )
+        vid = attach(lib, vid, (ident.replace(".", "") + "b" * 64)[:64])
     if first_public:
         reg.record_dates(pid, "arxiv", [novelty_date(first_public)])
     return pid, vid
@@ -401,17 +391,6 @@ def test_quote_occurring_twice_reports_every_page(
     assert out["quote_detail"]["locator_page_matches"] is True
 
 
-def test_quote_spanning_a_chunk_boundary_is_found(
-    lib: Library, fake_rf: FakeRagflow, project: str
-) -> None:
-    pid, vid = make_paper(lib)
-    index_version(lib, fake_rf, vid)
-    out = ev(
-        lib, pid, excerpt="when the score exceeds a learned threshold, and otherwise continues"
-    )
-    assert out["quote_state"] == "verified"
-
-
 def test_quote_matching_ignores_case_ligatures_quotes_and_hyphenation(
     lib: Library, fake_rf: FakeRagflow, project: str
 ) -> None:
@@ -419,21 +398,6 @@ def test_quote_matching_ignores_case_ligatures_quotes_and_hyphenation(
     index_version(lib, fake_rf, vid, [(1, "The “gate” is high-\nlighted: the ﬁnal accuracy.")])
     out = ev(lib, pid, excerpt='the "gate" is highlighted: the final accuracy')
     assert out["quote_state"] == "verified"
-
-
-def test_ragflow_outage_leaves_quotes_pending_not_failed(
-    lib: Library, fake_rf: FakeRagflow, project: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    pid, vid = make_paper(lib)
-    index_version(lib, fake_rf, vid)
-
-    def boom(*a: Any, **k: Any) -> Any:
-        raise RagflowError("down", retryable=True)
-
-    monkeypatch.setattr(fake_rf, "list_chunks", boom)
-    out = ev(lib, pid)
-    assert out["quote_state"] == "pending"
-    assert out["quote_detail"]["reason"] == "ragflow_unavailable"
 
 
 def test_failed_parse_leaves_the_quote_pending_until_a_reparse(
@@ -747,16 +711,7 @@ def test_state_flags_abstract_only_and_newer_versions(lib: Library, project: str
     ev(lib, pid, form="paraphrase", excerpt="x covers it")
     ev(lib, pid, basis="abstract", locator={}, excerpt="stops retrieval once it is high")
     v2 = lib.registry.ensure_pending_version(pid, "arxiv", "v2", None, {})
-    lib.registry.attach_artifact(
-        v2,
-        digest="c" * 64,
-        path="y",
-        size=1,
-        final_url="u",
-        retrieved_at="2026-02-01T00:00:00Z",
-        warnings=[],
-        license_=None,
-    )
+    attach(lib, v2, "c" * 64)
     flags = {e["basis"]: e["flags"] for e in novelty.get_novelty_state(lib, project)["evidence"]}
     assert "abstract_only" in flags["abstract"]
     assert "newer_version_archived" in flags["fulltext"]

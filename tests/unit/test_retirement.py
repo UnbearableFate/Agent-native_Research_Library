@@ -1,5 +1,6 @@
 import json
 import traceback
+from importlib.util import find_spec
 
 import httpx
 import pytest
@@ -62,6 +63,8 @@ def test_no_aliases(lib, grant, tmp_path):
     grant.symlink_to(other)
     with pytest.raises(LibraryError):
         policy.read(lib)
+    for module in ("prefill", "foreground"):
+        assert find_spec("agent_native_research_library." + module) is None
     assert CliRunner().invoke(cli.app, ["prefill", "schema"]).exit_code == 2
     assert CliRunner().invoke(cli.app, ["search", "x", "--local"]).exit_code == 2
 

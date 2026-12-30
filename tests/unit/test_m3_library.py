@@ -92,13 +92,6 @@ def test_an_index_job_into_a_foreign_dataset_fails_for_good(
 
 
 # -- D9: relocate -------------------------------------------------------------------------------
-@pytest.fixture
-def indexed(lib: Library, fake_rf: FakeRagflow) -> tuple[Library, str]:
-    r = submit_pdf(lib, "arxiv:2402.12345", wait=True, timeout=30)
-    assert r["version_state"] == "indexed"
-    return lib, r["paper_id"]
-
-
 def test_relocate_copies_checks_and_stops_writes_to_the_old_home(
     indexed: tuple[Library, str], fake_rf: FakeRagflow, tmp_path: Path
 ) -> None:

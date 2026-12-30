@@ -26,13 +26,6 @@ from agent_native_research_library.worker import Worker
 from tests.conftest import FakeRagflow, submit_pdf
 
 
-@pytest.fixture
-def indexed(lib: Library, fake_rf: FakeRagflow) -> tuple[Library, str]:
-    r = submit_pdf(lib, "arxiv:2402.12345", wait=True, timeout=30)
-    assert r["version_state"] == "indexed"
-    return lib, r["paper_id"]
-
-
 def test_verify_archive_detects_corruption_and_missing(indexed: tuple[Library, str]) -> None:
     lib, pid = indexed
     assert maintenance.verify_archive(lib)["ok"]
