@@ -29,6 +29,7 @@ from .policy import root
 USER_AGENT = f"research-library/{BUILD}"
 MIN_DELAY = {"arxiv": 3.0}  # seconds between two requests to one provider
 DEFAULT_DELAY = 1.0  # the same for providers not listed
+SLOW_SHARE = 0.5  # of the time a request took: a slow provider gets more time between two
 MAX_WAIT = 15.0  # a follow-up request sleeps this long for its turn; a longer wait defers it
 REDIRECT_WAIT = 60.0  # the longest pause a redirect may ask for before it is followed
 # Sources that serve every task. A 401, a 403 or a bot check there is about this host, seldom about
@@ -176,7 +177,7 @@ def _settle(
     delay = (
         min(900.0, delay * 2 + secrets.randbelow(4))
         if failed
-        else max(floor, delay * 0.8, min(60.0, elapsed / 2))
+        else max(floor, delay * 0.8, min(60.0, elapsed * SLOW_SHARE))
     )
     with transaction(lib) as c:
         c.execute(

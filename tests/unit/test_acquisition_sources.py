@@ -37,6 +37,7 @@ OTHER = pdf_of("An unrelated report about crop rotation in northern orchards.")
 def unpaced(monkeypatch):
     monkeypatch.setattr(provider, "MIN_DELAY", {})
     monkeypatch.setattr(provider, "DEFAULT_DELAY", 0.0)
+    monkeypatch.setattr(provider, "SLOW_SHARE", 0.0)  # a busy machine is no slow provider
 
 
 @pytest.fixture
@@ -2221,6 +2222,22 @@ def pause_over(lib):
     with l.transaction(lib) as c:
         c.execute("UPDATE pacing SET until=0,delay=0")
         c.execute("UPDATE works SET retry=0")
+
+
+def test_a_slow_answer_leaves_more_time_until_the_next_request(lib, world, monkeypatch):
+    monkeypatch.setattr(provider, "SLOW_SHARE", 100.0)
+
+    def slow(request):
+        time.sleep(0.02)
+        return httpx.Response(200)
+
+    with provider.request(
+        lib, world, "transfer", "https://export.arxiv.org/api/query", httpx.MockTransport(slow)
+    ):
+        pass
+    with l.transaction(lib) as c:
+        [(until, delay)] = c.execute("SELECT until,delay FROM pacing")
+    assert 2.0 <= delay <= 60.0 and until > time.time()
 
 
 def left_alone(lib):

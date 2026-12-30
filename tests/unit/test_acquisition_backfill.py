@@ -36,6 +36,7 @@ def owned(lib, grant, monkeypatch):  # noqa: F811
     grant.write_text(yaml.safe_dump(data))
     monkeypatch.setattr(provider, "MIN_DELAY", {})
     monkeypatch.setattr(provider, "DEFAULT_DELAY", 0.0)
+    monkeypatch.setattr(provider, "SLOW_SHARE", 0.0)
     lid = lib.registry.library_id()
     ledger.install(lib, lid)
     return lid
