@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import calendar
 import re
+from contextlib import suppress
 from datetime import UTC, date, datetime
 from email.utils import parsedate_to_datetime
 from typing import Any
@@ -71,16 +72,14 @@ def normalise_date(value: Any) -> tuple[str, str] | None:
         except ValueError:
             return None
         if "T" in text or " " in text:
-            parsed = _parse_datetime(text)
-            if parsed is not None:
-                return parsed.date().isoformat(), "day"
+            with suppress(ValueError):
+                dt = _utc(datetime.fromisoformat(text.replace("Z", "+00:00")))
+                return dt.date().isoformat(), "day"
         return f"{year:04d}-{month:02d}-{day:02d}", "day"
     try:
-        dt = parsedate_to_datetime(text)
+        dt = _utc(parsedate_to_datetime(text))
     except (TypeError, ValueError, IndexError):
         return None
-    if dt.tzinfo is not None:
-        dt = dt.astimezone(UTC)
     return (dt.date().isoformat(), "day") if _MIN_YEAR <= dt.year <= limit else None
 
 
@@ -90,11 +89,7 @@ def reported_year(value: Any) -> int | None:
     return int(normal[0][:4]) if normal else None
 
 
-def _parse_datetime(text: str) -> datetime | None:
-    try:
-        dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
-    except ValueError:
-        return None
+def _utc(dt: datetime) -> datetime:
     return dt.astimezone(UTC) if dt.tzinfo is not None else dt
 
 
