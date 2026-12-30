@@ -50,33 +50,26 @@ def get_progress(
     with lib.registry.read(owner_uid) as c:
         c.execute("BEGIN")  # one snapshot of every row below
         try:
+            source = (
+                "FROM survey_items s JOIN jobs j USING(job_id) WHERE s.owner_uid=anrl_uid() AND "
+            )
+            args: tuple[Any, ...]
             if prefix is None:
-                marks = ",".join("?" * len(subs))
-                rows = c.execute(
-                    "SELECT s.submission_id, s.item_id, j.* FROM survey_items s "  # noqa: S608 -- placeholders only
-                    f"JOIN jobs j USING(job_id) WHERE s.owner_uid=anrl_uid() AND s.submission_id IN ({marks}) AND j.project=? "
-                    "ORDER BY s.rowid LIMIT ? OFFSET ?",
-                    (*subs, proj, PAGE + 1, offset),
-                ).fetchall()
-                known = {
-                    r[0]
-                    for r in c.execute(
-                        f"SELECT DISTINCT s.submission_id FROM survey_items s JOIN jobs j "  # noqa: S608 -- placeholders only
-                        f"USING(job_id) WHERE s.owner_uid=anrl_uid() AND s.submission_id IN ({marks}) AND j.project=?",
-                        (*subs, proj),
-                    )
-                }
-                receipts = None
+                source += f"s.submission_id IN ({','.join('?' * len(subs))}) AND j.project=?"
+                args = (*subs, proj)
+                found = c.execute(f"SELECT DISTINCT s.submission_id {source}", args)  # noqa: S608 -- placeholders only
+                known = {r[0] for r in found}
             else:
-                rows = c.execute(
-                    "SELECT s.submission_id, s.item_id, j.* FROM survey_items s JOIN jobs j "
-                    "USING(job_id) WHERE s.owner_uid=anrl_uid() AND j.project=? AND "
-                    "substr(COALESCE(json_extract(j.payload_json,'$.task_id'),''),1,?)=? "
-                    "ORDER BY s.rowid LIMIT ? OFFSET ?",
-                    (proj, len(prefix), prefix, PAGE + 1, offset),
-                ).fetchall()
-                known = set()
+                source += (
+                    "j.project=? AND "
+                    "substr(COALESCE(json_extract(j.payload_json,'$.task_id'),''),1,?)=?"
+                )
+                args = (proj, len(prefix), prefix)
                 receipts = _receipts(c, proj, prefix)
+            rows = c.execute(
+                f"SELECT s.submission_id, s.item_id, j.* {source} ORDER BY s.rowid LIMIT ? OFFSET ?",  # noqa: S608 -- placeholders only
+                (*args, PAGE + 1, offset),
+            ).fetchall()
             items = [_item(lib, c, proj, r) for r in rows[:PAGE]]
         finally:
             c.execute("ROLLBACK")
@@ -109,7 +102,7 @@ def _observe_native(lib: Library, items: list[dict[str, Any]]) -> None:
     ]
     searches = search_index.entry_states(lib, list({(v, n["digest"]) for v, n in natives}))
     for vid, n in natives:
-        digest, latest = n.pop("digest"), n.pop("latest_job_state")
+        digest, latest = n.pop("digest"), n["job_state"]
         cached = native_text.load(lib, digest)
         if cached is not None:
             state, reason = "ready", None
@@ -164,13 +157,18 @@ def _item(lib: Library, c: Any, project: str, r: Any) -> dict[str, Any]:
         item["index"] = {"state": "metadata_only"}
     elif version["media_type"] == "application/pdf":
         gen = native_text.generation(lib)
-        current = _job_by_key(c, native_text.job_key(vid, gen))
-        latest = current or _latest_native_job(c, vid)
-        first = _job(c, result.get("native_job_id"))
+        prefix = f"native:{vid}:"
+        latest = _job(c, "idempotency_key=?", native_text.job_key(vid, gen)) or _job(
+            c,
+            "type=? AND substr(idempotency_key,1,?)=? ORDER BY created_at DESC, rowid DESC LIMIT 1",
+            native_text.JOB_TYPE,
+            len(prefix),
+            prefix,
+        )
+        first = _job(c, "job_id=?", result.get("native_job_id"))
         item["native"] = {
             # state, reason, search, passages and build_current: filled by _observe_native
             "digest": version["digest"],
-            "latest_job_state": latest["state"] if latest else None,
             "cache_observed": "filesystem, at the time of this call (not part of the snapshot)",
             # the job of the current build (or the newest one), and the one the import queued
             "job_id": latest["job_id"] if latest else None,
@@ -187,7 +185,7 @@ def _item(lib: Library, c: Any, project: str, r: Any) -> dict[str, Any]:
                 (vid,),
             )
         ]
-        job = _job(c, result.get("index_job_id"))
+        job = _job(c, "job_id=?", result.get("index_job_id"))
         item["index"] = {
             # ``versions.state`` would outlive a lost index and hide a failure
             "state": index_facts(lib, [vid], c)[vid]["stage"]
@@ -215,27 +213,8 @@ def _item(lib: Library, c: Any, project: str, r: Any) -> dict[str, Any]:
     return item
 
 
-def _job(c: Any, job_id: str | None) -> dict[str, Any] | None:
-    if not job_id:
-        return None
-    r = c.execute("SELECT job_id, state, error_code FROM jobs WHERE job_id=?", (job_id,)).fetchone()
-    return dict(r) if r else None
-
-
-def _job_by_key(c: Any, key: str) -> dict[str, Any] | None:
-    r = c.execute(
-        "SELECT job_id, state, error_code FROM jobs WHERE idempotency_key=?", (key,)
-    ).fetchone()
-    return dict(r) if r else None
-
-
-def _latest_native_job(c: Any, vid: str) -> dict[str, Any] | None:
-    prefix = f"native:{vid}:"
-    r = c.execute(
-        "SELECT job_id, state, error_code FROM jobs WHERE type=? AND "
-        "substr(idempotency_key,1,?)=? ORDER BY created_at DESC, rowid DESC LIMIT 1",
-        (native_text.JOB_TYPE, len(prefix), prefix),
-    ).fetchone()
+def _job(c: Any, where: str, *args: Any) -> dict[str, Any] | None:
+    r = c.execute(f"SELECT job_id, state, error_code FROM jobs WHERE {where}", args).fetchone()  # noqa: S608 -- fixed conditions
     return dict(r) if r else None
 
 
