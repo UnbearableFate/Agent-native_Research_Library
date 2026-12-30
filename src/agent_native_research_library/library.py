@@ -15,7 +15,6 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-import numpy as np
 
 from .config import Config
 from .embedding.model import DOCUMENT_FORMAT_VERSION, INSTRUCTION_VERSION, Role
@@ -157,6 +156,8 @@ class Library:
         """Unit vectors of ``texts`` from the pinned runtime, which adds the instruction of
         ``role``, and that runtime's fingerprint id. A drifted or other model raises an error
         that is no outage, so that no vector of another space is compared or stored."""
+        import numpy as np  # late: it starts a thread per core, only vectors need it
+
         runtime = str(self.pinned_runtime().get("fingerprint_id"))
         try:
             asked = {"role": role.value, "texts": texts}

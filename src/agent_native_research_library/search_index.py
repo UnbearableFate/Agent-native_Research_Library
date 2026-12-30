@@ -38,8 +38,6 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
-import numpy as np
-
 from . import native_text
 from . import outline as outlines
 from .embedding.model import Role, paper_document
@@ -364,6 +362,8 @@ def _embed(
 def sync_vectors(lib: Library, limit: int | None = None) -> dict[str, int]:
     """A SPECTER3 document vector of every paper's title and abstract, in the runtime the
     service serves now (vectors of another runtime are made again)."""
+    import numpy as np  # late, as in Library.encode
+
     fingerprint = str(lib.pinned_runtime().get("fingerprint_id"))
     with _writer(lib) as conn:
         papers = _papers(lib)
@@ -1060,6 +1060,8 @@ _matrix_lock = threading.Lock()
 
 def _matrix(lib: Library, fingerprint: str) -> tuple[list[str], Any]:
     """``(paper ids, one unit vector per row)`` of a runtime, reread only after a write."""
+    import numpy as np  # late, as in Library.encode
+
     with _reader(lib) as conn, _matrix_lock:
         rev = conn.execute("SELECT value FROM meta WHERE key='vectors_rev'").fetchone()[0]
         key = (str(path(lib)), fingerprint)
@@ -1085,6 +1087,8 @@ def nearest(
 ) -> tuple[list[tuple[str, float]], int]:
     """The papers (of ``allowed``; None: all) whose title-and-abstract vector is closest to
     ``vector``, and how many of them have no vector of this runtime. Raises ``Unavailable``."""
+    import numpy as np  # late, as in Library.encode
+
     ids, matrix = _matrix(lib, fingerprint)
     if allowed is None:
         with lib.registry.read() as c:
@@ -1102,6 +1106,8 @@ def nearest(
 
 def vector_of(lib: Library, paper_id: str) -> tuple[Any, str] | None:
     """``(vector, fingerprint)`` of a paper's title and abstract. Raises ``Unavailable``."""
+    import numpy as np  # late, as in Library.encode
+
     with _reader(lib) as conn:
         row = conn.execute(
             "SELECT vector, fingerprint FROM vectors WHERE paper_id=?", (paper_id,)

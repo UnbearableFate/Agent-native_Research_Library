@@ -57,7 +57,8 @@ def _tool(group: str, name: str | None = None) -> Callable[..., Any]:
         @functools.wraps(fn)
         def wrapped(*a: Any, **kw: Any) -> Any:
             try:
-                return fn(*a, **kw)
+                with lib().registry.read():  # one connection for all reads of the call
+                    return fn(*a, **kw)
             except Exception as e:  # noqa: BLE001
                 raise _mask(fn.__name__, e) from None
 
