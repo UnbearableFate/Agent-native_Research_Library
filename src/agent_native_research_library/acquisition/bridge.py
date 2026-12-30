@@ -8,7 +8,7 @@ from .. import PROTOCOL
 from ..autonomy import require
 from ..identifiers import parse_identifier
 from ..library import Library
-from . import host, ledger, policy, service, sources, transfer
+from . import cache, host, ledger, policy, service, sources, transfer
 
 
 @dataclass(frozen=True)
@@ -46,6 +46,17 @@ class Bridge:
             host_connected=True,
             operational=result["staging_approved"],
             progress=service.owner_view(self.lib, self.run),
+        )
+
+    def session(self) -> cache.Coordinator:
+        scope = self._scope("explore")
+        return cache.Coordinator(
+            self.lib,
+            scope.project,
+            self.run,
+            scope.cohort,
+            public_reuse_allowed=True,
+            guard=self._scope,
         )
 
     def usage(

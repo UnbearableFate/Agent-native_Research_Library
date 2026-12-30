@@ -94,6 +94,61 @@ def test_domains(lib, grant):
     ] == ["custom-scout"]
 
 
+@pytest.mark.parametrize("action", ["cancel", "budget", "disconnect", "revoke"])
+def test_session_fence(lib, grant, action):
+    from tests.unit.test_session_cache import Q
+
+    ledger.install(lib, lib.registry.library_id())
+    principal = bridge.Principal("fixture", "task", PROTOCOL)
+    b = bridge.Bridge(
+        lib,
+        lambda: principal,
+        "x",
+        ledger.Scope(
+            project="demo",
+            workflow="deep-research",
+            question="topic",
+            cutoff="2025-01-01",
+            providers=["arxiv"],
+        ),
+    )
+    session = b.session()
+    issued = session.claim("one", Q, 1000)
+    assert issued["state"] == "GRANTED"
+    attempt = issued["attempt"]
+    if action == "cancel":
+        b.cancel()
+    if action == "budget":
+        b.usage("x", "main", None, 1001)
+    if action == "disconnect":
+        principal = bridge.Principal("fixture", "another", PROTOCOL)
+    if action == "revoke":
+        grant.unlink()
+    with pytest.raises(LibraryError):
+        session.claim("two", Q.model_copy(update={"query": "2"}), 1000)
+    if action == "disconnect":
+        with pytest.raises(LibraryError):
+            session.recover(attempt, exit_and_accounting_verified=True)
+        return
+    if action != "budget":
+        from agent_native_research_library.acquisition.cache import checksum
+
+        with pytest.raises(LibraryError):
+            session.publish("one", attempt, b"", checksum(b""), status="failed")
+        with pytest.raises(LibraryError):
+            session.read("one", attempt)
+    session.recover(attempt)
+    with pytest.raises(LibraryError):
+        session.close()
+    session.recover(attempt, exit_and_accounting_verified=True)
+    session.close()
+    import sqlite3
+    from contextlib import closing
+
+    with closing(sqlite3.connect(session.root / "local.sqlite")) as c:
+        assert not c.execute("SELECT 1 FROM work WHERE s=?", (session.sid,)).fetchone()
+
+
 def publisher(doi, body):
     """OpenAlex knows where ``doi`` is published; every other DOI has no open copy."""
 
