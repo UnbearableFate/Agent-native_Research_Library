@@ -1743,19 +1743,3 @@ def export_novelty_report(
         "warnings": warnings,
         "text": "\n".join(lines) + "\n",
     }
-
-
-__all__ = [
-    "export_novelty_report",
-    "export_review_packet",
-    "get_novelty_state",
-    "save_assessment",
-    "save_claims",
-    "save_evidence",
-    "save_review",
-    "verify_evidence_row",
-    "verify_pending",
-    "verify_pending_for_version",
-    "project_label",
-    "proposal_label",
-]

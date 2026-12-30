@@ -383,6 +383,3 @@ def get_reviews(
         "reviews": out[:20],
         "next_offset": offset + 20 if len(out) > 20 else None,
     }
-
-
-__all__ = ["DISPOSITIONS", "get_reviews", "link_review", "record_review"]

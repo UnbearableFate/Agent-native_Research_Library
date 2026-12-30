@@ -1089,14 +1089,3 @@ def dossiers_citing(lib: Library, paper_id: str) -> list[dict[str, Any]]:
                 (paper_id,),
             )
         ]
-
-
-__all__ = [
-    "KINDS",
-    "pair_state",
-    "diff_dossier",
-    "dossiers_citing",
-    "get_dossier",
-    "list_dossiers",
-    "save_dossier",
-]

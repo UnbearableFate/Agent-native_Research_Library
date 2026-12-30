@@ -498,6 +498,3 @@ def _cited_versions(c: Any, pair: dict[str, Any]) -> list[dict[str, Any]]:
             {"paper_id": None, "refs": [ref], "unresolved": True, "in": sorted(unresolved[ref])}
         )
     return out
-
-
-__all__ = ["plan"]

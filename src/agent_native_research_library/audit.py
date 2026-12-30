@@ -981,6 +981,3 @@ def audit_files(
         "draft_only": evidence_mode == "local_only",
         "checkpoint": checkpoint,
     }
-
-
-__all__ = ["audit_files", "audit_text", "parse_reference", "reference_lines", "title_match"]
