@@ -65,7 +65,7 @@ def pair(c: Connection, t: Selection, iid: str, heads: bool = False) -> tuple[Ro
         (iid, t.label),
     ).fetchone()
     require(row, "missing_inventory")
-    state, base = ds.pair_state(c, dict(row))
+    state, base = ds.pair_state(c, row)
     require(base and state not in ("invalid_pin", "legacy_unpaired"), "invalid_pin")
     assert base is not None
     s = ds._row(c, t.label, "survey", base["revision"])
@@ -269,7 +269,7 @@ def select(lib: Library, c: Connection, t: Selection) -> Row:
         "SELECT * FROM dossiers WHERE project=? AND label=? AND kind='problem_inventory' AND confirmed=1 AND cutoff_date<=? ORDER BY revision DESC",
         (t.project, t.label, t.cutoff_date),
     ):
-        if ds.pair_state(c, dict(r))[0] == "confirmed_pair":
+        if ds.pair_state(c, r)[0] == "confirmed_pair":
             try:
                 result["seed"] = pair(c, t, r["dossier_id"])[0]
             except LibraryError as exc:
