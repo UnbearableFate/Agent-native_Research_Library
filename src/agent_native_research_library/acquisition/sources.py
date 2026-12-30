@@ -68,6 +68,8 @@ PUBLISHERS: provider.Hosts = {
 }
 ZENODO: provider.Hosts = {"zenodo.org": "/api/records/"}
 OPENALEX: provider.Hosts = {"api.openalex.org": "/works/"}
+# How every request to arXiv is made
+ARXIV: dict[str, Any] = dict(source="arxiv", pace="arxiv", hosts=provider.ARXIV_HOSTS, follow=False)
 REFUSALS = 3  # so often a source that answers for others may refuse one work before that is final
 # Words left out of a title search. arXiv indexes no English stop word, so asking for one matches
 # nothing (words under three letters are dropped anyway); the last four only narrow nothing.
@@ -306,11 +308,7 @@ class Requests:
         of its answers there is in the order in which it gave them."""
         with self.get(url, **kw) as response:
             provider.check(response)
-            data = bytearray()
-            for block in response.iter_bytes(65536):
-                data.extend(block)
-                require(len(data) <= limit, "too_large")
-            yield bytes(data)
+            yield provider.body(response, limit)
 
     def read(self, url: str, *, limit: int, **kw: Any) -> bytes:
         with self.answer(url, limit=limit, **kw) as data:
@@ -406,14 +404,7 @@ def history(requests: Requests, base: str, *, mode: str = "transfer") -> History
     """arXiv's record of a paper that it has not withdrawn."""
     before = requests.lib.registry.clearances()
     with requests.answer(
-        history_url(base),
-        limit=1024**2,
-        source="arxiv",
-        pace="arxiv",
-        hosts=provider.ARXIV_HOSTS,
-        follow=False,
-        mode=mode,
-        about=f"arxiv:{base}",
+        history_url(base), limit=1024**2, mode=mode, about=f"arxiv:{base}", **ARXIV
     ) as data:
         record = parse_history(data, base)
         heed(requests.lib, ("arxiv", base), [], record.withdrawal(), before)
@@ -483,14 +474,7 @@ def _arxiv(requests: Requests, ident: PaperIdentifier, cutoff: str) -> Plan:
     url = f"https://arxiv.org/pdf/{ident.value}{label}"
 
     def pdf(target: Path) -> None:
-        requests.save(
-            url,
-            target,
-            source="arxiv",
-            pace="arxiv",
-            hosts=provider.ARXIV_HOSTS,
-            follow=False,
-        )
+        requests.save(url, target, **ARXIV)
 
     return Plan(f"arxiv:{ident.value}{label}", [pdf], record.day(label), record.facts)
 
@@ -938,11 +922,8 @@ def _search(requests: Requests, title: str, authors: list[str]) -> list[str]:
     data = requests.read(
         str(httpx.URL("https://export.arxiv.org/api/query", params=query)),
         limit=8 * 1024**2,
-        source="arxiv",
-        pace="arxiv",
-        hosts=provider.ARXIV_HOSTS,
-        follow=False,
         mode="explore",
+        **ARXIV,
     )
     try:
         feed = ElementTree.fromstring(data)

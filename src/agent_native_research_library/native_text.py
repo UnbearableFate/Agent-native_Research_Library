@@ -41,7 +41,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import cache
 from pathlib import Path
 from typing import Any
@@ -50,7 +50,7 @@ from .errors import LibraryError
 from .library import Library
 from .native_child import GAP_MIN_CHARS, NORMALIZATION, write_all
 from .schemas import JobState, utcnow
-from .storage import _fsync_path, data_dir, shared
+from .storage import DIGEST_RE, _fsync_path, data_dir, shared
 
 log = logging.getLogger("research_library.native")
 
@@ -58,7 +58,6 @@ ENGINE = "pypdfium2"
 JOB_TYPE = "native_extract"
 FORMAT = 2  # 2: per-page layout region starts (``breaks``)
 _GEN = re.compile(r"^[0-9a-f]{16}$")
-_DIGEST = re.compile(r"^[0-9a-f]{64}$")
 USABLE_GAPS = (None, "truncated")  # a truncated page still delivers text (partially)
 MAX_GAPS = 100  # gap pages one answer lists; ``gap_pages_more`` counts the others
 
@@ -115,7 +114,7 @@ def _root(lib: Library) -> Path:
 
 
 def _digest_dir(lib: Library, digest: str) -> Path:
-    if not _DIGEST.fullmatch(digest):
+    if not DIGEST_RE.fullmatch(digest):
         raise ValueError("invalid digest")
     return _root(lib) / digest[:2] / digest
 
@@ -134,7 +133,7 @@ class NativeText:
     current: bool
     manifest: dict[str, Any]
     root: Path
-    _texts: dict[int, str] | None = None  # verified page texts read so far
+    _texts: dict[int, str] = field(default_factory=dict)  # verified page texts read so far
 
     @property
     def pages(self) -> list[dict[str, Any]]:
@@ -171,7 +170,7 @@ class NativeText:
         entry = self.manifest["pages"][n - 1]
         if not entry.get("file"):
             return None
-        if self._texts is not None and n in self._texts:
+        if n in self._texts:
             return self._texts[n]
         try:
             data = (self.root / entry["file"]).read_bytes()
@@ -184,8 +183,6 @@ class NativeText:
         text = data.decode("utf-8")
         if len(text) != entry.get("chars", len(text)):
             raise NativeCorrupt(f"page {n} does not match its manifest")
-        if self._texts is None:
-            self._texts = {}
         self._texts[n] = text
         return text
 
@@ -254,7 +251,7 @@ def _load_generation(path: Path, digest: str, gen: str, current: str) -> NativeT
 def candidates(lib: Library, digest: str | None) -> list[NativeText]:
     """Entries of these bytes whose manifest passes the cheap checks, best first (the current
     build, then the newest). Their page files are verified only when read."""
-    if not digest or not _DIGEST.fullmatch(digest):
+    if not digest or not DIGEST_RE.fullmatch(digest):
         return []
     base = _digest_dir(lib, digest)
     current = generation(lib)
@@ -299,11 +296,7 @@ def status(lib: Library, version: dict[str, Any] | None, *, verify: bool = True)
     passes the cheap manifest checks; its page files are not read here."""
     if not version or not version.get("digest") or version.get("media_type") != "application/pdf":
         return {"state": "not_applicable"}
-    text = (
-        load(lib, version["digest"])
-        if verify
-        else next(iter(candidates(lib, version["digest"])), None)
-    )
+    text = (load if verify else winner)(lib, version["digest"])
     gen = generation(lib)
     job = _job_for(lib, version["version_id"], gen)
     out: dict[str, Any] = {"job_id": job["job_id"] if job else None}
@@ -355,10 +348,6 @@ def child_argv(src: Path, out_dir: Path, opts: dict[str, Any]) -> list[str]:
     return [sys.executable, "-I", "-c", _BOOT, pkg_parent, str(src), str(out_dir), json.dumps(opts)]
 
 
-def _child_env() -> dict[str, str]:
-    return {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "LC_ALL": "C.UTF-8"}
-
-
 class ExtractionFailed(Exception):
     def __init__(self, code: str, message: str) -> None:
         super().__init__(message)
@@ -382,7 +371,7 @@ def _run_child(argv: list[str], timeout_s: float) -> tuple[int, str, str]:
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         start_new_session=True,
-        env=_child_env(),
+        env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "LC_ALL": "C.UTF-8"},
         close_fds=True,
     )
     try:
@@ -438,10 +427,10 @@ def extract(lib: Library, version: dict[str, Any]) -> dict[str, Any]:
         started = time.monotonic()
         code, out, err = _run_child(child_argv(src, work, opts), lib.cfg.native.timeout_s)
         try:
-            summary = json.loads(out) if out.strip() else None
+            summary = json.loads(out)
         except ValueError:
             summary = None
-        if summary is None or not isinstance(summary, dict):
+        if not isinstance(summary, dict):
             sig = -code if code < 0 else None
             what = f"signal {signal.Signals(sig).name}" if sig else f"exit {code}"
             limit = sig in (signal.SIGXCPU, signal.SIGKILL) or "MemoryError" in err
@@ -474,9 +463,7 @@ def extract(lib: Library, version: dict[str, Any]) -> dict[str, Any]:
             raise ExtractionFailed(
                 "native_engine_mismatch", "the subprocess ran another engine build"
             )
-        manifest = _manifest(
-            lib, work, summary, digest, gen, ident, opts, time.monotonic() - started
-        )
+        manifest = _manifest(lib, work, summary, digest, gen, ident, time.monotonic() - started)
         # Serialize publication with relocation, just like revoke().
         with lib.registry.write():
             final = _publish(lib, work, digest, gen, manifest)
@@ -499,7 +486,6 @@ def _manifest(
     digest: str,
     gen: str,
     ident: dict[str, str],
-    opts: dict[str, Any],
     seconds: float,
 ) -> dict[str, Any]:
     pages = summary.get("pages")
@@ -535,10 +521,10 @@ def _manifest(
                 file=name,
                 bytes=len(data),
                 blake2b=hashlib.blake2b(data, digest_size=16).hexdigest(),
-                chars=p.get("chars"),
+                chars=chars,
                 word_chars=p.get("word_chars"),
                 images=p.get("images"),
-                breaks=p["breaks"],
+                breaks=breaks,
                 layout=p["layout"],
                 **({"ocr": True} if p.get("ocr") else {}),
             )
@@ -553,7 +539,7 @@ def _manifest(
         "digest": digest,
         "media_type": "application/pdf",
         **ident,
-        "settings": {k: opts[k] for k in settings(lib)},
+        "settings": settings(lib),
         "generation": gen,
         "page_count": count,
         "pages": out_pages,
@@ -745,7 +731,7 @@ def backfill(
 def revoke(lib: Library, digest: str) -> dict[str, Any]:
     """Stop serving every entry of these bytes (renamed aside, kept for inspection). Stored
     evidence is not touched; checks that need the text are pending until a backfill runs."""
-    if not _DIGEST.fullmatch(digest or ""):
+    if not DIGEST_RE.fullmatch(digest or ""):
         raise LibraryError("invalid_argument", "digest must be a BLAKE2b-256 hex digest")
     base = _digest_dir(lib, digest)
     moved = []
@@ -785,15 +771,14 @@ def publication(text: NativeText) -> str:
 def winner(lib: Library, digest: str | None) -> NativeText | None:
     """The entry a one-page native read serves for a page that passes its hash check: the best
     candidate (the current build, else the newest). Page files are not verified here."""
-    found = candidates(lib, digest)
-    return found[0] if found else None
+    return next(iter(candidates(lib, digest)), None)
 
 
 def served(lib: Library, digest: str, gen: str, publication: str | None) -> bool:
     """Whether the publication a check used is still the one served at ``<digest>/<gen>``: not
     revoked, not replaced by a republication, and a manifest whose body matches its ``check``.
     Reads one manifest."""
-    if not publication or not _DIGEST.fullmatch(digest or "") or not _GEN.fullmatch(gen or ""):
+    if not publication or not DIGEST_RE.fullmatch(digest or "") or not _GEN.fullmatch(gen or ""):
         return False
     try:
         manifest = json.loads((_digest_dir(lib, digest) / gen / "manifest.json").read_text())
@@ -804,22 +789,3 @@ def served(lib: Library, digest: str, gen: str, publication: str | None) -> bool
         and manifest.get("check") == publication
         and _check(manifest) == publication
     )
-
-
-__all__ = [
-    "JOB_TYPE",
-    "NativeCorrupt",
-    "NativeText",
-    "backfill",
-    "enqueue",
-    "extract",
-    "generation",
-    "handle_native_extract",
-    "load",
-    "publication",
-    "recheck_after_publication",
-    "revoke",
-    "served",
-    "status",
-    "winner",
-]

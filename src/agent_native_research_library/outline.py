@@ -231,7 +231,7 @@ def _chain(cands: list[tuple[int, int, int]]) -> set[int]:
     for pos, n, depth in cands:
         steps = ((n - 1, 1.0), (n - 2, 0.5), (n, 0.25)) if depth == 1 else ((n, 1.0), (n - 1, 0.5))
         prev = max(
-            ((best[p] + gain, p) for p, gain in steps if p in best and p >= 0),
+            ((best[p] + gain, p) for p, gain in steps if p in best),
             default=None,
         )
         if prev is None:
@@ -431,14 +431,13 @@ def window(
     (which always holds one entry), and where the next call should start (None: no more)."""
     if max_chars < WINDOW_MIN:
         raise ValueError(f"an outline window needs max_chars >= {WINDOW_MIN}")
-    budget = max_chars
     out: list[dict[str, Any]] = []
     used = 2  # the brackets
     for e in entries:
         if e[key] < start:
             continue
         cost = len(json.dumps(e, ensure_ascii=False)) + (2 if out else 0)
-        if used + cost > budget:
+        if used + cost > max_chars:
             return out, e[key]
         out.append(e)
         used += cost

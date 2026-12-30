@@ -231,11 +231,7 @@ def _answer(
             yield openreview.note_of(response)
             return
         provider.check(response)
-        body = bytearray()
-        for chunk in response.iter_bytes(65536):
-            body.extend(chunk)
-            require(len(body) <= 16 * 1024**2, "too_large")
-        yield bytes(body)
+        yield provider.body(response, 16 * 1024**2)
 
 
 def _lookup(

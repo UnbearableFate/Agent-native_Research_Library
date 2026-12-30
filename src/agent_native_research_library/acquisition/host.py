@@ -1,34 +1,17 @@
 """Trusted Linux launcher adapter; the host supplies sandbox, child start gate and authenticated usage."""
 
 import ctypes
+import json
 import os
 import signal
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 from contextlib import suppress
 from pathlib import Path
-from typing import Any
 
 from ..autonomy import require
+from ..errors import LibraryError
 from ..library import Library
 from . import ledger as l
-
-
-def account_reports(lib: Library, run: str, role: str, reports: Iterable[dict[str, Any]]) -> None:
-    """Claude transcript chunks may repeat final usage and IDs. Accept host-parsed messages only."""
-    for msg in reports:
-        if msg.get("type") == "assistant" and "message" in msg:
-            msg = msg["message"]
-        if msg.get("role") != "assistant" and msg.get("type") != "assistant":
-            continue
-        if not msg.get("id"):
-            continue
-        report = msg.get("usage")
-        usage = (
-            l.Usage.claude(report)
-            if report and {"input_tokens", "output_tokens"} <= report.keys()
-            else None
-        )
-        l.observe(lib, run, "claude:" + msg["id"], role, usage)
 
 
 def dispatch(
@@ -97,8 +80,6 @@ def cancel(lib: Library, run: str) -> list[str]:
         grants = [
             x[0] for x in c.execute("SELECT id FROM grants WHERE account=? AND ended=0", (account,))
         ]
-    from ..errors import LibraryError
-
     for grant in grants:
         with suppress(OSError, LibraryError):
             terminate(lib, grant)
@@ -115,8 +96,6 @@ def cancel(lib: Library, run: str) -> list[str]:
 
 def terminate(lib: Library, grant: str) -> None:
     """Signal only an attested live session, via PID descriptors. Never free the slot here."""
-    import json
-
     with l.transaction(lib) as c:
         row = c.execute(
             "SELECT process FROM grants WHERE id=? AND ended=0 AND account IN (SELECT id FROM accounts WHERE owner_uid=anrl_uid())",
