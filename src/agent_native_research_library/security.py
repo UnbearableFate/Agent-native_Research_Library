@@ -12,13 +12,13 @@ class UnsafePath(ValueError):
     """A path escapes its base directory or is otherwise malformed."""
 
 
-def contain_path(base: Path, candidate: str | Path, *, must_exist: bool = True) -> Path:
-    """Resolve ``candidate`` and require it to lie inside ``base``.
+def contain_path(base: Path, candidate: str | Path) -> Path:
+    """Resolve ``candidate`` and require it to exist inside ``base``.
 
     Relative candidates are interpreted relative to ``base``. Symlinks and ``..`` are
     resolved; any symlink along the way that points outside ``base`` is rejected.
     Raises :class:`UnsafePath` on escape or NUL bytes, ``FileNotFoundError`` when
-    ``must_exist`` and the target is missing.
+    the target is missing.
     """
     if "\x00" in str(candidate) or "\x00" in str(base):
         raise UnsafePath("path contains a NUL byte")
@@ -31,7 +31,7 @@ def contain_path(base: Path, candidate: str | Path, *, must_exist: bool = True) 
     if not raw.is_absolute():
         raw = base_resolved / raw
     try:
-        resolved = raw.resolve(strict=must_exist)
+        resolved = raw.resolve(strict=True)
     except FileNotFoundError:
         raise
     except (OSError, RuntimeError) as exc:
@@ -40,9 +40,8 @@ def contain_path(base: Path, candidate: str | Path, *, must_exist: bool = True) 
         raise UnsafePath("path escapes the base directory")
 
     # Check every intermediate symlink individually (lexical walk from the base).
-    lexical = Path(raw)
     try:
-        rel = Path(lexical.absolute()).relative_to(base_resolved)
+        rel = raw.absolute().relative_to(base_resolved)
     except ValueError:
         rel = None
     if rel is not None:
@@ -51,10 +50,7 @@ def contain_path(base: Path, candidate: str | Path, *, must_exist: bool = True) 
             cur = cur / part
             if cur.is_symlink():
                 try:
-                    try:
-                        target = cur.resolve(strict=True)
-                    except FileNotFoundError:  # dangling link: judge by its target
-                        target = cur.resolve(strict=False)
+                    target = cur.resolve(strict=True)
                 except (OSError, RuntimeError) as exc:  # e.g. symlink loop
                     raise UnsafePath("path cannot be resolved") from exc
                 if not target.is_relative_to(base_resolved):

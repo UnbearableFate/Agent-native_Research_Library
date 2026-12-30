@@ -41,13 +41,12 @@ def query_ledger(
     claim_ids: set[str] | None = None,
     include_unattributed: bool = True,
     claim_id: str | None = None,
-    task_prefix: str | None = None,
 ) -> list[dict[str, Any]]:
     """One entry per (claim, task, query text, window) of ``project``.
 
     Filters: ``claim_ids`` keeps the entries of those claims (plus, with ``include_unattributed``,
     the project's entries that name neither a claim nor a task: plain project searches and imported
-    legacy queries); ``claim_id`` one claim; ``task_prefix`` the tasks whose id starts with it.
+    legacy queries); ``claim_id`` one claim.
 
     For each source an entry keeps the latest attempt, the latest answered run and the number of
     answered and failed runs. ``sources_failed`` are the sources whose latest attempt in this window
@@ -70,9 +69,6 @@ def query_ledger(
     if claim_id is not None:
         sql += " AND claim_id=?"
         args.append(claim_id)
-    if task_prefix is not None:
-        sql += " AND task_id IS NOT NULL AND substr(task_id, 1, ?)=?"
-        args += [len(task_prefix), task_prefix]
     rows = c.execute(sql + " ORDER BY created_at, rowid", args).fetchall()
     ledger: dict[tuple[Any, ...], dict[str, Any]] = {}
     for r in rows:

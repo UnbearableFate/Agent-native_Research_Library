@@ -24,20 +24,19 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Any, BinaryIO
 
-HASH_NAME = "blake2b"
 DIGEST_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
-def hash_stream(f: BinaryIO, chunk: int = 1024 * 1024) -> str:
+def hash_stream(f: BinaryIO) -> str:
     h = hashlib.blake2b(digest_size=32)
-    while block := f.read(chunk):
+    while block := f.read(1024 * 1024):
         h.update(block)
     return h.hexdigest()
 
 
-def hash_file(path: Path, chunk: int = 1024 * 1024) -> str:
+def hash_file(path: Path) -> str:
     with path.open("rb") as f:
-        return hash_stream(f, chunk)
+        return hash_stream(f)
 
 
 def _fsync_path(path: Path) -> None:
@@ -134,10 +133,7 @@ class Archive:
         )
         if suffix is None:
             raise ValueError("unsupported archive media type")
-        return self.root / "archive" / HASH_NAME / digest[:2] / f"{digest}{suffix}"
-
-    def exists(self, digest: str) -> bool:
-        return self.pdf_path(digest).is_file()
+        return self.root / "archive" / "blake2b" / digest[:2] / f"{digest}{suffix}"
 
     # -- writes --------------------------------------------------------------
     def adopt(
@@ -176,12 +172,10 @@ class Archive:
         _fsync_path(dest.parent)  # the new directory entry is durable too
         return dest, True
 
-    def _quarantine(self, path: Path, digest: str) -> Path:
+    def _quarantine(self, path: Path, digest: str) -> None:
         qdir = self.root / "archive" / "quarantine"
         data_dir(qdir, self.root)
-        target = qdir / f"{digest}.{os.urandom(4).hex()}.corrupt"
-        os.replace(path, target)
-        return target
+        os.replace(path, qdir / f"{digest}.{os.urandom(4).hex()}.corrupt")
 
     def write_metadata(self, paper_id: str, version_id: str, doc: dict[str, Any]) -> Path:
         d = self.root / "metadata" / paper_id

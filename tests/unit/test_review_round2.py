@@ -454,7 +454,7 @@ def test_adopt_takes_no_file_that_the_disk_may_not_have(
     monkeypatch.setattr(os, "fsync", sync(errno.EIO, stat.S_ISREG))
     with pytest.raises(OSError, match="Input/output"):
         put(arch, make_pdf("good"), tmp)
-    assert tmp.exists() and not arch.exists(hash_file(tmp))
+    assert tmp.exists() and not arch.pdf_path(hash_file(tmp)).exists()
     # Not every file system can flush a directory, which says nothing about the file.
     for code in (errno.EINVAL, errno.EBADF, errno.ENOTSUP):
         monkeypatch.setattr(os, "fsync", sync(code, stat.S_ISDIR))
