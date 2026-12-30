@@ -6,6 +6,7 @@ import json
 import os
 import shlex
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -288,8 +289,8 @@ def deploy(source: Path | None, *, dry_run: bool, publish: bool, refresh: bool) 
                 "ANRL_HOST": str(remote.hostname).split(".")[0],
                 "ANRL_ROOT": str(remote.root),
                 "ANRL_CONFIG": str(remote.config),
+                "ANRL_UNITS": p.units,
             }
-            env["ANRL_UNITS"] = p.units
             if remote.group:
                 env["ANRL_GROUP"] = remote.group
             if remote.backups_env:
@@ -347,8 +348,6 @@ def deploy(source: Path | None, *, dry_run: bool, publish: bool, refresh: bool) 
     if cfg.clients.codex and (toml := codex(cfg)) is not None:
         save(Path(p.codex_config), toml)
     if cfg.clients.claude:
-        import subprocess
-
         mcp = Path(p.bin) / "research-library-mcp"
         existing = subprocess.run(  # noqa: S603 - operator-configured CLI
             [p.claude, "mcp", "get", "research-library"], capture_output=True, text=True
