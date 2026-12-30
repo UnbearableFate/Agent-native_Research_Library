@@ -707,16 +707,3 @@ def _search_index_check(lib: Library) -> tuple[str, str]:
         f"parsed documents {s['documents_indexed']}/{s['documents']}, "
         f"native-only PDFs {s['native_only_pdfs']}"
     )
-
-
-__all__ = [
-    "doctor",
-    "get_paper",
-    "import_pdf",
-    "index_facts",
-    "known_failure",
-    "record_access",
-    "retry_index",
-    "retry_job",
-    "status",
-]

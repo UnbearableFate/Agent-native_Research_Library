@@ -242,6 +242,3 @@ def _totals(items: list[dict[str, Any]]) -> dict[str, Any]:
         ):
             out[key][val] = out[key].get(val, 0) + 1
     return out
-
-
-__all__ = ["get_progress"]

@@ -5,8 +5,6 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-__all__ = ["UnsafePath", "contain_path", "redact"]
-
 
 class UnsafePath(ValueError):
     """A path escapes its base directory or is otherwise malformed."""

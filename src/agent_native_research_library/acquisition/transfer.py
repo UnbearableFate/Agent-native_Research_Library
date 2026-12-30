@@ -255,14 +255,8 @@ def titled(w: Stored) -> bool:
 
 
 def quota(lib: Library, path: Path, h: str) -> None:
-    limit = lib.cfg.library.max_archive_bytes
-    if limit:
-        with lib.registry.read() as c:
-            used, known = c.execute(
-                "SELECT COALESCE(SUM(bytes),0),COALESCE(MAX(digest=?),0) FROM (SELECT digest,MAX(size_bytes) AS bytes FROM (SELECT digest,size_bytes FROM versions WHERE digest IS NOT NULL UNION ALL SELECT digest,size_bytes FROM survey_items WHERE digest IS NOT NULL) GROUP BY digest)",
-                (h,),
-            ).fetchone()
-        require(known or used + path.stat().st_size <= limit, "quota_exceeded")
+    with lib.registry.read() as c:
+        require(survey_intake.fits(lib, c, h, path.stat().st_size), "quota_exceeded")
 
 
 def check_pressure(lib: Library) -> None:

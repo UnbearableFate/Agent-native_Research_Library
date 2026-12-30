@@ -244,6 +244,21 @@ def _refuse_withdrawn(conn: sqlite3.Connection, identifiers: list[PaperIdentifie
             raise LibraryError("withdrawn", f"withdrawn: {reason}")
 
 
+def fits(lib: Library, conn: sqlite3.Connection, digest: str, size: int) -> bool:
+    """Whether the archive quota leaves room for a file, which one held or staged always has."""
+    limit = lib.cfg.library.max_archive_bytes
+    if not limit:
+        return True
+    used, known = conn.execute(
+        "SELECT COALESCE(SUM(bytes),0),COALESCE(MAX(digest=?),0) FROM "
+        "(SELECT digest, MAX(size_bytes) AS bytes FROM "
+        "(SELECT digest,size_bytes FROM versions WHERE digest IS NOT NULL UNION ALL "
+        "SELECT digest,size_bytes FROM survey_items WHERE digest IS NOT NULL) GROUP BY digest)",
+        (digest,),
+    ).fetchone()
+    return bool(known) or used + size <= limit
+
+
 def _accept(
     lib: Library,
     submission: str,
@@ -289,16 +304,8 @@ def _accept(
                         "duplicate": True,
                     }
                 _refuse_withdrawn(conn, identifiers)  # before its bytes are staged
-                if digest and lib.cfg.library.max_archive_bytes:
-                    usage, known = conn.execute(
-                        "SELECT COALESCE(SUM(bytes),0),COALESCE(MAX(digest=?),0) FROM "
-                        "(SELECT digest, MAX(size_bytes) AS bytes FROM "
-                        "(SELECT digest,size_bytes FROM versions WHERE digest IS NOT NULL UNION ALL "
-                        "SELECT digest,size_bytes FROM survey_items WHERE digest IS NOT NULL) GROUP BY digest)",
-                        (digest,),
-                    ).fetchone()
-                    if not known and usage + size > lib.cfg.library.max_archive_bytes:
-                        raise LibraryError("quota_exceeded", "distinct bytes exceed archive quota")
+                if digest and not fits(lib, conn, digest, size):
+                    raise LibraryError("quota_exceeded", "distinct bytes exceed archive quota")
             if digest:
                 assert item.media_type is not None and tmp is not None
                 staged = inbox / digest

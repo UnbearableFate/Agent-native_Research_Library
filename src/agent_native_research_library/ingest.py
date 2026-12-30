@@ -15,12 +15,9 @@ from typing import Any, BinaryIO
 from . import novelty, search_index
 from .errors import DatasetNotOurs, LibraryMoved
 from .identifiers import safe_filename_component
-from .library import FingerprintMismatch, Library, LibraryError, fingerprint_digest
+from .library import FingerprintMismatch, Library, LibraryError
 from .ragflow import RagflowError, RemoteDoc
-from .schemas import (
-    VersionState,
-    utcnow,
-)
+from .schemas import VersionState, utcnow
 from .storage import hash_stream
 
 log = logging.getLogger("research_library.ingest")
@@ -83,7 +80,6 @@ def remote_filename(version_id: str) -> str:
     return f"v-{safe_filename_component(version_id)}.pdf"
 
 
-# -- fetch -------------------------------------------------------------------------------
 def _upd(reg: Any, row_id: int, **fields: Any) -> None:
     try:
         reg.update_index_document(row_id, **fields)
@@ -383,13 +379,3 @@ def _probe(lib: Library, ds: dict[str, Any], remote: RemoteDoc) -> None:
     )
     if not data.get("chunks"):
         raise Outage("probe_empty", "retrieval probe returned no results yet", 15.0)
-
-
-__all__ = [
-    "Outage",
-    "Permanent",
-    "Reschedule",
-    "Retry",
-    "fingerprint_digest",
-    "handle_index",
-]
