@@ -22,15 +22,14 @@ from typing import Any
 from .errors import LibraryError
 from .labels import optional_task_label
 from .library import Library
+from .novelty import _ISO_DAY, project_label, today
 from .novelty import _label as _plain_label
-from .novelty import project_label, today
 from .registry import new_id
 from .research_policy import model_family
 from .schemas import utcnow
 
 DISPOSITIONS = ("accepted", "partially_accepted", "rejected", "deferred")
 _HEX = re.compile(r"^[0-9a-f]{32,128}$")
-_DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
 def _text(name: str, value: Any, max_len: int, required: bool = False) -> str | None:
@@ -54,7 +53,7 @@ def _strings(name: str, value: Any, max_items: int, max_len: int) -> list[str]:
     return [s for s in (_text(name, v, max_len, required=True) for v in value) if s]
 
 
-def _inputs(c: Any, inputs: Any, project: str) -> list[dict[str, Any]]:
+def _inputs(c: Any, inputs: Any) -> list[dict[str, Any]]:
     if not isinstance(inputs, list) or not 1 <= len(inputs) <= 20:
         raise LibraryError("invalid_argument", "inputs is a list of 1 to 20 reviewed inputs")
     out = []
@@ -166,7 +165,7 @@ def record_review(
     ]
     if len(observed) > 20:
         raise LibraryError("invalid_argument", "at most 20 observed models")
-    if cutoff_date is not None and (not _DAY.match(str(cutoff_date)) or cutoff_date > today()):
+    if cutoff_date is not None and (not _ISO_DAY.match(str(cutoff_date)) or cutoff_date > today()):
         raise LibraryError("invalid_argument", "cutoff_date is YYYY-MM-DD, not in the future")
     gaps = _strings("capability_gaps", capability_gaps, 20, 300)
     attempted = _strings("search_attempted", search_attempted, 50, 200)
@@ -205,7 +204,7 @@ def record_review(
     why_text = _text("reason", reason, 1000)
     task = optional_task_label(task_id)
     agent = _plain_label("agent", agent)
-    identity, why = _identity(rmodel, evidence, observed, bool(role_attributed))
+    identity, why = _identity(rmodel, evidence, observed, role_attributed)
     sfam, rfam = model_family(session_model), model_family(rmodel) if rmodel else "other"
     if sfam == "other":
         why.append(f"the family of the session model {session_model} is not known")
@@ -216,7 +215,7 @@ def record_review(
         raise LibraryError("invalid_argument", "status=not_completed needs a reason")
     rid = new_id()
     with lib.registry.write() as c:
-        bound = _inputs(c, inputs, proj)
+        bound = _inputs(c, inputs)
         c.execute(
             "INSERT INTO research_reviews (review_id,project,inputs_json,cutoff_date,status,"
             "identity,reviewer_json,session_json,capability_json,dispositions_json,"
@@ -236,7 +235,7 @@ def record_review(
                         "family": rfam,
                         "identity_evidence": evidence,
                         "observed_models": observed,
-                        "role_attributed": bool(role_attributed),
+                        "role_attributed": role_attributed,
                     }
                 ),
                 json.dumps({"model": session_model, "family": sfam}),
@@ -245,8 +244,8 @@ def record_review(
                         "gaps": gaps,
                         "search_attempted": attempted,
                         "search_unavailable": unavailable,
-                        "allow_scout": bool(allow_scout),
-                        "host_scout_permitted": bool(host_scout_permitted),
+                        "allow_scout": allow_scout,
+                        "host_scout_permitted": host_scout_permitted,
                         "scouts_used": scouts_used,
                     }
                 ),
@@ -342,46 +341,43 @@ def get_reviews(
         args.append(review_id)
     with lib.registry.read() as c:
         c.execute("BEGIN")
-        try:
-            rows = c.execute(sql + " ORDER BY created_at, rowid LIMIT 21 OFFSET ?", (*args, offset))
-            out = []
-            for r in rows.fetchall()[:21]:
-                links = [
-                    {
-                        "dossier_id": x[0],
-                        "label": x[1],
-                        "kind": x[2],
-                        "revision": x[3],
-                        "relation": x[4],
-                    }
-                    for x in c.execute(
-                        "SELECT l.dossier_id, d.label, d.kind, d.revision, l.relation FROM "
-                        "research_review_links l JOIN dossiers d ON d.dossier_id=l.dossier_id "
-                        "WHERE l.review_id=? ORDER BY d.label, d.kind, d.revision",
-                        (r["review_id"],),
-                    )
-                ]
-                out.append(
-                    {
-                        "review_id": r["review_id"],
-                        "author_uid": r["author_uid"],
-                        "status": r["status"],
-                        "identity": r["identity"],
-                        "inputs": json.loads(r["inputs_json"]),
-                        "cutoff_date": r["cutoff_date"],
-                        "reviewer": json.loads(r["reviewer_json"]),
-                        "session": json.loads(r["session_json"]),
-                        "capabilities": json.loads(r["capability_json"]),
-                        "dispositions": json.loads(r["dispositions_json"]),
-                        "unresolved": json.loads(r["unresolved_json"]),
-                        "reason": r["reason"],
-                        "task_id": r["task_id"],
-                        "created_at": r["created_at"],
-                        "links": links,
-                    }
+        rows = c.execute(sql + " ORDER BY created_at, rowid LIMIT 21 OFFSET ?", (*args, offset))
+        out = []
+        for r in rows.fetchall():
+            links = [
+                {
+                    "dossier_id": x[0],
+                    "label": x[1],
+                    "kind": x[2],
+                    "revision": x[3],
+                    "relation": x[4],
+                }
+                for x in c.execute(
+                    "SELECT l.dossier_id, d.label, d.kind, d.revision, l.relation FROM "
+                    "research_review_links l JOIN dossiers d ON d.dossier_id=l.dossier_id "
+                    "WHERE l.review_id=? ORDER BY d.label, d.kind, d.revision",
+                    (r["review_id"],),
                 )
-        finally:
-            c.execute("ROLLBACK")
+            ]
+            out.append(
+                {
+                    "review_id": r["review_id"],
+                    "author_uid": r["author_uid"],
+                    "status": r["status"],
+                    "identity": r["identity"],
+                    "inputs": json.loads(r["inputs_json"]),
+                    "cutoff_date": r["cutoff_date"],
+                    "reviewer": json.loads(r["reviewer_json"]),
+                    "session": json.loads(r["session_json"]),
+                    "capabilities": json.loads(r["capability_json"]),
+                    "dispositions": json.loads(r["dispositions_json"]),
+                    "unresolved": json.loads(r["unresolved_json"]),
+                    "reason": r["reason"],
+                    "task_id": r["task_id"],
+                    "created_at": r["created_at"],
+                    "links": links,
+                }
+            )
     return {
         "project": proj,
         "reviews": out[:20],

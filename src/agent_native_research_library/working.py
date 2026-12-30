@@ -130,7 +130,7 @@ def observation(c: Connection, t: Selection, pid: str, vid: str) -> str | None:
 
 
 def dependencies(
-    lib: Library, c: Connection, t: Validation, results: list[Row], rows: list[Row]
+    c: Connection, t: Validation, results: list[Row], rows: list[Row]
 ) -> tuple[list[Row], set[str]]:
     errors: set[str] = set()
     selectors = {}
@@ -170,7 +170,7 @@ def dependencies(
             dict(
                 versions=versions,
                 ids=r["resolution_observed"]["ids"],
-                native=r.get("native_observed") or [],
+                native=r["native_observed"],
                 indexes=r["index_observed"],
             )
         )
@@ -487,7 +487,7 @@ def validate(lib: Library, t: Validation) -> Row:
         for r in rows
     ]
     with lib.registry.read() as c:
-        deps, errors = dependencies(lib, c, t, results, rows)
+        deps, errors = dependencies(c, t, results, rows)
         if not intact(lib, c, t, deps, True):
             errors.add("archive_changed")
     with lib.registry.write() if t.commit else lib.registry.read() as c:
