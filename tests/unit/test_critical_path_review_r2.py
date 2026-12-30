@@ -276,16 +276,20 @@ def test_an_arxiv_label_never_resolves_to_a_doi_edition(lib: Library, v3_bytes: 
 
 
 # -- R2-6: a withdrawn native entry cannot authorize a confirmation -------------------------------------
-@pytest.mark.parametrize("republish", [False, True])
+@pytest.mark.parametrize(
+    "republished",
+    [None, "2026-12-14T00:00:00Z", "2026-12-14T00:00:01Z"],
+    ids=["never", "in-the-same-second", "later"],
+)
 def test_a_native_entry_withdrawn_during_the_checkpoint_refuses_the_save(
     lib: Library,
     fake_rf: FakeRagflow,
     v3_bytes: bytes,
     monkeypatch: pytest.MonkeyPatch,
-    republish: bool,
+    republished: str | None,
 ) -> None:
-    r = ingest(lib, v3_bytes)
-    v = version(lib, r["version_id"])
+    monkeypatch.setattr(native_text, "utcnow", lambda: "2026-12-14T00:00:00Z")
+    v = version(lib, ingest(lib, v3_bytes)["version_id"])
     quote = F.PRESENT[3][0]  # the index lost it: only the native text has it
     index_version(lib, fake_rf, v["version_id"], page_chunks(drop=("demon", "strated")))
     real = fake_rf.list_chunks
@@ -295,8 +299,8 @@ def test_a_native_entry_withdrawn_during_the_checkpoint_refuses_the_save(
         if not fired:
             fired.append(True)
             native_text.revoke(lib, v["digest"])
-            if republish:
-                time.sleep(1.1)  # a later publication time
+            if republished:  # the same build and the same text
+                monkeypatch.setattr(native_text, "utcnow", lambda: republished)
                 native_text.extract(lib, v)
         return real(*a, **k)
 

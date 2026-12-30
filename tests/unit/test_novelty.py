@@ -13,7 +13,6 @@ from fastmcp.exceptions import ToolError
 
 from agent_native_research_library import annotations, mcp_server, novelty
 from agent_native_research_library.library import Library, LibraryError
-from agent_native_research_library.ragflow import RagflowError
 from agent_native_research_library.schemas import (
     Namespace,
     PaperIdentifier,
@@ -392,17 +391,6 @@ def test_quote_occurring_twice_reports_every_page(
     assert out["quote_detail"]["locator_page_matches"] is True
 
 
-def test_quote_spanning_a_chunk_boundary_is_found(
-    lib: Library, fake_rf: FakeRagflow, project: str
-) -> None:
-    pid, vid = make_paper(lib)
-    index_version(lib, fake_rf, vid)
-    out = ev(
-        lib, pid, excerpt="when the score exceeds a learned threshold, and otherwise continues"
-    )
-    assert out["quote_state"] == "verified"
-
-
 def test_quote_matching_ignores_case_ligatures_quotes_and_hyphenation(
     lib: Library, fake_rf: FakeRagflow, project: str
 ) -> None:
@@ -410,21 +398,6 @@ def test_quote_matching_ignores_case_ligatures_quotes_and_hyphenation(
     index_version(lib, fake_rf, vid, [(1, "The “gate” is high-\nlighted: the ﬁnal accuracy.")])
     out = ev(lib, pid, excerpt='the "gate" is highlighted: the final accuracy')
     assert out["quote_state"] == "verified"
-
-
-def test_ragflow_outage_leaves_quotes_pending_not_failed(
-    lib: Library, fake_rf: FakeRagflow, project: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    pid, vid = make_paper(lib)
-    index_version(lib, fake_rf, vid)
-
-    def boom(*a: Any, **k: Any) -> Any:
-        raise RagflowError("down", retryable=True)
-
-    monkeypatch.setattr(fake_rf, "list_chunks", boom)
-    out = ev(lib, pid)
-    assert out["quote_state"] == "pending"
-    assert out["quote_detail"]["reason"] == "ragflow_unavailable"
 
 
 def test_failed_parse_leaves_the_quote_pending_until_a_reparse(

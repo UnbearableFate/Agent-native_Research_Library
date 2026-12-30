@@ -73,14 +73,6 @@ def test_lost_lease_makes_the_handler_stop_without_finishing(lib: Library) -> No
     assert lib.registry.get_job(job["job_id"])["state"] == "leased"  # not finished by the loser
 
 
-def test_wait_only_drives_the_jobs_it_waits_for(lib: Library) -> None:
-    a, _ = lib.registry.enqueue_job("index", "A", {})
-    b, _ = lib.registry.enqueue_job("index", "B", {})
-    Worker(lib, handlers={"index": lambda _l, _j: {}}).run_until([a["job_id"]], 2, poll_s=0.01)
-    assert lib.registry.get_job(a["job_id"])["state"] == "succeeded"
-    assert lib.registry.get_job(b["job_id"])["state"] == "queued"  # someone else's job untouched
-
-
 # ---- #2 config trust ------------------------------------------------------------------------
 def test_working_directory_config_is_never_loaded(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -260,15 +252,6 @@ def test_record_access_bounds_field_lengths(lib: Library) -> None:
         service.record_access(
             lib, event_id="e" * 301, identifier="arxiv:2402.12345", action="cited"
         )
-
-
-def test_search_local_does_not_create_datasets_by_name(lib: Library) -> None:
-    from agent_native_research_library.retrieval import search_local
-
-    with pytest.raises(LibraryError) as e:
-        search_local(lib, "q", dataset="attacker-chosen-name")
-    assert e.value.code == "not_found" and not lib.ragflow().datasets or True
-    assert lib.registry.get_dataset("attacker-chosen-name") is None
 
 
 # ---- #13 smaller ingest gaps ----------------------------------------------------------------

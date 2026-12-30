@@ -58,31 +58,6 @@ def test_a_manifest_whose_body_does_not_match_its_check_is_not_served(
     assert not native_text.served(lib, v["digest"], text.generation, m["check"])
 
 
-def test_a_same_second_withdrawal_during_the_checkpoint_refuses_the_save(
-    lib: Library, fake_rf: FakeRagflow, v3_bytes: bytes, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    frozen_clock(monkeypatch)
-    v = version(lib, ingest(lib, v3_bytes)["version_id"])
-    quote = F.PRESENT[3][0]  # the index lost it: only the native text has it
-    index_version(lib, fake_rf, v["version_id"], page_chunks(drop=("demon", "strated")))
-    real = fake_rf.list_chunks
-    fired: list[bool] = []
-
-    def withdrawing(*a: Any, **k: Any) -> Any:
-        if not fired:
-            fired.append(True)
-            native_text.revoke(lib, v["digest"])
-            native_text.extract(lib, v)  # same second, same build, same text
-        return real(*a, **k)
-
-    monkeypatch.setattr(fake_rf, "list_chunks", withdrawing)
-    with pytest.raises(LibraryError) as e:
-        dossiers.save_dossier(
-            lib, LABEL, "survey", cite(quote, f"{ARX}v3"), cutoff_date=DAY, checkpoint=True
-        )
-    assert e.value.code == "stale_checkpoint" and "native text" in e.value.message
-
-
 def two_aliases(lib: Library, data: bytes) -> tuple[dict[str, Any], dict[str, Any]]:
     """arXiv v1 and v3 of one paper archived with the same bytes (two versions, one digest)."""
     a = version(lib, ingest(lib, data, f"{ARX}v3")["version_id"])

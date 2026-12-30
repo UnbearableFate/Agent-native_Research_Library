@@ -307,12 +307,14 @@ def test_handle_index_stops_before_upload_and_parse_when_the_lease_is_lost(
     assert fake_rf.upload_calls == uploads and fake_rf.parse_calls == 1  # no new upload/parse
 
 
-def test_wait_only_drives_the_jobs_it_waits_for_even_if_others_are_older(lib: Library) -> None:
-    other, _ = lib.registry.enqueue_job("index", "OLDER", {})  # enqueued (and due) first
+def test_wait_only_drives_the_jobs_it_waits_for(lib: Library) -> None:
+    older, _ = lib.registry.enqueue_job("index", "OLDER", {})  # enqueued (and due) first
     mine, _ = lib.registry.enqueue_job("index", "MINE", {})
+    newer, _ = lib.registry.enqueue_job("index", "NEWER", {})
     Worker(lib, handlers={"index": lambda _l, _j: {}}).run_until([mine["job_id"]], 2, poll_s=0.01)
     assert lib.registry.get_job(mine["job_id"])["state"] == "succeeded"
-    assert lib.registry.get_job(other["job_id"])["state"] == "queued"
+    for other in (older, newer):
+        assert lib.registry.get_job(other["job_id"])["state"] == "queued"
 
 
 def test_transient_ragflow_errors_never_spend_the_ordinary_retry_budget(

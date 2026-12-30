@@ -113,22 +113,17 @@ def test_distinct_queries_count_once_per_text_across_windows(lib: Library, proj:
 
 
 # -- M1: warnings come from recorded facts ------------------------------------------------------------------
-def test_unbounded_label_with_a_window_does_not_satisfy_the_check(lib: Library, proj: str) -> None:
-    run(lib, "q", OK, "2026-12-01", purpose="unbounded", year_from=2025)  # label lies
-    r = assess(lib, "no_equivalent_found")
-    assert any("no online search" in w for w in r["warnings"])
-
-
-def test_a_search_where_every_source_failed_counts_for_nothing(lib: Library, proj: str) -> None:
-    run(lib, "q", ALL_FAIL, "2026-12-01", purpose="unbounded", year_from=None)
+@pytest.mark.parametrize(
+    "sources, year_from",
+    [(OK, 2025), (ALL_FAIL, None), (ARXIV_FAIL, None)],
+    ids=["label-with-a-window", "every-source-failed", "answered"],
+)
+def test_no_historical_search_satisfies_the_check(
+    lib: Library, proj: str, sources: list[dict[str, Any]], year_from: int | None
+) -> None:
+    run(lib, "q", sources, "2026-12-01", purpose="unbounded", year_from=year_from)
     r = assess(lib, "no_equivalent_found")
     assert any("no online search in which at least one source answered" in w for w in r["warnings"])
-
-
-def test_an_answered_historical_search_never_satisfies_the_check(lib: Library, proj: str) -> None:
-    run(lib, "q", ARXIV_FAIL, "2026-12-01", purpose="unbounded", year_from=None)
-    r = assess(lib, "no_equivalent_found")
-    assert any("no online search" in w for w in r["warnings"])
 
 
 def test_evidence_for_an_older_claim_revision_does_not_count(
@@ -436,9 +431,13 @@ def test_compound_hyphen_at_a_line_end_is_still_found(lib: Library, fake_rf: Fak
     assert out["quote_state"] == "verified"
 
 
-def test_a_word_split_by_a_line_end_hyphen_is_joined(lib: Library, fake_rf: FakeRagflow) -> None:
+@pytest.mark.parametrize("word", ["optimization", "opti-\nmization"])
+def test_a_word_split_by_a_line_end_hyphen_is_joined(
+    lib: Library, fake_rf: FakeRagflow, word: str
+) -> None:
+    """The quote may be wrapped too, and at another place."""
     text = "Better optimi-\nzation of the gate improves the final accuracy."
-    out = quote(lib, fake_rf, text, "Better optimization of the gate improves the final accuracy")
+    out = quote(lib, fake_rf, text, f"Better {word} of the gate improves the final accuracy")
     assert out["quote_state"] == "verified"
 
 
@@ -907,16 +906,6 @@ def test_abstract_only_wording_wins_over_a_html_word_in_the_metadata(tmp_path: P
     )
     p = novelty_import.parse_paper_file(root / "papers" / "a.md")
     assert p["basis"] == "abstract" and "basis_guessed" not in p
-
-
-def test_a_hyphen_wrapped_quote_matches_text_wrapped_elsewhere(
-    lib: Library, fake_rf: FakeRagflow
-) -> None:
-    text = "Better optimi-\nzation of the gate improves the final accuracy."
-    out = quote(
-        lib, fake_rf, text, "Better opti-\nmization of the gate improves the final accuracy"
-    )
-    assert out["quote_state"] == "verified"
 
 
 def test_a_completed_review_stands_beside_a_later_attempt(lib: Library, proj: str) -> None:
