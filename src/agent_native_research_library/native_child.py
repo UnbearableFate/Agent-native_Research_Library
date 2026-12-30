@@ -24,7 +24,6 @@ import resource
 import struct
 import subprocess
 import sys
-import time
 import unicodedata
 from pathlib import Path
 from typing import Any
@@ -72,6 +71,12 @@ def _limits(settings: dict[str, Any]) -> None:
 def _emit(obj: dict[str, Any]) -> None:
     sys.stdout.write(json.dumps(obj, ensure_ascii=True, separators=(",", ":")))
     sys.stdout.flush()
+
+
+def _fail(code: int, error: str, detail: str) -> int:
+    """Report an extraction without a result; ``code`` is the exit status of the process."""
+    _emit({"ok": False, "error": error, "detail": detail[:200]})
+    return code
 
 
 def write_all(fd: int, data: bytes) -> None:
@@ -256,35 +261,28 @@ def _normalized(text: str, breaks: list[int]) -> tuple[str, list[int]]:
 
 def main(argv: list[str]) -> int:
     src, out_dir, settings = argv[0], Path(argv[1]), json.loads(argv[2])
-    started = time.monotonic()
     try:
         _limits(settings)
         data = Path(src).read_bytes()
     except (OSError, ValueError) as exc:
-        _emit({"ok": False, "error": "source_unreadable", "detail": type(exc).__name__})
-        return 2
+        return _fail(2, "source_unreadable", type(exc).__name__)
     digest = hashlib.blake2b(data, digest_size=32).hexdigest()
     try:
         import pypdfium2 as pdfium
         import pypdfium2.raw as raw
         from pypdfium2.version import PDFIUM_INFO, PYPDFIUM_INFO
     except MemoryError:
-        _emit({"ok": False, "error": "resource_limit", "detail": "MemoryError", "digest": digest})
-        return 3
+        return _fail(3, "resource_limit", "MemoryError")
     except (ImportError, OSError) as exc:  # the engine itself could not be loaded
         # the loader names the memory limit in one of these ways
         limit = any(x in str(exc).lower() for x in ("memory", "allocate", "failed to map segment"))
-        kind = "resource_limit" if limit else "engine_unavailable"
-        _emit({"ok": False, "error": kind, "detail": type(exc).__name__, "digest": digest})
-        return 3
+        return _fail(3, "resource_limit" if limit else "engine_unavailable", type(exc).__name__)
     try:
         pdf = pdfium.PdfDocument(data)
     except MemoryError:
-        _emit({"ok": False, "error": "resource_limit", "detail": "MemoryError", "digest": digest})
-        return 3
+        return _fail(3, "resource_limit", "MemoryError")
     except Exception as exc:  # noqa: BLE001 - PdfiumError and anything a damaged file raises
-        _emit({"ok": False, "error": "unreadable", "detail": str(exc)[:200], "digest": digest})
-        return 3
+        return _fail(3, "unreadable", str(exc))
     max_pages = int(settings["max_pages"])
     max_page_chars = int(settings["max_page_chars"])
     budget = int(settings["max_output_bytes"])
@@ -322,10 +320,7 @@ def main(argv: list[str]) -> int:
                 bitmap.close()
             page.close()
         except MemoryError:
-            _emit(
-                {"ok": False, "error": "resource_limit", "detail": "MemoryError", "digest": digest}
-            )
-            return 3
+            return _fail(3, "resource_limit", "MemoryError")
         except Exception as exc:  # noqa: BLE001 - one bad page is a gap, not a failed document
             pages.append({"page": n, "gap": "extraction_error", "detail": type(exc).__name__})
             continue
@@ -348,10 +343,7 @@ def main(argv: list[str]) -> int:
                     breaks, layout = _line_starts(text)[1:], "lines"
                     recognized = True
             except (OSError, ValueError, TypeError) as exc:
-                _emit(
-                    {"ok": False, "error": "engine_unavailable", "detail": f"DirectML: {exc}"[:200]}
-                )
-                return 3
+                return _fail(3, "engine_unavailable", f"DirectML: {exc}")
         text, breaks = _normalized(text, breaks)
         entry: dict[str, Any] = {"page": n, "gap": None}
         if recognized:
@@ -374,8 +366,7 @@ def main(argv: list[str]) -> int:
             _write(out_dir / name, body)
         except OSError as exc:  # the cache filesystem, not the document: the parent retries
             kind = "resource_limit" if exc.errno == errno.EFBIG else "cache_io"
-            _emit({"ok": False, "error": kind, "detail": f"{exc.errno}: {exc.strerror}"[:200]})
-            return 4
+            return _fail(4, kind, f"{exc.errno}: {exc.strerror}")
         used += len(body)
         entry.update(
             file=name,
@@ -398,12 +389,6 @@ def main(argv: list[str]) -> int:
             "pages": pages,
             "engine_version": str(PYPDFIUM_INFO),
             "pdfium_build": str(PDFIUM_INFO),
-            "normalization": NORMALIZATION,
-            "seconds": round(time.monotonic() - started, 3),
         }
     )
     return 0
-
-
-if __name__ == "__main__":  # pragma: no cover - started through native_text.child_argv
-    sys.exit(main(sys.argv[1:]))
