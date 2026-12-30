@@ -94,18 +94,14 @@ class Stub(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def chunks(self, doc: str) -> list[dict[str, Any]]:
-        seed = hash_of(doc) % 2**32
-        return [
-            {
-                "id": f"{doc}-{k}",
-                "document_id": doc,
-                "content": text(seed + k, 130),
-                "positions": [[k // 4 + 1, 0, 0, k, 0]],
-                "vector_similarity": 0.5,
-            }
-            for k in range(CHUNKS)
-        ]
+    def chunk(self, doc: str, k: int) -> dict[str, Any]:
+        return {
+            "id": f"{doc}-{k}",
+            "document_id": doc,
+            "content": text(hash_of(doc) % 2**32 + k, 130),
+            "positions": [[k // 4 + 1, 0, 0, k, 0]],
+            "vector_similarity": 0.5,
+        }
 
     def handle_request(self) -> None:
         url = urlsplit(self.path)
@@ -129,8 +125,8 @@ class Stub(BaseHTTPRequestHandler):
             asked = json.loads(body)
             docs = asked.get("document_ids") or list(self.documents)
             pick = random.Random(asked["question"])  # noqa: S311 - reproducible, not a secret
-            found = [pick.choice(self.chunks(pick.choice(docs))) for _ in range(asked["page_size"])]
-            return {"chunks": found}
+            picks = [(pick.choice(docs), pick.randrange(CHUNKS)) for _ in range(asked["page_size"])]
+            return {"chunks": [self.chunk(*p) for p in picks]}
         if parts == ["datasets"]:
             if self.command == "POST":
                 name = json.loads(body)["name"]
@@ -141,8 +137,8 @@ class Stub(BaseHTTPRequestHandler):
             return dataset.update(json.loads(body))
         if len(parts) == 5:  # the chunks of a document
             first = (int(query["page"]) - 1) * int(query["page_size"])
-            page = self.chunks(parts[3])[first : first + int(query["page_size"])]
-            return {"chunks": page, "total": CHUNKS}
+            page = range(CHUNKS)[first : first + int(query["page_size"])]
+            return {"chunks": [self.chunk(parts[3], k) for k in page], "total": CHUNKS}
         if parts[2] == "chunks":
             for doc in json.loads(body)["document_ids"]:
                 self.documents[doc]["ingestion_status"] = "COMPLETED"
@@ -415,11 +411,11 @@ def agents(lib: Any, root: Path) -> Samples:
             arguments = zip(
                 *[(str(lib.cfg.config_file), str(root), n, 10) for n in range(8)], strict=True
             )
-            return sum(pool.map(_agent, *arguments))
-        except BaseException:
-            stop.set()
-            raise
+            accepted = sum(pool.map(_agent, *arguments))
+            thread.join(120 if accepted == count else 0)
+            return worker.finished
         finally:
+            stop.set()
             thread.join()
 
     with ProcessPoolExecutor(8) as pool:
