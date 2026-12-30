@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -142,30 +143,24 @@ def test_non_finite_vectors_are_never_recorded_served_or_accepted(
 
     # a service that still answers with null, as an older build does
     monkeypatch.setattr(Library, "pinned_runtime", lambda self: {"fingerprint_id": "fp"})
-    monkeypatch.setattr(
-        "agent_native_research_library.library.httpx.post",
-        lambda url, **kw: httpx.Response(
-            200,
-            json={"vectors": [[None, 1.0]], "fingerprint_id": "fp"},
-            request=httpx.Request("POST", url),
-        ),
-    )
+    answer = {"vectors": [[None, 1.0]], "fingerprint_id": "fp"}
+    monkeypatch.setattr(lib, "_embedder", service_with(lambda _: httpx.Response(200, json=answer)))
     with pytest.raises(LibraryError) as e:
         ENCODE(lib, ["x"], Role.DOCUMENT)
     assert e.value.code == "embedding_drift"
 
 
+def service_with(reply: Callable[[httpx.Request], httpx.Response]) -> httpx.Client:
+    return httpx.Client(base_url="http://x", transport=httpx.MockTransport(reply))
+
+
 @pytest.fixture
 def service_at(lib: Library, monkeypatch: pytest.MonkeyPatch) -> Any:
-    """The embedding service answers ``status``; requests that a proxy would see are refused."""
+    """The embedding service answers ``status``."""
 
     def answer(status: int) -> None:
-        def reply(*a: Any, trust_env: bool = True, **k: Any) -> httpx.Response:
-            assert not trust_env
-            return httpx.Response(status, json={}, request=httpx.Request("POST", "http://x"))
-
-        monkeypatch.setattr(httpx, "get", reply)
-        monkeypatch.setattr(httpx, "post", reply)
+        client = service_with(lambda _: httpx.Response(status, json={}))
+        monkeypatch.setattr(lib, "_embedder", client)
         monkeypatch.setattr(Library, "pinned_runtime", lambda self, **kw: dict(PINNED))
 
     return answer
@@ -192,15 +187,15 @@ def test_doctor_asks_the_embedding_service_about_the_key(
     monkeypatch.setenv(lib.cfg.ragflow.api_key_env, "key")
     monkeypatch.setattr(Library, "check_embedding_key", CHECK_KEY)
     client = TestClient(create_app(FakeEncoder(), api_key=needed))  # type: ignore[arg-type]
-    monkeypatch.setattr(httpx, "get", lambda url, headers, **_: client.get(url, headers=headers))
+    monkeypatch.setattr(lib, "_embedder", client)
     report = service.doctor(lib)
     assert {c["check"]: c["level"] for c in report["checks"]}[f"secret:{env}"] == level
     assert (report["status"] == "fail") == (level == "fail")
 
 
 def test_no_loopback_client_follows_the_proxy_of_the_environment(
-    monkeypatch: pytest.MonkeyPatch,
+    lib: Library, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("http_proxy", "http://proxy.invalid:1")
     client = RagflowClient("http://127.0.0.1:1", "key")
-    assert not client._client.trust_env
+    assert not client._client.trust_env and not lib._embedder.trust_env

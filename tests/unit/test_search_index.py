@@ -225,18 +225,20 @@ def test_a_drifted_or_switched_runtime_is_never_an_outage(
     add_paper(lib, 1, "Waterfern", "A paper without full text.")
     search_index.sync(lib)
     monkeypatch.setattr(Library, "encode", ENCODE)
-    request = httpx.Request("POST", "http://encode")
-    replies = {
-        "refuses": httpx.Response(
-            503, json={"error": {"code": "embedding_drift"}}, request=request
-        ),
-        "other": httpx.Response(
-            200, json={"vectors": [[1.0]], "fingerprint_id": "x"}, request=request
-        ),
-        "busy": httpx.Response(503, json={"error": {"code": "overloaded"}}, request=request),
+    replies: dict[str, tuple[int, dict[str, Any]]] = {
+        "refuses": (503, {"error": {"code": "embedding_drift"}}),
+        "other": (200, {"vectors": [[1.0]], "fingerprint_id": "x"}),
+        "busy": (503, {"error": {"code": "overloaded"}}),
     }
-    for name, reply in replies.items():
-        monkeypatch.setattr(httpx, "post", lambda *a, _r=reply, **k: _r)
+
+    def answer(name: str) -> None:
+        status, body = replies[name]
+        reply = httpx.MockTransport(lambda _: httpx.Response(status, json=body))
+        client = httpx.Client(base_url="http://encode", transport=reply)
+        monkeypatch.setattr(lib, "_embedder", client)
+
+    for name in replies:
+        answer(name)
         if name == "busy":  # an ordinary outage: the lexical ranking answers
             env = retrieval.search_local(lib, "waterfern", level="paper")
             assert env["legs"]["paper_vectors"]["status"] == "error" and env["results"]
@@ -245,7 +247,7 @@ def test_a_drifted_or_switched_runtime_is_never_an_outage(
             retrieval.search_local(lib, "waterfern", level="paper")
         assert e.value.code == "embedding_drift", name
     add_paper(lib, 2, "Waterclover", "Another one.")
-    monkeypatch.setattr(httpx, "post", lambda *a, **k: replies["refuses"])
+    answer("refuses")
     with pytest.raises(LibraryError) as e:  # nor may a sync record it as a partial success
         search_index.sync(lib)
     assert e.value.code == "embedding_drift"

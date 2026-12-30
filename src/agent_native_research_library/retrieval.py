@@ -22,6 +22,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable, Iterable
+from concurrent.futures import Future, ThreadPoolExecutor
 from itertools import zip_longest
 from typing import Any
 
@@ -134,66 +135,79 @@ def search_local(
         )
         legs["text"] = {"status": "ok", "method": method, "count": len(text_hits)}
 
-    # -- remote vector legs
-    dense_hits: list[dict[str, Any]] = []
-    ds = reg.get_dataset(name) or {}
+    versions: dict[str, list[tuple[str, str]]] = {}
+    for digest, pid, vid in eligible:
+        if vid not in parsed:
+            versions.setdefault(digest, []).append((pid, vid))
+    allowed = {
+        "chunk": set(docs),
+        "native": set(versions),
+        "paper": papers if level == "paper" else set(),
+    }
+    limit = max(500 if level == "paper" else 200, top_k * 10)
+    per_source = max(1, per_paper_cap)
+    remote: dict[str, Future[Any]] = {}
+    answers: dict[str, Any] = {}
     remote_error: Exception | None = None
-    if local_only:
-        legs["dense"] = {"status": "skipped", "reason": "local_only"}
-    elif not docs:
-        legs["dense"] = {"status": "skipped", "reason": "no indexed PDF documents match filters"}
-    else:
-        try:
-            ds = lib.ensure_dataset(name)
-            dense_hits = _dense(
-                lib, query, name, ds["ragflow_id"], docs, cand, restricted=restricted
-            )
-            legs["dense"] = {"status": "ok", "count": len(dense_hits)}
-        except (LibraryError, RagflowError) as exc:
-            if isinstance(exc, LibraryError) and exc.code not in DEGRADABLE:
-                raise
-            remote_error = exc
-            legs["dense"] = {"status": "error", "error": redact(str(exc))}
-    by_vector: list[tuple[str, float]] = []
-    if level == "paper" and primary:
+    with ThreadPoolExecutor(2) as pool:  # the services answer while the local index is searched
         if local_only:
-            legs["paper_vectors"] = {"status": "skipped", "reason": "local_only"}
+            legs["dense"] = {"status": "skipped", "reason": "local_only"}
+        elif not docs:
+            legs["dense"] = {
+                "status": "skipped",
+                "reason": "no indexed PDF documents match filters",
+            }
         else:
-            try:
-                [vector], fingerprint = lib.encode([query], Role.QUERY_PAPER)
-                by_vector, missing = search_index.nearest(
-                    lib,
-                    vector,
-                    fingerprint,
-                    allowed=papers,
-                    limit=max(MAX_CANDIDATES_PER_LEG, cand),
+            remote["dense"] = pool.submit(
+                _dense, lib, query, name, docs, cand, restricted=restricted
+            )
+        if level == "paper" and primary:
+            if local_only:
+                legs["paper_vectors"] = {"status": "skipped", "reason": "local_only"}
+            else:
+                remote["paper_vectors"] = pool.submit(
+                    _nearest, lib, query, papers, limit=max(MAX_CANDIDATES_PER_LEG, cand)
                 )
-                legs["paper_vectors"] = {
-                    "status": "ok",
-                    "count": len(by_vector),
-                    "papers_without_vector": missing,
-                }
-            except LibraryError as exc:
-                if exc.code not in DEGRADABLE:
+        try:
+            rows, held, rarity = search_index.lexical(
+                lib,
+                terms,
+                allowed,
+                limit=limit,
+                per_source=per_source,
+                weights=PASSAGE_WEIGHTS if level == "passage" else PAPER_WEIGHTS,
+            )
+        except search_index.Unavailable as e:
+            rows, held, rarity = [], {}, {}
+            legs["lexical"] = {"status": "unavailable", "reason": e.reason}
+        for leg, asked in remote.items():
+            try:
+                answers[leg] = asked.result()
+                legs[leg] = {"status": "ok"}
+            except (LibraryError, RagflowError) as exc:
+                if isinstance(exc, LibraryError) and exc.code not in DEGRADABLE:
                     raise
                 remote_error = remote_error or exc
-                legs["paper_vectors"] = {"status": "error", "error": redact(str(exc))}
+                legs[leg] = {"status": "error", "error": redact(str(exc))}
             except search_index.Unavailable as exc:
-                legs["paper_vectors"] = {"status": "unavailable", "reason": exc.reason}
+                legs[leg] = {"status": "unavailable", "reason": exc.reason}
+    dense_hits: list[dict[str, Any]] = answers.get("dense", [])
+    if "dense" in answers:
+        legs["dense"]["count"] = len(dense_hits)
+    by_vector: list[tuple[str, float]] = []
+    if "paper_vectors" in answers:
+        by_vector, missing = answers["paper_vectors"]
+        legs["paper_vectors"].update(count=len(by_vector), papers_without_vector=missing)
 
-    # -- local lexical leg; after the remote ones, so that its publication check is the last word
-    lexical_hits, lexical_papers, rarity, held = _lexical(
-        lib,
-        name,
-        terms,
-        level=level,
-        docs=docs,
-        eligible=[e for e in eligible if e[2] not in parsed],
-        papers=papers if level == "paper" else set(),
-        limit=max(500 if level == "paper" else 200, top_k * 10),
-        per_source=max(1, per_paper_cap),
-        legs=legs,
-    )
+    lexical_hits: list[dict[str, Any]] = []
+    lexical_papers: list[str] = []
+    if "lexical" not in legs:
+        # after the services answered, so that the check of the publications is the last word
+        lexical_hits, lexical_papers, legs["lexical"] = _lexical(
+            lib, name, rows, held, docs, versions, limit=limit, per_source=per_source
+        )
+        if level == "paper":
+            legs["lexical"]["papers_not_indexed"] = len(papers - set(held["paper"]))
     if filters.get("cutoff") and level == "paper" and local_only:
         # A managed check can precede the first index build. Check missing paper
         # units in the registry before reporting a successful local zero.
@@ -249,7 +263,7 @@ def search_local(
         found = len(set().union(*ranks.values()))
     if not results and not local_only and legs["dense"]["status"] == "skipped":
         note = "no indexed documents match filters"
-    out = _envelope(lib, name, ds, query, level, results, legs, rarity, note=note)
+    out = _envelope(lib, name, query, level, results, legs, rarity, note=note)
     if level == "paper":
         out["truncated"] = found > len(results)  # more papers matched than top_k
     return out
@@ -281,7 +295,7 @@ def similar_papers(
     except search_index.Unavailable as e:
         raise LibraryError("not_indexed", f"the search index is unavailable ({e.reason})") from e
     results = [{"paper_id": p, "score": round(s, 4), "matches": []} for p, s in near]
-    env = _envelope(lib, lib.cfg.ragflow.primary_dataset, {}, "", "paper", results, {}, {})
+    env = _envelope(lib, lib.cfg.ragflow.primary_dataset, "", "paper", results, {}, {})
     return {
         "paper_id": pid,
         "title": paper.get("title"),
@@ -361,13 +375,13 @@ def _dense(
     lib: Library,
     query: str,
     name: str,
-    dataset_id: str,
     docs: dict[str, tuple[str, str]],
     cand: int,
     *,
     restricted: bool,
 ) -> list[dict[str, Any]]:
     """The chunk vector ranking of RAGFlow among ``docs``."""
+    dataset_id = lib.ensure_dataset(name)["ragflow_id"]
     # RAGFlow rejects page * page_size above the request's rerank_candidates_count (default 64)
     # with code 102. Ask for the depth we need and raise the window to match.
     data = lib.ragflow().retrieve(
@@ -400,39 +414,30 @@ def _dense(
     return hits
 
 
+def _nearest(
+    lib: Library, query: str, papers: set[str], *, limit: int
+) -> tuple[list[tuple[str, float]], int]:
+    """The papers by their title-and-abstract vectors, as ``search_index.nearest`` gives them."""
+    [vector], fingerprint = lib.encode([query], Role.QUERY_PAPER)
+    return search_index.nearest(lib, vector, fingerprint, allowed=papers, limit=limit)
+
+
 def _lexical(
     lib: Library,
     dataset: str,
-    terms: list[str],
-    *,
-    level: str,
+    rows: list[dict[str, Any]],
+    held: dict[str, dict[str, str]],
     docs: dict[str, tuple[str, str]],
-    eligible: list[tuple[str, str, str]],
-    papers: set[str],
+    versions: dict[str, list[tuple[str, str]]],
+    *,
     limit: int,
     per_source: int,
-    legs: dict[str, Any],
-) -> tuple[list[dict[str, Any]], list[str], dict[str, float], dict[str, dict[str, str]]]:
-    """The BM25 ranking over the local index: passage hits, the papers in rank order (all kinds
-    of units), the rarity of each term and what the index holds in scope. Native passages are
-    read from the native cache and checked; a stale or damaged one is neither served, counted for
-    its paper, nor counted against ``limit`` or ``per_source``."""
-    versions: dict[str, list[tuple[str, str]]] = {}
-    for digest, pid, vid in eligible:
-        versions.setdefault(digest, []).append((pid, vid))
-    allowed = {"chunk": set(docs), "native": set(versions), "paper": papers}
-    try:
-        rows, held, rarity = search_index.lexical(
-            lib,
-            terms,
-            allowed,
-            limit=limit,
-            per_source=per_source,
-            weights=PASSAGE_WEIGHTS if level == "passage" else PAPER_WEIGHTS,
-        )
-    except search_index.Unavailable as e:
-        legs["lexical"] = {"status": "unavailable", "reason": e.reason}
-        return [], [], {}, {}
+) -> tuple[list[dict[str, Any]], list[str], dict[str, Any]]:
+    """What is served of the units that ``search_index.lexical`` ranked: passage hits, the papers
+    in rank order (all kinds of units), and the report of this leg. ``versions``: the ``(paper,
+    version)`` pairs of each native digest. Native passages are read from the native cache and
+    checked; a stale or damaged one is neither served, counted for its paper, nor counted against
+    ``limit`` or ``per_source``."""
     found: list[tuple[str, dict[str, Any] | None]] = []  # (paper, passage) in BM25 order
     winners: dict[str, native_text.NativeText | None] = {}
     stale: list[str] = []  # the digest of each native unit no longer served
@@ -514,17 +519,18 @@ def _lexical(
                 continue
             hits.append(hit)
         ranked_papers.append(pid)
-    legs["lexical"] = {
-        "status": "ok",
-        "method": "bm25",
-        "count": len(hits),
-        "stale": len(stale),
-        "documents_without_chunks": len(docs) - len(held["chunk"]),
-        "pdfs_without_text": len((set(versions) - set(held["native"])) | set(stale)),
-    }
-    if level == "paper":
-        legs["lexical"]["papers_not_indexed"] = len(papers - set(held["paper"]))
-    return hits, ranked_papers, rarity, held
+    return (
+        hits,
+        ranked_papers,
+        {
+            "status": "ok",
+            "method": "bm25",
+            "count": len(hits),
+            "stale": len(stale),
+            "documents_without_chunks": len(docs) - len(held["chunk"]),
+            "pdfs_without_text": len((set(versions) - set(held["native"])) | set(stale)),
+        },
+    )
 
 
 def _fused(ranked: dict[str, list[dict[str, Any]]]) -> list[dict[str, Any]]:
@@ -598,7 +604,6 @@ def _paper_results(
 def _envelope(
     lib: Library,
     name: str,
-    ds: dict[str, Any],
     query: str,
     level: str,
     results: list[dict[str, Any]],
@@ -612,6 +617,7 @@ def _envelope(
     unlabelled = [m["chunk_id"] for m in shown if m.get("dataset") and not m["section"]]
     sections = search_index.chunk_sections(lib, unlabelled) if unlabelled else {}
     with lib.registry.read():
+        ds = lib.registry.get_dataset(name) or {}
         papers = {
             pid: lib.registry.get_paper(pid) or {} for pid in {r["paper_id"] for r in results}
         }

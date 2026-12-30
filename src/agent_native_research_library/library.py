@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import contextlib
 import fcntl
+import functools
 import hashlib
 import json
 import os
 import pwd
 import re
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -111,12 +112,7 @@ class Library:
     # -- fingerprint --------------------------------------------------------------------
     def embedding_health(self, *, deep: bool = False) -> dict[str, Any]:
         try:
-            r = httpx.get(
-                self.cfg.embedding.base_url.rstrip("/") + "/healthz",
-                params={"deep": "1"} if deep else None,
-                timeout=self.cfg.embedding.timeout_s,
-                trust_env=False,
-            )
+            r = self._embedder.get("/healthz", params={"deep": "1"} if deep else None)
             if r.status_code == 503:
                 body = r.json()  # drift: the adapter refuses to serve and says why
                 if isinstance(body, dict) and body.get("status") in ("drift", "loading"):
@@ -128,20 +124,19 @@ class Library:
                 "embedding_unavailable", f"embedding service not reachable: {type(e).__name__}"
             ) from e
 
-    def _embedding(
-        self, ask: Callable[..., httpx.Response], path: str, **kw: Any
-    ) -> httpx.Response:
+    @functools.cached_property
+    def _embedder(self) -> httpx.Client:
+        c = self.cfg.embedding
+        # never through a proxy of the environment: it would see the key and the text
+        return httpx.Client(base_url=c.base_url, timeout=c.timeout_s, trust_env=False)
+
+    def _embedding(self, method: str, path: str, **kw: Any) -> httpx.Response:
         """The embedding service's answer. The key goes along if one is set; a local service may
         need none."""
         c = self.cfg.embedding
         key = self.cfg.secret(c.api_key_env)
-        r = ask(
-            c.base_url.rstrip("/") + path,
-            headers={"Authorization": f"Bearer {key}"} if key else {},
-            timeout=c.timeout_s,
-            trust_env=False,  # a proxy would see the key and the text
-            **kw,
-        )
+        headers = {"Authorization": f"Bearer {key}"} if key else {}
+        r = self._embedder.request(method, path, headers=headers, **kw)
         if r.status_code == 401:
             how = "refuses" if key else "needs"
             raise LibraryError(
@@ -152,7 +147,7 @@ class Library:
     def check_embedding_key(self) -> None:
         """Raise ``missing_secret`` if the embedding service refuses this client. Sends no text."""
         try:
-            self._embedding(httpx.get, "/v1/models").raise_for_status()
+            self._embedding("GET", "/v1/models").raise_for_status()
         except httpx.HTTPError as e:
             raise LibraryError(
                 "embedding_unavailable", f"embedding service failed: {type(e).__name__}"
@@ -165,7 +160,7 @@ class Library:
         runtime = str(self.pinned_runtime().get("fingerprint_id"))
         try:
             asked = {"role": role.value, "texts": texts}
-            r = self._embedding(httpx.post, "/internal/encode", json=asked)
+            r = self._embedding("POST", "/internal/encode", json=asked)
             if r.status_code == 413:
                 raise LibraryError("embedding_input_too_long", "an input exceeds the token limit")
             if r.status_code == 503 and _error_code(r) == "embedding_drift":
