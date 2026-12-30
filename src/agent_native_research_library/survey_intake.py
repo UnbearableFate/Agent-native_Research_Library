@@ -346,53 +346,60 @@ def submit_survey(
     notes._plain("project", project, required=True)
     if not 1 <= len(items) <= 250:
         raise LibraryError("invalid_argument", "submit between 1 and 250 items")
-    with _inbox(lib) as inbox, lib.registry.read() as conn:
-        for partial in inbox.glob(".capture-*"):
-            try:
-                with partial.open("rb") as stream:
-                    fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    partial.unlink(missing_ok=True)
-            except (BlockingIOError, FileNotFoundError):
-                continue
-        for staged in inbox.glob("[0-9a-f]*"):
-            if not conn.execute(
-                "SELECT 1 FROM survey_items WHERE digest=? LIMIT 1", (staged.name,)
-            ).fetchone():
-                staged.unlink()
-    receipts = []
-    for raw in items:
-        try:
-            item = SurveyItem.model_validate(raw)
-            receipt = _accept(lib, submission_id, project, item)
-            receipt.update(source_kind=item.source_kind, locator=item.locator)
-            if item.media_type:
-                receipt["media_type"] = item.media_type
-            receipts.append(receipt)
-        except LibraryMoved:
-            raise
-        except (OSError, ValueError, LibraryError, Permanent) as exc:
-            location: list[str | int] = []
-            if isinstance(exc, ValidationError):
-                err = exc.errors(include_input=False)[0]
-                location = list(err["loc"])
-                message = str(err["msg"])
-            elif isinstance(exc, LibraryError) and isinstance(exc.__cause__, ValidationError):
-                location = ["note", "content", *exc.__cause__.errors(include_input=False)[0]["loc"]]
-                message = str(exc)
-            elif isinstance(exc, OSError):
-                message = "filesystem error accepting file"
-            else:
-                message = str(exc)
-            receipts.append(
-                {
-                    "item_id": raw.get("item_id") if isinstance(raw, dict) else None,
-                    "status": "rejected",
-                    "error_code": getattr(exc, "code", "invalid_item"),
-                    "error": redact(message),
-                    **({"location": location} if location else {}),
-                }
-            )
+    with lib.registry.read() as conn:  # open for all items: no checkpoint after each of them
+        with _inbox(lib) as inbox:
+            _collect(inbox, conn)
+        receipts = [_receive(lib, submission_id, project, raw) for raw in items]
     return {"submission_id": submission_id, "items": receipts}
+
+
+def _collect(inbox: Path, conn: sqlite3.Connection) -> None:
+    """Delete what a process left in the inbox that died before it recorded the receipt."""
+    for partial in inbox.glob(".capture-*"):
+        try:
+            with partial.open("rb") as stream:
+                fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                partial.unlink(missing_ok=True)
+        except (BlockingIOError, FileNotFoundError):
+            continue
+    for staged in inbox.glob("[0-9a-f]*"):
+        if not conn.execute(
+            "SELECT 1 FROM survey_items WHERE digest=? LIMIT 1", (staged.name,)
+        ).fetchone():
+            staged.unlink()
+
+
+def _receive(lib: Library, submission_id: str, project: str, raw: Any) -> dict[str, Any]:
+    """The receipt of one item, accepted or not."""
+    try:
+        item = SurveyItem.model_validate(raw)
+        receipt = _accept(lib, submission_id, project, item)
+        receipt.update(source_kind=item.source_kind, locator=item.locator)
+        if item.media_type:
+            receipt["media_type"] = item.media_type
+        return receipt
+    except LibraryMoved:
+        raise
+    except (OSError, ValueError, LibraryError, Permanent) as exc:
+        location: list[str | int] = []
+        if isinstance(exc, ValidationError):
+            err = exc.errors(include_input=False)[0]
+            location = list(err["loc"])
+            message = str(err["msg"])
+        elif isinstance(exc, LibraryError) and isinstance(exc.__cause__, ValidationError):
+            location = ["note", "content", *exc.__cause__.errors(include_input=False)[0]["loc"]]
+            message = str(exc)
+        elif isinstance(exc, OSError):
+            message = "filesystem error accepting file"
+        else:
+            message = str(exc)
+        return {
+            "item_id": raw.get("item_id") if isinstance(raw, dict) else None,
+            "status": "rejected",
+            "error_code": getattr(exc, "code", "invalid_item"),
+            "error": redact(message),
+            **({"location": location} if location else {}),
+        }
 
 
 def get_survey_status(

@@ -154,7 +154,9 @@ class Worker:
         if job is None:
             return False
         self._count(job["type"])
-        with LeaseGuard(reg, job["job_id"], self.owner, lease_s) as guard:
+        # The open connection spares each write of the job its checkpoint: SQLite makes one, with
+        # an fsync, whenever the last connection to a WAL database closes.
+        with reg.read(), LeaseGuard(reg, job["job_id"], self.owner, lease_s) as guard:
             job["_lease"] = guard
             self._run_job(job)
         return True
