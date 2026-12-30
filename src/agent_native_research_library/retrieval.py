@@ -23,7 +23,6 @@ import time
 import uuid
 from collections.abc import Callable, Iterable
 from concurrent.futures import Future, ThreadPoolExecutor, wait
-from functools import partial
 from itertools import zip_longest
 from typing import Any
 
@@ -124,6 +123,7 @@ def search_local(
         papers = _paper_ids(c, filters) if primary else set()
         parsed = _indexed_versions(c, name) if lib.cfg.ragflow.enabled else set()
         text_in_scope = primary and text_index.in_scope(c, filters)
+        known = c.execute("SELECT fingerprint_id FROM datasets WHERE name=?", (name,)).fetchone()
     terms = search_index.terms_of(query)
     if primary:
         text_hits, method = text_index.matches(
@@ -147,15 +147,18 @@ def search_local(
     }
     limit = max(500 if level == "paper" else 200, top_k * 10)
     per_source = max(1, per_paper_cap)
-    ranking = partial(
-        search_index.lexical,
-        lib,
-        terms,
-        allowed,
-        limit=limit,
-        per_source=per_source,
-        weights=PASSAGE_WEIGHTS if level == "passage" else PAPER_WEIGHTS,
-    )
+
+    def ranking() -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, float], str | None]:
+        """What ``search_index.lexical`` gives, and why there is nothing if so."""
+        weights = PASSAGE_WEIGHTS if level == "passage" else PAPER_WEIGHTS
+        try:
+            found = search_index.lexical(
+                lib, terms, allowed, limit=limit, per_source=per_source, weights=weights
+            )
+        except search_index.Unavailable as e:
+            return [], {}, {}, e.reason
+        return *found, None
+
     remote: dict[str, Future[Any]] = {}
     answers: dict[str, Any] = {}
     remote_error: Exception | None = None
@@ -178,15 +181,13 @@ def search_local(
                 remote["paper_vectors"] = pool.submit(
                     _nearest, lib, query, papers, limit=max(MAX_CANDIDATES_PER_LEG, cand)
                 )
-        try:
-            with search_index.changes(lib) as changed:
-                rows, held, rarity = ranking()
-                wait(remote.values())
-                if remote and changed():  # what was removed meanwhile must not be served
-                    rows, held, rarity = ranking()
-        except search_index.Unavailable as e:
-            rows, held, rarity = [], {}, {}
-            legs["lexical"] = {"status": "unavailable", "reason": e.reason}
+        with search_index.changes(lib) as changed:
+            rows, held, rarity, unavailable = ranking()
+            wait(remote.values())
+            if remote and changed():  # what was removed meanwhile must not be served
+                rows, held, rarity, unavailable = ranking()
+        if unavailable:
+            legs["lexical"] = {"status": "unavailable", "reason": unavailable}
         for leg, asked in remote.items():
             try:
                 answers[leg] = asked.result()
@@ -198,12 +199,11 @@ def search_local(
                 legs[leg] = {"status": "error", "error": redact(str(exc))}
             except search_index.Unavailable as exc:
                 legs[leg] = {"status": "unavailable", "reason": exc.reason}
+    fingerprint_id = known["fingerprint_id"] if known else None
     dense_hits: list[dict[str, Any]] = []
     if "dense" in answers:
         fingerprint_id, dense_hits = answers["dense"]
         legs["dense"]["count"] = len(dense_hits)
-    else:
-        fingerprint_id = (reg.get_dataset(name) or {}).get("fingerprint_id")
     by_vector: list[tuple[str, float]] = []
     if "paper_vectors" in answers:
         by_vector, missing = answers["paper_vectors"]

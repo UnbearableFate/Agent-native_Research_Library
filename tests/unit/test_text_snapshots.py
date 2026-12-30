@@ -305,8 +305,8 @@ def test_a_search_keeps_to_its_paper_while_texts_are_indexed(
             return self.conn.execute(sql, *args)
 
     @contextlib.contextmanager
-    def interrupted() -> Iterator[Interrupted]:
-        with read() as conn:
+    def interrupted(*owner: int) -> Iterator[Interrupted]:
+        with read(*owner) as conn:
             yield Interrupted(conn)
 
     with monkeypatch.context() as patch:

@@ -153,14 +153,15 @@ def test_an_accepted_original_survives_a_submission_within_an_unread_query(
     lib: Library, fake_rf: FakeRagflow
 ) -> None:
     doc = item(lib)
-    later = dict(doc, item_id="later", path=None, media_type=None, note=None)
+    later = {k: doc[k] for k in ("source_kind", "source_url", "title")} | {"item_id": "later"}
     with lib.registry.read() as c, ThreadPoolExecutor(1) as pool:
         unread = c.execute("SELECT version FROM schema_migrations")  # shows the state of now
         unread.fetchone()
         accepted = pool.submit(survey_intake.submit_survey, lib, "S1", "p", [doc]).result()
         assert accepted["items"][0]["status"] == "accepted"
         Path(doc["path"]).unlink()
-        survey_intake.submit_survey(lib, "S2", "p", [later])
+        accepted = survey_intake.submit_survey(lib, "S2", "p", [later])
+        assert accepted["items"][0]["status"] == "accepted"
         unread.close()
     assert maintenance.verify_archive(lib)["ok"]
 

@@ -11,6 +11,7 @@ import json
 import sqlite3
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -369,38 +370,68 @@ def test_a_document_no_longer_indexed_is_never_served_and_is_dropped(
     assert result["paper_id"]
 
 
-@pytest.mark.parametrize("answer", ["nothing", "outage"])
-def test_text_removed_while_ragflow_answers_is_not_served(
-    lib: Library, fake_rf: FakeRagflow, monkeypatch: pytest.MonkeyPatch, answer: str
+def while_ragflow_answers(
+    fake_rf: FakeRagflow, monkeypatch: pytest.MonkeyPatch, act: Callable[[], Any], *, outage: bool
 ) -> None:
-    result = indexed(lib, pdf_of("Text."), "arxiv:2402.10005v1")
-    local, removed = search_index.lexical, threading.Event()
-    ranked = threading.Event()
+    """``act`` after the local index was searched for the first time, before RAGFlow answers."""
+    local, ranked = search_index.lexical, threading.Event()
 
     def ranking(*a: Any, **k: Any) -> Any:
-        found = local(*a, **k)
-        ranked.set()
-        return found
+        try:
+            return local(*a, **k)
+        finally:
+            ranked.set()
 
     def retrieve(*a: Any, **k: Any) -> dict[str, Any]:
         assert ranked.wait(10)
-        [row] = lib.registry.index_documents_for_version(result["version_id"])
-        lib.registry.drop_index_documents([row["id"]])
-        assert search_index.sync(lib, vectors=False)["documents"]["removed"] == 1
-        removed.set()
-        if answer == "outage":
+        act()
+        if outage:
             raise RagflowError("offline", retryable=True)
         return {"chunks": []}
 
     monkeypatch.setattr(search_index, "lexical", ranking)
     monkeypatch.setattr(fake_rf, "retrieve", retrieve)
-    if answer == "outage":  # nothing local is left to serve instead
+
+
+def unlink_index(lib: Library) -> None:
+    for tail in ("", "-wal", "-shm"):
+        Path(f"{search_index.path(lib)}{tail}").unlink(missing_ok=True)
+
+
+@pytest.mark.parametrize("outage", [False, True])
+@pytest.mark.parametrize("how", ["synced", "deleted", "replaced"])
+def test_text_removed_while_ragflow_answers_is_not_served(
+    lib: Library, fake_rf: FakeRagflow, monkeypatch: pytest.MonkeyPatch, how: str, outage: bool
+) -> None:
+    result = indexed(lib, pdf_of("Text."), "arxiv:2402.10005v1")
+
+    def remove() -> None:
+        [row] = lib.registry.index_documents_for_version(result["version_id"])
+        lib.registry.drop_index_documents([row["id"]])
+        if how != "synced":
+            unlink_index(lib)
+        if how != "deleted":
+            search_index.sync(lib, vectors=False)
+
+    while_ragflow_answers(fake_rf, monkeypatch, remove, outage=outage)
+    if outage:  # nothing local is left to serve instead
         with pytest.raises(LibraryError) as e:
             retrieval.search_local(lib, "chunk")
         assert e.value.code == "ragflow_unavailable"
     else:
         assert retrieval.search_local(lib, "chunk")["results"] == []
-    assert removed.is_set()
+
+
+def test_an_index_rebuilt_while_ragflow_answers_is_searched(
+    lib: Library, fake_rf: FakeRagflow, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    indexed(lib, pdf_of("Text."), "arxiv:2402.10006v1")
+    unlink_index(lib)
+    while_ragflow_answers(
+        fake_rf, monkeypatch, lambda: search_index.sync(lib, vectors=False), outage=True
+    )
+    env = retrieval.search_local(lib, "chunk")
+    assert env["results"] and env["legs"]["lexical"]["status"] == "ok"
 
 
 def test_backfill_never_caches_chunks_of_a_dataset_that_is_not_ours(

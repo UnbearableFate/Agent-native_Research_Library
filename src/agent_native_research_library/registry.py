@@ -235,7 +235,8 @@ class Registry:
     @contextmanager
     def read(self, owner_uid: int | None = None) -> Iterator[sqlite3.Connection]:
         """A connection for queries, each of which sees what is committed by then."""
-        by, file, idle = getattr(self._kept, "value", None) or (None, None, None)
+        value = getattr(self._kept, "value", None)
+        by, file, idle = value or (None, None, None)
         # a copy of this registry may act for another user, whom its connections name
         if by is not self or owner_uid is not None or self._file() != file:
             idle = None
@@ -246,7 +247,8 @@ class Registry:
                 conn.create_function("anrl_uid", 0, lambda: owner_uid)
             yield conn
         finally:
-            if idle is not None and self._finished(conn):
+            # a read may outlast the block that kept its connection
+            if idle is not None and self._kept.value is value and self._finished(conn):
                 idle.append(conn)
             else:
                 conn.close()
@@ -281,10 +283,10 @@ class Registry:
     def _finished(self, conn: sqlite3.Connection) -> bool:
         """End the transaction of a connection, and tell whether its queries are done too. One
         that is not read to its end holds the state of the time it began."""
-        conn.rollback()
         try:  # SQLite refuses to replace a function while a query is open
+            conn.rollback()
             conn.create_function("anrl_uid", 0, lambda: self.actor_uid)
-        except sqlite3.OperationalError:
+        except sqlite3.Error:
             return False
         return True
 

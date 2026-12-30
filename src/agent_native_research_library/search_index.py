@@ -675,7 +675,7 @@ def sync_native(lib: Library, limit: int | None = None) -> dict[str, int]:
             for digest in gone:
                 _remove(conn, "native", digest)
     done = failed = pending = 0
-    current = []
+    current: dict[str, str] = {}
     for digest, title in want.items():
         if limit is not None and done >= limit:
             pending += 1
@@ -684,7 +684,7 @@ def sync_native(lib: Library, limit: int | None = None) -> dict[str, int]:
             if digest in have:  # nearly always complete: no write lock to find that out
                 stamp = f"{publication_of(lib, digest)}\n{_stamp(title)}"
                 if have[digest] == (stamp, 0):
-                    current.append(digest)
+                    current[digest] = stamp
                     continue
             if index_native(lib, digest, title) in ("indexed", "removed"):
                 done += 1
@@ -692,9 +692,11 @@ def sync_native(lib: Library, limit: int | None = None) -> dict[str, int]:
             failed += 1
             log.warning("native text of %s not indexed: %s", digest[:12], e)
     with _writer(lib) as conn:
-        held = dict(conn.execute("SELECT key, skipped_pages FROM sources WHERE kind='native'"))
-    partial = sum(skipped > 0 for skipped in held.values())
-    pending += sum(digest not in held for digest in current)  # another process reset the index
+        rows = conn.execute("SELECT key, stamp, skipped_pages FROM sources WHERE kind='native'")
+        held = {key: (stamp, skipped) for key, stamp, skipped in rows}
+    partial = sum(skipped > 0 for _, skipped in held.values())
+    # another process may have written to the index meanwhile
+    pending += sum(held.get(digest, ("",))[0] != stamp for digest, stamp in current.items())
     report = {"updated": done, "removed": len(gone), "pending": pending}
     return {**report, "failed": failed, "partial": partial}
 
@@ -929,15 +931,27 @@ _BEST = """(
 
 @contextlib.contextmanager
 def changes(lib: Library) -> Iterator[Callable[[], bool]]:
-    """Tells whether the index was written to since the block began. Raises ``Unavailable``."""
-    with _reader(lib) as conn:
-        conn.execute("ROLLBACK")  # its snapshot would hide every change
+    """Tells whether the index may have changed since the block began: somebody wrote to it, its
+    path names another file or none, or it could not be read."""
 
-        def version() -> int:
-            return int(conn.execute("PRAGMA data_version").fetchone()[0])
+    def state(conn: sqlite3.Connection) -> tuple[int, int]:
+        return path(lib).stat().st_ino, conn.execute("PRAGMA data_version").fetchone()[0]
 
-        before = version()
-        yield lambda: version() != before
+    def changed() -> bool:
+        try:
+            return state(conn) != before
+        except (OSError, sqlite3.Error):
+            return True
+
+    with contextlib.ExitStack() as opened:
+        try:
+            conn = opened.enter_context(_reader(lib))
+            conn.execute("ROLLBACK")  # its snapshot would hide every change
+            before = state(conn)
+        except (Unavailable, OSError):
+            yield lambda: True
+            return
+        yield changed
 
 
 def lexical(
@@ -984,11 +998,10 @@ def lexical(
             "depth": 4 * limit,
             **dict(zip(("title", "section", "body"), weights, strict=True)),
         }
-        rows: list[Any] = []
         # rank only the best hits when they can suffice: most are in scope, and enough may count
-        if 2 * in_scope > total and 0 < limit <= eligible:
-            rows = conn.execute(_RANKED.format(hits=_BEST), asked).fetchall()
-        if sum(r[0] != "native" for r in rows) < limit:
+        best = 2 * in_scope > total and 0 < limit <= eligible
+        rows = conn.execute(_RANKED.format(hits=_BEST if best else _ALL), asked).fetchall()
+        if best and sum(r[0] != "native" for r in rows) < limit:
             rows = conn.execute(_RANKED.format(hits=_ALL), asked).fetchall()
         found = dict(
             conn.execute(
@@ -1039,6 +1052,7 @@ def searchable(lib: Library, held: dict[str, dict[str, str]]) -> bool:
     for digest, stamp in held.get("native", {}).items():
         if stamp.partition("\n")[0] != publication_of(lib, digest):
             continue
+        units: list[Any] = []
         with contextlib.suppress(Unavailable), _reader(lib) as conn:
             units = conn.execute(
                 "SELECT u.page, u.start, u.end FROM units u JOIN sources s ON s.id=u.source "

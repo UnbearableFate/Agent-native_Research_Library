@@ -354,7 +354,8 @@ def submit_survey(
     if not 1 <= len(items) <= 250:
         raise LibraryError("invalid_argument", "submit between 1 and 250 items")
     with lib.registry.keep():
-        with _inbox(lib) as inbox, lib.registry.read() as conn:
+        # what it does not find is deleted: ask a connection of its own, opened under the lock
+        with _inbox(lib) as inbox, lib.registry.read(lib.actor_uid) as conn:
             _collect(inbox, conn)
         receipts = [_receive(lib, submission_id, project, raw) for raw in items]
     return {"submission_id": submission_id, "items": receipts}

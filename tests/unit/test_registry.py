@@ -4,7 +4,7 @@ import sqlite3
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing, nullcontext
+from contextlib import ExitStack, closing, nullcontext
 from copy import copy
 from functools import partial
 from importlib import resources
@@ -174,6 +174,15 @@ def test_kept_connections_serve_one_read_at_a_time_and_show_new_commits(reg: Reg
     for c in (first, second):
         with pytest.raises(sqlite3.ProgrammingError, match="closed"):
             c.execute("SELECT 1")
+
+
+def test_a_read_that_outlasts_the_keep_closes_its_connection(reg: Registry) -> None:
+    with ExitStack() as late:
+        with reg.keep():
+            c = late.enter_context(reg.read())
+        assert c.execute("SELECT 1").fetchone()[0] == 1
+    with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+        c.execute("SELECT 1")
 
 
 def test_a_kept_connection_is_not_used_after_the_file_was_replaced(
