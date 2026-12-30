@@ -18,7 +18,7 @@ def root(lib: Library) -> Path:
     return lib.cfg.home.resolve() / "acquisition-v2"
 
 
-def _check(lib: Library, cfg: Config) -> tuple[Policy, AgentsConfig]:
+def _check(cfg: Config) -> tuple[Policy, AgentsConfig]:
     p = cfg.research
     if not p:
         raise LibraryError("absent", "No personal research settings")
@@ -27,7 +27,7 @@ def _check(lib: Library, cfg: Config) -> tuple[Policy, AgentsConfig]:
 
 
 def read(lib: Library) -> tuple[Policy, AgentsConfig]:
-    return _check(lib, snapshot(lib.cfg))
+    return _check(snapshot(lib.cfg))
 
 
 def capabilities(lib: Library, settings: Config | LibraryError | None = None) -> dict[str, Any]:
@@ -45,7 +45,7 @@ def capabilities(lib: Library, settings: Config | LibraryError | None = None) ->
             raise settings
         cfg = settings or snapshot(lib.cfg)
         result["agents"] = cfg.agents.model_dump()
-        p, a = _check(lib, cfg)
+        p, a = _check(cfg)
     except LibraryError as exc:
         return result | dict(state=exc.code)
     return result | dict(

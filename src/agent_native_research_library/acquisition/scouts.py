@@ -3,13 +3,14 @@
 import json
 import os
 import re
+import secrets
 import subprocess
 import sys
 from pathlib import Path
 from typing import Any
 
 from ..autonomy import require
-from . import ledger
+from . import ledger, policy
 from .bridge import Bridge
 
 _GATE = "import os,sys; os.read(0,1)==b'G' or sys.exit(77); os.execv(sys.argv[1],sys.argv[1:])"
@@ -107,9 +108,7 @@ class Child:
         require(self.proc is None and not self.grant, "child_already_started")
         b = self.bridge
         b._scope("explore")
-        from .policy import read
-
-        cfg = read(b.lib)[1].scout
+        cfg = policy.read(b.lib)[1].scout
         name, self.model = target(cfg.models)
         token = os.environ.get("CLAUDE_CODE_OAUTH_TOKEN")
         require(token, "missing_scout_credentials")
@@ -123,8 +122,6 @@ class Child:
             CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1",
             DISABLE_AUTOUPDATER="1",
         )
-        import secrets
-
         ticket = ledger.schedule(b.lib, b.run, "scout", name, secrets.token_hex(16))
 
         def gated(grant: str) -> int:

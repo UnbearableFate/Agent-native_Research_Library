@@ -340,6 +340,15 @@ def check(response: httpx.Response) -> None:
     require(response.status_code == 200, "provider_outage")
 
 
+def body(response: httpx.Response, limit: int, code: str = "too_large") -> bytes:
+    """The whole answer; one of more than ``limit`` bytes ends with ``code``."""
+    data = bytearray()
+    for block in response.iter_bytes(65536):
+        data.extend(block)
+        require(len(data) <= limit, code)
+    return bytes(data)
+
+
 @contextmanager
 def request(
     lib: Library,
@@ -460,12 +469,9 @@ def fetch(
     )
     with request(lib, run, "explore", url, transport, route_key=key) as response:
         check(response)
-        data = bytearray()
-        for block in response.iter_bytes(65536):
-            data.extend(block)
-            require(len(data) <= 8 * 1024**2, "invalid_page")
+        data = body(response, 8 * 1024**2, "invalid_page")
     try:
-        feed = ElementTree.fromstring(bytes(data))
+        feed = ElementTree.fromstring(data)
         total = int(feed.findtext("{*}totalResults") or "")
         start = int(feed.findtext("{*}startIndex") or "")
         require(start == route.cursor and total >= 0, "invalid_page")

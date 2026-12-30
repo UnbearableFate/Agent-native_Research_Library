@@ -2901,3 +2901,14 @@ def test_stale_staging_cannot_bypass_resolution(lib, world):
     pump(lib, world, Web({}))
     result = item(lib, world, key)
     assert result["state"] == "conflict" and not result["job"]
+
+
+def test_an_answer_beyond_its_limit_is_refused_with_the_code_of_the_caller():
+    def answer(size):
+        return httpx.Response(200, content=b"x" * size)
+
+    assert provider.body(answer(10), 10) == b"x" * 10
+    for code in ("too_large", "invalid_page"):
+        with pytest.raises(LibraryError) as e:
+            provider.body(answer(11), 10, code)
+        assert e.value.code == code

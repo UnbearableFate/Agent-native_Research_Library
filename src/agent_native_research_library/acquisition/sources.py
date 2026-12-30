@@ -306,11 +306,7 @@ class Requests:
         of its answers there is in the order in which it gave them."""
         with self.get(url, **kw) as response:
             provider.check(response)
-            data = bytearray()
-            for block in response.iter_bytes(65536):
-                data.extend(block)
-                require(len(data) <= limit, "too_large")
-            yield bytes(data)
+            yield provider.body(response, limit)
 
     def read(self, url: str, *, limit: int, **kw: Any) -> bytes:
         with self.answer(url, limit=limit, **kw) as data:
