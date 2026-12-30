@@ -1067,13 +1067,16 @@ def _matrix(lib: Library, fingerprint: str) -> tuple[list[str], Any]:
         key = (str(path(lib)), fingerprint)
         cached = _matrices.get(key)
         if cached is None or cached[0] != str(rev):
-            rows = conn.execute(
+            ids, data = [], bytearray()
+            for pid, vector in conn.execute(
                 "SELECT paper_id, vector FROM vectors WHERE fingerprint=? ORDER BY paper_id",
                 (fingerprint,),
-            ).fetchall()
-            flat = np.frombuffer(b"".join(r[1] for r in rows), dtype="<f4")
-            matrix = flat.reshape(len(rows), flat.size // len(rows) if rows else 0)
-            cached = _matrices[key] = (str(rev), [r[0] for r in rows], matrix)
+            ):
+                ids.append(pid)
+                data += vector
+            flat = np.frombuffer(data, dtype="<f4")
+            matrix = flat.reshape(len(ids), flat.size // len(ids) if ids else 0)
+            cached = _matrices[key] = (str(rev), ids, matrix)
     return cached[1], cached[2]
 
 
@@ -1099,7 +1102,7 @@ def nearest(
     missing = max(0, wanted - len(keep))
     if not keep:
         return [], missing
-    scores = matrix[keep] @ np.asarray(vector, dtype="<f4")
+    scores = (matrix @ np.asarray(vector, dtype="<f4"))[keep]
     order = np.argsort(-scores, kind="stable")[:limit]
     return [(ids[keep[i]], float(scores[i])) for i in order], missing
 
