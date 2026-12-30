@@ -11,12 +11,14 @@ import json
 import re
 import unicodedata
 from collections import Counter
+from collections.abc import Iterator
 from dataclasses import dataclass, field
+from itertools import product
 from pathlib import Path
+from string import ascii_lowercase
 from typing import Any
 from urllib.parse import quote, urlsplit
 
-from agent_native_research_library import service
 from agent_native_research_library.library import Library, LibraryError
 from agent_native_research_library.retrieval import search_local
 from agent_native_research_library.schemas import utcnow
@@ -342,32 +344,17 @@ def evaluate(title: str | None, authors_raw: list[str], year: Any) -> Basis:
     """
     t = clean_line(title)
     authors, et_al = parse_authors(authors_raw)
-    missing: list[str] = []
-    if not t:
-        missing.append("title")
-    if not authors:
-        missing.append("authors")
-    y: int | None = None
-    bad_year = False
-    if isinstance(year, int) and not isinstance(year, bool):
-        if YEAR_MIN <= year <= YEAR_MAX:
-            y = year
-        else:
-            bad_year = True
-    elif year is not None:
-        bad_year = True
-    if y is None and not bad_year:
-        missing.append("year")
+    is_number = isinstance(year, int) and not isinstance(year, bool)
+    y = year if is_number and YEAR_MIN <= year <= YEAR_MAX else None
+    absent = {"title": not t, "authors": not authors, "year": year is None}
+    missing = [name for name, gone in absent.items() if gone]
     b = Basis(title=t, authors=authors, year=y, missing=missing, et_al=et_al)
     if missing:
-        if len(missing) == 1 and missing[0] == "authors":
-            b.reason = "authors_unparseable"
-        elif len(missing) == 1 and missing[0] == "year":
-            b.reason = "year_unparseable"
-        else:
-            b.reason = "missing_required_field"
+        b.reason = "missing_required_field"
+        if missing in (["authors"], ["year"]):
+            b.reason = f"{missing[0]}_unparseable"
         b.detail = "registry metadata has no usable " + ", ".join(missing)
-    elif bad_year:
+    elif y is None:
         b.reason = "invalid_field_format"
         b.detail = f"year {year!r} is outside {YEAR_MIN}-{YEAR_MAX} or not an integer"
     return b
@@ -392,16 +379,11 @@ def base_key(basis: Basis) -> str:
     return base if _KEY_RE.fullmatch(base) else f"ref{base}"
 
 
-def _suffixes() -> Any:
-    letters = "abcdefghijklmnopqrstuvwxyz"
-    yield from letters
-    for a in letters:
-        for b in letters:
-            yield a + b
-    for a in letters:
-        for b in letters:
-            for c in letters:
-                yield a + b + c
+def _suffixes() -> Iterator[str]:
+    """No suffix, then ``a`` to ``zzz``."""
+    for length in range(4):
+        for letters in product(ascii_lowercase, repeat=length):
+            yield "".join(letters)
 
 
 def assign_citation_keys(lib: Library) -> dict[str, str]:
@@ -433,14 +415,9 @@ def assign_citation_keys(lib: Library) -> dict[str, str]:
             if not basis.eligible:
                 continue
             base = base_key(basis)
-            key = base
-            if key in taken:
-                for s in _suffixes():
-                    key = base + s
-                    if key not in taken:
-                        break
-                else:  # pragma: no cover - 18k+ identical bases
-                    raise ExportError("key_space_exhausted", f"cannot disambiguate {base}")
+            key = next((k for s in _suffixes() if (k := base + s) not in taken), None)
+            if key is None:  # pragma: no cover - 18k+ identical bases
+                raise ExportError("key_space_exhausted", f"cannot disambiguate {base}")
             taken.add(key)
             keys[r["paper_id"]] = key
             c.execute(
@@ -455,24 +432,20 @@ def _observed_in_range(obs: list[dict[str, Any]], since: str | None, until: str 
     if since is None and until is None:
         return True
     hi = f"{until}T23:59:59Z" if until else None
-    for o in obs:
-        at = o.get("observed_at") or ""
-        if since is not None and at < since:
-            continue
-        if hi is not None and at > hi:
-            continue
-        return True
-    return False
+    times = [o.get("observed_at") or "" for o in obs]
+    return any((since is None or at >= since) and (hi is None or at <= hi) for at in times)
 
 
-def _load(lib: Library, ident: str) -> tuple[dict[str, Any], list[dict[str, Any]]] | None:
+def _load(lib: Library, ident: str, source: str) -> Candidate | None:
+    """The paper an identifier names, or None when the registry does not know it."""
     try:
-        paper = service.get_paper(lib, ident)
+        pid = lib.resolve_paper_id(ident)
     except LibraryError as e:
         if e.code in ("not_found", "invalid_identifier"):
             return None
         raise
-    return paper, lib.registry.observations_for(paper["paper_id"])
+    paper = lib.registry.get_paper(pid) or {}
+    return Candidate(pid, source, paper=paper, observations=lib.registry.observations_for(pid))
 
 
 def select_candidates(lib: Library, params: SelectionParams) -> Selection:
@@ -490,8 +463,8 @@ def select_candidates(lib: Library, params: SelectionParams) -> Selection:
 
     # 1. explicit list: complete, never truncated or filtered
     for requested in params.paper_ids:
-        loaded = _load(lib, requested)
-        if loaded is None:
+        cand = _load(lib, requested, "explicit")
+        if cand is None:
             omissions.append(
                 Omission(
                     stage="not_found",
@@ -502,13 +475,9 @@ def select_candidates(lib: Library, params: SelectionParams) -> Selection:
                 )
             )
             continue
-        paper, obs = loaded
-        pid = paper["paper_id"]
-        if pid in cands:
-            if requested not in cands[pid].requested_as:
-                cands[pid].requested_as.append(requested)
-            continue
-        cands[pid] = Candidate(pid, "explicit", [requested], paper=paper, observations=obs)
+        cand = cands.setdefault(cand.paper_id, cand)
+        if requested not in cand.requested_as:
+            cand.requested_as.append(requested)
 
     # 2. research question: top-N papers, grouped by paper, then post-filters
     if params.question and params.question.strip():
@@ -546,17 +515,10 @@ def select_candidates(lib: Library, params: SelectionParams) -> Selection:
                 + (", ".join(left) if left else "no leg")
             )
         for rank, res in enumerate(env["results"], start=1):
-            pid = res["paper_id"]
-            if pid in cands:
-                cands[pid].rank, cands[pid].score = rank, res["score"]
-                continue
-            loaded = _load(lib, pid)
-            if loaded is None:  # pragma: no cover - registry row vanished mid-export
-                continue
-            paper, obs = loaded
-            cands[pid] = Candidate(
-                pid, "search", rank=rank, score=res["score"], paper=paper, observations=obs
-            )
+            cand = cands.get(res["paper_id"]) or _load(lib, res["paper_id"], "search")
+            if cand is not None:
+                cand.rank, cand.score = rank, res["score"]
+                cands[cand.paper_id] = cand
         if not env["results"]:
             warnings.append("retrieval returned no papers for the question")
 
@@ -574,13 +536,9 @@ def select_candidates(lib: Library, params: SelectionParams) -> Selection:
                     (params.project,),
                 ).fetchall()
             for r in rows:
-                loaded = _load(lib, r["paper_id"])
-                if loaded is None:  # pragma: no cover
-                    continue
-                paper, obs = loaded
-                cands[r["paper_id"]] = Candidate(
-                    r["paper_id"], "project", paper=paper, observations=obs
-                )
+                cand = _load(lib, r["paper_id"], "project")
+                if cand is not None:
+                    cands[cand.paper_id] = cand
             if not rows:
                 warnings.append(f"no papers are observed in project {params.project!r}")
 
@@ -666,27 +624,25 @@ def archived_pdf(lib: Library, paper: dict[str, Any]) -> tuple[dict[str, Any] | 
     return best, warnings
 
 
-def public_pointer(paper: dict[str, Any]) -> tuple[str, str]:
+def public_pointer(paper: dict[str, Any]) -> str:
     """Stable public URI for a metadata-only paper, falling back to a library URI."""
     ids: dict[str, list[str]] = paper.get("identifiers") or {}
     if ids.get("doi"):
         doi = normalize_doi(ids["doi"][0])
         if doi:
-            return "https://doi.org/" + quote(doi, safe="/:;()<>@,._-~%"), "doi"
+            return "https://doi.org/" + quote(doi, safe="/:;()<>@,._-~%")
     if ids.get("arxiv"):
         a = valid_arxiv(ids["arxiv"][0])
         if a:
-            return f"https://arxiv.org/abs/{a}", "arxiv"
+            return f"https://arxiv.org/abs/{a}"
     if ids.get("openreview"):
-        return "https://openreview.net/forum?id=" + quote(
-            ids["openreview"][0], safe=""
-        ), "openreview"
+        return "https://openreview.net/forum?id=" + quote(ids["openreview"][0], safe="")
     if ids.get("s2"):
-        return "https://www.semanticscholar.org/paper/" + quote(ids["s2"][0], safe=""), "s2"
+        return "https://www.semanticscholar.org/paper/" + quote(ids["s2"][0], safe="")
     if ids.get("openalex"):
-        return "https://openalex.org/" + quote(ids["openalex"][0], safe=""), "openalex"
+        return "https://openalex.org/" + quote(ids["openalex"][0], safe="")
     for u in ids.get("url", []):
         parts = urlsplit(u)
         if parts.scheme in ("http", "https") and parts.hostname and not parts.username:
-            return u, "url"
-    return f"research-library://paper/{paper['paper_id']}", "library"
+            return u
+    return f"research-library://paper/{paper['paper_id']}"
