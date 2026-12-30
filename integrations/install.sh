@@ -16,12 +16,6 @@ for a in "$@"; do case "$a" in
 case "$cfg" in /*) [ -f "$cfg" ] ;; *) false ;; esac || {
   echo "missing library config $cfg (install a release or set RESEARCH_LIBRARY_CONFIG to an absolute path)" >&2; exit 2; }
 run() { if [ "$dry" = 1 ]; then echo "DRY: $*"; else "$@"; fi; }
-link_skill() {
-  local dir="$1" skill="$2"
-  if [ -e "$dir/$skill" ] || [ -L "$dir/$skill" ]; then return; fi
-  run mkdir -p "$dir"
-  run ln -s "$repo/skills/$skill" "$dir/$skill"
-}
 skills=(ordinary-research-survey deep-research novelty-check research-prefill)
 check_skills() {
   local skill
@@ -35,7 +29,11 @@ check_skills() {
 }
 link_skills() {
   local skill
-  for skill in "${skills[@]}"; do link_skill "$1" "$skill"; done
+  for skill in "${skills[@]}"; do
+    if [ -e "$1/$skill" ] || [ -L "$1/$skill" ]; then continue; fi
+    run mkdir -p "$1"
+    run ln -s "$repo/skills/$skill" "$1/$skill"
+  done
 }
 claude_skills="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills"
 codex_skills="$HOME/.agents/skills"
