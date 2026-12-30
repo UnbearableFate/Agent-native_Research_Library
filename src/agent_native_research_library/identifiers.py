@@ -10,24 +10,11 @@ from __future__ import annotations
 import ipaddress
 import re
 import unicodedata
+from functools import lru_cache
 from typing import Any
-from urllib.parse import parse_qs, quote, unquote, urlsplit
+from urllib.parse import SplitResult, parse_qs, quote, unquote, urlsplit
 
 from agent_native_research_library.schemas import Namespace, PaperIdentifier
-
-__all__ = [
-    "MAX_INPUT_LEN",
-    "InvalidIdentifier",
-    "arxiv_number",
-    "canonical_url",
-    "edition_order",
-    "identity_key",
-    "normalize_arxiv",
-    "normalize_doi",
-    "parse_identifier",
-    "parse_openreview",
-    "safe_filename_component",
-]
 
 MAX_INPUT_LEN = 2048
 
@@ -44,6 +31,8 @@ class InvalidIdentifier(ValueError):
 
 
 def _reject_bad_chars(s: str) -> None:
+    if s.isprintable():  # true of nearly every one, and of none with such a character
+        return
     for ch in s:
         if unicodedata.category(ch) in _BAD_CATEGORIES:
             raise InvalidIdentifier(f"identifier contains a disallowed character: U+{ord(ch):04X}")
@@ -62,8 +51,8 @@ def _clean(text: str) -> str:
     return s
 
 
-def _split_http(s: str) -> tuple[str, str, str, str]:
-    """Split an http(s) URL into (host, path, query, scheme); reject credentials."""
+def _split_http(s: str) -> tuple[str, SplitResult]:
+    """The host of an http(s) URL, in lower case, and its parts; credentials are rejected."""
     try:
         parts = urlsplit(s)
         host = parts.hostname
@@ -75,7 +64,7 @@ def _split_http(s: str) -> tuple[str, str, str, str]:
         raise InvalidIdentifier("URLs with embedded credentials are not allowed")
     if not host:
         raise InvalidIdentifier("URL has no host")
-    return host.lower(), parts.path, parts.query, parts.scheme.lower()
+    return host.lower(), parts
 
 
 # ----------------------------------------------------------------------------- DOI
@@ -209,12 +198,12 @@ def parse_openreview(text: str) -> tuple[str, str | None]:
     s = _clean(text)
     if "://" not in s and s.lower().startswith(("openreview.net/", "www.openreview.net/")):
         s = "https://" + s
-    host, path, query, _ = _split_http(s)
+    host, parts = _split_http(s)
     if host not in _OPENREVIEW_HOSTS:
         raise InvalidIdentifier(f"not an OpenReview URL: {text[:80]!r}")
-    if path.rstrip("/") not in _OPENREVIEW_PATHS:
+    if parts.path.rstrip("/") not in _OPENREVIEW_PATHS:
         raise InvalidIdentifier(f"not an OpenReview forum/pdf URL: {text[:80]!r}")
-    qs = parse_qs(query)
+    qs = parse_qs(parts.query)
     ids = set(qs.get("id", []))
     if len(ids) != 1:
         raise InvalidIdentifier("OpenReview URL must carry exactly one id parameter")
@@ -264,22 +253,11 @@ def _is_tracking_param(segment: str) -> bool:
 
 def canonical_url(url: str) -> str:
     """Canonical form of an http(s) URL; idempotent. Credentials are rejected, not stripped."""
-    s = _clean(url)
+    host, parts = _split_http(_clean(url))
     try:
-        parts = urlsplit(s)
         port = parts.port
-        raw_host = parts.hostname
     except ValueError as exc:
         raise InvalidIdentifier(f"malformed URL: {exc}") from exc
-    scheme = parts.scheme.lower()
-    if scheme not in _DEFAULT_PORTS:
-        raise InvalidIdentifier(f"unsupported URL scheme: {parts.scheme!r}")
-    if "@" in parts.netloc:
-        raise InvalidIdentifier("URLs with embedded credentials are not allowed")
-    if not raw_host:
-        raise InvalidIdentifier("URL has no host")
-
-    host = raw_host.lower()
     if ":" in host:
         try:
             host = f"[{ipaddress.ip_address(host.split('%', 1)[0])}]"
@@ -287,12 +265,14 @@ def canonical_url(url: str) -> str:
             raise InvalidIdentifier("malformed IPv6 host") from exc
     else:
         try:
-            host = host.encode("idna").decode("ascii").lower()
+            encoded = host.encode("idna").decode("ascii").lower()
         except UnicodeError as exc:
-            raise InvalidIdentifier(f"invalid host name: {raw_host[:80]!r}") from exc
-        if not _HOST_RE.match(host):
-            raise InvalidIdentifier(f"invalid host name: {raw_host[:80]!r}")
+            raise InvalidIdentifier(f"invalid host name: {host[:80]!r}") from exc
+        if not _HOST_RE.match(encoded):
+            raise InvalidIdentifier(f"invalid host name: {host[:80]!r}")
+        host = encoded
 
+    scheme = parts.scheme.lower()
     netloc = host if port is None or port == _DEFAULT_PORTS[scheme] else f"{host}:{port}"
     path = _encode_component(parts.path, _PATH_SAFE) or "/"
     segments = [seg for seg in parts.query.split("&") if not _is_tracking_param(seg)]
@@ -319,10 +299,6 @@ _CANON_OPENALEX_RE = re.compile(r"^openalex\s*:(?!//)\s*", re.IGNORECASE)
 _CANON_URL_RE = re.compile(r"^url\s*:(?=\s*https?://)\s*", re.IGNORECASE)
 
 
-def _segments(path: str) -> list[str]:
-    return [unquote(p) for p in path.split("/") if p]
-
-
 def _ident(namespace: Namespace, value: str, version: str | None = None) -> PaperIdentifier:
     return PaperIdentifier(namespace=namespace, value=value, version=version)
 
@@ -341,6 +317,13 @@ def parse_identifier(text: str) -> PaperIdentifier:
 
     Titles and other free text are rejected; there is no fuzzy matching.
     """
+    if not isinstance(text, str):  # what a source sent may not even be a key of the cache
+        raise InvalidIdentifier("identifier must be a string")
+    return _parse(text)
+
+
+@lru_cache(maxsize=16384)  # the acquisition ledger parses each identifier of a task many times
+def _parse(text: str) -> PaperIdentifier:
     s = _clean(text)
 
     if _DOI_PREFIX_RE.match(s) or re.match(r"^10\.\d{4,9}/", s):
@@ -369,7 +352,7 @@ def parse_identifier(text: str) -> PaperIdentifier:
             raise InvalidIdentifier("invalid openalex: identifier")
         return _ident(Namespace.OPENALEX, wid.upper())
     if (m := _CANON_URL_RE.match(s)) is not None:
-        return parse_identifier(s[m.end() :].strip())
+        return _parse(s[m.end() :].strip())
 
     if _S2_PREFIX_RE.match(s):
         value = _S2_PREFIX_RE.sub("", s, count=1)
@@ -388,10 +371,10 @@ def parse_identifier(text: str) -> PaperIdentifier:
     if scheme.group(1).lower() not in ("http", "https"):
         raise InvalidIdentifier(f"unsupported scheme: {scheme.group(1)!r}")
 
-    host, path, _query, _ = _split_http(s)
-    segs = _segments(path)
+    host, parts = _split_http(s)
+    segs = [unquote(p) for p in parts.path.split("/") if p]
 
-    if host in _OPENREVIEW_HOSTS and path.rstrip("/") in _OPENREVIEW_PATHS:
+    if host in _OPENREVIEW_HOSTS and parts.path.rstrip("/") in _OPENREVIEW_PATHS:
         forum_id, revision = parse_openreview(s)
         return _ident(Namespace.OPENREVIEW, forum_id, revision)
 
@@ -463,7 +446,7 @@ def paper_identifier(text: str) -> PaperIdentifier | None:
     s = s.rstrip(".,;*" if "openreview" in s.lower() else ".,;*_")
     try:
         ident: PaperIdentifier | None = parse_identifier(s)
-    except (InvalidIdentifier, ValueError):
+    except ValueError:
         ident = None
     if ident is not None and ident.namespace in TEXT_ID_NAMESPACES:
         return ident
@@ -473,7 +456,7 @@ def paper_identifier(text: str) -> PaperIdentifier | None:
             doi = re.sub(r"v\d+(?:\.full(?:-text)?)?$", "", doi, flags=re.IGNORECASE)
         try:
             ident = parse_identifier(doi)
-        except (InvalidIdentifier, ValueError):
+        except ValueError:
             return None
         return ident if ident.namespace is Namespace.DOI else None
     return None

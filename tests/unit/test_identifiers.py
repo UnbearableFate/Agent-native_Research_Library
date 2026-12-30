@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 
 from agent_native_research_library.identifiers import (
@@ -388,9 +390,10 @@ def test_input_at_limit_is_accepted() -> None:
     assert parse_identifier(url).namespace is Namespace.URL
 
 
-def test_non_string_rejected() -> None:
+@pytest.mark.parametrize("raw", [None, ["10.1000/xyz123"]])  # a list is no key of a cache
+def test_non_string_rejected(raw: Any) -> None:
     with pytest.raises(InvalidIdentifier):
-        parse_identifier(None)  # type: ignore[arg-type]
+        parse_identifier(raw)
 
 
 @pytest.mark.parametrize(
