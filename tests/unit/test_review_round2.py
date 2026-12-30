@@ -12,14 +12,13 @@ from types import SimpleNamespace
 from typing import Any
 
 import httpx
-import numpy as np
 import pytest
 import respx
 from fastapi.testclient import TestClient
 
 from agent_native_research_library import ingest, maintenance, service
 from agent_native_research_library.config import Config
-from agent_native_research_library.embedding.model import EncodeResult, Role, golden_record
+from agent_native_research_library.embedding.model import golden_record
 from agent_native_research_library.embedding.server import create_app
 from agent_native_research_library.identifiers import parse_identifier
 from agent_native_research_library.library import Library, LibraryError
@@ -29,6 +28,7 @@ from agent_native_research_library.schemas import Namespace, PaperIdentifier
 from agent_native_research_library.storage import Archive, hash_file
 from agent_native_research_library.worker import Worker
 from tests.conftest import PINNED, FakeRagflow, make_pdf, submit_pdf
+from tests.unit.test_embedding_drift import FakeEncoder
 
 
 def import_indexed(lib: Library) -> dict[str, Any]:
@@ -170,37 +170,15 @@ def test_read_paper_degrades_to_the_pdf_when_the_index_is_gone(
 
 
 # ---- #2 the adapter fails closed ---------------------------------------------------------------
-class FakeEncoder:
+class LoadedEncoder(FakeEncoder):
     loaded = True
     config = SimpleNamespace(device="cpu")
-
-    def __init__(self, skew: float = 0.0) -> None:
-        self.skew = skew
-
-    def fingerprint(self) -> dict[str, Any]:
-        return {"model_id": "m", "revision": "r", "dtype": "bfloat16"}
-
-    def fingerprint_id(self) -> str:
-        return "fp"
-
-    def encode(self, texts: list[str], role: Role) -> EncodeResult:
-        rows = []
-        for t in texts:
-            v = (
-                np.random.default_rng(len(t) + (1000 if role is Role.QUERY_PASSAGE else 0))
-                .normal(size=1024)
-                .astype(np.float32)
-            )
-            if self.skew:
-                v = v + self.skew * np.random.default_rng(7).normal(size=1024).astype(np.float32)
-            rows.append(v / np.linalg.norm(v))
-        return EncodeResult(vectors=np.stack(rows), token_counts=[3] * len(texts), role=role)
 
 
 def serve(tmp_path: Path, runtime_skew: float) -> TestClient:
     golden = tmp_path / "golden.json"
-    golden.write_text(__import__("json").dumps(golden_record(FakeEncoder())))  # type: ignore[arg-type]
-    app = create_app(FakeEncoder(runtime_skew), golden_path=golden)  # type: ignore[arg-type]
+    golden.write_text(__import__("json").dumps(golden_record(LoadedEncoder())))  # type: ignore[arg-type]
+    app = create_app(LoadedEncoder(runtime_skew), golden_path=golden)  # type: ignore[arg-type]
     return TestClient(app)
 
 

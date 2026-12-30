@@ -20,7 +20,7 @@ from agent_native_research_library.schemas import (
     PaperRecord,
 )
 from agent_native_research_library.worker import Worker
-from tests.conftest import PINNED, FakeRagflow, submit_pdf
+from tests.conftest import PINNED, FakeRagflow, attach, submit_pdf
 from tests.historical_search import record_search_run
 from tests.unit.test_ingest import drain
 
@@ -66,16 +66,7 @@ def make_paper(
     pid = reg.upsert_paper(rec, "t").paper_id
     vid = reg.ensure_pending_version(pid, "arxiv", "v1", None, {})
     if archived:
-        vid, _ = reg.attach_artifact(
-            vid,
-            digest=(ident.replace(".", "") + "b" * 64)[:64],
-            path="x",
-            size=1,
-            final_url="u",
-            retrieved_at="2026-01-01T00:00:00Z",
-            warnings=[],
-            license_=None,
-        )
+        vid = attach(lib, vid, (ident.replace(".", "") + "b" * 64)[:64])
     if first_public:
         reg.record_dates(pid, "arxiv", [novelty_date(first_public)])
     return pid, vid
@@ -747,16 +738,7 @@ def test_state_flags_abstract_only_and_newer_versions(lib: Library, project: str
     ev(lib, pid, form="paraphrase", excerpt="x covers it")
     ev(lib, pid, basis="abstract", locator={}, excerpt="stops retrieval once it is high")
     v2 = lib.registry.ensure_pending_version(pid, "arxiv", "v2", None, {})
-    lib.registry.attach_artifact(
-        v2,
-        digest="c" * 64,
-        path="y",
-        size=1,
-        final_url="u",
-        retrieved_at="2026-02-01T00:00:00Z",
-        warnings=[],
-        license_=None,
-    )
+    attach(lib, v2, "c" * 64)
     flags = {e["basis"]: e["flags"] for e in novelty.get_novelty_state(lib, project)["evidence"]}
     assert "abstract_only" in flags["abstract"]
     assert "newer_version_archived" in flags["fulltext"]

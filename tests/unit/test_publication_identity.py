@@ -14,16 +14,12 @@ from agent_native_research_library.library import Library, LibraryError
 from tests import native_fixtures as F
 from tests.conftest import FakeRagflow
 from tests.unit.test_native_evidence import ARX, cite, page_chunks
+from tests.unit.test_native_evidence import v3_bytes as v3_bytes
 from tests.unit.test_native_extraction import ingest, version
 from tests.unit.test_novelty import index_version
 
 LABEL = "domain-b.identity"
 DAY = "2026-12-01"
-
-
-@pytest.fixture(scope="module")
-def v3_bytes() -> bytes:
-    return F.paper_pdf("v3")
 
 
 def frozen_clock(monkeypatch: pytest.MonkeyPatch) -> None:

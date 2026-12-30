@@ -30,7 +30,6 @@ import json
 import random
 import resource
 import shutil
-import socket
 import sqlite3
 import statistics
 import sys
@@ -38,7 +37,6 @@ import tempfile
 import threading
 import time
 import uuid
-from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -54,6 +52,7 @@ from agent_native_research_library.ragflow import RagflowClient  # noqa: E402
 from agent_native_research_library.worker import Worker  # noqa: E402
 from tests import native_fixtures as F  # noqa: E402
 from tests.conftest import PINNED, FakeRagflow  # noqa: E402
+from tests.local_servers import local_server, refused_url  # noqa: E402
 
 
 def stats(xs: list[float]) -> dict[str, Any]:
@@ -125,51 +124,6 @@ def extraction_and_reads(pdf: Path, trials: int, work: Path) -> dict[str, Any]:
 
 
 # -- 3 ------------------------------------------------------------------------------------------------
-@contextlib.contextmanager
-def hung_server() -> Iterator[tuple[str, threading.Event]]:
-    srv = socket.socket()
-    srv.bind(("127.0.0.1", 0))
-    srv.listen(64)
-    srv.settimeout(0.05)
-    held: list[socket.socket] = []
-    stop = threading.Event()
-    release = threading.Event()
-
-    def accept() -> None:
-        while not stop.is_set():
-            if release.is_set():
-                for s in held:
-                    with contextlib.suppress(OSError):
-                        s.close()
-                held.clear()
-            try:
-                held.append(srv.accept()[0])
-            except TimeoutError:
-                continue
-            except OSError:
-                return
-
-    t = threading.Thread(target=accept, daemon=True)
-    t.start()
-    try:
-        yield f"http://127.0.0.1:{srv.getsockname()[1]}", release
-    finally:
-        stop.set()
-        t.join(2)
-        for s in held:
-            with contextlib.suppress(OSError):
-                s.close()
-        srv.close()
-
-
-def refused_url() -> str:
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return f"http://127.0.0.1:{port}"
-
-
 class IndexRemote:
     """The index lane's RAGFlow: the fake, except the upload, which goes to a real socket until
     ``released`` (then to the fake as well)."""
@@ -322,10 +276,11 @@ def intake(pdf: Path, quote: str, trials: int, work: Path, mode: str) -> dict[st
             pass
         assert setup.registry.get_job(jid)["state"] == "succeeded"
     with contextlib.ExitStack() as stack:
+        release = threading.Event()
         if mode == "hung":
-            url, release = stack.enter_context(hung_server())
+            url = stack.enter_context(local_server(lambda *_: release.wait()))
         else:
-            url, release = refused_url(), threading.Event()
+            url = refused_url()
         remote = IndexRemote(fake, url)
         index_lib = Library(cfg, ragflow=remote)  # type: ignore[arg-type]
         local_lib = Library(cfg, ragflow=fake)  # type: ignore[arg-type]

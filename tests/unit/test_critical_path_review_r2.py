@@ -32,23 +32,15 @@ from agent_native_research_library.schemas import Namespace, PaperIdentifier, Pa
 from agent_native_research_library.worker import Worker
 from tests import native_fixtures as F
 from tests.conftest import FakeRagflow
-from tests.unit.test_critical_path_review import trickling_server
+from tests.unit.test_critical_path_review import strict_kinds, trickling_server
 from tests.unit.test_native_evidence import ARX, cite, claims, evidence, page_chunks
+from tests.unit.test_native_evidence import v3_bytes as v3_bytes
 from tests.unit.test_native_extraction import ingest, version
 from tests.unit.test_novelty import index_version, make_paper
 
 LABEL = "domain-b.round2"
 DAY = "2026-12-01"
 runner = CliRunner()
-
-
-@pytest.fixture(scope="module")
-def v3_bytes() -> bytes:
-    return F.paper_pdf("v3")
-
-
-def strict_kinds(out: dict[str, Any]) -> set[str]:
-    return {p["kind"] for p in out["problems"] if p["strict"]}
 
 
 def confirm(lib: Library, text: str) -> dict[str, Any]:

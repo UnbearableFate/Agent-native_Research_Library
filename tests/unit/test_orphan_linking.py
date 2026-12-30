@@ -4,17 +4,9 @@ Round-3 review finding: the old scan looked at the oldest 2,000 orphans only."""
 
 from __future__ import annotations
 
-from pathlib import Path
-
-import pytest
-
 from agent_native_research_library.registry import Registry, _backfill_ident_keys, ident_key
 from agent_native_research_library.schemas import Namespace, PaperIdentifier, PaperRecord
-
-
-@pytest.fixture
-def reg(tmp_path: Path) -> Registry:
-    return Registry(tmp_path / "r.sqlite3", journal_mode="WAL")
+from tests.unit.test_registry import reg as reg
 
 
 def paper(reg: Registry, arxiv: str) -> str:

@@ -20,7 +20,7 @@ from agent_native_research_library import (
 )
 from agent_native_research_library.library import Library, LibraryError
 from agent_native_research_library.search_receipts import SearchReceipt
-from tests.conftest import FakeRagflow
+from tests.conftest import FakeRagflow, attach
 from tests.historical_search import record_search_papers, record_search_run
 from tests.unit.test_novelty import claim, ev, index_version, make_paper
 from tests.unit.test_release_b import review
@@ -94,16 +94,7 @@ def test_staleness_facts(lib: Library, cited: tuple[str, str]) -> None:
     other, _ = make_paper(lib, "2612.00003", first_public="2026-12-06")
     reg.record_observation("f2", action="fetched", paper_id=other, project="elsewhere")
     v2 = reg.ensure_pending_version(pid, "arxiv", "v2", None, {})
-    reg.attach_artifact(
-        v2,
-        digest="c" * 64,
-        path="x",
-        size=1,
-        final_url="u",
-        retrieved_at="2026-12-07T00:00:00Z",
-        warnings=[],
-        license_=None,
-    )
+    attach(lib, v2, "c" * 64, retrieved_at="2026-12-07T00:00:00Z")
     st = dossiers.get_dossier(lib, LABEL, "survey")["staleness"]
     assert st["days_since_cutoff"] >= 9 and st["papers_published_after_cutoff"] == 1
     assert [p["paper_id"] for p in st["published_after_cutoff_not_cited"]] == [newer]
@@ -231,16 +222,7 @@ def test_an_older_edition_archived_later_is_no_newer_version(
     vids = {}
     for label, day in (("v2", "2026-12-01"), ("v1", "2026-12-02")):
         vid = lib.registry.ensure_pending_version(pid, "arxiv", label, None, {})
-        vids[label], _ = lib.registry.attach_artifact(
-            vid,
-            digest=label[1] * 64,
-            path="x",
-            size=1,
-            final_url="u",
-            retrieved_at=f"{day}T00:00:00Z",
-            warnings=[],
-            license_=None,
-        )
+        vids[label] = attach(lib, vid, label[1] * 64, retrieved_at=f"{day}T00:00:00Z")
         with lib.registry.write() as c:
             c.execute("UPDATE versions SET created_at=? WHERE version_id=?", (day, vids[label]))
 

@@ -12,10 +12,12 @@ from fastmcp import Client
 from fastmcp.exceptions import ToolError
 from typer.testing import CliRunner
 
-from agent_native_research_library import annotations, mcp_server, service
+from agent_native_research_library import annotations, service
 from agent_native_research_library.cli import app
 from agent_native_research_library.library import Library, LibraryError
 from agent_native_research_library.schemas import Namespace, PaperIdentifier, PaperRecord
+from tests.conftest import attach
+from tests.unit.test_mcp_server import server as server
 
 runner = CliRunner()
 
@@ -59,16 +61,7 @@ def make_paper(
     vid = reg.ensure_pending_version(pid, source, label, None, {})
     if archived:
         d = digest or (ident.replace(".", "").ljust(64, "a"))[:64]
-        vid, _ = reg.attach_artifact(
-            vid,
-            digest=d,
-            path="x",
-            size=1,
-            final_url="u",
-            retrieved_at="2026-01-01T00:00:00Z",
-            warnings=[],
-            license_=None,
-        )
+        vid = attach(lib, vid, d)
     return pid, vid
 
 
@@ -333,19 +326,7 @@ def test_get_paper_returns_labelled_notes_and_dates(lib: Library) -> None:
     assert "first_public_date" in p and "dates" in p
 
 
-# -- hook -----------------------------------------------------------------------------------------
-
-
-# -- install-agents -------------------------------------------------------------------------------
-
-
 # -- MCP ------------------------------------------------------------------------------------------
-@pytest.fixture
-def server(lib: Library, monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr(mcp_server, "_lib", lib)
-    return mcp_server.mcp
-
-
 async def test_mcp_tools_roundtrip(lib: Library, server) -> None:
     pid, _ = make_paper(lib)
     async with Client(server) as c:
