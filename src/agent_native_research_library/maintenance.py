@@ -34,7 +34,7 @@ from .registry import (
     require_current,
 )
 from .schemas import VersionState, utcnow
-from .service import known_failure, retry_job
+from .service import index_facts, retry_job
 from .storage import (
     DIGEST_RE,
     Archive,
@@ -131,19 +131,32 @@ def _damage(registry: Path) -> str | None:
     return None if found == "ok" else found
 
 
-def _identity(db: sqlite3.Connection) -> tuple[str, list[int]]:
+def _read_library_id(db: sqlite3.Connection) -> str | None:
+    """The id of the library that a registry belongs to."""
+    row = db.execute("SELECT value FROM library_meta WHERE key='library_id'").fetchone()
+    return row and row[0]
+
+
+def _identity(db: sqlite3.Connection) -> tuple[str | None, list[int]]:
     """Which library a registry belongs to, and its schema."""
-    [own] = db.execute("SELECT value FROM library_meta WHERE key='library_id'").fetchone()
-    return own, [r[0] for r in db.execute("SELECT version FROM schema_migrations ORDER BY version")]
+    schema = db.execute("SELECT version FROM schema_migrations ORDER BY version")
+    return _read_library_id(db), [r[0] for r in schema]
 
 
 def _library_id(registry: Path) -> str | None:
     with contextlib.closing(_snapshot(registry)) as db:
         try:
-            row = db.execute("SELECT value FROM library_meta WHERE key='library_id'").fetchone()
+            return _read_library_id(db)
         except sqlite3.DatabaseError:
             return None
-    return row[0] if row else None
+
+
+def _set_meta(db: sqlite3.Connection, key: str, value: str) -> None:
+    db.execute(
+        "INSERT INTO library_meta (key,value,updated_at) VALUES (?,?,?) "
+        "ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+        (key, value, utcnow()),
+    )
 
 
 def _contents(backup: Path) -> tuple[bool, set[str], set[str]] | None:
@@ -493,9 +506,8 @@ def upgrade_registry(cfg: Config, expected: str, dest_root: Path) -> dict[str, A
             raise LibraryError("invalid_state", f"{path} has the schema of this release already")
         if OWNERS in pending:
             require_current(db)  # says which upgrade it needs
-        row = db.execute("SELECT value FROM library_meta WHERE key='library_id'").fetchone()
-        if not row or row[0] != expected:
-            raise LibraryError("wrong_library", f"{path} is library {row and row[0]}")
+        if (own := _read_library_id(db)) != expected:
+            raise LibraryError("wrong_library", f"{path} is library {own}")
         _refuse_if_moved(db)
         _require_idle(db)
         done["from"] = db.execute("SELECT MAX(version) FROM schema_migrations").fetchone()[0]
@@ -510,8 +522,7 @@ def upgrade_registry(cfg: Config, expected: str, dest_root: Path) -> dict[str, A
 
 def _repoint_paths(registry_file: Path, home: Path) -> None:
     """Absolute artifact paths in the registry are informational; point them at ``home``."""
-    con = sqlite3.connect(registry_file)
-    try:
+    with contextlib.closing(sqlite3.connect(registry_file)) as con:
         # A backup of an older release is upgraded after it has been restored.
         has_type = any(row[1] == "media_type" for row in con.execute("PRAGMA table_info(versions)"))
         type_column = "media_type" if has_type else "'application/pdf'"
@@ -521,8 +532,6 @@ def _repoint_paths(registry_file: Path, home: Path) -> None:
             new = Archive(home).artifact_path(digest, media_type)
             con.execute("UPDATE versions SET path=? WHERE version_id=?", (str(new), vid))
         con.commit()
-    finally:
-        con.close()
 
 
 def private_stores(home: Path) -> list[str]:
@@ -590,11 +599,7 @@ def relocate(lib: Library, new_home: Path, *, cancel: bool = False) -> dict[str,
                 "invalid_state", "another relocation of this library started; run relocate again"
             )
         _require_idle(c)
-        c.execute(
-            "INSERT INTO library_meta (key,value,updated_at) VALUES ('moving_to',?,?) "
-            "ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
-            (str(new), utcnow()),
-        )
+        _set_meta(c, "moving_to", str(new))
     tmp = new.parent / f".{new.name}.relocating"
     try:
         new.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -612,23 +617,15 @@ def relocate(lib: Library, new_home: Path, *, cancel: bool = False) -> dict[str,
                     ignore=shutil.ignore_patterns(".capture-*", ".publish.lock"),
                 )
         _copy_native(lib.cfg.native_dir, tmp / "native")
-        con = sqlite3.connect(tmp / "registry.sqlite3")
-        try:
+        with contextlib.closing(sqlite3.connect(tmp / "registry.sqlite3")) as con:
             after = _check_files(tmp, _originals(con))
             if bad := sorted({*after["missing"], *after["corrupt"]} - damaged):
                 raise LibraryError(
                     "copy_failed", f"{len(bad)} archived files differ after copying: {bad[:3]}"
                 )
             con.execute("DELETE FROM library_meta WHERE key IN ('moving_to','moved_to')")
-            con.execute(
-                "INSERT INTO library_meta (key,value,updated_at) VALUES ('relocated_from',?,?) "
-                "ON CONFLICT(key) DO UPDATE SET value=excluded.value, "
-                "updated_at=excluded.updated_at",
-                (str(old), utcnow()),
-            )
+            _set_meta(con, "relocated_from", str(old))
             con.commit()
-        finally:
-            con.close()
         _repoint_paths(tmp / "registry.sqlite3", new)
         data_file(tmp / "registry.sqlite3", 0o600)  # open to the team, whoever opens it first
         if new.exists():
@@ -649,11 +646,8 @@ def _finished_copy(new: Path, old: Path, library_id: str) -> bool:
     if not db.is_file():
         return False
     try:
-        con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
-        try:
+        with contextlib.closing(sqlite3.connect(f"file:{db}?mode=ro", uri=True)) as con:
             meta = dict(con.execute("SELECT key, value FROM library_meta").fetchall())
-        finally:
-            con.close()
     except sqlite3.Error:
         return False
     return (
@@ -670,20 +664,14 @@ def _finish_relocation(
     ``damaged`` is None when a re-run only finished an earlier move."""
     reg = lib.registry
     with reg.write(allow_moving=True) as c:
-        c.execute(
-            "INSERT INTO library_meta (key,value,updated_at) VALUES ('moved_to',?,?) "
-            "ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
-            (str(new), utcnow()),
-        )
+        _set_meta(c, "moved_to", str(new))
         c.execute("DELETE FROM library_meta WHERE key='moving_to'")
     (old / MOVED_TO_FILE).write_text(f"{new}\n", encoding="utf-8")  # outlives the old registry
-    con = sqlite3.connect(f"file:{new / 'registry.sqlite3'}?mode=ro", uri=True)
-    try:
+    copy = f"file:{new / 'registry.sqlite3'}?mode=ro"
+    with contextlib.closing(sqlite3.connect(copy, uri=True)) as con:
         archived = con.execute(
             "SELECT COUNT(DISTINCT digest) FROM versions WHERE digest IS NOT NULL"
         ).fetchone()[0]
-    finally:
-        con.close()
     left = sorted(
         p.name
         for p in old.iterdir()
@@ -722,28 +710,10 @@ def _finish_relocation(
     }
 
 
-def _known_failure(reg: Any, job: dict[str, Any] | None, version_id: str, dataset: str) -> bool:
-    """Is this version's index job a failure that retrying will not fix (``known_failure``)?
-    Such a version stays out until ``--retry-failed``."""
-    if job is None or job["state"] != "permanent_failure":
-        return False
-    strikes = max(
-        (
-            d.get("parse_failures") or 0
-            for d in reg.index_documents_for_version(version_id)
-            if d["dataset_name"] == dataset
-        ),
-        default=0,
-    )
-    return known_failure(job.get("error_code"), strikes)
-
-
 def reindex(
     lib: Library,
     dataset: str | None = None,
     *,
-    verify_remote: bool = True,
-    project: str | None = None,
     limit: int | None = None,
     retry_failed: bool = False,
 ) -> dict[str, Any]:
@@ -755,9 +725,9 @@ def reindex(
     index job failed deterministically (a PDF MinerU cannot read), are left out of the window
     instead of being re-parsed on every call; ``retry_failed`` puts the latter back.
 
-    1. With ``verify_remote`` (default) the registry's belief is checked against RAGFlow: a
-       dataset or document that no longer exists is forgotten (``indexed`` rows are only a cache
-       of what RAGFlow holds), so a wiped or restored-elsewhere RAGFlow is detected.
+    1. The registry's belief is checked against RAGFlow: a dataset or document that no longer
+       exists is forgotten (``indexed`` rows are only a cache of what RAGFlow holds), so a wiped
+       or restored-elsewhere RAGFlow is detected.
     2. Every archived, integrity-ok version lacking an *indexed* document gets an index job;
        a finished job (succeeded/permanently failed) is requeued rather than silently reused.
     Only the configured primary dataset is supported: another dataset would need its own
@@ -776,8 +746,8 @@ def reindex(
     reg = lib.registry
     report: dict[str, Any] = {"dataset": dataset, "remote_verified": False}
     snapshots = text_index.missing_versions(lib)
-    text_check = verify_archive(lib, {r["digest"] for r in snapshots}) if snapshots else {}
-    damaged = set(text_check.get("corrupt", [])) | set(text_check.get("missing", []))
+    text_check = verify_archive(lib, {r["digest"] for r in snapshots})
+    damaged = {*text_check["missing"], *text_check["corrupt"]}
     rebuilt = 0
     for snapshot in snapshots:
         if limit is not None and rebuilt >= limit:
@@ -787,37 +757,35 @@ def reindex(
             rebuilt += 1
     report["text_rebuilt"] = rebuilt
     report["text_missing_or_corrupt"] = len(damaged)
-    if verify_remote:
-        ds = reg.get_dataset(dataset)
-        if ds is not None:
-            try:
-                rf = lib.ragflow()
-                remote = rf.find_dataset(dataset)
-                lost_rows: list[int] = []
-                if remote is None or remote["id"] != ds["ragflow_id"]:
-                    report["dataset_lost"] = True
-                    reg.drop_dataset(dataset)  # ensure_dataset recreates it, with a fresh id
-                    lost_rows = [-1]
-                else:
-                    for row in reg.index_documents_for_dataset(dataset):
-                        if row["state"] != "indexed" or not row["ragflow_doc_id"]:
-                            continue
-                        doc = rf.get_document(ds["ragflow_id"], row["ragflow_doc_id"])
-                        if doc is None or not doc.done or doc.chunk_count <= 0:
-                            lost_rows.append(row["id"])
-                            continue
-                        # document metadata lives in MySQL; the chunks live in the doc store.
-                        # A rebuilt/lost Elasticsearch volume leaves the former intact.
-                        chunks, _ = rf.list_chunks(ds["ragflow_id"], doc.id, page_size=1)
-                        if not chunks:
-                            lost_rows.append(row["id"])
-                    reg.drop_index_documents([r for r in lost_rows if r > 0])
-                report["stale_index_rows"] = len([r for r in lost_rows if r != -1]) or (
-                    "all" if lost_rows == [-1] else 0
-                )
-                report["remote_verified"] = True
-            except RagflowError as e:
-                raise LibraryError("ragflow_unavailable", str(e)) from e
+    ds = reg.get_dataset(dataset)
+    if ds is not None:
+        try:
+            rf = lib.ragflow()
+            remote = rf.find_dataset(dataset)
+            if remote is None or remote["id"] != ds["ragflow_id"]:
+                report["dataset_lost"] = True
+                reg.drop_dataset(dataset)  # ensure_dataset recreates it, with a fresh id
+                report["stale_index_rows"] = "all"
+            else:
+                lost: list[int] = []
+                for row in reg.index_documents_for_dataset(dataset):
+                    if row["state"] != "indexed" or not row["ragflow_doc_id"]:
+                        continue
+                    doc = rf.get_document(ds["ragflow_id"], row["ragflow_doc_id"])
+                    # document metadata lives in MySQL; the chunks live in the doc store.
+                    # A rebuilt/lost Elasticsearch volume leaves the former intact.
+                    if (
+                        doc is None
+                        or not doc.done
+                        or doc.chunk_count <= 0
+                        or not rf.list_chunks(ds["ragflow_id"], doc.id, page_size=1)[0]
+                    ):
+                        lost.append(row["id"])
+                reg.drop_index_documents(lost)
+                report["stale_index_rows"] = len(lost)
+            report["remote_verified"] = True
+        except RagflowError as e:
+            raise LibraryError("ragflow_unavailable", str(e)) from e
     with reg.read() as c:
         cands = c.execute(
             "SELECT v.version_id, v.digest FROM versions v WHERE v.digest IS NOT NULL "
@@ -827,25 +795,26 @@ def reindex(
             (dataset,),
         ).fetchall()
     ver = verify_archive(lib, {r["digest"] for r in cands})  # only what could be indexed
-    bad = set(ver["missing"]) | set(ver["corrupt"])
-    window: list[tuple[Any, dict[str, Any] | None]] = []
+    bad = {*ver["missing"], *ver["corrupt"]}
+    # an index job that no retry will fix stays out until ``--retry-failed``
+    facts = index_facts(lib, [r["version_id"] for r in cands])
+    window: list[dict[str, Any]] = []
     skipped = known_failures = 0
     for r in cands:
         if r["digest"] in bad:
             skipped += 1
             continue
-        existing = reg.find_job_by_key(f"index:{r['version_id']}:{dataset}")
-        if not retry_failed and _known_failure(reg, existing, r["version_id"], dataset):
+        job = facts[r["version_id"]]
+        if not retry_failed and job["stage"] == "failed" and not job["retryable"]:
             known_failures += 1
             continue
-        window.append((r, existing))
+        window.append(job)
     candidates = len(window)
     if limit is not None:
         window = window[: max(limit - rebuilt, 0)]
     queued = requeued = active = in_flight = 0
-    for r, existing in window:
-        vid = r["version_id"]
-        state = existing["state"] if existing else None
+    for job in window:
+        vid, state = job["version_id"], job["job_state"]
         if state == "leased":
             active += 1  # a worker is on it right now; do not pull its rows from under it
             continue
@@ -855,7 +824,7 @@ def reindex(
         if state == "permanent_failure":
             # the guarded transition of `retry`: the job as it is now decides, in one transaction
             try:
-                retry_job(lib, existing["job_id"], known_failures=retry_failed)  # type: ignore[index]
+                retry_job(lib, job["job_id"], known_failures=retry_failed)
                 requeued += 1
             except LibraryError as e:
                 if e.code == "known_failure":
@@ -878,16 +847,15 @@ def reindex(
                     running_since=None,
                 )
                 reset = True
-        if existing is None:
+        if job["job_id"] is None:
             _, done = reg.enqueue_job(
                 "index",
                 f"index:{vid}:{dataset}",
                 {"version_id": vid, "dataset": dataset},
-                project=project,
             )
             queued += int(done)
         else:
-            done = reg.requeue_job(existing["job_id"], states=("succeeded",))
+            done = reg.requeue_job(job["job_id"], states=("succeeded",))
             requeued += int(done)
         if done:  # otherwise the job is someone else's by now, and so is the version's state
             reg.set_version_state(vid, VersionState.UPLOADED if reset else VersionState.ARCHIVED)
@@ -902,6 +870,3 @@ def reindex(
         skipped_active_jobs=active,
     )
     return report
-
-
-__all__ = ["backup", "restore", "reindex", "verify_archive"]
