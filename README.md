@@ -78,7 +78,7 @@ if the host exposes all four directly, splitting saves no context.
 
 Groups are disjoint, not standalone workflows. Repeat `--profile` to combine groups
 in one process, e.g. `--profile core --profile intake --profile research` for surveys.
-`full` excludes `dossier-write`. See [autonomy controls](docs/autonomy.md) for draft handling, recovery and host-only APIs. Profiles limit tool registration, not data permissions;
+`full` excludes `dossier-write`. See [autonomy controls](docs/autonomy.md) for draft handling and recovery. Profiles limit tool registration, not data permissions;
 `core` is not read-only. `audit_dossier` is local, not a full checkpoint. Confirmation and owner maintenance stay on the CLI.
 
 ## MCP workflow
