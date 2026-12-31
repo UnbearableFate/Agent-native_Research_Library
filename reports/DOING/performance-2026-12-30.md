@@ -90,6 +90,14 @@ On 2026-12-31 the owner decided to remove two more parts, and the table includes
 - A second agent (Claude Sonnet) worked through 12 steps on an empty library and on the copy of the production library. It reported two failures. An invented quote stays `pending` when no parsed index exists, which is the documented rule. The other step asked for an argument that the tool does not have. It also listed nine observations, among them that the status of a submission whose items were all rejected looks like that of an unknown one, and that an audit shows a paper as read only under the label it was read for. The 59 calls above include both cases, and the answers are those of the old code.
 - Two rounds of review by GPT-6.3 Astra: `code_review/gpt-6.3-astra_64a4a9b_261230-1550.md`, `code_review/response_64a4a9b.md` and `code_review/gpt-6.3-astra_b1bbc3f_261230-1720.md`. The first found that an accepted file could be deleted from the inbox. That was fixed before the release of any of this work. The second confirmed ten findings. Seven are fixed, two in part and one is unchanged (`code_review/response_64a4a9b.md`). These last fixes were checked by tests, not by another review.
 
+## Release
+
+`c3d35d2` runs on fern01 since 2026-12-31 06:20 UTC. It replaced `0c6dbc3`. The registry schema (18) and the ledger format (4) did not change, so the earlier release can be switched back without a restore.
+
+- Before the switch, both releases answered the same 16 searches over MCP on a restored daily backup. The tools, results, order and scores were the same.
+- After the switch, the live library gave the same 16 answers. The medians of 8 searches per level were 290 ms for papers and 270 ms for passages. The old release needed 540 and 447 ms on the copy, but it ran first there, with cold caches. The alternating rounds above are the fair comparison.
+- The worker and the host run without a restart. A full backup and an hourly one made with the new release were verified. The queue was empty, so no real intake job has run on it yet.
+
 ## Left as before
 
 Python functions inside the package are not treated as an interface. Several changed or went away, `reindex(verify_remote=…)` and the re-exports of `export` among them. No caller was found outside the repository, in a search that did not cover three folders.
