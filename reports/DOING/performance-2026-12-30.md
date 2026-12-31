@@ -74,16 +74,18 @@ All 60 queries gave the same results in the same order with the same scores.
 
 | Lines | Added | Removed | Net |
 |---|---|---|---|
-| `src` | 1,380 | 2,040 | −660 (33,170 to 32,510) |
-| `tests` | 491 | 1,462 | −971 |
-| `scripts` | 600 | 1,020 | −420 |
-| Together | 2,471 | 4,522 | −2,051 |
+| `src` | 1,381 | 2,411 | −1,030 (33,170 to 32,140) |
+| `tests` | 491 | 1,655 | −1,164 |
+| `scripts` | 600 | 1,726 | −1,126 |
+| Together | 2,472 | 5,792 | −3,320 |
 
 Removed were helpers and branches that nothing reached, repeated wrappers of the command line, copies of queries and test helpers, tests that repeated another test, and finished one-time scripts (`bench_retrieval.py`, `gate_c_downloads.py`, `m3_gate_b.py`, the A0 experiment and two acquisition scenarios). The benchmark script is the largest addition.
 
+On 2026-12-31 the owner decided to remove two more parts, and the table includes them. One is the session cache that no host opened (`acquisition/cache.py`, `Bridge.session` and their tests). The other is four scripts of finished work (`p0_model_gate.py`, `native_gate_muon.py`, `bench_locator_audit.py`, `check_scout_trace.py`). The measurements in this report were made before that. Nothing in the measured paths called this code.
+
 ## Checks
 
-- 1,897 tests pass, with the type check, the linter and the formatter. Combined line and branch coverage of `src` is 91.0% (90.6% before). Both numbers come from runs in which two tests with time limits failed because of the tracing, on both trees.
+- 1,888 tests pass, with the type check of `src`, the linter and the formatter. There were 1,897 before the session cache and its nine tests were removed, and the coverage was measured then. Combined line and branch coverage of `src` is 91.0% (90.6% before). Both numbers come from runs in which two tests with time limits failed because of the tracing, on both trees.
 - One MCP session of 59 calls gave the same answers on both trees after ids and times were normalised, the list of tools with their schemas included. The options, defaults and help of all commands are the same.
 - A second agent (Claude Sonnet) worked through 12 steps on an empty library and on the copy of the production library. It reported two failures. An invented quote stays `pending` when no parsed index exists, which is the documented rule. The other step asked for an argument that the tool does not have. It also listed nine observations, among them that the status of a submission whose items were all rejected looks like that of an unknown one, and that an audit shows a paper as read only under the label it was read for. The 59 calls above include both cases, and the answers are those of the old code.
 - Two rounds of review by GPT-6.3 Astra: `code_review/gpt-6.3-astra_64a4a9b_261230-1550.md`, `code_review/response_64a4a9b.md` and `code_review/gpt-6.3-astra_b1bbc3f_261230-1720.md`. The first found that an accepted file could be deleted from the inbox. That was fixed before the release of any of this work. The second confirmed ten findings. Seven are fixed, two in part and one is unchanged (`code_review/response_64a4a9b.md`). These last fixes were checked by tests, not by another review.
@@ -105,7 +107,6 @@ Two findings of the second review are older than this work and were not changed.
 
 ## Left for the owner
 
-- `acquisition/cache.py` and `Bridge.session` (370 source lines, 193 test lines) have no caller. A design decision names this query cache, so it stayed. `git revert 963cfb8` removes it.
 - One-time upgrades and repairs: ledger 3 to 4 (`upgrade-ledger`), `supervisor.review_refusals`, `edition_required`, `refresh.legacy_row`.
-- Scripts of finished work: `p0_model_gate.py`, `native_gate_muon.py`, `bench_locator_audit.py`, `check_scout_trace.py`, `tests/scenarios/host_smoke.py`. The documented command of `check_scout_trace.py` fails with "exceeds capacity 0".
+- `tests/scenarios/host_smoke.py` runs only by hand. It stayed because it tests the acquisition with a real Claude agent.
 - `embedding/*` was not touched. Any edit there changes the digest of the deployed adapter.
