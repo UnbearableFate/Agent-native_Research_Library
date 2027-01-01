@@ -9,6 +9,14 @@ This document records one historic site. Use [the current guarded deployment pro
 
 These are host-specific user units, not a generic installer. The primary library is on XFS under the configured `library.home` on `/mnt/sda`; the second XFS disk and NFS are independent backup destinations. The disks share a host; NFS is not necessarily off-site. Neither target is immutable. The shared home also contains fern02-only units: do not replace or start them on fern01.
 
+## Search stack (RAGFlow)
+
+Since 2027-01-01 fern01 keeps the stack under `/mnt/sda/yu/research-library`: data in `ragflow/`, the stack directory in `stack/`, the model environments in `model-env/`. `/etc/anrl/stack.env` says so, and `scripts/stack.sh` reads it ([record of the move](design/doing/ragflow-storage-migration.md)). Never pass `-v` to `stack.sh down`.
+
+`anrl-ragflow-backup.timer` (a system unit, installed by `deploy --publish` on a host with `stack.env`) takes a cold copy on Saturdays 19:00 UTC: it stops the worker and the stack for a few minutes, removes RAGFlow's chunk preview images, copies data, stack directory, `/etc/anrl`, `secrets.env` and the acquisition ledger to `$ANRL_LOCAL_BACKUP/ragflow/<stamp>` with hard links to the previous point, compares, restarts and keeps the newest 4. Nothing goes to NFS: the index can be rebuilt from the archive. Check it with `systemctl list-timers anrl-ragflow-backup.timer` and `journalctl -u anrl-ragflow-backup.service`. A run that is killed or cut by a reboot starts the stack again (`--recover`).
+
+Restore: stop the worker and the stack, keep the failed directories aside, and `rsync -aHAX --numeric-ids` only `es`, `mysql`, `minio`, `kvrocks` and `nats` of one point into empty ones; start the stack and run `doctor`. Do not put the point's ledger, configuration or credentials over current ones: the host service keeps writing the ledger. Papers indexed after the point are `indexed` in the registry and missing from the index; `research-library reindex` checks against RAGFlow and queues them.
+
 ## Schedule and recovery points (UTC)
 
 | Timer instance | Schedule | Content | Recent copies |
@@ -18,7 +26,7 @@ These are host-specific user units, not a generic installer. The primary library
 | nfs-daily | 02:20 | SQLite registry only on NFS | 14 |
 | nfs-weekly | Sunday 03:20 | Registry, metadata, archive including the pending survey inbox on NFS | 8 |
 
-Set `ANRL_LOCAL_BACKUP` (absolute path on `/mnt/sdb`) and `ANRL_NFS_BACKUP` (absolute path on `/home`) in `/etc/anrl/backups.env`. Use existing private destinations outside the shared tree. Each tier has its own directory. Full tiers also retain the latest successful point in each of the last 8 represented ISO weeks and 12 represented months, without duplicating overlapping points. Rotation runs only after a successful new publication, using that tier's timestamped verification markers and library ID. Keep milestones outside these directories. The migration backup is never rotated. Budget for complete copies, including a second temporary archive for restore testing; there is no incremental deduplication. Imports are best-effort regular files, not transactional intake. The service does not archive the legacy import directory, cache, logs, secrets, config, or RAGFlow. Keep operational credentials separately.
+Set `ANRL_LOCAL_BACKUP` (absolute path on `/mnt/sdb`) and `ANRL_NFS_BACKUP` (absolute path on `/home`) in `/etc/anrl/backups.env`. Use existing private destinations outside the shared tree. Each tier has its own directory. Full tiers also retain the latest successful point in each of the last 8 represented ISO weeks and 12 represented months, without duplicating overlapping points. Rotation runs only after a successful new publication, using that tier's timestamped verification markers and library ID. Keep milestones outside these directories. The migration backup is never rotated. Budget for complete copies, including a second temporary archive for restore testing; there is no incremental deduplication. Imports are best-effort regular files, not transactional intake. These four tiers do not include the legacy import directory, cache, logs, secrets, config, or RAGFlow (see the search stack above). Keep operational credentials separately.
 
 An hourly point protects registry records only. It may reference files newer than the last full backup. Never blindly overlay it on an older archive. Whole-library recovery depends on a verified full snapshot. No scheduled offline native copy: stopping writers is required for `--include-native`. A full recovery must regenerate native data; previously withdrawn generations need operator review before re-extraction. Keep manual offline milestones where that history matters.
 

@@ -1,0 +1,13 @@
+[Unit]
+Description=Start the search stack again after a backup cut by a reboot
+ConditionPathExists=/var/lib/anrl-backup/stopped
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=@ROOT@/current/venv/bin/python -I @ROOT@/current/ops/ragflow_backup.py --operator @OPERATOR@ --config-dir @CONFIGDIR@ --recover
+StateDirectory=anrl-backup
+
+[Install]
+WantedBy=multi-user.target

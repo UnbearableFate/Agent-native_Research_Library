@@ -83,6 +83,7 @@ else
     "$work"/dist/*.whl
   # From the archive: the checkout may hold untracked files.
   install -D -m 644 "$work/src/scripts/site_guard.py" "$dest/ops/site_guard.py"
+  install -m 644 "$work/src/scripts/ragflow_backup.py" "$dest/ops/ragflow_backup.py"
   install -D -m 755 "$work/src/integrations/install-policy.sh" "$dest/integrations/install-policy.sh"
   install -m 644 "$work/src/integrations/research-library.md" "$dest/integrations/research-library.md"
   cp -r "$work/src/skills" "$dest/skills"
@@ -141,4 +142,15 @@ systemctl --user restart anrl-worker.service anrl-host.service
 for unit in anrl-worker.service anrl-host.service; do
   systemctl --user is-active --quiet "$unit" || die "switched to $rev but $unit is not active"
 done
+# A host that keeps its stack data in directories (stack.env) gets the weekly stack backup. It reads
+# container-owned files, so these are system units run by root.
+if sudo test -f "$(dirname "$config")/stack.env"; then
+  for template in $(git ls-files ops/system); do
+    sed -e "s|@ROOT@|$root|g" -e "s|@CONFIGDIR@|$(dirname "$config")|g" -e "s|@OPERATOR@|$(id -un)|g" \
+      "$template" | sudo install -o root -g root -m 644 /dev/stdin "/etc/systemd/system/${template##*/}"
+  done
+  sudo systemctl daemon-reload
+  sudo systemctl enable --quiet anrl-ragflow-recover.service
+  sudo systemctl enable --quiet --now anrl-ragflow-backup.timer
+fi
 echo "release: $root/current -> $rev; worker and host restarted. Run $root/current/SETUP.pyz on each client as documented in SETUP.md."
