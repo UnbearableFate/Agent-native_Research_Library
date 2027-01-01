@@ -130,6 +130,8 @@ Restore: stop worker and stack, keep the failed directories, and `rsync` only th
 - Acceptance: Elasticsearch and MySQL counts equal; five fixed queries return the same hits at 0.99-1.11 of the old latency; `doctor` unchanged (15 ok, 2 warnings that predate the move), `golden=ok`, min cosine 1.0; a PDF downloaded byte-identical; a throwaway parse completed and was removed.
 - First copy `ragflow/20270101T095929Z` on `/mnt/sdb` (17 G), restored into isolated containers: 50 MySQL tables and the Elasticsearch counts equal, all 2,677 objects readable.
 - Deleted: the five old volumes, `/home/yu/research-library-stack`, `compose/ragflow.env`. The development environments under `services/` were kept. System disk: 19 G free before, 101 G after.
+- Weekly backup: released as c3c94fe and run once by hand at 10:28 UTC (52 s including stop and restart). Point `ragflow/20270101T102934Z` is 19 G, 1.3 G more than the first copy it links to (marked verified so that it rotates). Restored with isolated containers, not a second Compose project: MySQL and Elasticsearch counts and all 2,677 objects as in the first proof, apart from one operation-log row from a test parse. First scheduled run: 2027-01-02 19:00 UTC.
+- Review: pi gpt-6.3-astra, two passes per change. The fixes that followed each second pass (a402035, c3c94fe) were not reviewed again.
 
 ## Restart
 
