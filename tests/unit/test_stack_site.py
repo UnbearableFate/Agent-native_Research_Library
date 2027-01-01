@@ -4,6 +4,7 @@ import os
 import subprocess
 from pathlib import Path
 
+import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -14,12 +15,26 @@ SERVICES = {
     "kvrocks_data": "kvrocks",
     "nats_data": "nats",
 }
+SITE = {
+    "LIB_COMPOSE_PROJECT": "site-project",
+    "RAGFLOW_STACK_DIR": "/srv/stack",
+    "LIB_MODEL_ENV": "/srv/env",
+    "LIB_DATA_DIR": "/srv/data",
+    "LIB_COMPOSE_ENV": "/srv/stack/ragflow.env",
+}
+MARKS = (
+    "es/_state",
+    "mysql/ibdata1",
+    "minio/.minio.sys/format.json",
+    "kvrocks/db/CURRENT",
+    "nats/jetstream",
+)
 
 
 def load(site: Path, **env: str) -> subprocess.CompletedProcess[str]:
     script = (
         f'set -euo pipefail; source "{ROOT}/scripts/site.sh"; anrl_site_settings; '
-        'echo "${RAGFLOW_STACK_DIR-unset}|${LIB_DATA_DIR-unset}"'
+        'echo "${LIB_COMPOSE_PROJECT-unset}|${LIB_DATA_DIR-unset}"'
     )
     return subprocess.run(
         ["bash", "-c", script],
@@ -29,20 +44,92 @@ def load(site: Path, **env: str) -> subprocess.CompletedProcess[str]:
     )
 
 
-def test_site_settings_fill_only_what_the_environment_leaves_unset(tmp_path):
-    site = tmp_path / "stack.env"
-    site.write_text("# host\n\nRAGFLOW_STACK_DIR=/srv/stack\nLIB_DATA_DIR=/srv/data")
-    assert load(site).stdout == "/srv/stack|/srv/data\n"
-    assert load(site, LIB_DATA_DIR="/scratch").stdout == "/srv/stack|/scratch\n"
+def write_site(path: Path, values: dict[str, str]) -> Path:
+    path.write_text("# host\n\n" + "\n".join(f"{k}={v}" for k, v in values.items()))
+    return path
+
+
+def test_site_settings_apply_whole(tmp_path):
+    site = write_site(tmp_path / "stack.env", SITE)
+    assert load(site).stdout == "site-project|/srv/data\n"
+    assert load(site, LIB_DATA_DIR="/srv/data").returncode == 0
     assert load(tmp_path / "absent").stdout == "unset|unset\n"
-    assert load(Path(os.devnull)).stdout == "unset|unset\n"
+    assert load(Path(os.devnull), LIB_DATA_DIR="/x").stdout == "unset|/x\n"
 
 
-def test_site_settings_refuse_an_unknown_key(tmp_path):
-    site = tmp_path / "stack.env"
-    site.write_text("LIB_DATA_DRI=/srv/data\n")
-    result = load(site)
-    assert result.returncode == 2 and "LIB_DATA_DRI" in result.stderr
+@pytest.mark.parametrize(
+    "env", [{"LIB_COMPOSE_PROJECT": "other"}, {"LIB_DATA_DIR": ""}, {"LIB_DATA_DIR": "/scratch"}]
+)
+def test_the_environment_cannot_contradict_the_site(tmp_path, env):
+    result = load(write_site(tmp_path / "stack.env", SITE), **env)
+    assert result.returncode == 2 and "differs from" in result.stderr
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        {k: v for k, v in SITE.items() if k != "LIB_DATA_DIR"},
+        SITE | {"LIB_DATA_DIR": ""},
+        SITE | {"LIB_DATA_DRI": "/x"},
+    ],
+)
+def test_an_incomplete_or_unknown_site_setting_is_refused(tmp_path, values):
+    assert load(write_site(tmp_path / "stack.env", values)).returncode == 2
+
+
+def up(tmp_path: Path, data: Path | None, dir_volume_exists: bool = False, **env: str):
+    """Run `stack.sh up` against a stand-in docker; return the result and what docker was asked."""
+    log = tmp_path / "docker.log"
+    docker = tmp_path / "bin/docker"
+    docker.parent.mkdir(exist_ok=True)
+    found = 0 if dir_volume_exists else 1
+    docker.write_text(
+        f'#!/bin/sh\necho "$@" >> "{log}"\n[ "$1 $2" = "volume inspect" ] && exit {found}\nexit 0\n'
+    )
+    docker.chmod(0o755)
+    (tmp_path / "stack/ragflow/docker").mkdir(parents=True, exist_ok=True)
+    for service in ("embedding", "mineru"):
+        (tmp_path / "env" / service / "lib/python3.13/site-packages").mkdir(
+            parents=True, exist_ok=True
+        )
+    (tmp_path / "ragflow.env").write_text("")
+    result = subprocess.run(
+        ["bash", str(ROOT / "scripts/stack.sh"), "up"],
+        env={
+            "PATH": f"{docker.parent}:{os.environ['PATH']}",
+            "HOME": str(tmp_path),
+            "ANRL_STACK_ENV": os.devnull,
+            "LIB_ACCELERATOR": "nvidia",
+            "RAGFLOW_STACK_DIR": str(tmp_path / "stack"),
+            "LIB_MODEL_ENV": str(tmp_path / "env"),
+            "LIB_COMPOSE_ENV": str(tmp_path / "ragflow.env"),
+            **({"LIB_DATA_DIR": str(data)} if data else {}),
+            **env,
+        },
+        capture_output=True,
+        text=True,
+    )
+    return result, log.read_text() if log.exists() else ""
+
+
+def test_start_requires_the_data_of_every_service(tmp_path):
+    data = tmp_path / "data"
+    for mark in MARKS[:-1]:
+        (data / mark).parent.mkdir(parents=True, exist_ok=True)
+        (data / mark).touch()
+    result, asked = up(tmp_path, data)
+    assert result.returncode == 2 and MARKS[-1] in result.stderr and " up " not in asked
+    result, asked = up(tmp_path, data, LIB_DATA_NEW="1")
+    assert result.returncode == 0 and "docker-compose.data-dir.yml up -d" in asked
+    (data / MARKS[-1]).mkdir(parents=True)
+    assert up(tmp_path, data)[0].returncode == 0
+
+
+def test_a_project_with_data_directories_never_starts_on_plain_volumes(tmp_path):
+    result, asked = up(tmp_path, None, dir_volume_exists=True)
+    assert result.returncode == 2 and "set LIB_DATA_DIR" in result.stderr and " up " not in asked
+    result, asked = up(tmp_path, None)
+    assert result.returncode == 0 and "data-dir" not in asked
 
 
 def test_data_dir_volumes_are_new_binds_below_the_data_dir():

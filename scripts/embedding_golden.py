@@ -25,7 +25,8 @@ from agent_native_research_library.embedding.model import GOLDEN_INPUTS
 
 
 def main() -> int:
-    load_env_file(Path("/etc/anrl/stack.env"))  # where this host keeps the stack
+    # Where this host keeps the stack; the same file selection as scripts/site.sh.
+    load_env_file(Path(os.environ.get("ANRL_STACK_ENV") or "/etc/anrl/stack.env"))
     stack = os.environ.get("RAGFLOW_STACK_DIR", "~/research-library-stack")
     ap = argparse.ArgumentParser()
     ap.add_argument("--url", default="http://127.0.0.1:8610")

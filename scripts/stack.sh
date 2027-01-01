@@ -3,6 +3,7 @@
 #   scripts/stack.sh init|freeze-embedding|up|down|ps|logs [service]|config
 # Env: RAGFLOW_STACK_DIR (default ~/research-library-stack; holds the pinned vendor checkout ragflow/)
 #      LIB_DATA_DIR (unset: Docker volumes; set: data in its es/ mysql/ minio/ kvrocks/ nats/)
+#      LIB_DATA_NEW=1 only for the first start of a new stack with empty data directories
 # A host keeps these in /etc/anrl/stack.env (see scripts/site.sh).
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -105,9 +106,24 @@ fi
 LIB_EMBED_SITE=$(site_dir "$embed")
 LIB_MINERU_SITE=$(site_dir "$mineru")
 export LIB_EMBED_SITE LIB_MINERU_SITE
+# An empty or wrong data directory would be initialised as a new database, and a project whose
+# data lives in directories must not fall back to fresh Docker volumes.
+guard_data() {
+  local project=${LIB_COMPOSE_PROJECT:-research-library-ragflow} mark
+  if [[ -z ${LIB_DATA_DIR:-} ]]; then
+    if "$here/scripts/docker.sh" volume inspect "${project}_mysql_dir" >/dev/null 2>&1; then
+      echo "$project keeps its data in directories: set LIB_DATA_DIR" >&2; return 2
+    fi
+  elif [[ ${LIB_DATA_NEW:-0} != 1 ]]; then
+    for mark in es/_state mysql/ibdata1 minio/.minio.sys/format.json kvrocks/db/CURRENT nats/jetstream; do
+      [[ -e $LIB_DATA_DIR/$mark ]] || {
+        echo "No $mark below $LIB_DATA_DIR (LIB_DATA_NEW=1 only for a new stack)" >&2; return 2; }
+    done
+  fi
+}
 cmd="${1:-ps}"; shift || true
 case "$cmd" in
-  up)     "${dc[@]}" up -d "$@" ;;
+  up)     guard_data; "${dc[@]}" up -d "$@" ;;
   down)   "${dc[@]}" down "$@" ;;
   ps)     "${dc[@]}" ps "$@" ;;
   logs)   "${dc[@]}" logs --tail=200 "$@" ;;

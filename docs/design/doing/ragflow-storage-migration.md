@@ -61,7 +61,7 @@ Data to move: about 17 G instead of 80 G.
 ## Repository changes
 
 1. `compose/docker-compose.data-dir.yml`: the five volumes under new names, each a `local` driver bind of `${LIB_DATA_DIR}/<service>`. New names keep Compose from touching the old volumes. A missing directory makes the mount, and so the container start, fail.
-2. `scripts/stack.sh` and `scripts/download_models.sh`: read `/etc/anrl/stack.env` (root-owned) when present: `RAGFLOW_STACK_DIR`, `LIB_MODEL_ENV`, `LIB_DATA_DIR`, `LIB_COMPOSE_ENV`. `stack.sh` adds the override when `LIB_DATA_DIR` is set, and `scripts/docker.sh` forwards it.
+2. `scripts/stack.sh` and `scripts/download_models.sh`: read `/etc/anrl/stack.env` (root-owned) when present. It names one Compose project and all its paths (`LIB_COMPOSE_PROJECT`, `RAGFLOW_STACK_DIR`, `LIB_MODEL_ENV`, `LIB_DATA_DIR`, `LIB_COMPOSE_ENV`); the environment may not contradict it. `stack.sh up` refuses data directories without each service's data, and refuses plain volumes for a project that keeps its data in directories.
 3. Weekly backup script, system service and timer, installed by `deploy --publish`, with tests.
 4. Update `docs/fern01-reliability.md` and record the execution here.
 
@@ -81,28 +81,32 @@ A reviewer of the other model family (pi, per `AGENTS.md`) reviews changes 1–2
 
 ### Cutover (search and ingestion stopped)
 
-1. Stop `anrl-worker.service`; confirm no lease or parse is in flight.
-2. `scripts/stack.sh down`. **Never pass `-v`: it deletes volumes.**
-3. Final `rsync --delete`, then a `--checksum` dry run that must report no difference.
-4. Install `/etc/anrl/stack.env`; `scripts/stack.sh up`. Keep the worker stopped.
+1. Stop **and disable** `anrl-worker.service`. Wait until no job is leased and no parse is running. Submissions from other clients only queue.
+2. Take the authoritative baseline now: counts, queue, query results. Re-run the image census; every 16-hex object must be an image.
+3. `scripts/stack.sh down`. **Never pass `-v`: it deletes volumes.**
+4. Final `rsync --checksum --delete`. Then `rsync --checksum --dry-run --itemize-changes --delete` with the same options and exclusions: it must exit 0 **and print nothing**, for all five. A silent dry run without itemizing is not a comparison.
+5. Install `/etc/anrl/stack.env`; `scripts/stack.sh up`. Check each container's volume name, its device and the filesystem it is on. Keep the worker stopped.
 
-### Acceptance (all must pass before the worker starts)
+### Acceptance (all must pass)
 
 - Containers are healthy and their mounts are under `/mnt/sda`.
-- Document and chunk counts equal the baseline; all 2,677 PDFs are present.
-- `doctor` passes, including the golden-vector check.
+- Document and chunk counts equal the baseline.
+- `doctor` passes with `embedding_runtime` reporting `golden=ok`.
 - The fixed queries return the same top results; median latency at most 1.5 times the baseline (proposed threshold).
 - One PDF downloads through the RAGFlow API.
 - One throwaway PDF parses in a temporary dataset, which is then deleted.
 
-Rollback, possible only until the cleanup below: `stack.sh down`, remove `/etc/anrl/stack.env`, `stack.sh up`. The stopped worker guarantees that nothing written after cutover is lost.
+### First copy, deletion gate and cleanup
 
-### First copy and cleanup
+1. Check both disks by UUID. `stack.sh down`; copy the five directories under `ragflow/` (not Docker's mountpoints), the stack directory, `/etc/anrl`, `secrets.env` and an SQLite online backup of the acquisition ledger to a dated directory under `/mnt/sdb/shared/yu/research-library/ragflow/` (mode 0700). Compare with the itemized checksum dry run before restarting.
+2. `stack.sh up`; run `doctor` and check the mounts again. This also tests a restart from the new paths.
+3. Prove the copy restores: from a scratch copy of that point, start MySQL, Elasticsearch and MinIO alone, without network, and compare document, chunk and PDF counts. Remove them.
+4. **Irreversible, only after 1–3 pass:** confirm no container uses the five old volumes, `docker volume rm` them by name (never `prune`), and delete `/home/yu/research-library-stack` and `compose/ragflow.env`.
+5. Enable and start the worker. Check `df`: the system disk should have about 99 G free.
 
-1. `stack.sh down`; copy the new data, stack and configuration to a dated directory under `/mnt/sdb/shared/yu/research-library/ragflow/` (mode 0700); `stack.sh up`; run `doctor` again. This also tests a restart from the new paths.
-2. Start the worker.
-3. **Irreversible:** `docker volume rm` the five old volumes by name (never `prune`), and delete `/home/yu/research-library-stack` and `compose/ragflow.env`.
-4. Check `df`: the system disk should have about 99 G free.
+### Rollback
+
+Simple rollback ends with the first production write after cutover, that is when the worker starts, and needs the old volumes. `stack.sh down`; remove `/etc/anrl/stack.env`; `docker volume rm` the five `*_dir` volumes (their directories keep their files); `stack.sh up`.
 
 ## Weekly backup
 
@@ -111,8 +115,8 @@ A root system timer, Saturday 19:00 UTC (Sunday 04:00 JST), persistent. Root is 
 1. Check both disks by UUID (`/etc/anrl/storage.json`).
 2. Stop the worker, then the stack. Both are restarted on every exit path, including failure.
 3. Remove preview images by the removal rule.
-4. Copy with `rsync --link-dest` to a pending directory: RAGFlow data, stack directory (passwords, golden vectors), `/etc/anrl`, `secrets.env`, and an SQLite online backup of the acquisition ledger.
-5. Start the stack and worker, run `doctor`, publish the point by rename, keep the latest 4.
+4. Copy with `rsync --checksum --link-dest` to a pending directory: RAGFlow data, stack directory (passwords, golden vectors), `/etc/anrl`, `secrets.env`, and an SQLite online backup of the acquisition ledger.
+5. Compare the pending point with its sources (itemized checksum dry run), start the stack and worker, run `doctor`, publish the point by rename, keep the latest 4.
 
 Not copied to NFS: the index can be rebuilt from the archive, which the existing tiers do protect. The existing registry and archive tiers are unchanged.
 
