@@ -317,13 +317,17 @@ def test_recovery_reads_the_state_folder_from_the_settings(make_site, tmp_path, 
     etc = tmp_path / "etc"
     args = ["job", "--operator", "me", "--recover", "--config", f"{etc}/config.yaml"]
     monkeypatch.setattr("sys.argv", [*args, "--backups-env", f"{etc}/backups.env"])
-    site = backup_job.Site
-    monkeypatch.setattr(backup_job, "Site", lambda *a: site(*a, run=host, pause=0))
+    services = backup_job.Services
+    monkeypatch.setattr(backup_job, "Services", lambda *a: services(*a, run=host, pause=0))
+    for name in ("storage.json", "config.yaml"):  # only a backup needs them
+        (etc / name).unlink()
     monkeypatch.setattr(backup_job.signal, "signal", lambda *_: None)
     old = os.umask(0o077)
     try:
         assert backup_job.main() == 0
         assert running(host) and host.worker == "active" and not (state / "stopped").exists()
+        (etc / "stack.env").unlink()
+        assert backup_job.main() == 0  # nothing to start: a boot needs no settings
         state.chmod(0o770)
         with pytest.raises(RuntimeError, match="Others can write"):
             backup_job.main()

@@ -5,7 +5,8 @@ import os
 import shutil
 import sqlite3
 from collections import Counter
-from contextlib import ExitStack, closing
+from collections.abc import Iterator
+from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
 
 from ..autonomy import require
@@ -95,52 +96,102 @@ def upgrade_ledger(lib: Library, expected: str) -> dict[str, object]:
     return dict(format=ledger.FORMAT, denials=denials)
 
 
-def copy_store(lib: Library, home: Path) -> bool:
-    """For ``relocate``, which has marked the registry as moving: copy the ledger and the staged
-    originals into ``home``, the library's next one. Whoever wrote to the ledger before the mark has
-    finished once this has its lock, and later writers find the mark (``ledger._check``). Lock files
-    and unfinished downloads stay behind. False without a ledger."""
-    root = policy.root(lib)
-    if not os.path.lexists(root):
+def _has_store(lib: Library) -> bool:
+    try:
+        policy.root(lib).lstat()
+    except FileNotFoundError:  # any other error must not pass for a library without a ledger
         return False
-    target = home / root.name
-    with ExitStack() as locks, ledger.transaction(lib, moving=True) as c:
-        try:
-            _stop_hosts(lib, c, locks)
-        except LibraryError as exc:
-            if exc.code != "busy":
-                raise
-            raise LibraryError(
-                "host_running", "a delivery host is running: stop every member's anrl-host first"
-            ) from None
-        if c.execute("SELECT 1 FROM grants WHERE ended=0").fetchone():
-            raise LibraryError(
-                "live_grant", "an agent of a managed task is not accounted for: finish it first"
-            )
-        require(c.execute("PRAGMA integrity_check").fetchone()[0] == "ok", "damaged_ledger")
-        for folder in (target, target / "staging"):
-            data_dir(folder, home)
-        source = (root / "ledger.sqlite").as_uri() + "?mode=ro"
-        with closing(sqlite3.connect(source, uri=True)) as db:
-            copy_registry(db, target / "ledger.sqlite")
-        data_file(target / "ledger.sqlite", 0o600)
-        for path in sorted((root / "staging").iterdir()):
-            if path.suffix == ".part":
-                continue
-            copied = target / "staging" / path.name
-            try:
-                shutil.copyfile(path, copied, follow_symlinks=False)
-                same = not copied.is_symlink() and hash_file(copied) == hash_file(path)
-            except PermissionError:
-                raise LibraryError(
-                    "copy_failed",
-                    f"{path} is another member's: run their anrl-host and the worker until it is "
-                    "archived, then stop both and move the library",
-                ) from None
-            if not same:
-                raise LibraryError("copy_failed", f"staged original differs after copying: {path}")
-            data_file(copied, 0o400)  # the members' hosts read it, whoever moved the library
     return True
+
+
+def _no_agents(c: sqlite3.Connection) -> None:
+    if c.execute("SELECT 1 FROM grants WHERE ended=0").fetchone():
+        raise LibraryError(
+            "live_grant", "an agent of a managed task is not accounted for: finish it first"
+        )
+
+
+@contextmanager
+def hosts_stopped(lib: Library) -> Iterator[None]:
+    """For ``relocate``: refuse while a member's delivery host or an agent works, before anything is
+    copied, and let no host start until the library has moved."""
+    if not _has_store(lib):
+        yield
+        return
+    with ExitStack() as locks:
+        with ledger.transaction(lib, moving=True) as c:
+            try:
+                _stop_hosts(lib, c, locks)
+            except LibraryError as exc:
+                if exc.code != "busy":
+                    raise
+                raise LibraryError(
+                    "host_running", "a delivery host is running: stop every member's anrl-host"
+                ) from None
+            _no_agents(c)
+            require(c.execute("PRAGMA integrity_check").fetchone()[0] == "ok", "damaged_ledger")
+        yield
+
+
+@contextmanager
+def closing_store(lib: Library, new: Path) -> Iterator[sqlite3.Connection | None]:
+    """Hold the ledger's lock while ``relocate`` copies the ledger, publishes ``new`` and marks the
+    registry as moved. Then close this ledger to every program, also to one of an older release that
+    does not look for that mark. None without a ledger."""
+    if not _has_store(lib):
+        yield None
+        return
+    with ledger.transaction(lib, moving=True) as c:
+        _no_agents(c)
+        yield c
+        c.execute("UPDATE installation SET library=?", (f"moved to {new}",))
+
+
+def copy_store(lib: Library, c: sqlite3.Connection, home: Path) -> list[str]:
+    """Copy the ledger, which ``c`` has locked, and the staged originals into ``home``, the library's
+    next one. Lock files and unfinished downloads stay behind. Returns the verified originals that
+    the intake still needs and that were missing or damaged here already."""
+    root = policy.root(lib)
+    target = home / root.name
+    for folder in (target, target / "staging"):
+        data_dir(folder, home)
+    with closing(sqlite3.connect((root / "ledger.sqlite").as_uri() + "?mode=ro", uri=True)) as db:
+        copy_registry(db, target / "ledger.sqlite")
+    data_file(target / "ledger.sqlite", 0o600)
+    held = {}
+    for path in sorted((root / "staging").iterdir()):
+        if path.suffix == ".part":
+            continue
+        copied = target / "staging" / path.name
+        try:
+            shutil.copyfile(path, copied, follow_symlinks=False)
+            held[path.name] = "" if copied.is_symlink() else hash_file(copied)
+            same = held[path.name] == hash_file(path)
+        except PermissionError:
+            raise LibraryError(
+                "copy_failed", f"{path} is private: its owner must `chmod g+r` it before the move"
+            ) from None
+        if not same:
+            raise LibraryError("copy_failed", f"staged original differs after copying: {path}")
+        data_file(copied, 0o400)  # the members' hosts read it, whoever moved the library
+    return [
+        path.name
+        for run, key, digest in c.execute(
+            "SELECT run,id,hash FROM works WHERE state='verified' AND intake='pending'"
+        )
+        if held.get((path := transfer.stage(lib, run, key)).name) != digest
+    ]
+
+
+def check_store(lib: Library, home: Path) -> None:
+    """Refuse ``home`` as the finished copy of this library unless it has the ledger too."""
+    if not _has_store(lib):
+        return
+    path = home / policy.root(lib).name / "ledger.sqlite"
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as c:
+        require(c.execute("PRAGMA quick_check(1)").fetchone()[0] == "ok", "damaged_ledger")
+        rows = c.execute("SELECT library,format FROM installation").fetchall()
+    require(rows == [(lib.registry.library_id(), ledger.FORMAT)], "wrong_installation")
 
 
 def reopen_prefill(lib: Library, run: str, reason: str) -> None:

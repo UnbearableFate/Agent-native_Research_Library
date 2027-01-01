@@ -8,6 +8,7 @@ rebuilt from it at any time (``reindex``). Backups never include secrets.
 from __future__ import annotations
 
 import contextlib
+import fcntl
 import json
 import os
 import re
@@ -20,7 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from . import text_index
-from .acquisition.maintenance import copy_store
+from .acquisition.maintenance import check_store, closing_store, copy_store, hosts_stopped
 from .config import Config
 from .library import MOVED_TO_FILE, Library, LibraryError, unix_uid
 from .ragflow import RagflowError
@@ -51,6 +52,7 @@ from .survey_intake import INBOX, _inbox
 MANIFEST = "manifest.json"
 # The folders of a library that ``relocate`` copies.
 MOVED = ("archive", "metadata", "native", "acquisition-v2")
+MOVE_LOCK = ".relocate.lock"
 
 
 def _originals(c: sqlite3.Connection) -> list[tuple[str, str | None]]:
@@ -546,44 +548,70 @@ def private_stores(home: Path) -> list[str]:
     ]
 
 
+@contextlib.contextmanager
+def _only_move(home: Path) -> Iterator[None]:
+    """The mark of a move does not tell whether the command that set it still runs: this does."""
+    with (home / MOVE_LOCK).open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise LibraryError("busy", "another relocate of this library is running") from None
+        yield
+
+
 def relocate(lib: Library, new_home: Path, *, cancel: bool = False) -> dict[str, Any]:
     """Move this library to an empty ``new_home`` (ADR 0011 D9).
 
-    1. Mark the registry as moving, in the same transaction that checks that no worker holds a
-       lease (refused otherwise: stop the worker first). From then on every write to this
-       registry, by any process, fails with ``library_moved``.
-    2. Copy into a temporary sibling of ``new_home``: the acquisition ledger with its staged
-       originals (refused while a delivery host runs; the ledger of a marked library takes no more
-       writes either), the registry through SQLite's backup API, the archive (each copied PDF
-       checked against its digest), the metadata, the native text. Repoint the stored PDF paths
-       and clear the marks in the copy; rename it into place.
-    3. Mark this registry as moved to ``new_home``.
+    1. Refuse while a worker holds a lease, a delivery host runs or an agent of a managed task is
+       not accounted for. Mark the registry as moving: from then on every write to this registry
+       and its acquisition ledger, by any process, fails with ``library_moved``.
+    2. Copy into a temporary sibling of ``new_home``: the registry through SQLite's backup API, the
+       archive (each copied PDF checked against its digest), the metadata, the native text. Repoint
+       the stored PDF paths and clear the marks in the copy. Last, and under the ledger's lock until
+       the end, copy the ledger with its staged originals. Flush all of it, then rename it into
+       place: this is the move.
+    3. Mark this registry as moved to ``new_home`` and close the ledger.
 
-    On failure the copy is removed and the moving mark cleared. The config file is not edited and
-    the old home is not deleted; the RAGFlow dataset stays where it is (the library id moves with
-    the registry). Running it again with the same target resumes an interrupted move, also one that
-    stopped after the copy was in place. ``cancel`` clears the mark of an interrupted move whose
-    copy is not complete."""
-    reg = lib.registry
+    A failure before the rename removes the copy and clears the mark. From the rename on the old home
+    stays closed; running it again with the same target finishes the move, and resumes one that was
+    interrupted earlier. The config file is not edited and the old home is not deleted; the RAGFlow
+    dataset stays where it is (the library id moves with the registry). ``cancel`` clears the mark of
+    an interrupted move that has no copy in place."""
     old = lib.cfg.home.resolve()
-    retired = [name for name in private_stores(old) if name != "acquisition-v2"]
-    if not cancel and retired:
+    with _only_move(old):
+        if cancel:
+            return _cancel_move(lib, old)
+        return _relocate(lib, old, new_home.expanduser().resolve())
+
+
+def _cancel_move(lib: Library, old: Path) -> dict[str, Any]:
+    mark = lib.registry.relocation()
+    if mark is None or mark["state"] != "moving":
+        raise LibraryError("invalid_state", "no relocation of this library is in progress")
+    target = Path(mark["target"])
+    if not target.parent.is_dir():
+        raise LibraryError(
+            "invalid_state",
+            f"{target.parent} is not there, so a complete copy at {target} cannot be ruled out: "
+            "mount its disk, or create the directory if it is gone for good",
+        )
+    if _finished_copy(lib, target, old):
+        raise LibraryError(
+            "invalid_state",
+            f"the copy at {target} is complete: run relocate {target} again "
+            "to finish the move, or delete that directory first to cancel it",
+        )
+    lib.registry.set_meta("moving_to", None, allow_moving=True)
+    return {"cancelled": mark["target"], "home": str(old)}
+
+
+def _relocate(lib: Library, old: Path, new: Path) -> dict[str, Any]:
+    reg = lib.registry
+    if retired := [name for name in private_stores(old) if name not in MOVED]:
         raise LibraryError(
             "private_state", f"{old} holds stores of a retired release: {', '.join(retired)}"
         )
     mark = reg.relocation()
-    if cancel:
-        if mark is None or mark["state"] != "moving":
-            raise LibraryError("invalid_state", "no relocation of this library is in progress")
-        if _finished_copy(Path(mark["target"]), old, reg.library_id()):
-            raise LibraryError(
-                "invalid_state",
-                f"the copy at {mark['target']} is complete: run relocate {mark['target']} again "
-                "to finish the move, or delete that directory first to cancel it",
-            )
-        reg.set_meta("moving_to", None, allow_moving=True)
-        return {"cancelled": mark["target"], "home": str(old)}
-    new = new_home.expanduser().resolve()
     if mark is not None and mark["state"] == "moved":
         raise LibraryError("library_moved", f"this library was already moved to {mark['target']}")
     if mark is not None and mark["target"] != str(new):
@@ -594,108 +622,173 @@ def relocate(lib: Library, new_home: Path, *, cancel: bool = False) -> dict[str,
         )
     if new == old or new.is_relative_to(old) or old.is_relative_to(new):
         raise LibraryError("invalid_argument", f"{new} must lie outside the current home {old}")
-    if mark is not None and _finished_copy(new, old, reg.library_id()):
-        return _finish_relocation(lib, old, new, None)  # stopped after the rename: just mark
+    if mark is not None and _finished_copy(lib, new, old):  # stopped after the rename
+        with closing_store(lib, new):
+            return _finish_relocation(lib, old, new)
     if new.exists():
         if not new.is_dir() or any(new.iterdir()):
             raise LibraryError("not_empty", f"{new} exists and is not empty")
         check_home(new)
-    with reg.write(allow_moving=True) as c:
-        if _relocation(c) != mark:  # another relocate marked it since we looked
-            raise LibraryError(
-                "invalid_state", "another relocation of this library started; run relocate again"
-            )
-        _require_idle(c)
-        _set_meta(c, "moving_to", str(new))
+    elif shared(old) and not new.parent.is_dir():
+        raise LibraryError(
+            "invalid_argument", f"create {new.parent} first, so that the whole team can reach it"
+        )
     tmp = new.parent / f".{new.name}.relocating"
-    try:
-        new.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        shutil.rmtree(tmp, ignore_errors=True)
-        tmp.mkdir(mode=0o700)
-        _keep_team(tmp, old, new, old)
-        copy_store(lib, tmp)
-        before = verify_archive(lib)  # damage already in the source is carried over and reported
-        damaged = set(before["missing"]) | set(before["corrupt"])
-        reg.backup_to(tmp / "registry.sqlite3")
-        for sub in ("archive", "metadata"):
-            if (old / sub).is_dir():
-                shutil.copytree(
-                    old / sub,
-                    tmp / sub,
-                    ignore=shutil.ignore_patterns(".capture-*", ".publish.lock"),
-                )
-        _copy_native(lib.cfg.native_dir, tmp / "native")
-        with contextlib.closing(sqlite3.connect(tmp / "registry.sqlite3")) as con:
-            after = _check_files(tmp, _originals(con))
-            if bad := sorted({*after["missing"], *after["corrupt"]} - damaged):
+    with hosts_stopped(lib):
+        with reg.write(allow_moving=True, durable=True) as c:
+            if _relocation(c) != mark:  # another relocate marked it since we looked
                 raise LibraryError(
-                    "copy_failed", f"{len(bad)} archived files differ after copying: {bad[:3]}"
+                    "invalid_state",
+                    "another relocation of this library started; run relocate again",
                 )
-            con.execute("DELETE FROM library_meta WHERE key IN ('moving_to','moved_to')")
-            _set_meta(con, "relocated_from", str(old))
-            con.commit()
-        _repoint_paths(tmp / "registry.sqlite3", new)
-        data_file(tmp / "registry.sqlite3", 0o600)  # open to the team, whoever opens it first
-        if new.exists():
-            new.rmdir()  # empty, checked above
-        os.replace(tmp, new)
-    except BaseException:
-        shutil.rmtree(tmp, ignore_errors=True)
-        with contextlib.suppress(Exception):
-            reg.set_meta("moving_to", None, allow_moving=True)
-        raise
-    return _finish_relocation(lib, old, new, sorted(damaged))
+            _require_idle(c)
+            _set_meta(c, "moving_to", str(new))
+        try:
+            damaged = _copy_library(lib, old, new, tmp)
+            with closing_store(lib, new) as c:
+                staged = copy_store(lib, c, tmp) if c else []
+                _fsync_tree(tmp / "acquisition-v2")
+                _fsync_path(tmp)
+                if new.exists():
+                    new.rmdir()  # empty, checked above
+                os.replace(tmp, new)
+                _fsync_path(new.parent)
+                return _finish_relocation(lib, old, new, damaged, staged)
+        except BaseException as exc:
+            # An error of this check leaves the old home closed as well.
+            if _finished_copy(lib, new, old):
+                if not isinstance(exc, Exception):
+                    raise
+                raise LibraryError(
+                    "unfinished_move",
+                    f"the library is at {new} now, but closing the old home failed ({exc}): run "
+                    f"relocate {new} again",
+                ) from exc
+            shutil.rmtree(tmp, ignore_errors=True)
+            with contextlib.suppress(Exception):
+                reg.set_meta("moving_to", None, allow_moving=True)
+            raise
 
 
-def _finished_copy(new: Path, old: Path, library_id: str) -> bool:
+def _copy_library(lib: Library, old: Path, new: Path, tmp: Path) -> list[str]:
+    """Everything but the acquisition ledger, on the disk. Returns the damage that was there."""
+    new.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    shutil.rmtree(tmp, ignore_errors=True)
+    tmp.mkdir(mode=0o700)
+    _keep_team(tmp, old, new, old)
+    before = verify_archive(lib)  # damage already in the source is carried over and reported
+    damaged = set(before["missing"]) | set(before["corrupt"])
+    lib.registry.backup_to(tmp / "registry.sqlite3")
+    for sub in ("archive", "metadata"):
+        if (old / sub).is_dir():
+            shutil.copytree(
+                old / sub,
+                tmp / sub,
+                ignore=shutil.ignore_patterns(".capture-*", ".publish.lock"),
+            )
+    _copy_native(lib.cfg.native_dir, tmp / "native")
+    with contextlib.closing(sqlite3.connect(tmp / "registry.sqlite3")) as con:
+        after = _check_files(tmp, _originals(con))
+        if bad := sorted({*after["missing"], *after["corrupt"]} - damaged):
+            raise LibraryError(
+                "copy_failed", f"{len(bad)} archived files differ after copying: {bad[:3]}"
+            )
+        con.execute("DELETE FROM library_meta WHERE key IN ('moving_to','moved_to')")
+        _set_meta(con, "relocated_from", str(old))
+        con.commit()
+    _repoint_paths(tmp / "registry.sqlite3", new)
+    data_file(tmp / "registry.sqlite3", 0o600)  # open to the team, whoever opens it first
+    _fsync_tree(tmp)
+    return sorted(damaged)
+
+
+def _fsync_tree(root: Path) -> None:
+    if root.is_dir():
+        for path in (root, *root.rglob("*")):
+            if not path.is_symlink():
+                _fsync_path(path)
+
+
+def _finished_copy(lib: Library, new: Path, old: Path) -> bool:
     """Whether ``new`` holds the complete copy of this library that ``relocate`` renames into place
-    last: same library id, moved from ``old``, no marks."""
+    last: same library id, moved from ``old``, no marks, and the ledger if there is one. An error
+    where that cannot be told: reopening the old home could then leave two writable libraries."""
     db = new / "registry.sqlite3"
-    if not db.is_file():
-        return False
     try:
-        with contextlib.closing(sqlite3.connect(f"file:{db}?mode=ro", uri=True)) as con:
+        db.lstat()
+        with contextlib.closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as con:
             meta = dict(con.execute("SELECT key, value FROM library_meta").fetchall())
-    except sqlite3.Error:
+        if (
+            meta.get("library_id") != lib.registry.library_id()
+            or meta.get("relocated_from") != str(old)
+            or {"moving_to", "moved_to"} & meta.keys()
+        ):
+            return False
+        check_store(lib, new)
+    except (FileNotFoundError, NotADirectoryError):
         return False
-    return (
-        meta.get("library_id") == library_id
-        and meta.get("relocated_from") == str(old)
-        and not {"moving_to", "moved_to"} & meta.keys()
-    )
+    except (OSError, sqlite3.Error, LibraryError) as exc:
+        raise LibraryError(
+            "invalid_state",
+            f"cannot tell whether {new} holds the complete library ({exc}): the old home stays "
+            "closed. Make it readable, or delete it to copy again or cancel",
+        ) from exc
+    return True
+
+
+def _import_changes(lib: Library, old: Path, new: Path) -> list[str]:
+    """What to do about the import directories inside the old home."""
+    changes, later = [], []
+    before = [folder.expanduser().resolve() for folder in lib.cfg.library.import_dirs]
+    for given in before:
+        inside = given.is_relative_to(old) and given != old
+        if inside and given.relative_to(old).parts[0] in MOVED:
+            later.append(new / given.relative_to(old))
+            changes.append(f"library.import_dirs: {later[-1]} for {given}")
+            continue
+        later.append(given)
+        if inside:
+            changes.append(f"library.import_dirs: {given} was not moved: keep it or move it")
+    staging = Path("acquisition-v2/staging")
+    if any((old / staging).is_relative_to(d) for d in before) and not any(
+        (new / staging).is_relative_to(d) for d in later
+    ):
+        changes.append(f"library.import_dirs: add {new / staging}")
+    return changes
 
 
 def _finish_relocation(
-    lib: Library, old: Path, new: Path, damaged: list[str] | None
+    lib: Library,
+    old: Path,
+    new: Path,
+    damaged: list[str] | None = None,
+    staged: list[str] | None = None,
 ) -> dict[str, Any]:
-    """Mark this registry as moved to ``new`` (whose copy is in place) and say what to do next.
-    ``damaged`` is None when a re-run only finished an earlier move."""
+    """Say what to do next and mark this registry as moved to ``new``, whose copy is in place. The
+    mark comes last, so that a run that fails here can be repeated. ``damaged`` is None when a re-run
+    only finishes an earlier move."""
     reg = lib.registry
-    with reg.write(allow_moving=True) as c:
-        _set_meta(c, "moved_to", str(new))
-        c.execute("DELETE FROM library_meta WHERE key='moving_to'")
-    (old / MOVED_TO_FILE).write_text(f"{new}\n", encoding="utf-8")  # outlives the old registry
-    copy = f"file:{new / 'registry.sqlite3'}?mode=ro"
+    copy = (new / "registry.sqlite3").as_uri() + "?mode=ro"
     with contextlib.closing(sqlite3.connect(copy, uri=True)) as con:
         archived = con.execute(
             "SELECT COUNT(DISTINCT digest) FROM versions WHERE digest IS NOT NULL"
         ).fetchone()[0]
     left = sorted(
-        p.name for p in old.iterdir() if p.name not in (*MOVED, "registry.sqlite3", MOVED_TO_FILE)
+        p.name
+        for p in old.iterdir()
+        if p.name not in (*MOVED, "registry.sqlite3", MOVED_TO_FILE, MOVE_LOCK)
     )
     cfg_file = lib.cfg.config_file
-    change = [f"library.home: {new}"]
-    for folder in lib.cfg.library.import_dirs:
-        if (given := folder.expanduser().resolve()).is_relative_to(old):
-            change.append(f"library.import_dirs: {new / given.relative_to(old)} for {folder}")
+    change = [f"library.home: {new}", *_import_changes(lib, old, new)]
     if lib.cfg.library.registry_path is not None:
         change.append(f"remove library.registry_path (the registry is now {new}/registry.sqlite3)")
-    return {
+    out = {
         "moved_from": str(old),
         "moved_to": str(new),
         "library_id": reg.library_id(),
         "archived_pdfs": archived,
         "archive_damage_carried_over": damaged,
+        "staged_damage_carried_over": staged,
         "resumed": damaged is None,
         "left_in_old_home": left,
         "config_file": str(cfg_file) if cfg_file else None,
@@ -709,15 +802,24 @@ def _finish_relocation(
             )
             + "; ".join(change),
             "restart the worker, the delivery host and every agent session (their MCP servers) with "
-            "that config; "
-            "until then they can read but every write fails with library_moved",
+            "that config; until then they can read but every write fails with library_moved",
             f"the RAGFlow dataset {lib.cfg.ragflow.primary_dataset!r} stays as it is",
             f"the old home {old} is kept; once the new one works, delete its "
-            f"{', '.join(MOVED)} but keep registry.sqlite3 and {MOVED_TO_FILE}: they turn away every "
-            "process still configured for the old home (with them gone, such a process would "
+            f"{', '.join(MOVED)} but keep registry.sqlite3 and {MOVED_TO_FILE}: they turn away "
+            "every process still configured for the old home (with them gone, such a process would "
             "start an empty library there)",
+            *(
+                [f"{len(staged)} downloaded originals were missing or damaged before the move"]
+                if staged
+                else []
+            ),
         ],
     }
+    (old / MOVED_TO_FILE).write_text(f"{new}\n", encoding="utf-8")  # outlives the old registry
+    with reg.write(allow_moving=True, durable=True) as c:
+        _set_meta(c, "moved_to", str(new))
+        c.execute("DELETE FROM library_meta WHERE key='moving_to'")
+    return out
 
 
 def reindex(

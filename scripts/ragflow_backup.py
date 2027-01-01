@@ -99,7 +99,9 @@ def sync_directory(path: Path) -> None:
         os.close(fd)
 
 
-class Site:
+class Services:
+    """The stack and the worker. All that starting them again takes."""
+
     def __init__(
         self,
         config: Path,
@@ -108,37 +110,11 @@ class Site:
         run: Run = run,
         pause: float = 10,
     ) -> None:
-        import yaml
-
-        from agent_native_research_library.acquisition.ledger import FORMAT
-
         self.run, self.operator, self.config_dir = run, operator, config.parent
-        self.config, self.format = config, FORMAT
         self.pause = pause  # seconds between two looks at a service
-        stack = env_file(self.config_dir / "stack.env")
-        self.project = stack["LIB_COMPOSE_PROJECT"]
-        self.data = Path(stack["LIB_DATA_DIR"])
-        self.stack = Path(stack["RAGFLOW_STACK_DIR"])
-        self.storage = json.loads((self.config_dir / "storage.json").read_text())
-        self.dest = Path(settings["ANRL_LOCAL_BACKUP"]) / "ragflow"
-        home = Path(yaml.safe_load(config.read_text())["library"]["home"])
-        require(home.is_absolute(), f"library.home is not an absolute path: {home}")
-        self.ledger = home / "acquisition-v2" / "ledger.sqlite"
-        self.home = Path(pwd.getpwnam(operator).pw_dir)
-        self.secrets = absolute(
-            settings, "RESEARCH_LIBRARY_SECRETS", self.home / ".config/research-library/secrets.env"
-        )
+        self.settings = env_file(self.config_dir / "stack.env")
+        self.project = self.settings["LIB_COMPOSE_PROJECT"]
         self.marker = state_dir(settings) / "stopped"
-
-    # -- commands ---------------------------------------------------------------------------
-    def user(self, *cmd: str | Path, check: bool = True) -> subprocess.CompletedProcess:
-        """As the operator, in an environment that nothing of the caller reaches."""
-        return self.run(
-            "/usr/sbin/runuser", "-u", self.operator, "--", "/usr/bin/env", "-i",
-            f"HOME={self.home}", "PATH=/usr/local/bin:/usr/bin:/bin", "LANG=C.UTF-8",
-            f"RESEARCH_LIBRARY_CONFIG={self.config}", f"RESEARCH_LIBRARY_SECRETS={self.secrets}",
-            *cmd, check=check,
-        )  # fmt: skip
 
     def worker(
         self, verb: str, check: bool = True, timeout: float = 600
@@ -156,12 +132,6 @@ class Site:
         rows = (line.split() for line in found.stdout.splitlines())
         return {name: (service, state) for name, service, state in rows}
 
-    def volume_users(self, store: str) -> list[str]:
-        """Every container that may still write the store: running, restarting or paused."""
-        volume = f"volume={self.project}_{store}_dir"
-        found = self.run("/usr/bin/docker", "ps", "--filter", volume, "--format", "{{.Names}}")
-        return found.stdout.split()
-
     def compose(self, verb: str, *args: str, timeout: float = 600) -> None:
         self.run("/usr/bin/docker", "compose", "-p", self.project, verb, *args, timeout=timeout)
 
@@ -177,6 +147,87 @@ class Site:
             )
             time.sleep(self.pause)
         raise RuntimeError("The worker did not settle")
+
+    def mark(self, stopped: dict) -> None:
+        """Durably record what is about to be stopped: the only note a boot has to go by."""
+        new = self.marker.with_name("stopped.new")
+        with new.open("w") as handle:
+            handle.write(json.dumps(stopped))
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(new, self.marker)
+        sync_directory(self.marker.parent)
+
+    def recover(self) -> None:
+        """Start what a run stopped. The note is kept until all of it is seen running again."""
+        if not self.marker.exists():
+            return
+        was = json.loads(self.marker.read_text())
+        problems = []
+        if was["containers"]:
+            try:
+                self.compose("start")
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
+                problems.append(f"stack start: {said(e)}")
+        if was["worker"]:  # whatever became of the stack
+            try:
+                self.worker("start", timeout=120)
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
+                problems.append(f"worker start: {said(e)}")
+        time.sleep(self.pause)  # a start that returned is not yet a service that stays up
+        found = self.containers()
+        down = [n for n in was["containers"] if found.get(n, ("", ""))[1] != "running"]
+        if down:
+            problems.append(f"containers not running: {sorted(down)}")
+        if was["worker"] and self.worker_state() != "active":
+            problems.append("worker not active")
+        require(not problems, "; ".join(problems))
+        self.marker.unlink()
+        sync_directory(self.marker.parent)
+
+
+class Site(Services):
+    def __init__(
+        self,
+        config: Path,
+        settings: dict[str, str],
+        operator: str,
+        run: Run = run,
+        pause: float = 10,
+    ) -> None:
+        import yaml
+
+        from agent_native_research_library.acquisition.ledger import FORMAT
+
+        super().__init__(config, settings, operator, run, pause)
+        self.config, self.format = config, FORMAT
+        self.data = Path(self.settings["LIB_DATA_DIR"])
+        self.stack = Path(self.settings["RAGFLOW_STACK_DIR"])
+        self.storage = json.loads((self.config_dir / "storage.json").read_text())
+        self.dest = Path(settings["ANRL_LOCAL_BACKUP"]) / "ragflow"
+        home = Path(yaml.safe_load(config.read_text())["library"]["home"])
+        require(home.is_absolute(), f"library.home is not an absolute path: {home}")
+        self.ledger = home / "acquisition-v2" / "ledger.sqlite"
+        self.home = Path(pwd.getpwnam(operator).pw_dir)
+        self.secrets = absolute(
+            settings, "RESEARCH_LIBRARY_SECRETS", self.home / ".config/research-library/secrets.env"
+        )
+
+    # -- commands ---------------------------------------------------------------------------
+    def user(self, *cmd: str | Path, check: bool = True) -> subprocess.CompletedProcess:
+        """As the operator, in an environment that nothing of the caller reaches."""
+        return self.run(
+            "/usr/sbin/runuser", "-u", self.operator, "--", "/usr/bin/env", "-i",
+            f"HOME={self.home}", "PATH=/usr/local/bin:/usr/bin:/bin", "LANG=C.UTF-8",
+            f"RESEARCH_LIBRARY_CONFIG={self.config}", f"RESEARCH_LIBRARY_SECRETS={self.secrets}",
+            *cmd, check=check,
+        )  # fmt: skip
+
+    def volume_users(self, store: str) -> list[str]:
+        """Every container that may still write the store: running, restarting or paused."""
+        volume = f"volume={self.project}_{store}_dir"
+        found = self.run("/usr/bin/docker", "ps", "--filter", volume, "--format", "{{.Names}}")
+        return found.stdout.split()
 
     # -- checks -----------------------------------------------------------------------------
     def check_disks(self) -> None:
@@ -232,44 +283,6 @@ class Site:
                 return
             require(time.monotonic() < deadline, "Parses are still running; no backup this time")
             time.sleep(self.pause)
-
-    # -- stop and start ---------------------------------------------------------------------
-    def mark(self, stopped: dict) -> None:
-        """Durably record what is about to be stopped: the only note a boot has to go by."""
-        new = self.marker.with_name("stopped.new")
-        with new.open("w") as handle:
-            handle.write(json.dumps(stopped))
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(new, self.marker)
-        sync_directory(self.marker.parent)
-
-    def recover(self) -> None:
-        """Start what a run stopped. The note is kept until all of it is seen running again."""
-        if not self.marker.exists():
-            return
-        was = json.loads(self.marker.read_text())
-        problems = []
-        if was["containers"]:
-            try:
-                self.compose("start")
-            except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
-                problems.append(f"stack start: {said(e)}")
-        if was["worker"]:  # whatever became of the stack
-            try:
-                self.worker("start", timeout=120)
-            except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
-                problems.append(f"worker start: {said(e)}")
-        time.sleep(self.pause)  # a start that returned is not yet a service that stays up
-        found = self.containers()
-        down = [n for n in was["containers"] if found.get(n, ("", ""))[1] != "running"]
-        if down:
-            problems.append(f"containers not running: {sorted(down)}")
-        if was["worker"] and self.worker_state() != "active":
-            problems.append("worker not active")
-        require(not problems, "; ".join(problems))
-        self.marker.unlink()
-        sync_directory(self.marker.parent)
 
     def health(self, timeout: float = 600) -> None:
         deadline = time.monotonic() + timeout
@@ -447,11 +460,10 @@ def main() -> int:
     )
     with (state / "lock").open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        site = Site(args.config, settings, args.operator)
-        if args.recover:
-            site.recover()
-        else:
-            backup(site)
+        if not args.recover:
+            backup(Site(args.config, settings, args.operator))
+        elif (state / "stopped").exists():
+            Services(args.config, settings, args.operator).recover()
     return 0
 
 

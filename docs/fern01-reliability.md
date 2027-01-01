@@ -19,12 +19,13 @@ Restore: stop the worker and the stack, keep the failed directories aside, and `
 
 ## Moving the library
 
-1. Take a full snapshot. Stop the snapshot timers, `anrl-worker`, every member's `anrl-host` and the agent sessions.
-2. `/opt/anrl/current/venv/bin/research-library relocate NEW_HOME`, with an absent or empty `NEW_HOME`. It copies the registry, archive, metadata, native text and acquisition ledger, checks the files, closes the old home to writers and prints the changes for `/etc/anrl/config.yaml`.
-3. Make those changes. The guard also requires the imports folder on the same disk: `imports` beside `NEW_HOME`, or the path in `imports` of `storage.json`. On another disk, change `primary` and `primary_mount` there.
-4. Start the units and run `anrl doctor`; the worker rebuilds the search index. Agents must reconnect.
+1. Stop all writers: the user snapshot timers, `anrl-ragflow-backup.timer`, `anrl-worker`, every member's `anrl-host` (also of members who never started a task) and the agent sessions. Wait for running backup and recovery services to end.
+2. Then take a full snapshot. It leaves out `acquisition-v2`: copy that folder beside it.
+3. Create the parent of `NEW_HOME` on a disk that every member can reach, and run `/opt/anrl/current/venv/bin/research-library relocate NEW_HOME`, which must be absent or empty. It copies the registry, archive, metadata, native text and acquisition ledger, checks the files, closes the old home to writers and prints the changes for `/etc/anrl/config.yaml`. Interrupted, run it again with the same target.
+4. Make those changes. The guard also requires the imports folder on the library's disk: `imports` beside `NEW_HOME`, or the path in `imports` of `storage.json`.
+5. Start the units and timers and run `anrl doctor`; the worker rebuilds the search index. Agents must reconnect. Before you delete anything in the old home, check a managed task of each member. Keep the old `registry.sqlite3` and `MOVED_TO`.
 
-The RAGFlow stack moves separately: `/etc/anrl/stack.env` and [the record of its move](design/doing/ragflow-storage-migration.md).
+`storage.json` has one `primary` disk for both the library and the RAGFlow data: the guard checks the library against it and the weekly backup checks the stack. To change disks, move both in one cutover, then change `primary` and `primary_mount`. The stack has its own paths in `/etc/anrl/stack.env` ([record of its move](design/doing/ragflow-storage-migration.md)).
 
 ## Schedule and recovery points (UTC)
 
@@ -37,10 +38,10 @@ The RAGFlow stack moves separately: `/etc/anrl/stack.env` and [the record of its
 
 Set `ANRL_LOCAL_BACKUP` (absolute path on `/mnt/sdb`) and `ANRL_NFS_BACKUP` (absolute path on `/home`) in `/etc/anrl/backups.env`. Use existing private destinations outside the shared tree. Each tier has its own directory. Full tiers also retain the latest successful point in each of the last 8 represented ISO weeks and 12 represented months, without duplicating overlapping points. Rotation runs only after a successful new publication, using that tier's timestamped verification markers and library ID. Keep milestones outside these directories. The migration backup is never rotated. Budget for complete copies, including a second temporary archive for restore testing; there is no incremental deduplication. Imports are best-effort regular files, not transactional intake. These four tiers do not include the legacy import directory, cache, logs, secrets, config, or RAGFlow (see the search stack above). Keep operational credentials separately.
 
-`backups.env` may also set two absolute paths for the weekly stack backup; a change applies to its next run, without a release:
+`backups.env` may also set two paths for the weekly stack backup, as plain `KEY=/absolute/path` lines without quotes or `~`. A change applies to the next run, without a release:
 
-- `RESEARCH_LIBRARY_SECRETS`: the operator's secrets file, by default `~/.config/research-library/secrets.env`. The snapshot units read `backups.env` too. The worker and the host do not: give them the same variable in a systemd drop-in, and `stack.sh` in its environment.
-- `ANRL_BACKUP_STATE`: the root-only folder with the note of what a run stopped, by default `/var/lib/anrl-backup`. Keep it on the system disk, because recovery reads it at boot, when a data disk may be missing. Change it only when it holds no `stopped` file.
+- `RESEARCH_LIBRARY_SECRETS`: the operator's secrets file, by default `~/.config/research-library/secrets.env`. The snapshot units read `backups.env` too. The worker and the host do not: give them the same variable in a systemd drop-in, and `stack.sh` in its environment. `anrl` and the MCP launcher always read the default file of each login, so keep one there.
+- `ANRL_BACKUP_STATE`: the root-only folder with the note of what a run stopped, by default `/var/lib/anrl-backup`. Keep it on the system disk, because recovery reads it at boot, when a data disk may be missing. To change it, stop `anrl-ragflow-backup.timer`, wait until `anrl-ragflow-backup.service` and `anrl-ragflow-recover.service` are inactive, check that the old folder has no `stopped` file, edit and start the timer.
 
 An hourly point protects registry records only. It may reference files newer than the last full backup. Never blindly overlay it on an older archive. Whole-library recovery depends on a verified full snapshot. No scheduled offline native copy: stopping writers is required for `--include-native`. A full recovery must regenerate native data; previously withdrawn generations need operator review before re-extraction. Keep manual offline milestones where that history matters.
 

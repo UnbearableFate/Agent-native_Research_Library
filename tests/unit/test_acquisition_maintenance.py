@@ -1,7 +1,10 @@
+import errno
 import json
+import os
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing
+from pathlib import Path
 from threading import Event
 
 import pytest
@@ -20,6 +23,7 @@ from agent_native_research_library.acquisition import (
 )
 from agent_native_research_library.errors import LibraryError
 from agent_native_research_library.library import Library
+from agent_native_research_library.storage import hash_file
 from tests.unit.test_acquisition import grant as grant
 
 
@@ -159,14 +163,14 @@ def staged(lib, finished):
     """A finished run with one verified original that the intake has not taken yet."""
     run, spec, _ = finished
     w = service.Work(identifier="arxiv:2101.12340", title="Article")
+    path = transfer.stage(lib, run, w.key())
+    path.write_bytes(b"%PDF original")
     with ledger.transaction(lib) as c:
         c.execute(
             "INSERT INTO works(run,id,metadata,local,reason,state,hash) "
-            "VALUES(?,?,?,1,'chosen','verified','h')",
-            (run, w.key(), w.model_dump_json()),
+            "VALUES(?,?,?,1,'chosen','verified',?)",
+            (run, w.key(), w.model_dump_json(), hash_file(path)),
         )
-    path = transfer.stage(lib, run, w.key())
-    path.write_bytes(b"%PDF original")
     path.chmod(0o400)
     path.with_suffix(".part").write_bytes(b"cut")
     return run, spec, path
@@ -199,10 +203,16 @@ def test_the_ledger_and_its_originals_move_with_the_library(lib, staged, tmp_pat
     assert copied.read_bytes() == b"%PDF original" and copied.stat().st_mode & 0o777 == 0o400
     assert [p.name for p in copied.parent.iterdir()] == [path.name]  # no unfinished download
     assert not list(policy.root(new).glob("lock-*"))
-    assert "acquisition-v2" not in out["left_in_old_home"]
+    assert not {"acquisition-v2", ".relocate.lock"} & set(out["left_in_old_home"])
+    assert out["staged_damage_carried_over"] == []
     assert [x for x in out["config_change"] if "import_dirs" in x] == [
         f"library.import_dirs: {policy.root(new)}/staging for {policy.root(lib)}/staging"
     ]
+    # A program of an older release does not look for the mark, but for its library's name.
+    with closing(sqlite3.connect(policy.root(lib) / "ledger.sqlite")) as c:
+        assert c.execute("SELECT library FROM installation").fetchall() == [
+            (f"moved to {tmp_path / 'moved'}",)
+        ]
     # Nobody keeps the books in the old home: not an agent, a host or an installation.
     for write in (
         lambda: binding.bind(lib, spec),
@@ -219,7 +229,7 @@ def test_a_writer_that_began_before_the_mark_is_still_copied(lib, staged, tmp_pa
     """The ledger is copied only once the writer that was at work has finished."""
     run, *_ = staged
     began, mark = Event(), Event()
-    copy = core.copy_store
+    idle, verify = core._require_idle, core.verify_archive
 
     def late():
         with ledger.transaction(lib) as c:
@@ -227,22 +237,28 @@ def test_a_writer_that_began_before_the_mark_is_still_copied(lib, staged, tmp_pa
             assert mark.wait(10)
             ledger.log(c, run, "last words")
 
-    def marked(*args):
-        assert lib.registry.relocation()
-        mark.set()
-        return copy(*args)
-
-    monkeypatch.setattr(core, "copy_store", marked)
     with ThreadPoolExecutor() as pool:
-        writer = pool.submit(late)
-        assert began.wait(10)
+
+        def before(c):  # just before the mark is set
+            idle(c)
+            pool.submit(late)
+            assert began.wait(10)
+
+        def after(one):
+            assert one.registry.relocation()
+            mark.set()
+            return verify(one)
+
+        monkeypatch.setattr(core, "_require_idle", before)
+        monkeypatch.setattr(core, "verify_archive", after)
         core.relocate(lib, tmp_path / "moved")
-        writer.result()
     events = rows(moved_to(lib, tmp_path / "moved"))["events"]
     assert "last words" in {e[1] for e in events}
 
 
-@pytest.mark.parametrize("trouble", ["host", "grant", "unreadable", "changed", "damaged"])
+@pytest.mark.parametrize(
+    "trouble", ["host", "grant", "unreadable", "unknown", "changed", "damaged"]
+)
 def test_a_move_that_cannot_take_the_ledger_changes_nothing(
     lib, staged, tmp_path, monkeypatch, trouble
 ):
@@ -255,6 +271,15 @@ def test_a_move_that_cannot_take_the_ledger_changes_nothing(
                 c.execute("INSERT INTO grants(id,run) VALUES('g',?)", (run,))
         elif trouble == "unreadable":
             path.chmod(0)
+        elif trouble == "unknown":  # a disk error is not an absent ledger
+            root, lstat = policy.root(lib), Path.lstat
+
+            def failing(path):
+                if path == root:
+                    raise OSError(errno.EIO, "Input/output error")
+                return lstat(path)
+
+            monkeypatch.setattr(Path, "lstat", failing)
         elif trouble == "changed":
             hashes = iter(["a", "b"])
             monkeypatch.setattr(maintenance, "hash_file", lambda _: next(hashes))
@@ -262,14 +287,16 @@ def test_a_move_that_cannot_take_the_ledger_changes_nothing(
             with closing(sqlite3.connect(policy.root(lib) / "ledger.sqlite")) as c:
                 c.execute("UPDATE installation SET library='other'")
                 c.commit()
-        with pytest.raises(LibraryError) as e:
+        with pytest.raises(OSError if trouble == "unknown" else LibraryError) as e:
             core.relocate(lib, tmp_path / "moved")
+    monkeypatch.undo()
     assert (
-        e.value.code
+        getattr(e.value, "code", "error")
         == {
             "host": "host_running",
             "grant": "live_grant",
             "unreadable": "copy_failed",
+            "unknown": "error",
             "changed": "copy_failed",
             "damaged": "wrong_installation",
         }[trouble]
@@ -295,3 +322,114 @@ def test_stores_of_a_retired_release_still_stop_a_move(lib, staged, tmp_path):
     with pytest.raises(LibraryError, match="retired release: foreground"):
         core.relocate(lib, tmp_path / "moved")
     assert lib.registry.relocation() is None
+
+
+def test_another_relocate_cannot_disturb_one_that_runs(lib, staged, tmp_path, monkeypatch):
+    verify, tried = core.verify_archive, []
+
+    def meanwhile(one):
+        for other in (dict(cancel=True), {}):
+            with pytest.raises(LibraryError) as e:
+                core.relocate(Library(lib.cfg), tmp_path / "moved", **other)
+            tried.append(e.value.code)
+        return verify(one)
+
+    monkeypatch.setattr(core, "verify_archive", meanwhile)
+    core.relocate(lib, tmp_path / "moved")
+    assert tried == ["busy", "busy"]
+    assert rows(moved_to(lib, tmp_path / "moved"))["works"]
+
+
+@pytest.mark.parametrize("cut", ["after the rename", "at the note", "in the final mark"])
+def test_a_library_in_its_new_place_never_opens_the_old_one(
+    lib, staged, tmp_path, monkeypatch, cut
+):
+    """Whatever stops the command after the rename: a second run finishes, nothing else does."""
+    new = tmp_path / "moved # 1"
+    replace, write_text, write = os.replace, Path.write_text, lib.registry.write
+
+    def renamed(src, dst):
+        replace(src, dst)
+        if dst == new:
+            raise KeyboardInterrupt
+
+    def noted(path, *args, **kwargs):
+        if path.name == "MOVED_TO":
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return write_text(path, *args, **kwargs)
+
+    def marked(**kwargs):
+        if new.exists():
+            raise sqlite3.OperationalError("disk I/O error")
+        return write(**kwargs)
+
+    if cut == "after the rename":
+        monkeypatch.setattr(core.os, "replace", renamed)
+    elif cut == "at the note":
+        monkeypatch.setattr(Path, "write_text", noted)
+    else:
+        monkeypatch.setattr(lib.registry, "write", marked)
+    with pytest.raises(KeyboardInterrupt if cut == "after the rename" else LibraryError) as e:
+        core.relocate(lib, new)
+    monkeypatch.undo()
+    if cut != "after the rename":
+        assert e.value.code == "unfinished_move" and "again" in e.value.message
+    with pytest.raises(LibraryError) as e, ledger.transaction(lib):
+        pytest.fail("ledger write allowed")
+    assert e.value.code == "library_moved"
+    with pytest.raises(LibraryError, match="is complete"):
+        core.relocate(lib, new, cancel=True)
+    assert core.relocate(lib, new)["resumed"]
+    assert lib.registry.relocation() == {"state": "moved", "target": str(new)}
+    assert (lib.cfg.home / "MOVED_TO").read_text() == f"{new}\n"
+    assert rows(moved_to(lib, new))["works"]
+
+
+@pytest.mark.parametrize("damage", ["registry", "ledger", "disk"])
+def test_a_copy_that_cannot_be_judged_keeps_the_old_home_closed(
+    lib, staged, tmp_path, monkeypatch, damage
+):
+    new = tmp_path / "disk" / "moved"
+
+    def die(*_, **__):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as m:
+        m.setattr(core, "_finish_relocation", die)
+        with pytest.raises(KeyboardInterrupt):
+            core.relocate(lib, new)
+    if damage == "registry":
+        (new / "registry.sqlite3").write_bytes(b"unreadable" * 200)
+    elif damage == "ledger":
+        (new / "acquisition-v2/ledger.sqlite").write_bytes(b"")
+    else:
+        new.parent.rename(tmp_path / "unmounted")
+    tries = [dict(cancel=True)] + [{}] * (damage != "disk")
+    for other in tries:
+        with pytest.raises(LibraryError) as e:
+            core.relocate(lib, new, **other)
+        assert e.value.code == "invalid_state"
+        assert lib.registry.relocation() == {"state": "moving", "target": str(new)}
+
+
+def test_a_missing_original_is_reported_and_the_library_still_moves(lib, staged, tmp_path):
+    *_, path = staged
+    path.unlink()
+    out = core.relocate(lib, tmp_path / "moved")
+    assert out["staged_damage_carried_over"] == [path.name]
+    assert any("1 downloaded originals were missing" in x for x in out["next"])
+
+
+def test_only_import_folders_that_moved_get_a_new_name(lib, staged, tmp_path):
+    old, new = lib.cfg.home.resolve(), tmp_path / "moved"
+    mover = moved_to(lib, lib.cfg.home)
+    mover.cfg.library.import_dirs = [old / "inbox", old.parent]
+    out = core.relocate(mover, new)
+    # tmp_path itself holds the old and the new home: staging stays approved
+    assert [x for x in out["config_change"] if "import_dirs" in x] == [
+        f"library.import_dirs: {old / 'inbox'} was not moved: keep it or move it"
+    ]
+    mover.cfg.library.import_dirs = [old]
+    assert core._import_changes(mover, old, new) == [
+        f"library.import_dirs: add {new}/acquisition-v2/staging"
+    ]

@@ -454,7 +454,7 @@ def test_a_private_registry_beside_a_group(tmp_path, monkeypatch, mask):
 
 
 @pytest.mark.skipif(not shutil.which("setfacl"), reason="requires POSIX ACLs")
-def test_a_team_home_is_never_made_private(tmp_path):
+def test_a_team_home_is_never_made_private(tmp_path, monkeypatch):
     """Opened through a link, with another mode or moved elsewhere, it stays the team's."""
     root = team(tmp_path / "team")
     lib = Library(Config(library={"home": root}))
@@ -494,8 +494,15 @@ def test_a_team_home_is_never_made_private(tmp_path):
             replace()
     assert not lib.registry.relocation() and not plain.registry.relocation()
     assert not list(given.iterdir()) and not list(tmp_path.glob(".given*"))
+    with pytest.raises(core.LibraryError, match="create .*nobody first"):
+        core.relocate(lib, tmp_path / "nobody" / "moved")  # made here, it would be private
+    assert not lib.registry.relocation() and not (tmp_path / "nobody").exists()
+    monkeypatch.setattr(ledger.policy, "read", lambda _: None)  # no personal settings here
+    ledger.install(lib, lib.registry.library_id())
     new = tmp_path / "moved"
     core.relocate(lib, new)
+    assert stat.S_IMODE((new / "acquisition-v2/staging").stat().st_mode) == 0o2770
+    assert stat.S_IMODE((new / "acquisition-v2/ledger.sqlite").stat().st_mode) == 0o660
     # before its owner opens it: another member may be the first
     assert stat.S_IMODE((new / "registry.sqlite3").stat().st_mode) == 0o660
     assert stat.S_IMODE((backup / "registry.sqlite3").stat().st_mode) == 0o600
