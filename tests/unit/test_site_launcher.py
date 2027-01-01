@@ -202,12 +202,15 @@ def test_install_skills(client, release, capsys):
         client("anrl", "install-skills")
     for folder in (".claude", ".codex", ".pi/agent"):
         (client.home / folder).mkdir(parents=True)
-    targets = [client.home / p / "skills" for p in (".claude", ".agents", ".pi/agent")]
+    targets = [client.home / p / "skills" for p in (".claude", ".agents")]
     client("anrl", "install-skills", "--dry-run")
     assert not any(t.exists() for t in targets)
     client("anrl", "install-skills", "--pi")
-    assert [t.exists() for t in targets] == [False, False, True]
+    assert [t.exists() for t in targets] == [False, True]
+    capsys.readouterr()
     client("anrl", "install-skills")
+    assert capsys.readouterr().out.count("  copied:") == 2
+    assert not (client.home / ".pi/agent/skills").exists()
     expected = {
         f"{name}/{path}": body
         for name in ("deep-research", "survey")
@@ -231,9 +234,21 @@ def test_install_skills(client, release, capsys):
     assert (targets[0] / "my-backup/notes.md").read_text() == "mine"
     assert not (targets[0] / "deep-research/retired.md").exists()
     assert (targets[0] / "overview/.anrl-revision").read_text() == REVISION[::-1] + "\n"
-    assert snapshot(targets[2]) == expected
+    assert snapshot(targets[1]) == expected
     out = capsys.readouterr().out
     assert REVISION[::-1][:7] in out and f"{targets[0]}/survey is a copy this release" in out
+
+
+def test_pi_shares_codex_skills_even_with_custom_settings(client, release, monkeypatch, capsys):
+    pi = client.home / "custom-pi"
+    pi.mkdir()
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(pi))
+    client("anrl", "install-skills")  # Only Pi is present.
+    assert (client.home / ".agents/skills/survey/SKILL.md").is_file()
+    capsys.readouterr()
+    client("anrl", "install-skills", "--pi", "--codex")
+    assert capsys.readouterr().out.count("  copied:") == 1
+    assert not (pi / "skills").exists()
 
 
 def test_install_skills_conflicts(client, release, tmp_path, capsys):
@@ -270,7 +285,7 @@ def test_install_skills_conflicts(client, release, tmp_path, capsys):
         with pytest.raises(SystemExit):
             client("anrl", "install-skills", "--replace-links")
         assert snapshot(skills) == before
-    assert (client.home / ".pi/agent/skills/survey/SKILL.md").exists()
+    assert (client.home / ".agents/skills/survey/SKILL.md").exists()
 
 
 @pytest.mark.parametrize("step", range(4))

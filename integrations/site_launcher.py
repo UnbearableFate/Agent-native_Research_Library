@@ -126,11 +126,11 @@ def agents():
         return os.environ.get(variable) or os.path.expanduser(default)
 
     claude = folder("CLAUDE_CONFIG_DIR", "~/.claude")
-    pi = folder("PI_CODING_AGENT_DIR", "~/.pi/agent")
+    shared = os.path.expanduser("~/.agents/skills")
     return {
         "claude": (claude, os.path.join(claude, "skills")),
-        "codex": (folder("CODEX_HOME", "~/.codex"), os.path.expanduser("~/.agents/skills")),
-        "pi": (pi, os.path.join(pi, "skills")),
+        "codex": (folder("CODEX_HOME", "~/.codex"), shared),
+        "pi": (folder("PI_CODING_AGENT_DIR", "~/.pi/agent"), shared),
     }
 
 
@@ -254,10 +254,12 @@ def install_skills(site, args):
     if not chosen:
         sys.exit("anrl: no agent found; name one with --claude, --codex or --pi")
     revision, skills = fetch(site)
+    targets = {}
+    for name in dict.fromkeys(chosen):
+        targets.setdefault(known[name][1], []).append(name)
     ok = True
-    for name in chosen:
-        directory = known[name][1]
-        print(f"{name}: {directory}")
+    for directory, names in targets.items():
+        print(f"{', '.join(names)}: {directory}")
         try:
             done = install(directory, skills, revision, options.replace_links, options.dry_run)
         except OSError as exc:

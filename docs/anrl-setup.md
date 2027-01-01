@@ -102,7 +102,7 @@ For another client, register the same command as a user-scoped stdio server.
 
 ## 5. Install the skills
 
-Run this on the machine where you run, with the flag from the table.
+Run this on the machine where you run, with the flag from the table. **Pi and Codex share `~/.agents/skills`**. Either flag updates the same copies, even when only Pi is installed. If the Pi dry run lists a different destination, stop and refresh the launcher before installing.
 
 ```sh
 ANRL install-skills FLAG --dry-run
@@ -113,6 +113,8 @@ It copies every skill of the current release on @HOST@ side by side into the cli
 
 - A **link** to the same skill in an ANRL release or checkout is left from an earlier installation: if that is true of **every** reported link, rerun with `--replace-links`, which replaces them all. Otherwise report them and leave them.
 - A **directory** that is not a copy made by this command: report it and leave it.
+
+**Upgrading Pi:** Pi also scans `${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/skills`. Never install a second set there. After verifying the shared installation, check that directory for the four ANRL skills listed under Usage. Move only old, non-symlink ANRL copies with a valid `.anrl-revision` and contents identical to the shared copies into a fresh backup directory outside all skill paths. Leave links, differing or unmarked copies in place and report them for manual review. Run `/reload` in Pi and check for collisions.
 
 For another client, ask the user where its skills belong.
 
@@ -166,4 +168,4 @@ Without an agent, on @HOST@: `anrl search "query"`, `anrl get ID`, `anrl status 
 
 ## Disconnect
 
-Remove the `research-library` MCP registration, the skill copies that contain `.anrl-revision` and the policy block. Once no agent of the user needs them, also remove `client.toml` and the two launchers in `~/.local/bin`.
+Remove the `research-library` MCP registration and the policy block. Remove skill copies marked with `.anrl-revision` only when no other client uses them (Pi and Codex share one set). Once no agent of the user needs them, also remove `client.toml` and the two launchers in `~/.local/bin`.
