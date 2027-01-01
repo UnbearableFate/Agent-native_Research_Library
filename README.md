@@ -4,6 +4,10 @@ A shared local research library for agents. Answer concepts and supplied-text qu
 
 [Host-managed acquisition](docs/acquisition.md) uses protocol 5. After binding, a scoped `local` search covers local-first, `screen` registers groups of up to 100 editions in total per call, and `progress` reports live breadth, delivery and exceptions without publishing an answer. The authenticated task shares a soft token signal and hard Scout slots. `min_papers` measures breadth, not reading. Prefer local originals and pursue every relevant lawful edition, including unread ones. No automatic Prefill or unattended activation.
 
+## Privacy
+
+The library is a multi-user service: the Linux users of the server that hosts it can use the same library ([team setup](docs/unix-upgrade.md#provision-and-verify)). It does not provide strict privacy. Protection of private data and separation of private from shared data are not designed or implemented at present. The user recorded with a record prevents mistakes; it does not keep other users of the library from reading or changing that record. If you need privacy, deploy the library on a private server or develop these features yourself.
+
 ## License and acknowledgments
 
 Unless otherwise noted, Agent-native Research Library is licensed under the [Apache License, Version 2.0](LICENSE).

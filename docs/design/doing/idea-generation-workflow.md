@@ -398,7 +398,7 @@ Capture and Triage need no run directory.
 
 ### 4.4 Sharing
 
-Confidentiality is set aside for now, by the owner's decision of 2027-01-01. Cards and their evidence are shared with every user of the library. Each record keeps its owner, and `search_ideas` reads across owners, as note search does.
+Confidentiality is set aside for now, by the owner's decision of 2027-01-01, which is now the project's stated position ([README](../../../README.md#privacy)). Cards and their evidence are shared with every user of the library. Each record keeps its owner, and `search_ideas` reads across owners, as note search does.
 
 This adds no exposure that the library does not already have. In a team home the library's database is one file that the team's Unix group reads and writes [`docs/deployment.md`], and `get_novelty_state` already accepts another owner's uid for a read-only view. Novelty records are separated by owner for bookkeeping, not for secrecy.
 

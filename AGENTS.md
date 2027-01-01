@@ -7,6 +7,10 @@
 3. 避免在生成代码中使用SHA-256
 4. 位于docs路径下的文档为事前制作的参考文档,并非权威, 实际执行中应当根据实际情况调整计划并对文档进行更新
 
+## 隐私与数据保护
+
+本项目提供了只要能访问研究库所在服务器的Linux用户都可以使用研究库这项功能, 但当前不会设计或实现严格的隐私保护, 私人数据保护, 私人/共享数据分离等功能. 有隐私需求的用户请部署于私人服务器或自行开发相关功能.
+
 ## Literature acquisition and reading
 
 **Collect broadly, ingest asynchronously, read autonomously, and investigate as needed.** The MCP provides literature infrastructure, not a prescribed research process. Apply these principles to the library and all research skills:
