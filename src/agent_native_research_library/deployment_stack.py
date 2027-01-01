@@ -97,6 +97,7 @@ def configure_stack(cfg: Plan, refresh: bool) -> str:
         and k not in {"EMBED_API_KEY", "MINERU_API_KEY", "RAGFLOW_API_KEY", "DEVICE", "DOC_ENGINE"}
     }
     env.update(settings, LIB_ENABLE_REGISTER="0", LIB_EMBED_GOLDEN_WRITE="0")
+    env["ANRL_STACK_ENV"] = os.devnull  # the profile alone places this stack, not the host file
     env.update(ANRL_DOCKER=cfg.deployment.docker, ANRL_DISTRO=cfg.deployment.distribution)
     docker = ROOT / "scripts/docker.sh"
     stack_cmd = ROOT / "scripts/stack.sh"

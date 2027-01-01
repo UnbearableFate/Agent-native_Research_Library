@@ -3,6 +3,8 @@
 #   scripts/download_models.sh            # SPECTER3-base (pinned revision) + MinerU basic tier
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+source "$here/scripts/site.sh"
+anrl_site_settings
 stack="${RAGFLOW_STACK_DIR:-$HOME/research-library-stack}"
 source "$here/scripts/accelerator.sh"
 accelerator=$(anrl_accelerator "${LIB_COMPOSE_ENV:-$here/compose/ragflow.env}")

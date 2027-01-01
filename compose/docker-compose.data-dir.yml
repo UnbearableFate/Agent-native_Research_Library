@@ -1,0 +1,20 @@
+# Keeps the stack's data in directories under LIB_DATA_DIR instead of the Docker data root.
+# scripts/stack.sh adds this file when LIB_DATA_DIR is set. The volumes have their own names, so
+# Compose never rewrites or reuses a volume of the plain layout. A missing directory makes the
+# mount, and so the container start, fail.
+volumes:
+  esdata01:
+    name: ${COMPOSE_PROJECT_NAME}_es_dir
+    driver_opts: {type: none, o: bind, device: "${LIB_DATA_DIR:?}/es"}
+  mysql_data:
+    name: ${COMPOSE_PROJECT_NAME}_mysql_dir
+    driver_opts: {type: none, o: bind, device: "${LIB_DATA_DIR:?}/mysql"}
+  minio_data:
+    name: ${COMPOSE_PROJECT_NAME}_minio_dir
+    driver_opts: {type: none, o: bind, device: "${LIB_DATA_DIR:?}/minio"}
+  kvrocks_data:
+    name: ${COMPOSE_PROJECT_NAME}_kvrocks_dir
+    driver_opts: {type: none, o: bind, device: "${LIB_DATA_DIR:?}/kvrocks"}
+  nats_data:
+    name: ${COMPOSE_PROJECT_NAME}_nats_dir
+    driver_opts: {type: none, o: bind, device: "${LIB_DATA_DIR:?}/nats"}

@@ -25,11 +25,13 @@ from agent_native_research_library.embedding.model import GOLDEN_INPUTS
 
 
 def main() -> int:
+    load_env_file(Path("/etc/anrl/stack.env"))  # where this host keeps the stack
+    stack = os.environ.get("RAGFLOW_STACK_DIR", "~/research-library-stack")
     ap = argparse.ArgumentParser()
     ap.add_argument("--url", default="http://127.0.0.1:8610")
     ap.add_argument(
         "--out",
-        default=str(Path("~/research-library-stack/embedding-golden/specter3-golden.json")),
+        default=f"{stack}/embedding-golden/specter3-golden.json",
     )
     ap.add_argument("--force", action="store_true")
     a = ap.parse_args()

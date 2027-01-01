@@ -2,8 +2,12 @@
 # Thin wrapper around the official RAGFlow Compose release + our overlay.
 #   scripts/stack.sh init|freeze-embedding|up|down|ps|logs [service]|config
 # Env: RAGFLOW_STACK_DIR (default ~/research-library-stack; holds the pinned vendor checkout ragflow/)
+#      LIB_DATA_DIR (unset: Docker volumes; set: data in its es/ mysql/ minio/ kvrocks/ nats/)
+# A host keeps these in /etc/anrl/stack.env (see scripts/site.sh).
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+source "$here/scripts/site.sh"
+anrl_site_settings
 stack="${RAGFLOW_STACK_DIR:-$HOME/research-library-stack}"  # must be traversable by the docker daemon (root-squashed NFS homes: not under a 0700 dir)
 rf="$stack/ragflow/docker"
 envfile="${LIB_COMPOSE_ENV:-$here/compose/ragflow.env}"
@@ -76,6 +80,7 @@ if [ "${1:-}" = "freeze-embedding" ]; then freeze_embedding; exit 0; fi
 dc=("$here/scripts/docker.sh" compose -p "${LIB_COMPOSE_PROJECT:-research-library-ragflow}" --project-directory "$rf"
     --env-file "$rf/.env" --env-file "$envfile" --env-file "$secrets"
     -f "$rf/docker-compose.yml" -f "$here/compose/docker-compose.override.yml")
+if [[ -n ${LIB_DATA_DIR:-} ]]; then dc+=(-f "$here/compose/docker-compose.data-dir.yml"); fi
 # The portable WSL stack shares the same service names, internal ports and API keys.
 source "$here/scripts/accelerator.sh"
 accelerator=$(anrl_accelerator "$envfile")
