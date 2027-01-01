@@ -112,12 +112,12 @@ Simple rollback ends with the first production write after cutover, that is when
 
 `scripts/ragflow_backup.py`, run by a root system timer (`ops/system/`), Saturday 19:00 UTC (Sunday 04:00 JST), persistent. Root is needed to read files owned by the container users.
 
-1. Before anything stops: both disks by UUID (`/etc/anrl/storage.json`), the data markers, the acquisition ledger, free space, every container of the project running, each store's volume on its directory and in use, and a settled worker state. Any doubt ends the run with nothing changed.
+1. Before anything stops: both disks by UUID (`/etc/anrl/storage.json`), the data markers, that the acquisition ledger is this library's, free space, every expected service of the project in state `running`, each store's volume on its directory and in use, and a settled worker state. Any doubt ends the run with nothing changed.
 2. Durably note what is about to stop, stop the worker, wait for running parses, stop the stack.
 3. Remove preview images: a 16-hex object whose own content is a PNG or JPEG, in either on-disk layout of the server (inline in `xl.meta`, or `part.1` after its checksum). Anything else is kept.
 4. Copy with `rsync --checksum --link-dest` to `.pending`: RAGFlow data, stack directory (passwords, golden vectors), `/etc/anrl`, `secrets.env`, an SQLite online backup of the acquisition ledger. Compare with the sources (itemized checksum dry run).
-5. Start the stack and worker, also after any failure. The note stays until all are seen running; `anrl-ragflow-recover.service` retries every 3 minutes (10 times an hour) and runs at boot.
-6. Publish the point by rename only when `doctor` passes with `golden=ok`, then keep the newest 4. A run that fails leaves every older point.
+5. Start the stack and worker, also after any failure. The note stays until all are seen running; `anrl-ragflow-recover.service` runs at boot and after a failed run, and retries every 3 minutes; after 10 starts within an hour it gives up until the next run or boot.
+6. Publish the point by rename only when `doctor` (this release's own program and configuration) passes with `golden=ok`, then keep the newest 4. A run that fails leaves every older point.
 
 Not copied to NFS: the index can be rebuilt from the archive, which the existing tiers do protect. The existing registry and archive tiers are unchanged.
 

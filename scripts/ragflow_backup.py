@@ -25,7 +25,9 @@ STAMP = "%Y%m%dT%H%M%SZ"
 KEEP = 4
 STATE = Path("/var/lib/anrl-backup")
 IMAGES = (b"\x89PNG", b"\xff\xd8\xff")
-STORES = ("es", "mysql", "minio", "kvrocks", "nats")
+STORES = {"es": "es01", "mysql": "mysql", "minio": "minio", "kvrocks": "kvrocks", "nats": "nats"}
+SERVICES = (*STORES.values(), "ragflow-cpu", "embedding", "mineru")
+STOPPED = ("exited", "created", "dead")
 MARKS = (
     "es/_state",
     "mysql/ibdata1",
@@ -37,21 +39,27 @@ BUSY_PARSES = (
     'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot -N -e '
     "\"select count(*) from rag_flow.ingestion_task where status in ('CREATED','RUNNING','STOPPING')\""
 )
-LEDGER_COPY = (
-    "import sqlite3, sys\n"
-    "src = sqlite3.connect('file:' + sys.argv[1] + '?mode=ro', uri=True)\n"
-    "dst = sqlite3.connect(sys.argv[2])\n"
-    "src.backup(dst)\n"
-    "assert dst.execute('pragma integrity_check').fetchone() == ('ok',)\n"
-    "dst.close()\n"
-)
+# Arguments: the ledger, the library it must belong to, its format, and where to copy it.
+LEDGER = """import sqlite3, sys
+def ours(c):
+    rows = c.execute('select library, format from installation').fetchall()
+    assert rows == [(sys.argv[2], int(sys.argv[3]))], 'not the ledger of this library'
+src = sqlite3.connect('file:' + sys.argv[1] + '?mode=ro', uri=True)
+ours(src)
+if sys.argv[4:]:
+    dst = sqlite3.connect(sys.argv[4])
+    src.backup(dst)
+    assert dst.execute('pragma integrity_check').fetchone() == ('ok',)
+    ours(dst)
+    dst.close()
+"""
 
 Run = Callable[..., subprocess.CompletedProcess]
 
 
-def run(*cmd: str | Path, check: bool = True) -> subprocess.CompletedProcess:
+def run(*cmd: str | Path, check: bool = True, timeout: float = 3600) -> subprocess.CompletedProcess:
     return subprocess.run(  # noqa: S603 - fixed programs and root-published paths
-        [str(c) for c in cmd], check=check, capture_output=True, text=True
+        [str(c) for c in cmd], check=check, capture_output=True, text=True, timeout=timeout
     )
 
 
@@ -63,6 +71,10 @@ def require(ok: bool, message: str) -> None:
 def env_file(path: Path) -> dict[str, str]:
     rows = (line.partition("=") for line in path.read_text().splitlines())
     return {k: v for k, _, v in rows if k and not k.startswith("#") and v}
+
+
+def said(e: subprocess.CalledProcessError | subprocess.TimeoutExpired) -> str:
+    return e.stderr if isinstance(e.stderr, str) and e.stderr else str(e)
 
 
 def sync_directory(path: Path) -> None:
@@ -85,7 +97,10 @@ class Site:
     ) -> None:
         import yaml
 
+        from agent_native_research_library.acquisition.ledger import FORMAT
+
         self.run, self.operator, self.config_dir = run, operator, config.parent
+        self.config, self.format = config, FORMAT
         self.pause = pause  # seconds between two looks at a service
         stack = env_file(self.config_dir / "stack.env")
         self.project = stack["LIB_COMPOSE_PROJECT"]
@@ -101,32 +116,37 @@ class Site:
 
     # -- commands ---------------------------------------------------------------------------
     def user(self, *cmd: str | Path, check: bool = True) -> subprocess.CompletedProcess:
+        """As the operator, in an environment that nothing of the caller reaches."""
         return self.run(
-            "/usr/sbin/runuser", "-u", self.operator, "--", "/usr/bin/env", f"HOME={self.home}",
-            *cmd, check=check,
+            "/usr/sbin/runuser", "-u", self.operator, "--", "/usr/bin/env", "-i",
+            f"HOME={self.home}", "PATH=/usr/local/bin:/usr/bin:/bin", "LANG=C.UTF-8",
+            f"RESEARCH_LIBRARY_CONFIG={self.config}", *cmd, check=check,
         )  # fmt: skip
 
-    def worker(self, verb: str, check: bool = True) -> subprocess.CompletedProcess:
+    def worker(
+        self, verb: str, check: bool = True, timeout: float = 600
+    ) -> subprocess.CompletedProcess:
         return self.run(
             "/usr/bin/systemctl", "--user", f"--machine={self.operator}@.host", verb,
-            "anrl-worker.service", check=check,
+            "anrl-worker.service", check=check, timeout=timeout,
         )  # fmt: skip
 
-    def containers(self, *, running: bool) -> list[str]:
-        """By name: a container recreated after a failed run is still the one to look for."""
-        flags = [] if running else ["-a"]
+    def containers(self) -> dict[str, tuple[str, str]]:
+        """Name to service and state. A name outlives a container that is recreated."""
+        shape = '{{.Names}} {{.Label "com.docker.compose.service"}} {{.State}}'
         label = f"label=com.docker.compose.project={self.project}"
-        found = self.run(
-            "/usr/bin/docker", "ps", *flags, "--filter", label, "--format", "{{.Names}}"
-        )
-        return found.stdout.split()
+        found = self.run("/usr/bin/docker", "ps", "-a", "--filter", label, "--format", shape)
+        rows = (line.split() for line in found.stdout.splitlines())
+        return {name: (service, state) for name, service, state in rows}
 
     def volume_users(self, store: str) -> list[str]:
+        """Every container that may still write the store: running, restarting or paused."""
         volume = f"volume={self.project}_{store}_dir"
-        return self.run("/usr/bin/docker", "ps", "-q", "--filter", volume).stdout.split()
+        found = self.run("/usr/bin/docker", "ps", "--filter", volume, "--format", "{{.Names}}")
+        return found.stdout.split()
 
-    def compose(self, verb: str, *args: str) -> None:
-        self.run("/usr/bin/docker", "compose", "-p", self.project, verb, *args)
+    def compose(self, verb: str, *args: str, timeout: float = 600) -> None:
+        self.run("/usr/bin/docker", "compose", "-p", self.project, verb, *args, timeout=timeout)
 
     def worker_state(self) -> str:
         """A settled state of the worker: a transition is waited out, anything unknown refused."""
@@ -153,19 +173,33 @@ class Site:
         for mark in MARKS:
             require((self.data / mark).exists(), f"No {mark} below {self.data}")
         require(self.ledger.is_file(), f"No acquisition ledger at {self.ledger}")
+        self.read_ledger()
+
+    def read_ledger(self, copy_to: Path | None = None) -> None:
+        """As the operator: a reader run by root could leave root-owned WAL files beside it."""
+        self.user(
+            "/usr/bin/python3", "-I", "-c", LEDGER, self.ledger, self.storage["identity"],
+            str(self.format), *([copy_to] if copy_to else []),
+        )  # fmt: skip
 
     def check_stack(self) -> list[str]:
         """The running containers, once they are surely the ones that use the data directory."""
-        every, up = self.containers(running=False), self.containers(running=True)
-        require(bool(up) and sorted(up) == sorted(every), "The stack is not fully running")
-        for store in STORES:
+        found = self.containers()
+        services = {service: name for name, (service, state) in found.items() if state == "running"}
+        require(
+            set(SERVICES) <= set(services) and len(services) == len(found),
+            f"The stack is not fully running: {sorted(found.values())}",
+        )
+        for store, service in STORES.items():
             volume = f"{self.project}_{store}_dir"
-            found = self.run(
+            device = self.run(
                 "/usr/bin/docker", "volume", "inspect", volume, "--format", "{{.Options.device}}"
             ).stdout.strip()
-            require(found == str(self.data / store), f"{volume} is not {self.data / store}")
-            require(bool(self.volume_users(store)), f"No running container uses {volume}")
-        return up
+            require(device == str(self.data / store), f"{volume} is not {self.data / store}")
+            require(
+                services[service] in self.volume_users(store), f"{service} does not use {volume}"
+            )
+        return sorted(found)
 
     def check_space(self) -> None:
         used = self.run("/usr/bin/du", "-scb", self.data, self.stack).stdout.split()[-2]
@@ -202,15 +236,16 @@ class Site:
         if was["containers"]:
             try:
                 self.compose("start")
-            except subprocess.CalledProcessError as e:
-                problems.append(f"stack start: {e.stderr or e}")
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
+                problems.append(f"stack start: {said(e)}")
         if was["worker"]:  # whatever became of the stack
             try:
-                self.worker("start")
-            except subprocess.CalledProcessError as e:
-                problems.append(f"worker start: {e.stderr or e}")
+                self.worker("start", timeout=120)
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
+                problems.append(f"worker start: {said(e)}")
         time.sleep(self.pause)  # a start that returned is not yet a service that stays up
-        down = set(was["containers"]) - set(self.containers(running=True))
+        found = self.containers()
+        down = [n for n in was["containers"] if found.get(n, ("", ""))[1] != "running"]
         if down:
             problems.append(f"containers not running: {sorted(down)}")
         if was["worker"] and self.worker_state() != "active":
@@ -222,7 +257,12 @@ class Site:
     def health(self, timeout: float = 600) -> None:
         deadline = time.monotonic() + timeout
         while True:
-            report = self.user("/usr/local/bin/anrl", "doctor", "--json", check=False)
+            # This release's own program on this configuration: the installed `anrl` follows the
+            # operator's client settings and may ask another library.
+            bin_dir = Path(sys.executable).parent
+            report = self.user(
+                sys.executable, "-I", bin_dir / "research-library", "doctor", "--json", check=False
+            )
             try:
                 checks = {c["check"]: c for c in json.loads(report.stdout)["checks"]}
                 if (
@@ -306,15 +346,14 @@ def copy(site: Site, stage: Path, previous: Path | None) -> None:
     (stage / "secrets.env").touch(mode=0o600)
     (stage / "secrets.env").write_text(secrets)
 
-    # As the operator: a reader run by root could leave root-owned WAL files beside the ledger.
-    # It writes into a folder made for this run; nothing existing changes owner.
+    # The operator writes into a folder made for this run; nothing existing changes owner.
     scratch = Path(tempfile.mkdtemp(prefix=".ledger-", dir=site.dest))
     try:
         if os.getuid() == 0:
             info = pwd.getpwnam(site.operator)
             os.chown(scratch, info.pw_uid, info.pw_gid, follow_symlinks=False)
         out = scratch / "ledger.sqlite"
-        site.user("/usr/bin/python3", "-I", "-c", LEDGER_COPY, site.ledger, out)
+        site.read_ledger(copy_to=out)
         require(out.is_file() and not out.is_symlink(), "No copy of the acquisition ledger")
         shutil.move(out, stage / "acquisition-ledger.sqlite")
     finally:
@@ -340,9 +379,10 @@ def backup(site: Site) -> Path:
             site.worker("stop")
             require(site.worker_state() != "active", "The worker did not stop")
         site.wait_parses()
-        site.compose("stop", "--timeout", "120")
+        site.compose("stop", "--timeout", "120", timeout=1200)
         require(
-            not site.containers(running=True) and not any(site.volume_users(s) for s in STORES),
+            all(state in STOPPED for _, state in site.containers().values())
+            and not any(site.volume_users(store) for store in STORES),
             "The stack did not stop",
         )
         removed, kept = prune_previews(site.data / "minio")

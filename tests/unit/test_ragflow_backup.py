@@ -3,13 +3,17 @@
 import json
 import os
 import pwd
+import sqlite3
 import subprocess
 
 import pytest
 
+from agent_native_research_library.acquisition.ledger import FORMAT
 from scripts import ragflow_backup as backup_job
 
 PNG = b"\x89PNG\r\n\x1a\n"
+ALL = backup_job.SERVICES
+IDENTITY = "library-1"
 UUID = "0a1b2c3d-0000-1111-2222-333344445555"
 
 
@@ -20,41 +24,47 @@ def inline(content: bytes) -> bytes:
 
 
 class Host:
-    """Real rsync, du, sync and the ledger copy on temporary folders; docker, systemd and mounts
-    are stand-ins."""
+    """Real rsync, du, sync and the ledger script on temporary folders; docker, systemd and mounts
+    are stand-ins. A container is named after its service."""
 
-    def __init__(self, data=None, up=("a", "b"), every=("a", "b"), fail: str = ""):
-        self.data, self.up, self.every, self.fail = data, list(up), list(every), fail
-        self.worker, self.calls, self.doctor, self.stays_down = "active", [], 0, set()
+    def __init__(self, data=None, fail: str = ""):
+        self.data, self.fail = data, fail
+        self.containers = dict.fromkeys(ALL, "running")
+        self.worker, self.calls, self.doctor, self.stays, self.hangs = "active", [], 0, {}, ""
 
-    def __call__(self, *cmd, check=True):
+    def __call__(self, *cmd, check=True, timeout=0):
         cmd = [str(c) for c in cmd]
         self.calls.append(cmd)
         name, out, code = cmd[0].rsplit("/", 1)[-1], "", 0
         if self.fail and self.fail in " ".join(cmd):
             raise subprocess.CalledProcessError(1, cmd)
+        if self.hangs and self.hangs in " ".join(cmd):
+            raise subprocess.TimeoutExpired(cmd, timeout)
         if name in ("rsync", "du", "sync"):
             return subprocess.run(cmd, check=check, capture_output=True, text=True)
         if name == "findmnt":
             out = "disk-2" if "backups" in cmd[-1] else "disk-1"
         elif name == "docker" and cmd[1] == "ps":
-            if cmd[-1].startswith("volume="):
-                out = "\n".join(self.up[:1])
+            if "-a" in cmd:
+                out = "\n".join(f"{n} {n} {state}" for n, state in self.containers.items())
             else:
-                out = "\n".join(self.every if "-a" in cmd else self.up)
+                up = [n for n, state in self.containers.items() if state not in backup_job.STOPPED]
+                out = "\n".join(up)
         elif name == "docker" and cmd[1] == "volume":
             out = str(self.data / cmd[3].removeprefix("p_").removesuffix("_dir"))
         elif name == "docker" and cmd[1] == "exec":
             out = "0"
         elif name == "docker" and cmd[1] == "compose":
-            stopping = cmd[4] == "stop"
-            self.up = [] if stopping else [c for c in self.every if c not in self.stays_down]
+            state = "exited" if cmd[4] == "stop" else "running"
+            self.containers = dict.fromkeys(self.containers, state)
+            if cmd[4] == "start":
+                self.containers.update(self.stays)
         elif name == "systemctl":
             out = self.worker
             self.worker = {"stop": "inactive", "start": "active"}.get(cmd[-2], self.worker)
         elif name == "runuser":
-            inner = cmd[cmd.index("--") + 3 :]
-            if not inner[0].endswith("anrl"):
+            inner = cmd[next(i for i, part in enumerate(cmd) if part.startswith("/") and i > 5) :]
+            if "doctor" not in inner:
                 return subprocess.run(inner, check=check, capture_output=True, text=True)
             checks = [
                 {"check": "ragflow", "level": "ok", "detail": ""},
@@ -62,6 +72,13 @@ class Host:
             ]
             out, code = json.dumps({"checks": checks}), self.doctor
         return subprocess.CompletedProcess(cmd, code, out, "")
+
+
+def write_ledger(path, library, form=None):
+    path.unlink(missing_ok=True)
+    with sqlite3.connect(path) as c:
+        c.execute("create table installation(library text primary key, format integer)")
+        c.execute("insert into installation values(?,?)", (library, form or FORMAT))
 
 
 @pytest.fixture
@@ -89,13 +106,13 @@ def make_site(tmp_path, monkeypatch):
     (tmp_path / "backups").mkdir()
     (tmp_path / "state").mkdir()
     (tmp_path / "library/acquisition-v2").mkdir(parents=True)
-    import sqlite3
-
-    sqlite3.connect(tmp_path / "library/acquisition-v2/ledger.sqlite").execute("create table t(x)")
+    write_ledger(tmp_path / "library/acquisition-v2/ledger.sqlite", IDENTITY)
     (etc / "stack.env").write_text(
         f"LIB_COMPOSE_PROJECT=p\nLIB_DATA_DIR={data}\nRAGFLOW_STACK_DIR={stack}\n"
     )
-    (etc / "storage.json").write_text('{"primary": "disk-1", "secondary": "disk-2"}')
+    (etc / "storage.json").write_text(
+        json.dumps({"primary": "disk-1", "secondary": "disk-2", "identity": IDENTITY})
+    )
     (etc / "backups.env").write_text(f"ANRL_LOCAL_BACKUP={tmp_path}/backups\n")
     (etc / "config.yaml").write_text(f"library:\n  home: {tmp_path}/library\n")
 
@@ -122,6 +139,10 @@ def old_points(site, days=range(1, 5)):
     return names
 
 
+def running(host):
+    return set(host.containers.values()) == {"running"}
+
+
 def test_publishes_a_compared_copy_without_previews_and_restarts(make_site):
     host = Host()
     site = make_site(host)
@@ -132,7 +153,11 @@ def test_publishes_a_compared_copy_without_previews_and_restarts(make_site):
     assert (point / "acquisition-ledger.sqlite").is_file()
     assert json.loads((point / "verified.json").read_text())["previews_removed"] == 1
     assert sorted(p.name for p in site.dest.iterdir()) == [point.name]
-    assert host.up == ["a", "b"] and host.worker == "active" and not site.marker.exists()
+    assert running(host) and host.worker == "active" and not site.marker.exists()
+    doctor = next(call for call in host.calls if "doctor" in call)
+    assert (
+        "/usr/local/bin/anrl" not in doctor and f"RESEARCH_LIBRARY_CONFIG={site.config}" in doctor
+    )
 
 
 @pytest.mark.parametrize(
@@ -160,7 +185,7 @@ def test_a_failed_copy_publishes_nothing_and_still_restarts(make_site):
     with pytest.raises(subprocess.CalledProcessError):
         backup_job.backup(site)
     assert list(site.dest.iterdir()) == []
-    assert host.up == ["a", "b"] and host.worker == "active" and not site.marker.exists()
+    assert running(host) and host.worker == "active" and not site.marker.exists()
 
 
 def test_a_failing_doctor_publishes_nothing_and_keeps_every_older_point(make_site, monkeypatch):
@@ -174,13 +199,35 @@ def test_a_failing_doctor_publishes_nothing_and_keeps_every_older_point(make_sit
     assert sorted(p.name for p in backup_job.points(site.dest)) == names
 
 
-@pytest.mark.parametrize("up", [(), ("a",)])
-def test_a_stack_that_is_not_fully_running_is_left_alone(make_site, up):
-    host = Host(up=up, every=("a", "b") if up else ())
+@pytest.mark.parametrize(
+    "change",
+    [{"mineru": None}, {"mineru": "exited"}, {"minio": "restarting"}, dict.fromkeys(ALL)],
+)
+def test_a_stack_that_is_not_fully_running_is_left_alone(make_site, change):
+    host = Host()
+    for name, state in change.items():
+        host.containers.pop(name)
+        if state:
+            host.containers[name] = state
     with pytest.raises(RuntimeError, match="not fully running"):
         backup_job.backup(make_site(host))
     assert not any("compose" in call or call[-2:-1] == ["stop"] for call in host.calls)
     assert (host.data / "minio/bucket" / ("1" * 16)).is_dir()
+
+
+@pytest.mark.parametrize(("library", "form"), [("other", None), (IDENTITY, -1), (None, None)])
+def test_another_librarys_or_an_empty_ledger_stops_nothing(make_site, library, form):
+    host = Host()
+    site = make_site(host)
+    names = old_points(site)
+    if library:
+        write_ledger(site.ledger, library, form)
+    else:
+        site.ledger.write_bytes(b"")
+    with pytest.raises(subprocess.CalledProcessError):
+        backup_job.backup(site)
+    assert sorted(p.name for p in backup_job.points(site.dest)) == names
+    assert not any("compose" in call for call in host.calls)
 
 
 def test_the_wrong_disk_or_a_missing_ledger_stops_nothing(make_site):
@@ -196,25 +243,28 @@ def test_the_wrong_disk_or_a_missing_ledger_stops_nothing(make_site):
 
 
 def test_recovery_keeps_its_note_until_everything_runs(make_site):
-    host = Host(up=())
+    host = Host()
     site = make_site(host)
     site.recover()
     assert host.calls == []
-    host.worker, host.stays_down = "inactive", {"b"}
-    site.mark({"containers": ["a", "b"], "worker": True})
+    host.containers = dict.fromkeys(ALL, "exited")
+    host.worker, host.stays = "inactive", {"mineru": "restarting"}
+    site.mark({"containers": sorted(ALL), "worker": True})
     with pytest.raises(RuntimeError, match="containers not running"):
         site.recover()
     assert site.marker.exists() and host.worker == "active"
-    host.stays_down = set()
+    host.stays = {}
     site.recover()
-    assert host.up == ["a", "b"] and not site.marker.exists()
+    assert running(host) and not site.marker.exists()
 
 
-def test_a_failing_stack_start_still_starts_the_worker(make_site):
-    host = Host(up=(), fail="compose -p p start")
-    host.worker = "inactive"
+@pytest.mark.parametrize("trouble", ["fail", "hangs"])
+def test_a_stack_start_that_fails_or_hangs_still_starts_the_worker(make_site, trouble):
+    host = Host()
+    setattr(host, trouble, "compose -p p start")
+    host.containers, host.worker = dict.fromkeys(ALL, "exited"), "inactive"
     site = make_site(host)
-    site.mark({"containers": ["a"], "worker": True})
+    site.mark({"containers": ["mysql"], "worker": True})
     with pytest.raises(RuntimeError, match="stack start"):
         site.recover()
     assert host.worker == "active" and site.marker.exists()

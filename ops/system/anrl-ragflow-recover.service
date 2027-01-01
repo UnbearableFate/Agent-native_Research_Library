@@ -10,6 +10,7 @@ StartLimitBurst=10
 Type=oneshot
 Restart=on-failure
 RestartSec=3min
+TimeoutStartSec=20min
 ExecStart=@ROOT@/current/venv/bin/python -I @ROOT@/current/ops/ragflow_backup.py --operator @OPERATOR@ --config @CONFIG@ --backups-env @BACKUPS@ --recover
 StateDirectory=anrl-backup
 
