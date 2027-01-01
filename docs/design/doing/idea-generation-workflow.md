@@ -4,6 +4,8 @@
 
 If adopted, it replaces the unimplemented ideation stages (4–8) of [`cross-domain-ideation-skill-design.md`](../old/cross-domain-ideation-skill-design.md). Cross-domain transfer becomes one generation route here, not a skill of its own. The four existing skills and acquisition protocol 5 stay as they are; the library gains records for idea cards (§5.2).
 
+**Continued in [`research-loop-workflow.md`](research-loop-workflow.md)** (proposal of 2027-01-01): how a round joins planning, launch and closeout. If that proposal is adopted it replaces §3.6, §3.8, §3.9 and the selection rule in §3.11 below.
+
 **Revised on 2027-01-01 after the owner's review.** Two decisions of the owner are built in. Idea cards and the evidence for and against them are kept in the research library, so that a later run in any project meets what was already rejected. And confidentiality is set aside for now in favour of the most convenient arrangement: these records are shared with all users of the library, as notes are.
 
 This repository is public. The design draws on a private research project of the owner; that project's name, methods, results and idea contents are deliberately left out. Only its working practice is described.
