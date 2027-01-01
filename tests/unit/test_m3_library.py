@@ -153,7 +153,7 @@ def test_a_failed_copy_leaves_no_mark_and_no_new_home(
         maintenance.relocate(lib, tmp_path / "moved")
     assert e.value.code == "copy_failed"
     assert lib.registry.relocation() is None
-    assert not (tmp_path / "moved").exists() and not (tmp_path / ".moved.relocating").exists()
+    assert not (tmp_path / "moved").exists() and not list(tmp_path.glob(".moved.relocating*"))
 
 
 def test_relocate_refuses_a_target_that_is_not_empty_or_inside_the_home(
@@ -204,8 +204,16 @@ def test_a_move_that_stopped_after_the_copy_was_in_place_is_finished_by_a_rerun(
     with pytest.raises(LibraryError) as e:  # cancelling would leave two writable copies
         maintenance.relocate(lib, tmp_path, cancel=True)
     assert e.value.code == "invalid_state" and "finish the move" in e.value.message
+    [original] = (new / "archive").rglob("*.pdf")
+    original.rename(tmp_path / "lost.pdf")
+    with pytest.raises(LibraryError, match="copy these again") as e:
+        maintenance.relocate(lib, tmp_path / "moved")
+    assert e.value.code == "unfinished_move" and lib.registry.relocation()["state"] == "placing"  # type: ignore[index]
+    [held] = lib.cfg.home.rglob(original.name)
+    held.rename(tmp_path / "held.pdf")  # missing in the old home too: nothing was lost by the move
     out = maintenance.relocate(lib, tmp_path / "moved")
     assert out["resumed"] is True and out["archived_pdfs"] == 1
+    assert len(out["archive_damage_carried_over"]) == 1
     assert lib.registry.relocation() == {"state": "moved", "target": str(new)}
 
 

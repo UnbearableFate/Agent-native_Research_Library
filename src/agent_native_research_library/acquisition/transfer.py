@@ -460,7 +460,7 @@ def acquire(lib: Library, run: str, key: str, transport: httpx.BaseTransport | N
                 joined = None
             if not path.exists():
                 if joined and stage(lib, joined[0], key).is_file():
-                    os.link(stage(lib, joined[0], key), temp)
+                    _pin(stage(lib, joined[0], key), temp)
                     require(hash_file(temp) == joined[1], "archive_conflict")
                     theirs = Stored.model_validate_json(joined[2])
                     require(not w.edition or w.edition == theirs.edition, "edition_conflict")

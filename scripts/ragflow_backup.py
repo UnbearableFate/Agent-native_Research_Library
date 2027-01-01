@@ -240,6 +240,10 @@ class Site(Services):
             require(not (self.data / store).is_symlink(), f"Redirected: {self.data / store}")
         for mark in MARKS:
             require((self.data / mark).exists(), f"No {mark} below {self.data}")
+        readable = self.user(
+            "/usr/bin/test", "-f", self.secrets, "-a", "-r", self.secrets, check=False
+        )
+        require(readable.returncode == 0, f"{self.operator} cannot read {self.secrets}")
         require(self.ledger.is_file(), f"No acquisition ledger at {self.ledger}")
         self.read_ledger()
 

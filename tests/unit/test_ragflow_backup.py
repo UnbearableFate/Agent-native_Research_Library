@@ -303,6 +303,11 @@ def test_the_secrets_file_and_the_state_folder_are_settings(make_site, tmp_path)
     assert (point / "secrets.env").read_text() == "KEY=2\n"
     doctor = next(call for call in host.calls if "doctor" in call)
     assert f"RESEARCH_LIBRARY_SECRETS={tmp_path}/keys.env" in doctor
+    (tmp_path / "keys.env").unlink()
+    host.calls.clear()
+    with pytest.raises(RuntimeError, match="cannot read .*keys.env"):
+        backup_job.backup(site)
+    assert running(host) and not any("stop" in call for call in host.calls)  # nobody was disturbed
     with pytest.raises(RuntimeError, match="RESEARCH_LIBRARY_SECRETS is not an absolute path"):
         make_site(host, RESEARCH_LIBRARY_SECRETS="~/keys.env")
 

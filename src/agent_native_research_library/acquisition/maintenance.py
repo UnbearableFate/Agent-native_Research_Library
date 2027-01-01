@@ -96,7 +96,7 @@ def upgrade_ledger(lib: Library, expected: str) -> dict[str, object]:
     return dict(format=ledger.FORMAT, denials=denials)
 
 
-def _has_store(lib: Library) -> bool:
+def has_store(lib: Library) -> bool:
     try:
         policy.root(lib).lstat()
     except FileNotFoundError:  # any other error must not pass for a library without a ledger
@@ -115,7 +115,7 @@ def _no_agents(c: sqlite3.Connection) -> None:
 def hosts_stopped(lib: Library) -> Iterator[None]:
     """For ``relocate``: refuse while a member's delivery host or an agent works, before anything is
     copied, and let no host start until the library has moved."""
-    if not _has_store(lib):
+    if not has_store(lib):
         yield
         return
     with ExitStack() as locks:
@@ -141,7 +141,7 @@ def closing_store(lib: Library, new: Path) -> Iterator[sqlite3.Connection | None
     """Hold the ledger's lock while ``relocate`` copies the ledger, then close this one to every
     program, also to one of an older release that does not look for the registry's mark. None without
     a ledger."""
-    if not _has_store(lib):
+    if not has_store(lib):
         yield None
         return
     with ledger.transaction(lib, moving=True) as c:
@@ -152,7 +152,7 @@ def closing_store(lib: Library, new: Path) -> Iterator[sqlite3.Connection | None
 
 def reopen_store(lib: Library) -> None:
     """Undo ``closing_store`` for a move that did not take place."""
-    if not _has_store(lib) or not (policy.root(lib) / "ledger.sqlite").is_file():
+    if not has_store(lib) or not (policy.root(lib) / "ledger.sqlite").is_file():
         return
     with ledger.transaction(lib, init=True) as c:
         c.execute("BEGIN IMMEDIATE")
@@ -162,7 +162,12 @@ def reopen_store(lib: Library) -> None:
         )
 
 
-def copy_store(lib: Library, home: Path) -> None:
+def _stamp(move: str) -> int:
+    """What marks a ledger as the copy that this move made: one from a backup lacks later events."""
+    return int(move[:7], 16)
+
+
+def copy_store(lib: Library, home: Path, move: str) -> None:
     """Copy the ledger, whose lock is held, and the staged originals into ``home``, the library's
     next one. Lock files and unfinished downloads stay behind."""
     root = policy.root(lib)
@@ -171,6 +176,8 @@ def copy_store(lib: Library, home: Path) -> None:
         data_dir(folder, home)
     with closing(_read_only(root / "ledger.sqlite")) as db:
         copy_registry(db, target / "ledger.sqlite")
+    with closing(sqlite3.connect(target / "ledger.sqlite")) as db:
+        db.execute(f"PRAGMA user_version={_stamp(move)}")
     data_file(target / "ledger.sqlite", 0o600)
     for path in sorted((root / "staging").iterdir()):
         if path.suffix == ".part":
@@ -197,7 +204,8 @@ def _damaged(lib: Library, c: sqlite3.Connection, staging: Path) -> list[str]:
     names = {
         transfer.stage(lib, run, key).name: digest
         for run, key, digest in c.execute(
-            "SELECT run,id,hash FROM works WHERE state='verified' AND intake='pending'"
+            "SELECT w.run,w.id,w.hash FROM works w JOIN runs r ON r.id=w.run "
+            "WHERE w.state='verified' AND w.intake='pending' AND r.state!='cancelled'"
         )
     }
     return sorted(
@@ -207,20 +215,23 @@ def _damaged(lib: Library, c: sqlite3.Connection, staging: Path) -> list[str]:
     )
 
 
-def check_store(lib: Library, home: Path) -> list[str]:
-    """Refuse ``home`` as the copy of this library unless it has the whole ledger and every original
-    that is whole here. Returns those that are not."""
-    if not _has_store(lib):
-        return []
+def check_store(lib: Library, home: Path, move: str) -> list[str]:
+    """Refuse ``home`` unless it has the whole ledger that this move copied and every original that
+    is whole here. Returns those that are not."""
     root = policy.root(lib)
     target = home / root.name
     with closing(_read_only(target / "ledger.sqlite")) as c:
         require(c.execute("PRAGMA quick_check(1)").fetchone()[0] == "ok", "damaged_ledger")
         rows = c.execute("SELECT library,format FROM installation").fetchall()
         require(rows == [(lib.registry.library_id(), ledger.FORMAT)], "wrong_installation")
+        if c.execute("PRAGMA user_version").fetchone()[0] != _stamp(move):
+            raise LibraryError("wrong_ledger", "its ledger is not the one that this move copied")
         require((target / "staging").is_dir(), "missing_staging")
         damaged = _damaged(lib, c, target / "staging")
-        require(set(damaged) <= set(_damaged(lib, c, root / "staging")), "missing_original")
+        if lost := sorted({*damaged} - {*_damaged(lib, c, root / "staging")}):
+            raise LibraryError(
+                "missing_original", f"copy these again from {root / 'staging'}: {', '.join(lost)}"
+            )
     return damaged
 
 

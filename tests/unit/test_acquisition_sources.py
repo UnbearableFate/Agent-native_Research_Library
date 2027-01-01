@@ -1,7 +1,9 @@
 """Edition resolution, the open routes, withdrawals, preprint substitutes and OpenReview
 (docs/design/old/acquisition-resolver.md), against a mocked web."""
 
+import errno
 import json
+import os
 import stat
 import time
 from contextlib import contextmanager
@@ -2719,7 +2721,8 @@ def enriched(req):
     )
 
 
-def test_source_facts_survive_shared_staging_and_archive(lib, world):
+@pytest.mark.parametrize("owner", ["me", "another member"])
+def test_source_facts_survive_shared_staging_and_archive(lib, world, monkeypatch, owner):
     web = Web({"oaipmh.arxiv.org/oai": enriched, "arxiv.org/pdf/": PDF})
     identifier = "arxiv:2102.00421v2"
     key = s.Work(identifier=identifier).key()
@@ -2729,7 +2732,17 @@ def test_source_facts_survive_shared_staging_and_archive(lib, world):
     assert s.screen(lib, world, [group])["repeat"] == 1
     second = new_run(lib, "other")
     assert s.screen(lib, second, [group])["registered"] == 1
-    pump(lib, second, web)
+    link = os.link
+
+    def refuse(source, target, **kw):  # Linux does, for another user's original
+        if Path(source) == t.stage(lib, world, key):
+            raise PermissionError(errno.EPERM, "Operation not permitted", str(source))
+        link(source, target, **kw)
+
+    with monkeypatch.context() as m:
+        if owner != "me":  # as after a move
+            m.setattr(t.os, "link", refuse)
+        pump(lib, second, web)
     assert len(web.seen) == 2
     assert shown(lib, second, key)["resolved_title"] == TITLE
     assert json.loads(item(lib, second, key)["metadata"])["title"] == ""

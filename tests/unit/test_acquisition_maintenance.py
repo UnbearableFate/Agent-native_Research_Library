@@ -298,7 +298,7 @@ def test_a_move_that_cannot_take_the_ledger_changes_nothing(
         }[trouble]
     )
     assert lib.registry.relocation() is None
-    assert not (tmp_path / "moved").exists() and not (tmp_path / ".moved.relocating").exists()
+    assert not (tmp_path / "moved").exists() and not list(tmp_path.glob(".moved.relocating*"))
     if trouble != "damaged":
         assert rows(lib)["works"]  # the library and its ledger keep working
 
@@ -419,13 +419,24 @@ def test_a_move_given_up_before_the_rename_opens_the_old_library(
     else:
         assert lib.registry.relocation() is None
         assert rows(lib) == before
-        assert not new.exists() and not (tmp_path / ".moved.relocating").exists()
+        assert not new.exists() and not list(tmp_path.glob(".moved.relocating*"))
     core.relocate(lib, new)
     assert rows(moved_to(lib, new)) == before
 
 
 @pytest.mark.parametrize(
-    "damage", ["registry", "no registry", "ledger", "original", "no staging", "no copy", "disk"]
+    "damage",
+    [
+        "registry",
+        "no registry",
+        "ledger",
+        "older ledger",
+        "original",
+        "no staging",
+        "no copy",
+        "disk",
+        "namesake",
+    ],
 )
 def test_a_damaged_or_hidden_copy_never_opens_the_old_library(
     lib, staged, tmp_path, monkeypatch, damage
@@ -445,6 +456,11 @@ def test_a_damaged_or_hidden_copy_never_opens_the_old_library(
         (new / "registry.sqlite3").write_bytes(b"unreadable" * 200)
     elif damage == "ledger":
         (new / "acquisition-v2/ledger.sqlite").write_bytes(b"")
+    elif damage == "older ledger":  # sound and of this library, as in a weekly backup
+        with closing(sqlite3.connect(new / "acquisition-v2/ledger.sqlite")) as c:
+            c.execute("PRAGMA user_version=0")
+    elif damage == "namesake":
+        core._scratch(lib, new).mkdir()
     else:
         {
             "no registry": new / "registry.sqlite3",
@@ -459,6 +475,77 @@ def test_a_damaged_or_hidden_copy_never_opens_the_old_library(
         assert e.value.code == code
         assert lib.registry.relocation() == {"state": "placing", "target": str(new)}
         assert closed(lib) and not (lib.cfg.home / "MOVED_TO").exists()
+
+
+def test_a_copy_of_an_earlier_attempt_is_never_placed(lib, staged, tmp_path, monkeypatch):
+    """Its disk was away while the move was given up, the library used and moved again."""
+    run, *_ = staged
+    disk, other, away = (tmp_path / name for name in ("disk", "other", "away"))
+    disk.mkdir()
+    other.mkdir()
+
+    def die(*_, **__):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as m, pytest.raises(KeyboardInterrupt):
+        m.setattr(core.os, "replace", die)
+        core.relocate(lib, disk / "moved")
+    core._stage(lib, move_stage=None)  # as if it was killed a moment earlier
+    disk.rename(away)
+    other.rename(disk)
+    core.relocate(lib, disk / "moved", cancel=True)
+    with ledger.transaction(lib) as c:
+        ledger.log(c, run, "last words")
+    with monkeypatch.context() as m, pytest.raises(KeyboardInterrupt):
+        m.setattr(core.os, "replace", die)
+        core.relocate(lib, disk / "moved")
+    disk.rename(other)
+    away.rename(disk)
+    for cancel, code in ((True, "invalid_state"), (False, "unfinished_move")):
+        with pytest.raises(LibraryError) as e:
+            core.relocate(lib, disk / "moved", cancel=cancel)
+        assert e.value.code == code and not (disk / "moved").exists() and closed(lib)
+    disk.rename(away)
+    other.rename(disk)
+    core.relocate(lib, disk / "moved")
+    assert "last words" in {e[1] for e in rows(moved_to(lib, disk / "moved"))["events"]}
+
+
+def test_a_damaged_copy_put_back_under_its_temporary_name_can_be_given_up(
+    lib, staged, tmp_path, monkeypatch
+):
+    new, before = tmp_path / "moved", rows(lib)
+
+    def die(*_, **__):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as m, pytest.raises(KeyboardInterrupt):
+        m.setattr(core, "_what_next", die)
+        core.relocate(lib, new)
+    with pytest.raises(LibraryError, match="rename it back to .*relocating-") as e:
+        core.relocate(lib, new, cancel=True)
+    assert str(core._scratch(lib, new)) in e.value.message
+    new.rename(core._scratch(lib, new))
+    core.relocate(lib, new, cancel=True)
+    assert rows(lib) == before and not list(tmp_path.glob(".moved.relocating*"))
+
+
+def test_a_move_deletes_only_its_own_temporary_folder(lib, staged, tmp_path):
+    home = tmp_path / ".moved.relocating" / "old"
+    home.parent.mkdir()
+    lib.cfg.home.rename(home)
+    old = moved_to(lib, home)
+    before = rows(old)
+    core.relocate(old, tmp_path / "moved")
+    assert rows(moved_to(lib, tmp_path / "moved")) == before and (home / "MOVED_TO").exists()
+
+
+def test_a_cancelled_task_misses_no_original(lib, staged, tmp_path):
+    run, _, path = staged
+    path.unlink()  # as its reconciliation does
+    with ledger.transaction(lib) as c:
+        c.execute("UPDATE runs SET state='cancelled' WHERE id=?", (run,))
+    assert core.relocate(lib, tmp_path / "moved")["staged_damage_carried_over"] == []
 
 
 def test_a_folder_that_cannot_be_listed_is_not_taken_as_flushed(tmp_path):

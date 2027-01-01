@@ -118,9 +118,10 @@ host and the agent sessions. It refuses while it finds the delivery host of an e
 agent of a managed task that is not accounted for. Once the move has started, processes still
 using the old home can read papers but begin no write (`library_moved`), and managed tasks are
 closed there; a write already under way is finished and copied. Interrupted, run it again with the
-same target. Once the new home works, delete the
-old `archive/`, `metadata/`, `native/` and `acquisition-v2/`, but keep `registry.sqlite3` and
-`MOVED_TO`: they turn away programs that still use the old home. See [storage migration precautions](docs/fern01-storage-migration.md) and, for
+same target. Once the new home works, delete from the
+old one only the folders that the command names for that, after you have moved any import folder
+inside them. Keep `registry.sqlite3` and `MOVED_TO`: they turn away programs that still use the old
+home. See [storage migration precautions](docs/fern01-storage-migration.md) and, for
 a guarded host, [moving the library](docs/fern01-reliability.md#moving-the-library).
 
 ## Retrieval
