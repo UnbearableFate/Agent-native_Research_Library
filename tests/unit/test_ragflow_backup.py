@@ -106,8 +106,8 @@ def make_site(tmp_path, monkeypatch):
     etc.mkdir()
     (tmp_path / "backups").mkdir()
     (tmp_path / "state").mkdir()
-    (tmp_path / "library/acquisition-v2").mkdir(parents=True)
-    write_ledger(tmp_path / "library/acquisition-v2/ledger.sqlite", IDENTITY)
+    (tmp_path / "library#1/acquisition-v2").mkdir(parents=True)
+    write_ledger(tmp_path / "library#1/acquisition-v2/ledger.sqlite", IDENTITY)
     (etc / "stack.env").write_text(
         f"LIB_COMPOSE_PROJECT=p\nLIB_DATA_DIR={data}\nRAGFLOW_STACK_DIR={stack}\n"
     )
@@ -117,7 +117,7 @@ def make_site(tmp_path, monkeypatch):
     (etc / "backups.env").write_text(
         f"ANRL_LOCAL_BACKUP={tmp_path}/backups\nANRL_BACKUP_STATE={tmp_path}/state\n"
     )
-    (etc / "config.yaml").write_text(f"library:\n  home: {tmp_path}/library\n")
+    (etc / "config.yaml").write_text(f"library:\n  home: {tmp_path}/library#1\n")
 
     def site(host, **settings):
         host.data = data

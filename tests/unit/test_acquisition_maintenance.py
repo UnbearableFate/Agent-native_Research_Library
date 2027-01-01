@@ -208,11 +208,7 @@ def test_the_ledger_and_its_originals_move_with_the_library(lib, staged, tmp_pat
     assert [x for x in out["config_change"] if "import_dirs" in x] == [
         f"library.import_dirs: {policy.root(new)}/staging for {policy.root(lib)}/staging"
     ]
-    # A program of an older release does not look for the mark, but for its library's name.
-    with closing(sqlite3.connect(policy.root(lib) / "ledger.sqlite")) as c:
-        assert c.execute("SELECT library FROM installation").fetchall() == [
-            (f"moved to {tmp_path / 'moved'}",)
-        ]
+    assert closed(lib)
     # Nobody keeps the books in the old home: not an agent, a host or an installation.
     for write in (
         lambda: binding.bind(lib, spec),
@@ -340,76 +336,139 @@ def test_another_relocate_cannot_disturb_one_that_runs(lib, staged, tmp_path, mo
     assert rows(moved_to(lib, tmp_path / "moved"))["works"]
 
 
-@pytest.mark.parametrize("cut", ["after the rename", "at the note", "in the final mark"])
-def test_a_library_in_its_new_place_never_opens_the_old_one(
-    lib, staged, tmp_path, monkeypatch, cut
-):
-    """Whatever stops the command after the rename: a second run finishes, nothing else does."""
+def closed(lib):
+    """What a program of an older release sees: it looks only for its library's name."""
+    with closing(sqlite3.connect(policy.root(lib) / "ledger.sqlite")) as c:
+        return c.execute("SELECT library FROM installation").fetchone()[0].startswith("moved to ")
+
+
+@pytest.mark.parametrize("cut", ["at the rename", "after the rename", "at the note", "at the mark"])
+def test_a_complete_copy_keeps_the_old_library_closed(lib, staged, tmp_path, monkeypatch, cut):
+    """Whatever stops the command once the copy is complete: the same command finishes the move."""
     new = tmp_path / "moved # 1"
-    replace, write_text, write = os.replace, Path.write_text, lib.registry.write
+    replace, write_text, stage = os.replace, Path.write_text, core._stage
 
     def renamed(src, dst):
-        replace(src, dst)
-        if dst == new:
-            raise KeyboardInterrupt
+        if cut == "after the rename":
+            replace(src, dst)
+        raise KeyboardInterrupt
 
     def noted(path, *args, **kwargs):
         if path.name == "MOVED_TO":
             raise OSError(errno.ENOSPC, "No space left on device")
         return write_text(path, *args, **kwargs)
 
-    def marked(**kwargs):
-        if new.exists():
+    def marked(lib, **marks):
+        if "moved_to" in marks:
             raise sqlite3.OperationalError("disk I/O error")
-        return write(**kwargs)
+        stage(lib, **marks)
 
-    if cut == "after the rename":
-        monkeypatch.setattr(core.os, "replace", renamed)
-    elif cut == "at the note":
-        monkeypatch.setattr(Path, "write_text", noted)
-    else:
-        monkeypatch.setattr(lib.registry, "write", marked)
-    with pytest.raises(KeyboardInterrupt if cut == "after the rename" else LibraryError) as e:
-        core.relocate(lib, new)
-    monkeypatch.undo()
-    if cut != "after the rename":
+    with monkeypatch.context() as m:
+        if "rename" in cut:
+            m.setattr(core.os, "replace", renamed)
+        elif cut == "at the note":
+            m.setattr(Path, "write_text", noted)
+        else:
+            m.setattr(core, "_stage", marked)
+        with pytest.raises(KeyboardInterrupt if "rename" in cut else LibraryError) as e:
+            core.relocate(lib, new)
+    if "rename" not in cut:
         assert e.value.code == "unfinished_move" and "again" in e.value.message
+    assert lib.registry.relocation() == {"state": "placing", "target": str(new)}
     with pytest.raises(LibraryError) as e, ledger.transaction(lib):
         pytest.fail("ledger write allowed")
-    assert e.value.code == "library_moved"
-    with pytest.raises(LibraryError, match="is complete"):
-        core.relocate(lib, new, cancel=True)
+    assert e.value.code == "library_moved" and closed(lib)
+    if cut != "at the rename":
+        with pytest.raises(LibraryError, match="again to finish the move"):
+            core.relocate(lib, new, cancel=True)
     assert core.relocate(lib, new)["resumed"]
     assert lib.registry.relocation() == {"state": "moved", "target": str(new)}
     assert (lib.cfg.home / "MOVED_TO").read_text() == f"{new}\n"
     assert rows(moved_to(lib, new))["works"]
 
 
-@pytest.mark.parametrize("damage", ["registry", "ledger", "disk"])
-def test_a_copy_that_cannot_be_judged_keeps_the_old_home_closed(
+@pytest.mark.parametrize("way", ["failed", "cancelled", "killed"])
+def test_a_move_given_up_before_the_rename_opens_the_old_library(
+    lib, staged, tmp_path, monkeypatch, way
+):
+    new, before = tmp_path / "moved", rows(lib)
+    stage = core._stage
+
+    def die(*_, **__):
+        raise KeyboardInterrupt
+
+    def failing(lib, **marks):
+        if "move_stage" in marks:
+            assert closed(lib)
+            raise sqlite3.OperationalError("disk I/O error")
+        stage(lib, **marks)
+
+    with monkeypatch.context() as m:
+        if way == "cancelled":  # complete, but not in its place
+            m.setattr(core.os, "replace", die)
+        else:
+            m.setattr(core, "_stage", failing)
+        if way == "killed":  # with the ledger closed already, and no time to undo that
+            m.setattr(core, "_undo_move", die)
+        with pytest.raises(sqlite3.OperationalError if way == "failed" else BaseException):
+            core.relocate(lib, new)
+    if way == "cancelled":
+        core.relocate(lib, new, cancel=True)
+    if way == "killed":
+        assert lib.registry.relocation()["state"] == "moving" and closed(lib)
+    else:
+        assert lib.registry.relocation() is None
+        assert rows(lib) == before
+        assert not new.exists() and not (tmp_path / ".moved.relocating").exists()
+    core.relocate(lib, new)
+    assert rows(moved_to(lib, new)) == before
+
+
+@pytest.mark.parametrize(
+    "damage", ["registry", "no registry", "ledger", "original", "no staging", "no copy", "disk"]
+)
+def test_a_damaged_or_hidden_copy_never_opens_the_old_library(
     lib, staged, tmp_path, monkeypatch, damage
 ):
     new = tmp_path / "disk" / "moved"
+    *_, path = staged
 
     def die(*_, **__):
         raise KeyboardInterrupt
 
     with monkeypatch.context() as m:
-        m.setattr(core, "_finish_relocation", die)
+        m.setattr(core, "_what_next", die)
         with pytest.raises(KeyboardInterrupt):
             core.relocate(lib, new)
+    target, staging = tmp_path / "away", new / "acquisition-v2/staging"
     if damage == "registry":
         (new / "registry.sqlite3").write_bytes(b"unreadable" * 200)
     elif damage == "ledger":
         (new / "acquisition-v2/ledger.sqlite").write_bytes(b"")
     else:
-        new.parent.rename(tmp_path / "unmounted")
-    tries = [dict(cancel=True)] + [{}] * (damage != "disk")
-    for other in tries:
+        {
+            "no registry": new / "registry.sqlite3",
+            "original": staging / path.name,
+            "no staging": staging,
+            "no copy": new,
+            "disk": new.parent,
+        }[damage].rename(target)
+    for other, code in ((dict(cancel=True), "invalid_state"), ({}, "unfinished_move")):
         with pytest.raises(LibraryError) as e:
             core.relocate(lib, new, **other)
-        assert e.value.code == "invalid_state"
-        assert lib.registry.relocation() == {"state": "moving", "target": str(new)}
+        assert e.value.code == code
+        assert lib.registry.relocation() == {"state": "placing", "target": str(new)}
+        assert closed(lib) and not (lib.cfg.home / "MOVED_TO").exists()
+
+
+def test_a_folder_that_cannot_be_listed_is_not_taken_as_flushed(tmp_path):
+    (tmp_path / "a" / "b").mkdir(parents=True)
+    (tmp_path / "a" / "b").chmod(0)
+    try:
+        with pytest.raises(PermissionError):
+            core._fsync_tree(tmp_path)
+    finally:
+        (tmp_path / "a" / "b").chmod(0o700)
 
 
 def test_a_missing_original_is_reported_and_the_library_still_moves(lib, staged, tmp_path):
@@ -417,19 +476,24 @@ def test_a_missing_original_is_reported_and_the_library_still_moves(lib, staged,
     path.unlink()
     out = core.relocate(lib, tmp_path / "moved")
     assert out["staged_damage_carried_over"] == [path.name]
-    assert any("1 downloaded originals were missing" in x for x in out["next"])
 
 
-def test_only_import_folders_that_moved_get_a_new_name(lib, staged, tmp_path):
+def test_only_import_folders_that_were_copied_get_a_new_name(lib, staged, tmp_path):
     old, new = lib.cfg.home.resolve(), tmp_path / "moved"
+    inboxes = [old / "inbox", old / "native/inbox", old / "acquisition-v2/inbox"]
     mover = moved_to(lib, lib.cfg.home)
-    mover.cfg.library.import_dirs = [old / "inbox", old.parent]
+    mover.cfg.library.import_dirs = [*inboxes, old.parent]
+    for inbox in inboxes:
+        inbox.mkdir(parents=True)
     out = core.relocate(mover, new)
     # tmp_path itself holds the old and the new home: staging stays approved
     assert [x for x in out["config_change"] if "import_dirs" in x] == [
-        f"library.import_dirs: {old / 'inbox'} was not moved: keep it or move it"
+        f"library.import_dirs: {inbox} was not moved: keep it or move it" for inbox in inboxes
     ]
+    assert {"inbox", "native", "acquisition-v2"} <= set(out["left_in_old_home"])
+    assert any("delete its archive, metadata but keep" in x for x in out["next"])
     mover.cfg.library.import_dirs = [old]
-    assert core._import_changes(mover, old, new) == [
+    assert (
         f"library.import_dirs: add {new}/acquisition-v2/staging"
-    ]
+        in (core._what_next(mover, old, new)["config_change"])
+    )

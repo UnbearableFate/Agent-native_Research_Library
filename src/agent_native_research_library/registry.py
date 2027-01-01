@@ -1602,8 +1602,8 @@ class Registry:
         return str(r[0])
 
     def relocation(self) -> dict[str, str] | None:
-        """``{"state": "moving" | "moved", "target": NEW_HOME}`` once ``relocate`` marked this
-        registry, else None."""
+        """``{"state": "moving" | "placing" | "moved", "target": NEW_HOME}`` once ``relocate``
+        marked this registry, else None."""
         with self.read() as c:
             return _relocation(c)
 
@@ -1666,13 +1666,13 @@ def _backfill_ident_keys(conn: sqlite3.Connection) -> None:
 def _relocation(c: sqlite3.Connection) -> dict[str, str] | None:
     rows = dict(
         c.execute(
-            "SELECT key, value FROM library_meta WHERE key IN ('moving_to','moved_to')"
+            "SELECT key, value FROM library_meta WHERE key IN ('moving_to','move_stage','moved_to')"
         ).fetchall()
     )
     if rows.get("moved_to"):
         return {"state": "moved", "target": rows["moved_to"]}
     if rows.get("moving_to"):
-        return {"state": "moving", "target": rows["moving_to"]}
+        return {"state": rows.get("move_stage") or "moving", "target": rows["moving_to"]}
     return None
 
 

@@ -133,40 +133,52 @@ def hosts_stopped(lib: Library) -> Iterator[None]:
         yield
 
 
+CLOSED = "moved to "
+
+
 @contextmanager
 def closing_store(lib: Library, new: Path) -> Iterator[sqlite3.Connection | None]:
-    """Hold the ledger's lock while ``relocate`` copies the ledger, publishes ``new`` and marks the
-    registry as moved. Then close this ledger to every program, also to one of an older release that
-    does not look for that mark. None without a ledger."""
+    """Hold the ledger's lock while ``relocate`` copies the ledger, then close this one to every
+    program, also to one of an older release that does not look for the registry's mark. None without
+    a ledger."""
     if not _has_store(lib):
         yield None
         return
     with ledger.transaction(lib, moving=True) as c:
         _no_agents(c)
         yield c
-        c.execute("UPDATE installation SET library=?", (f"moved to {new}",))
+        c.execute("UPDATE installation SET library=?", (f"{CLOSED}{new}",))
 
 
-def copy_store(lib: Library, c: sqlite3.Connection, home: Path) -> list[str]:
-    """Copy the ledger, which ``c`` has locked, and the staged originals into ``home``, the library's
-    next one. Lock files and unfinished downloads stay behind. Returns the verified originals that
-    the intake still needs and that were missing or damaged here already."""
+def reopen_store(lib: Library) -> None:
+    """Undo ``closing_store`` for a move that did not take place."""
+    if not _has_store(lib) or not (policy.root(lib) / "ledger.sqlite").is_file():
+        return
+    with ledger.transaction(lib, init=True) as c:
+        c.execute("BEGIN IMMEDIATE")
+        c.execute(
+            "UPDATE installation SET library=? WHERE substr(library,1,?)=?",
+            (lib.registry.library_id(), len(CLOSED), CLOSED),
+        )
+
+
+def copy_store(lib: Library, home: Path) -> None:
+    """Copy the ledger, whose lock is held, and the staged originals into ``home``, the library's
+    next one. Lock files and unfinished downloads stay behind."""
     root = policy.root(lib)
     target = home / root.name
     for folder in (target, target / "staging"):
         data_dir(folder, home)
-    with closing(sqlite3.connect((root / "ledger.sqlite").as_uri() + "?mode=ro", uri=True)) as db:
+    with closing(_read_only(root / "ledger.sqlite")) as db:
         copy_registry(db, target / "ledger.sqlite")
     data_file(target / "ledger.sqlite", 0o600)
-    held = {}
     for path in sorted((root / "staging").iterdir()):
         if path.suffix == ".part":
             continue
         copied = target / "staging" / path.name
         try:
             shutil.copyfile(path, copied, follow_symlinks=False)
-            held[path.name] = "" if copied.is_symlink() else hash_file(copied)
-            same = held[path.name] == hash_file(path)
+            same = not copied.is_symlink() and hash_file(copied) == hash_file(path)
         except PermissionError:
             raise LibraryError(
                 "copy_failed", f"{path} is private: its owner must `chmod g+r` it before the move"
@@ -174,24 +186,42 @@ def copy_store(lib: Library, c: sqlite3.Connection, home: Path) -> list[str]:
         if not same:
             raise LibraryError("copy_failed", f"staged original differs after copying: {path}")
         data_file(copied, 0o400)  # the members' hosts read it, whoever moved the library
-    return [
-        path.name
+
+
+def _read_only(path: Path) -> sqlite3.Connection:
+    return sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)
+
+
+def _damaged(lib: Library, c: sqlite3.Connection, staging: Path) -> list[str]:
+    """The verified originals that the intake still needs and that are not whole in ``staging``."""
+    names = {
+        transfer.stage(lib, run, key).name: digest
         for run, key, digest in c.execute(
             "SELECT run,id,hash FROM works WHERE state='verified' AND intake='pending'"
         )
-        if held.get((path := transfer.stage(lib, run, key)).name) != digest
-    ]
+    }
+    return sorted(
+        name
+        for name, digest in names.items()
+        if not (path := staging / name).is_file() or hash_file(path) != digest
+    )
 
 
-def check_store(lib: Library, home: Path) -> None:
-    """Refuse ``home`` as the finished copy of this library unless it has the ledger too."""
+def check_store(lib: Library, home: Path) -> list[str]:
+    """Refuse ``home`` as the copy of this library unless it has the whole ledger and every original
+    that is whole here. Returns those that are not."""
     if not _has_store(lib):
-        return
-    path = home / policy.root(lib).name / "ledger.sqlite"
-    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as c:
+        return []
+    root = policy.root(lib)
+    target = home / root.name
+    with closing(_read_only(target / "ledger.sqlite")) as c:
         require(c.execute("PRAGMA quick_check(1)").fetchone()[0] == "ok", "damaged_ledger")
         rows = c.execute("SELECT library,format FROM installation").fetchall()
-    require(rows == [(lib.registry.library_id(), ledger.FORMAT)], "wrong_installation")
+        require(rows == [(lib.registry.library_id(), ledger.FORMAT)], "wrong_installation")
+        require((target / "staging").is_dir(), "missing_staging")
+        damaged = _damaged(lib, c, target / "staging")
+        require(set(damaged) <= set(_damaged(lib, c, root / "staging")), "missing_original")
+    return damaged
 
 
 def reopen_prefill(lib: Library, run: str, reason: str) -> None:

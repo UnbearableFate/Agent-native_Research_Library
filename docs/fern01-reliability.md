@@ -19,7 +19,7 @@ Restore: stop the worker and the stack, keep the failed directories aside, and `
 
 ## Moving the library
 
-1. Stop all writers: the user snapshot timers, `anrl-ragflow-backup.timer`, `anrl-worker`, every member's `anrl-host` (also of members who never started a task) and the agent sessions. Wait for running backup and recovery services to end.
+1. Stop the user snapshot timers and `anrl-ragflow-backup.timer` and wait until their services and `anrl-ragflow-recover.service` are inactive: a stack backup starts the worker again when it ends. If the folder of `ANRL_BACKUP_STATE` still has a `stopped` file, start `anrl-ragflow-recover.service` and wait again. Only then stop all writers and check that they are gone: `anrl-worker`, every member's `anrl-host` (also of members who never started a task) and the agent sessions.
 2. Then take a full snapshot. It leaves out `acquisition-v2`: copy that folder beside it.
 3. Create the parent of `NEW_HOME` on a disk that every member can reach, and run `/opt/anrl/current/venv/bin/research-library relocate NEW_HOME`, which must be absent or empty. It copies the registry, archive, metadata, native text and acquisition ledger, checks the files, closes the old home to writers and prints the changes for `/etc/anrl/config.yaml`. Interrupted, run it again with the same target.
 4. Make those changes. The guard also requires the imports folder on the library's disk: `imports` beside `NEW_HOME`, or the path in `imports` of `storage.json`.

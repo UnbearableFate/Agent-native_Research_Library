@@ -89,7 +89,8 @@ def _check_dir(path: Path, home: Path) -> None:
 
 def _check(c: sqlite3.Connection, lib: Library, *, moving: bool = False) -> None:
     """Under the ledger's writer lock. Only ``relocate`` still opens the ledger of a home that it
-    has marked: it takes this lock to copy, so whoever passed this check before the mark is done."""
+    has marked: it takes this lock to copy, so a write that passed this check before the mark is
+    finished by then and copied."""
     require(
         [tuple(r) for r in c.execute("SELECT * FROM installation")]
         == [(lib.registry.library_id(here=not moving), FORMAT)],

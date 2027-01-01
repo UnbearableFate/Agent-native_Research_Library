@@ -189,23 +189,21 @@ def test_a_move_that_stopped_after_the_copy_was_in_place_is_finished_by_a_rerun(
     indexed: tuple[Library, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     lib, _ = indexed
-    finish = maintenance._finish_relocation
 
     def die(*a: object, **kw: object) -> None:
         raise KeyboardInterrupt  # the process dies after the rename, before the final mark
 
-    monkeypatch.setattr(maintenance, "_finish_relocation", die)
-    with pytest.raises(KeyboardInterrupt):
+    with monkeypatch.context() as m, pytest.raises(KeyboardInterrupt):
+        m.setattr(maintenance, "_what_next", die)
         maintenance.relocate(lib, tmp_path / "moved")
-    monkeypatch.setattr(maintenance, "_finish_relocation", finish)
     new = (tmp_path / "moved").resolve()
     assert (new / "registry.sqlite3").is_file() and lib.registry.relocation() == {
-        "state": "moving",
+        "state": "placing",
         "target": str(new),
     }
     with pytest.raises(LibraryError) as e:  # cancelling would leave two writable copies
         maintenance.relocate(lib, tmp_path, cancel=True)
-    assert e.value.code == "invalid_state" and "complete" in e.value.message
+    assert e.value.code == "invalid_state" and "finish the move" in e.value.message
     out = maintenance.relocate(lib, tmp_path / "moved")
     assert out["resumed"] is True and out["archived_pdfs"] == 1
     assert lib.registry.relocation() == {"state": "moved", "target": str(new)}

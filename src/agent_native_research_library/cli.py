@@ -485,13 +485,15 @@ def relocate(
     new_home: Annotated[
         Path | None, typer.Argument(help="the new library home (absent or empty)")
     ] = None,
-    cancel: Annotated[bool, typer.Option(help="clear the mark of an interrupted move")] = False,
+    cancel: Annotated[
+        bool, typer.Option(help="give up an interrupted move whose copy is not in place yet")
+    ] = False,
     json_out: JsonOpt = False,
 ) -> None:
-    """Move this library to NEW_HOME: running processes stop writing to the old home, the
-    registry, archive, metadata, native cache and acquisition ledger are copied, the old home is
-    marked as moved. Stop the worker, the delivery hosts and the agents first. Edits neither the
-    config file nor the RAGFlow dataset."""
+    """Move this library to NEW_HOME: the old home accepts no new writes, the registry, archive,
+    metadata, native cache and acquisition ledger are copied, the old home is marked as moved. Stop
+    the worker, the delivery hosts and the agents first. Interrupted, run it again with the same
+    NEW_HOME. Edits neither the config file nor the RAGFlow dataset."""
     if new_home is None and not cancel:
         raise LibraryError("invalid_argument", "give NEW_HOME, or --cancel")
     out = maintenance.relocate(_lib(), new_home or Path("."), cancel=cancel)
@@ -500,6 +502,11 @@ def relocate(
         if cancel
         else "\n".join(
             [f"moved {out['moved_from']} -> {out['moved_to']} ({out['archived_pdfs']} PDFs)"]
+            + [
+                f"damaged or missing already before the move: {x}"
+                for x in (out["archive_damage_carried_over"] or [])
+                + out["staged_damage_carried_over"]
+            ]
             + [f"next: {x}" for x in out["next"]]
             + (
                 [f"left in the old home: {', '.join(out['left_in_old_home'])}"]

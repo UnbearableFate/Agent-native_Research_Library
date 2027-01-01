@@ -115,9 +115,10 @@ To move a library: stop the worker, every member's delivery host and other write
 its staged originals; the search index is rebuilt by the worker), then make the config changes it
 prints (`library.home`, and import directories inside the old home) and restart the worker, the
 host and the agent sessions. It refuses while it finds the delivery host of an enrolled member or an
-agent of a managed task that is not accounted for. From the moment the move starts every process
-still using the old home can read papers but not write (`library_moved`), and managed tasks are
-closed there. Interrupted, run it again with the same target. Once the new home works, delete the
+agent of a managed task that is not accounted for. Once the move has started, processes still
+using the old home can read papers but begin no write (`library_moved`), and managed tasks are
+closed there; a write already under way is finished and copied. Interrupted, run it again with the
+same target. Once the new home works, delete the
 old `archive/`, `metadata/`, `native/` and `acquisition-v2/`, but keep `registry.sqlite3` and
 `MOVED_TO`: they turn away programs that still use the old home. See [storage migration precautions](docs/fern01-storage-migration.md) and, for
 a guarded host, [moving the library](docs/fern01-reliability.md#moving-the-library).

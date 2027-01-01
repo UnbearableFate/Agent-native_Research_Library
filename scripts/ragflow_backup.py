@@ -44,11 +44,11 @@ BUSY_PARSES = (
     "\"select count(*) from rag_flow.ingestion_task where status in ('CREATED','RUNNING','STOPPING')\""
 )
 # Arguments: the ledger, the library it must belong to, its format, and where to copy it.
-LEDGER = """import sqlite3, sys
+LEDGER = """import pathlib, sqlite3, sys
 def ours(c):
     rows = c.execute('select library, format from installation').fetchall()
     assert rows == [(sys.argv[2], int(sys.argv[3]))], 'not the ledger of this library'
-src = sqlite3.connect('file:' + sys.argv[1] + '?mode=ro', uri=True)
+src = sqlite3.connect(pathlib.Path(sys.argv[1]).as_uri() + '?mode=ro', uri=True)
 ours(src)
 if sys.argv[4:]:
     dst = sqlite3.connect(sys.argv[4])
