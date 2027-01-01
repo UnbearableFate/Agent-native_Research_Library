@@ -252,6 +252,9 @@
   .notes { list-style: none; padding: 0; display: grid; gap: var(--s-3); align-content: start; }
   .notes li { display: grid; grid-template-columns: 1.6rem minmax(0, 1fr); gap: var(--s-2); color: var(--text-dim); line-height: 1.55; }
   .notes b { color: var(--text); }
+  .cardmock .chip { margin-bottom: var(--s-1); }
+  .cardmock .st { color: var(--text); font-weight: 600; }
+  .need { display: block; margin-top: var(--s-1); }
   .evid { display: flex; flex-wrap: wrap; gap: var(--s-2); margin-top: var(--s-2); }
   .evid span { border: 1px solid var(--border-bright); border-radius: var(--r-1); padding: 1px var(--s-2); font: 500 var(--t-label)/1.6 var(--font-mono); color: var(--text); white-space: nowrap; }
 
@@ -333,17 +336,17 @@
   <header id="top">
     <p class="eyebrow">研究构思工作流 · 设计提案</p>
     <h1>把力气花在筛选上，<br>不花在生成上</h1>
-    <p class="lead">依托 ANRL 的想法生成工作流。产出是一小组候选问题：每个都带着<b>最便宜的判定实验</b>、最接近的已有工作和成本，连同被否决的想法一起摆给<span class="ve-ref" data-ref="owner" tabindex="0">研究者</span>选。所有卡片都留在<span class="ve-ref" data-ref="ledger" tabindex="0">台账</span>里。</p>
-    <p class="meta">2027-01-01 · 尚未实现 · 不授权任何改动、花费或实验 · 英文设计全文：同目录 <a href="idea-generation-workflow.md">idea-generation-workflow.md</a></p>
+    <p class="lead">依托 ANRL 的想法生成工作流。产出是一小组候选问题：每个都带着<b>最便宜的判定实验</b>、最接近的已有工作和成本，连同被否决的想法一起摆给<span class="ve-ref" data-ref="owner" tabindex="0">研究者</span>选。所有卡片和正反证据都存进研究库的<span class="ve-ref" data-ref="ledger" tabindex="0">台账</span>，以后在任何项目里生成想法，都会先碰到它们。</p>
+    <p class="meta">2027-01-01 · 已按你的两点意见修订：想法与证据入库，保密暂不考虑 · 尚未实现 · 不授权任何改动、花费或实验 · 英文设计全文：同目录 <a href="idea-generation-workflow.md">idea-generation-workflow.md</a></p>
   </header>
 
   <figure class="ve-steps">
     <div class="frame">
-      <svg class="ve-svg hero" viewBox="0 12 1112 490" role="img" aria-label="流程总览。三个来源：文献问题、项目观察、研究者种子，交给发散阶段；发散后是筛选、总表、正式查新、交接。每个阶段都把卡片写入研究项目仓库里的台账。ANRL 研究库为文献问题、发散、筛选和正式查新提供材料。执行由项目另行授权，结果作为新观察回来。">
+      <svg class="ve-svg hero" viewBox="0 12 1112 490" role="img" aria-label="流程总览。三个来源：文献问题、项目观察、研究者种子，交给发散阶段；发散后是筛选、总表、正式查新、交接。每个阶段都把卡片和证据写入研究库里的台账。ANRL 研究库为文献问题、发散、筛选和正式查新提供材料。执行由项目另行授权，结果作为新观察回来。">
         <rect class="ve-b" data-s="1" x="20" y="24" width="1072" height="44" rx="4"/>
         <text class="ve-bt" data-s="1" x="34" y="46">ANRL · 知识档案 · 本地检索 · 原文与读取记录 · novelty-check（原样使用）</text>
         <rect class="ve-b" data-s="2" x="254" y="350" width="676" height="112" rx="4"/>
-        <text class="ve-bt" data-s="2" x="524" y="366">研究项目仓库 · 私有</text>
+        <text class="ve-bt" data-s="2" x="524" y="366">ANRL · 想法记录</text>
 
         <path class="ve-e is-async" data-s="1" d="M98 68V108"/>
         <text class="ve-el r" data-s="1" x="106" y="89">问题清单</text>
@@ -392,13 +395,13 @@
         <g class="ve-n" data-s="5" transform="translate(788 176)"><rect class="sh" width="130" height="84" rx="6"/><text x="65" y="22">正式查新</text><text class="sub" x="65" y="46">只查入选主张</text><text class="sub" x="65" y="66">结果改写卡片</text></g>
         <g class="ve-n" data-s="6" transform="translate(962 176)"><rect class="sh" width="130" height="84" rx="6"/><text x="65" y="22">交接</text><text class="sub" x="65" y="46">三级实验阶梯</text><text class="sub" x="65" y="66">不启动实验</text></g>
 
-        <g class="ve-n" data-s="2" data-ref="ledger" transform="translate(266 384)"><rect class="sh" width="652" height="62" rx="6"/><path class="gl" d="M96 12V50"/><text x="48" y="31">台账</text><text class="sub l" x="116" y="31">每张卡一份 · 状态 · 否决原因 · 复活条件 · 只追加的日志</text></g>
+        <g class="ve-n" data-s="2" data-ref="ledger" transform="translate(266 384)"><rect class="sh" width="652" height="62" rx="6"/><path class="gl" d="M96 12V50"/><text x="48" y="31">台账</text><text class="sub l" x="116" y="31">每张卡一份 · 状态 · 正反证据 · 否决原因 · 复活条件 · 所有用户共享</text></g>
       </svg>
     </div>
     <div class="ve-player">
       <ol class="ve-cap">
         <li data-n="1/6">三个来源给出起点：知识档案里记着的问题、项目自己的测量与失败、研究者的类比和想法。</li>
-        <li data-n="2/6">发散：每个“目标 × 路线”格子交给一个独立的生成器，互相看不到。动手前先对照台账里的旧结论。</li>
+        <li data-n="2/6">发散：每个“目标 × 路线”格子交给一个独立的生成器，互相看不到。动手前先从研究库的台账里查出同一目标的旧卡，被否过的不再重复提。</li>
         <li data-n="3/6">筛选：八项检查，先做最便宜的判定。每张卡带着有类型的结论和复活条件入账，不丢弃。</li>
         <li data-n="4/6">总表：所有卡片，包括被否决和搁置的，都摆出来。选哪个由研究者定，没选的只算搁置。</li>
         <li data-n="5/6">正式查新只做入选的主张。结果回头改写卡片：收窄主张、补上更强的基线，或者否决。</li>
@@ -409,13 +412,13 @@
       <input type="range" min="0" value="0" aria-label="步骤">
       <button data-go="1" aria-label="下一步">→</button>
     </div>
-    <figcaption><span class="fig-n">图 1</span>三个来源给起点，独立生成，先便宜后贵地筛，研究者自己选，入选的才做正式查新。每张卡都留在台账里。</figcaption>
+    <figcaption><span class="fig-n">图 1</span>三个来源给起点，独立生成，先便宜后贵地筛，研究者自己选，入选的才做正式查新。每张卡和它的正反证据都存进研究库的台账。</figcaption>
   </figure>
 
   <section aria-label="术语">
     <dl class="defs">
       <div><dt>卡片<code>card</code></dt><dd>一个候选研究问题，加上检验它的第一个实验。</dd></div>
-      <div><dt>台账<code>ledger</code></dt><dd>项目里长期保留的全部卡片，被否决的也在。</dd></div>
+      <div><dt>台账<code>ledger</code></dt><dd>研究库里长期保留的全部卡片和正反证据，被否决的也在。</dd></div>
       <div><dt>路线<code>route</code></dt><dd>生成时的一种切入角度，比如借别处的机制，或去掉一条默认假设。</dd></div>
       <div><dt>知识档案<code>dossier pair</code></dt><dd>ANRL 里为一个领域保存的综述和问题清单。</dd></div>
       <div><dt>跨家族批判</dt><dd>请另一家公司的模型来挑毛病，避免自己审自己。</dd></div>
@@ -571,7 +574,7 @@
       <div class="frame">
         <svg class="ve-svg" viewBox="0 10 1010 236" role="img" aria-label="左边是 ANRL 知识档案里的文献问题卡 P03 和 P07，右边是研究项目里的观察 O02 和 O05。P03 和 O02 指向同一个难题，合成一个匹配，是最强的起点。中间下方是研究者种子：成卡后过同一套筛选。">
           <rect class="ve-b" x="20" y="24" width="300" height="208" rx="4"/><text class="ve-bt" x="32" y="42">知识档案 · ANRL 库</text>
-          <rect class="ve-b" x="690" y="24" width="300" height="208" rx="4"/><text class="ve-bt" x="702" y="42">研究项目 · 私有</text>
+          <rect class="ve-b" x="690" y="24" width="300" height="208" rx="4"/><text class="ve-bt" x="702" y="42">研究项目</text>
           <path class="ve-e is-hot" d="M295 90H430"/><text class="ve-el" x="362" y="80">同一个难题</text>
           <path class="ve-e is-hot" d="M715 90H580"/><text class="ve-el" x="648" y="80">自己的证据</text>
           <g class="ve-n" transform="translate(45 64)"><rect class="sh" width="250" height="52" rx="6"/><text x="125" y="17">P03 文献问题</text><text class="sub" x="125" y="37">证据 · 基线 · 可证伪条件</text></g>
@@ -687,14 +690,14 @@
         <table class="chk">
           <thead><tr><th>检查</th><th>要用到什么</th><th>能不能否决</th><th>留下什么</th></tr></thead>
           <tbody>
-            <tr><td><b>查台账</b></td><td class="dim">台账</td><td><span class="chip info">只沿用旧否决</span></td><td class="dim">采纳或推翻以前的记录，各写一行理由</td></tr>
+            <tr><td><b>查台账</b></td><td class="dim">研究库里的旧卡（<code>search_ideas</code>）</td><td><span class="chip info">只沿用旧否决</span></td><td class="dim">每张命中的旧卡：采纳（并入或丢弃，指向旧卡）或推翻（写明变了什么）</td></tr>
             <tr><td><b>削尖</b></td><td class="dim">卡片本身</td><td><span class="chip warn">只能搁置</span> <code>untestable</code></td><td class="dim">一句话主张、必要条件、能和最强替代解释分开的预测、停止条件</td></tr>
             <tr><td><b>化归</b></td><td class="dim">目标领域的标准形式（来自档案）和本地库</td><td><span class="chip risk">可否决</span> <code>known_form</code> <code>mechanism_break</code></td><td class="dim">用目标领域自己的话重写；还剩什么差异，差在哪条轴上</td></tr>
             <tr><td><b>盲推</b></td><td class="dim">只给目标、没看过卡片的另一个上下文</td><td><span class="chip info">只标记</span> <code>derivable</code></td><td class="dim">这个机制是不是“自然而然的答案”；是的话优先查最近工作</td></tr>
             <tr><td><b>查前提</b></td><td class="dim">项目已有数据，或文献里报道的测量</td><td><span class="chip risk">可否决</span> <code>premise_absent</code></td><td class="dim">前提已测、有报道或未知；未知就把测前提当第一个实验</td></tr>
             <tr><td><b>上限与分辨率</b></td><td class="dim">基线数字、噪声底、预算</td><td><span class="chip risk">可否决</span> <code>ceiling_too_low</code><br><span class="chip warn">只能搁置</span> <code>unresolvable</code></td><td class="dim">对最强基线的最好情况；第一个实验能分辨多大的效应</td></tr>
-            <tr><td><b>最近工作</b></td><td class="dim"><code>novelty-check</code> Quick：本地加公开检索，只用组件词</td><td><span class="chip risk">可否决</span> 仅 <code>prior_art</code></td><td class="dim">最近的工作、页码、剩余差异。否决要点名并打开原文，且它满足核心主张的全部必要条件</td></tr>
-            <tr><td><b>跨家族批判</b></td><td class="dim">存活卡和领域文档，不带状态和结论</td><td><span class="chip info">不否决</span></td><td class="dim">每条异议一个处置：回应（改卡或驳回，都要先核对）、记为具名风险，或留作第一个实验的门槛</td></tr>
+            <tr><td><b>最近工作</b></td><td class="dim"><code>novelty-check</code> Quick：本地加公开检索</td><td><span class="chip risk">可否决</span> 仅 <code>prior_art</code></td><td class="dim">最近的工作、页码、剩余差异。否决要点名并打开原文，且它满足核心主张的全部必要条件</td></tr>
+            <tr><td><b>跨家族批判</b></td><td class="dim">库导出的评审包（不带状态和结论）和领域文档</td><td><span class="chip info">不否决</span></td><td class="dim">每条异议一个处置：回应（改卡或驳回，都要先核对）、记为具名风险，或留作第一个实验的门槛</td></tr>
           </tbody>
         </table>
       </div>
@@ -708,27 +711,24 @@
     <figure>
       <div class="frame">
         <div class="anatomy">
-          <div class="cardmock" role="img" aria-label="卡片的结构：状态行、来源、目标、主张、为什么可能成立、最强替代解释、第一个实验、上限、最近已有工作、证据状态、风险、预测和日志">
-            <div><span class="co">1</span><span class="t"><span class="head"># I0042 〈一句话主张〉</span><br><span class="k">State</span> <span class="v">candidate → screened → selected …</span><br><span class="k">Kind</span> <span class="v">measurement | mechanism | method</span><br><span class="k">Claim level</span> <span class="v">tuned-baseline | finding | mechanism | method</span></span></div>
-            <div><span class="co">2</span><span class="t"><span class="k">Origin</span> <span class="v">哪个来源 · 哪条路线 · 谁生成 · 事前还是事后</span><br><span class="k">Target</span> <span class="v">P03（档案版本）或 O12（证据指针）</span></span></div>
-            <div><span></span><span class="t"><span class="k">Claim</span> <span class="v">必要条件 C1…Cn；写卡时已经看过哪些结果</span><br><span class="k">Why it might be true</span> <span class="v">打开过的原文（版本、页码）或项目证据</span></span></div>
-            <div><span class="co">3</span><span class="t"><span class="k">Strongest alternative</span> <span class="v">最强的替代解释，和能把两者分开的预测</span></span></div>
-            <div><span class="co">4</span><span class="t"><span class="k">First test</span> <span class="v">最小的有信息量的对比；对照（等成本、错配、假处理）；读数和时间点事先固定；噪声底；成本。正、负、零结果各意味着什么；何时停、何时收窄</span><br><span class="k">Ceiling</span> <span class="v">对最强调参基线的最好情况</span></span></div>
-            <div><span class="co">5</span><span class="t"><span class="k">Nearest known work</span> <span class="v">最近的工作（版本、页码）；共同点；剩余差异在哪条轴上</span></span></div>
-            <div><span class="co">6</span><span class="t"><span class="k">Evidence state</span><span class="evid"><span>前提 <i class="ev"></i></span><span>机制 <i class="ev d"></i></span><span>效应量 ?</span><span>新颖性 <i class="ev r"></i></span><span>成本 <i class="ev m"></i></span></span></span></div>
-            <div><span></span><span class="t"><span class="k">Named risks · Forecast · Log</span> <span class="v">具名风险；实验前写下的预测；只追加的日志</span></span></div>
+          <div class="cardmock" role="img" aria-label="一张卡在研究库里由四部分组成：新增的状态记录；用已有查新提案存的正文与主张；新增的正反证据记录；已有的查新结论和评审记录。证据状态由库从证据记录汇总。">
+            <div><span class="co">1</span><span class="t"><span class="chip ok">状态记录 · 新增</span><br><span class="k">state</span> <span class="v st">rejected</span>　<span class="k">reason</span> <span class="v st">mechanism_break</span><br><span class="k">scope</span> <span class="v">查过什么：设定、数据、来源和检索词</span><br><span class="k">reopen_when</span> <span class="v">什么条件下重新打开</span><br><span class="k">kind · targets · origin · checked_by</span> <span class="v">类型；目标 P03 或 O12；来源、路线、事前还是事后；谁查的</span></span></div>
+            <div><span class="co">2</span><span class="t"><span class="chip plain">正文与主张 · 已有（查新提案）</span><br><span class="head"># I0042 〈一句话主张〉</span><br><span class="k">Claim</span> <span class="v">必要条件 C1…Cn，存为提案的主张</span><br><span class="k">Why it might be true · Strongest alternative</span> <span class="v">最强的替代解释，和能把两者分开的预测</span></span></div>
+            <div><span class="co">3</span><span class="t"><span class="k">First test</span> <span class="v">最小的有信息量的对比；对照（等成本、错配、假处理）；读数和时间点事先固定；噪声底；成本。正、负、零结果各意味着什么</span><br><span class="k">Ceiling · Named risks · Forecast</span> <span class="v">上限；具名风险；实验前写下的预测</span></span></div>
+            <div><span class="co">4</span><span class="t"><span class="chip ok">证据记录 · 新增，正反都记</span><br><span class="k">反对 · 机制 · derived</span> <span class="v">〈一两句推导〉</span><br><span class="k">支持 · 前提 · measured</span> <span class="v">〈结论和数字〉→ 指针：项目 @ 提交 : 路径</span><br><span class="k">反对 · 新颖性 · reported</span> <span class="v">〈摘录〉→ 论文 @ 版本，第 N 页 · 引文由库核对</span></span></div>
+            <div><span class="co">5</span><span class="t"><span class="k">证据状态 · 自动汇总</span><span class="evid"><span>前提 <i class="ev m"></i></span><span>机制 <i class="ev d"></i></span><span>效应量 ?</span><span>新颖性 <i class="ev r"></i></span><span>成本 <i class="ev"></i></span></span></span></div>
+            <div><span></span><span class="t"><span class="chip plain">查新结论 · 评审记录 · 已有</span></span></div>
           </div>
           <ol class="notes">
-            <li><span class="co">1</span><span><b>状态行固定。</b>查“什么在等、等什么”不用逐篇读。现有登记库里，54 条中只有 16 条在开头有带标签的状态。</span></li>
-            <li><span class="co">2</span><span><b>来源写清。</b>事后看到结果才提出的问题，和事前提出的，解释力不同。</span></li>
-            <li><span class="co">3</span><span><b>没有区分预测就只能搁置</b>，不进实验。</span></li>
-            <li><span class="co">4</span><span><b>第一个实验写在卡上。</b>能不训练就不训练；短实验用来查实现，不拿来排名。</span></li>
-            <li><span class="co">5</span><span><b>查新写“差在哪条轴”：</b>对象、机制、粒度、设定。组合是一条独立的主张。</span></li>
-            <li><span class="co">6</span><span><b>证据状态代替 1–10 分：</b><i class="ev m"></i> 已测　<i class="ev r"></i> 有报道　<i class="ev d"></i> 有推导　<i class="ev"></i> 只有论证　? 未知。</span></li>
+            <li><span class="co">1</span><span><b>状态是一条记录，不是正文里的一行。</b>按项目、目标、状态、理由都能查；每次变化追加一条，旧的就是日志。现有登记库里，54 条中只有 16 条在开头有带标签的状态。</span></li>
+            <li><span class="co">2</span><span><b>正文和主张用库里已有的查新提案来存。</b>之后做正式查新，就在同一条记录上继续，不用再抄一遍。</span></li>
+            <li><span class="co">3</span><span><b>第一个实验写在卡上。</b>能不训练就不训练；短实验用来查实现，不拿来排名。没有区分预测的卡只能搁置。</span></li>
+            <li><span class="co">4</span><span><b>证据正反都记，各带依据。</b>论文摘录由库对照原文核对；项目里的结果写结论和指针；推导直接写上；评审里站得住的反对意见也记成一条反对证据。只有论证的证据否决不了任何东西。</span></li>
+            <li><span class="co">5</span><span><b>证据状态由库汇总，不手写，也不打 1–10 分：</b><i class="ev m"></i> 已测　<i class="ev r"></i> 有报道　<i class="ev d"></i> 有推导　<i class="ev"></i> 只有论证　? 未知。</span></li>
           </ol>
         </div>
       </div>
-      <figcaption><span class="fig-n">图 11</span>卡片用英文写，字段固定。登记一条线索只填标题、来源、目标、主张和第一个实验的想法，其余随检查逐步补上。</figcaption>
+      <figcaption><span class="fig-n">图 11</span>一张卡 = 库里已有的查新提案，加上两种新增记录：状态、正反证据。登记一条线索只填标题、一条主张、来源、目标和第一个实验的想法，其余随检查逐步补上。</figcaption>
     </figure>
 
     <figure>
@@ -753,19 +753,19 @@
           <g class="ve-n is-off" transform="translate(535 200)"><rect class="sh" width="150" height="56" rx="6"/><text class="st" x="75" y="19">parked</text><text class="sub" x="75" y="39">搁置 · 不算否定</text></g>
         </svg>
       </div>
-      <figcaption><span class="fig-n">图 12</span>卡片可以在四处离开主线；否决和搁置都不是终点，条件满足就重开。否决只在实际检验过的范围内有效。并进别的卡记为 <code>merged</code>。</figcaption>
+      <figcaption><span class="fig-n">图 12</span>卡片可以在四处离开主线；否决和搁置都不是终点，条件满足就重开。否决只在实际检验过的范围内有效；没有对应证据的否决，库会拒收。并进别的卡记为 <code>merged</code>。</figcaption>
     </figure>
 
     <div class="two-col">
       <div>
         <p class="ve-label caps" style="margin-bottom:var(--s-3)"><span class="chip risk">否决</span>　六种，都要证据</p>
         <ul class="reasons">
-          <li><code>prior_art</code><span>点名并打开的论文满足核心主张的全部必要条件</span></li>
-          <li><code>known_form</code><span>换成目标领域的话，就是已有方法或一个参数设置</span></li>
-          <li><code>mechanism_break</code><span>机制依赖的性质在目标里没有对应物，或改动按定义不起作用</span></li>
-          <li><code>premise_absent</code><span>假定存在的现象测过了，在所述范围内不存在</span></li>
-          <li><code>ceiling_too_low</code><span>最好情况也够不到有意义的最小效应</span></li>
-          <li><code>refuted</code><span>实验做了，触发了事先写好的停止条件</span></li>
+          <li><code>prior_art</code><span>点名并打开的论文满足核心主张的全部必要条件<span class="meta need">需要：reported 证据</span></span></li>
+          <li><code>known_form</code><span>换成目标领域的话，就是已有方法或一个参数设置<span class="meta need">需要：reported 或 derived</span></span></li>
+          <li><code>mechanism_break</code><span>机制依赖的性质在目标里没有对应物，或改动按定义不起作用<span class="meta need">需要：derived 或 reported</span></span></li>
+          <li><code>premise_absent</code><span>假定存在的现象测过了，在所述范围内不存在<span class="meta need">需要：measured 或 reported</span></span></li>
+          <li><code>ceiling_too_low</code><span>最好情况也够不到有意义的最小效应<span class="meta need">需要：derived 或 measured</span></span></li>
+          <li><code>refuted</code><span>实验做了，触发了事先写好的停止条件<span class="meta need">需要：这次实验的 measured</span></span></li>
         </ul>
       </div>
       <div>
@@ -783,32 +783,63 @@
   </section>
 
   <section id="records">
-    <div class="sec-head"><p class="ve-label caps">存放</p><h2>证据在库里，决定在项目仓库里，各只存一份</h2></div>
+    <div class="sec-head"><p class="ve-label caps">存放</p><h2>想法和正反证据都存进研究库，以后任何项目都会先碰到它们</h2></div>
+    <figure>
+      <div class="kpis">
+        <div class="kpi"><span class="ve-label">试点的 16 张卡里，进了研究库的</span><span class="val">2<span class="unit"> / 16 张</span></span>
+          <svg class="ve-cells" viewBox="0 0 240 14" role="img" aria-label="16 张卡里 2 张进了研究库"><g><rect class="on" x="1" y="1" width="12" height="12" rx="2"/><rect class="on" x="16" y="1" width="12" height="12" rx="2"/><rect x="31" y="1" width="12" height="12" rx="2"/><rect x="46" y="1" width="12" height="12" rx="2"/><rect x="61" y="1" width="12" height="12" rx="2"/><rect x="76" y="1" width="12" height="12" rx="2"/><rect x="91" y="1" width="12" height="12" rx="2"/><rect x="106" y="1" width="12" height="12" rx="2"/><rect x="121" y="1" width="12" height="12" rx="2"/><rect x="136" y="1" width="12" height="12" rx="2"/><rect x="151" y="1" width="12" height="12" rx="2"/><rect x="166" y="1" width="12" height="12" rx="2"/><rect x="181" y="1" width="12" height="12" rx="2"/><rect x="196" y="1" width="12" height="12" rx="2"/><rect x="211" y="1" width="12" height="12" rx="2"/><rect x="226" y="1" width="12" height="12" rx="2"/></g></svg>
+          <span class="src">只有入选的 2 个假设，作为查新提案</span></div>
+        <div class="kpi"><span class="ve-label">被否决、理由只留在运行文件里的</span><span class="val">9<span class="unit"> / 16 张</span></span>
+          <svg class="ve-cells" viewBox="0 0 240 14" role="img" aria-label="16 张卡里 9 张被否决，理由只留在运行文件里"><g><rect class="on" x="1" y="1" width="12" height="12" rx="2"/><rect class="on" x="16" y="1" width="12" height="12" rx="2"/><rect class="on" x="31" y="1" width="12" height="12" rx="2"/><rect class="on" x="46" y="1" width="12" height="12" rx="2"/><rect class="on" x="61" y="1" width="12" height="12" rx="2"/><rect class="on" x="76" y="1" width="12" height="12" rx="2"/><rect class="on" x="91" y="1" width="12" height="12" rx="2"/><rect class="on" x="106" y="1" width="12" height="12" rx="2"/><rect class="on" x="121" y="1" width="12" height="12" rx="2"/><rect x="136" y="1" width="12" height="12" rx="2"/><rect x="151" y="1" width="12" height="12" rx="2"/><rect x="166" y="1" width="12" height="12" rx="2"/><rect x="181" y="1" width="12" height="12" rx="2"/><rect x="196" y="1" width="12" height="12" rx="2"/><rect x="211" y="1" width="12" height="12" rx="2"/><rect x="226" y="1" width="12" height="12" rx="2"/></g></svg>
+          <span class="src">别的项目和以后的运行查不到</span></div>
+        <div class="kpi"><span class="ve-label">六种否决理由里，库现有结论对得上的</span><span class="val">1<span class="unit"> / 6 种</span></span>
+          <svg class="ve-cells" viewBox="0 0 240 14" role="img" aria-label="六种否决理由里只有已有先例这一种对得上库现有的结论"><g><rect class="on" x="1" y="1" width="12" height="12" rx="2"/><rect x="16" y="1" width="12" height="12" rx="2"/><rect x="31" y="1" width="12" height="12" rx="2"/><rect x="46" y="1" width="12" height="12" rx="2"/><rect x="61" y="1" width="12" height="12" rx="2"/><rect x="76" y="1" width="12" height="12" rx="2"/></g></svg>
+          <span class="src">只有“已有先例”；库的结论都只关于新颖性</span></div>
+      </div>
+      <figcaption><span class="fig-n">图 13</span>现在被否决的想法没有可查的去处：试点的 16 张卡只有入选的 2 个假设进了库，被否的 9 张连同理由只留在运行文件里。库现有的结论有四种，全是关于新颖性的。</figcaption>
+    </figure>
+
     <figure>
       <div class="frame">
-        <svg class="ve-svg" viewBox="0 10 1010 330" role="img" aria-label="ANRL 共享研究库保存原文与索引、知识档案、正式查新记录。研究项目仓库保存台账、运行目录和交接简报。台账按编号和版本引用库里的原文，不复制。没搜到先例不回写成领域空白。交接简报引用正式查新记录的编号，并可以链接到 MREA 的 question 记录。">
-          <rect class="ve-b" x="20" y="24" width="320" height="306" rx="4"/><text class="ve-bt" x="32" y="42">ANRL 共享研究库</text>
-          <rect class="ve-b" x="400" y="24" width="320" height="306" rx="4"/><text class="ve-bt" x="412" y="42">研究项目仓库 · 私有</text>
-          <rect class="ve-b" x="780" y="24" width="210" height="306" rx="4"/><text class="ve-bt" x="792" y="42">MREA · 可选</text>
-          <path class="ve-e" d="M435 98H305"/><text class="ve-el" x="370" y="88">引用编号与版本</text>
-          <path class="ve-e is-blocked" d="M435 188H305"/><path class="ve-x" d="M363 181l14 14M377 181l-14 14"/><text class="ve-el" x="370" y="170">没搜到 ≠ 空白</text>
-          <path class="ve-e" d="M435 278H305"/><text class="ve-el" x="370" y="268">引用主张编号</text>
-          <path class="ve-e is-async" d="M685 278H800"/><text class="ve-el" x="742" y="268">--from 观察</text>
-          <g class="ve-n" transform="translate(55 64)"><path class="sh" d="M0 10V58A125 10 0 0 0 250 58V10"/><ellipse class="sh lid" cx="125" cy="10" rx="125" ry="10"/><text x="125" y="34">原文 · 索引</text><text class="sub" x="125" y="53">读取记录自动写入</text></g>
-          <g class="ve-n" transform="translate(55 154)"><path class="sh" d="M0 10V58A125 10 0 0 0 250 58V10"/><ellipse class="sh lid" cx="125" cy="10" rx="125" ry="10"/><text x="125" y="34">知识档案</text><text class="sub" x="125" y="53">只由 deep-research 写</text></g>
-          <g class="ve-n" transform="translate(55 244)"><path class="sh" d="M0 10V58A125 10 0 0 0 250 58V10"/><ellipse class="sh lid" cx="125" cy="10" rx="125" ry="10"/><text x="125" y="34">正式查新记录</text><text class="sub" x="125" y="53">须授权保密存储</text></g>
-          <g class="ve-n is-key" transform="translate(435 68)"><rect class="sh" width="250" height="60" rx="6"/><text x="125" y="21">台账</text><text class="sub" x="125" y="42">全部卡片，只存一份</text></g>
-          <g class="ve-n" transform="translate(435 158)"><rect class="sh" width="250" height="60" rx="6"/><text x="125" y="21">运行目录</text><text class="sub" x="125" y="42">brief · board · portfolio …</text></g>
-          <g class="ve-n" transform="translate(435 248)"><rect class="sh" width="250" height="60" rx="6"/><text x="125" y="21">handoff/</text><text class="sub" x="125" y="42">想法简报</text></g>
-          <g class="ve-n" transform="translate(800 248)"><rect class="sh" width="170" height="60" rx="6"/><text x="85" y="21">question 记录</text><text class="sub" x="85" y="42">不等于批准开工</text></g>
+        <svg class="ve-svg" viewBox="0 10 1010 300" role="img" aria-label="ANRL 研究库保存原文与索引、知识档案和想法记录。想法记录包括卡片、状态、正反证据、查新结论和评审记录。想法记录引用论文，摘录由库核对；想法不写进知识档案。研究项目仓库保存实验结果与测量、运行文件。想法记录里写项目结果的结论和指针；运行文件按编号引用卡片。">
+          <rect class="ve-b" x="20" y="24" width="580" height="270" rx="4"/><text class="ve-bt" x="32" y="42">ANRL 研究库 · 所有用户共享</text>
+          <rect class="ve-b" x="720" y="24" width="270" height="270" rx="4"/><text class="ve-bt" x="732" y="42">研究项目仓库</text>
+          <path class="ve-e" d="M380 110H230"/><text class="ve-el" x="305" y="100">论文摘录 · 库核对</text>
+          <path class="ve-e is-blocked" d="M380 230H230"/><path class="ve-x" d="M298 223l14 14M312 223l-14 14"/><text class="ve-el" x="305" y="212">不写进领域知识</text>
+          <path class="ve-e" d="M580 110H740"/><text class="ve-el" x="660" y="100">结论 + 指针</text>
+          <path class="ve-e" d="M740 230H580"/><text class="ve-el" x="660" y="220">按编号引用卡片</text>
+          <g class="ve-n" transform="translate(40 76)"><path class="sh" d="M0 10V58A95 10 0 0 0 190 58V10"/><ellipse class="sh lid" cx="95" cy="10" rx="95" ry="10"/><text x="95" y="34">原文 · 索引</text><text class="sub" x="95" y="53">读取记录自动写入</text></g>
+          <g class="ve-n" transform="translate(40 196)"><path class="sh" d="M0 10V58A95 10 0 0 0 190 58V10"/><ellipse class="sh lid" cx="95" cy="10" rx="95" ry="10"/><text x="95" y="34">知识档案</text><text class="sub" x="95" y="53">只由 deep-research 写</text></g>
+          <g class="ve-n is-key" data-ref="ledger" transform="translate(380 84)"><rect class="sh" width="200" height="172" rx="6"/><text x="100" y="26">想法记录（台账）</text><text class="sub" x="100" y="58">卡片正文与主张</text><text class="sub" x="100" y="82">状态 · 理由 · 复活条件</text><text class="sub" x="100" y="106">正反证据</text><text class="sub" x="100" y="130">查新结论 · 评审记录</text><text class="sub" x="100" y="154">只存一份</text></g>
+          <g class="ve-n" transform="translate(740 80)"><rect class="sh" width="230" height="60" rx="6"/><text x="115" y="21">实验结果与测量</text><text class="sub" x="115" y="42">留在产生它们的地方</text></g>
+          <g class="ve-n" transform="translate(740 200)"><rect class="sh" width="230" height="60" rx="6"/><text x="115" y="21">运行文件</text><text class="sub" x="115" y="42">brief · board · portfolio …</text></g>
         </svg>
       </div>
-      <figcaption><span class="fig-n">图 13</span>项目文件按编号和版本引用库里的记录，不另存一份可改的证据。“我们的想法没搜到先例”永远不写回成领域空白。</figcaption>
+      <figcaption><span class="fig-n">图 14</span>卡片、状态和正反证据只在研究库里存一份，所有用户、所有项目都查得到。论文证据的摘录由库对照原文核对；项目里的结果留在原处，记录里写结论和指针。想法不写进知识档案。</figcaption>
     </figure>
+
+    <figure>
+      <div class="frame">
+        <svg class="ve-svg" viewBox="0 10 1010 236" role="img" aria-label="新卡先用 search_ideas 按同一目标和相近用词查旧卡。命中一张被否决的旧卡时有两个结果：理由仍成立，就采纳，新卡并入或丢弃并指向旧卡；条件已变或旧的检查范围不覆盖新卡，就推翻，旧卡重开并写明变了什么。没命中就照常筛选。">
+          <path class="ve-e" d="M150 120H200"/>
+          <path class="ve-e" d="M360 120H410"/><text class="ve-el" x="385" y="110">命中</text>
+          <path class="ve-e" d="M600 100H640V70H800"/><text class="ve-el" x="720" y="60">理由仍成立</text>
+          <path class="ve-e is-hot" d="M600 140H640V180H800"/><text class="ve-el" x="714" y="202">条件已变或范围不覆盖</text>
+          <text class="ve-el" x="280" y="186">没命中：照常筛选</text>
+          <g class="ve-n" transform="translate(20 90)"><rect class="sh" width="130" height="60" rx="6"/><text x="65" y="21">新卡</text><text class="sub" x="65" y="42">或生成器的包</text></g>
+          <g class="ve-n" transform="translate(200 90)"><rect class="sh" width="160" height="60" rx="6"/><text class="st" x="80" y="21">search_ideas</text><text class="sub" x="80" y="42">同一目标 · 相近用词</text></g>
+          <g class="ve-n" transform="translate(410 76)"><rect class="sh" width="190" height="88" rx="6"/><text x="95" y="22">被否决的旧卡</text><text class="sub" x="95" y="46">理由 · 检查范围</text><text class="sub" x="95" y="68">复活条件 · 证据</text></g>
+          <g class="ve-n" transform="translate(800 40)"><rect class="sh" width="190" height="60" rx="6"/><text x="95" y="21">采纳</text><text class="sub" x="95" y="42">并入或丢弃，指向旧卡</text></g>
+          <g class="ve-n is-key" transform="translate(800 150)"><rect class="sh" width="190" height="60" rx="6"/><text x="95" y="21">推翻</text><text class="sub" x="95" y="42">旧卡重开，写明变了什么</text></g>
+        </svg>
+      </div>
+      <figcaption><span class="fig-n">图 15</span>旧否决是线索，不是黑名单：命中就处理，要么采纳，要么推翻，都写一行。试点的 9 个否决没有一个经过实验检验：5 个靠推导，4 个只看了摘要；悄悄过滤会让一次错判在所有人以后的运行里一直错下去。</figcaption>
+    </figure>
+
     <ul class="notes" style="max-width:44em">
-      <li><span class="co">1</span><span><b>公开检索只用组件词。</b>不出现主张原句、组合本身或项目里的任何数值。</span></li>
-      <li><span class="co">2</span><span><b>卡片、批判发现和项目观察不写进共享库。</b>批判记在项目的 <code>critique_log.md</code> 里。</span></li>
-      <li><span class="co">3</span><span><b>跨家族批判会把私有卡片发给另一家服务。</b>只发给研究者为这个项目授权过的评审；否则跳过，并记成“没做”。</span></li>
+      <li><span class="co">1</span><span><b>所有用户共享。</b>每条记录带所有者；检索默认跨人、跨项目。保密按你的决定暂不考虑，以后需要时可以给卡片加“仅本人”标记。</span></li>
+      <li><span class="co">2</span><span><b>否决要带对应类型的证据，空口否决库会拒收。</b>库只检查这条证据存在，不检查它对不对。</span></li>
+      <li><span class="co">3</span><span><b>搁置不算否定。</b>“没选中”“分辨不出”“缺数据”在检索结果里和否决分开标。</span></li>
     </ul>
   </section>
 
@@ -829,29 +860,31 @@
           <ol class="track" aria-label="全部阶段"><li class="on">台账</li><li class="on">看板</li><li class="on">发散</li><li class="on">筛选</li><li class="on">总表</li><li class="on">查新</li><li class="on">交接</li></ol>
           <span class="ve-label">产出：总表、正式查新记录、想法简报</span></div>
       </div>
-      <figcaption><span class="fig-n">图 14</span>能直接回答手头问题的线索不走这里：在现有授权内直接试，记在路线日志里。成本只有“专题”有一次实测（图 2、图 3），其余三种还没有数。</figcaption>
+      <figcaption><span class="fig-n">图 16</span>能直接回答手头问题的线索不走这里：在现有授权内直接试，记在路线日志里。成本只有“专题”有一次实测（图 2、图 3），其余三种还没有数。</figcaption>
     </figure>
   </section>
 
   <section id="changes">
-    <div class="sec-head"><p class="ve-label caps">对 ANRL 的改动</p><h2>只加一个技能和一个名字，库的其他部分不动</h2></div>
+    <div class="sec-head"><p class="ve-label caps">对 ANRL 的改动</p><h2>一个技能，加上库里的想法记录：两张表、三个工具</h2></div>
     <figure>
       <ul class="files" aria-label="文件改动">
         <li><span class="p">skills/research-ideation/</span><span class="chip ok">新增</span>
           <ul>
             <li><span class="p">SKILL.md</span><span class="why">按用法分流，流程规矩</span></li>
-            <li><span class="p">card.md</span><span class="why">卡片模板、状态与原因</span></li>
+            <li><span class="p">card.md</span><span class="why">卡片正文、状态与理由</span></li>
             <li><span class="p">screen.md</span><span class="why">八项检查和结论类型</span></li>
           </ul></li>
+        <li><span class="p">src/…/migrations/0019_….sql</span><span class="chip ok">新增</span><span class="why">两张只追加的表：卡片状态、正反证据；加检索索引</span></li>
+        <li><span class="p">src/…/mcp_server.py</span><span class="chip warn">改</span><span class="why">三个工具：<code>save_idea_state</code> · <code>save_idea_evidence</code> · <code>search_ideas</code></span></li>
+        <li><span class="p">src/…/novelty.py · registry.py</span><span class="chip warn">改</span><span class="why">状态与证据的读写规则；<code>get_novelty_state</code> 带出状态和证据</span></li>
         <li><span class="p">src/…/research_policy.py</span><span class="chip warn">改一行</span><span class="why">把技能名加进 <code>Workflow</code>，返回的策略不变</span></li>
-        <li><span class="p">scripts/build_setup.py</span><span class="chip warn">改</span><span class="why"><code>REQUIRED</code> 里登记技能和两份指南</span></li>
-        <li><span class="p">integrations/install.sh</span><span class="chip warn">改</span><span class="why">技能列表，“all four skills”的提示</span></li>
+        <li><span class="p">scripts/build_setup.py · integrations/install.sh</span><span class="chip warn">改</span><span class="why">登记技能和两份指南；“all four skills”的提示</span></li>
         <li><span class="p">integrations/research-library.md</span><span class="chip warn">改</span><span class="why">“按产出选技能”加一句</span></li>
-        <li><span class="p">tests/unit/test_novelty.py</span><span class="chip warn">改</span><span class="why">技能存在性测试，加策略名测试</span></li>
-        <li><span class="p">README.md · docs/deployment.md</span><span class="chip warn">改</span><span class="why">四个技能变五个</span></li>
-        <li><span class="p">获取协议 5 · 档案种类 · 笔记种类 · MCP 工具 · 数据库结构 · 个人设置</span><span class="chip plain">不动</span></li>
+        <li><span class="p">tests/unit/</span><span class="chip warn">改</span><span class="why">上面各条规则的测试；技能存在性和策略名测试</span></li>
+        <li><span class="p">README.md · docs/deployment.md</span><span class="chip warn">改</span><span class="why">四个技能变五个；工具表；迁移与备份说明</span></li>
+        <li><span class="p">获取协议 5 · 知识档案 · 论文笔记 · 个人设置</span><span class="chip plain">不动</span></li>
       </ul>
-      <figcaption><span class="fig-n">图 15</span>新技能自己不绑定获取任务：要文献时走已有的三个技能。<code>anrl</code> 客户端自带的技能列表没有检查过，落地时要补查。生产库 2027-01-01 没有任何知识档案，所以文献这条来源目前没有现成输入。</figcaption>
+      <figcaption><span class="fig-n">图 17</span>这是数据库结构改动：先上测试库，验收后经你批准、做好备份，再按受保护的发布流程上生产库。表名、工具名和源文件清单是提议，实现时可能调整。<code>anrl</code> 客户端自带的技能列表没有检查过，落地时要补查。生产库 2027-01-01 没有任何知识档案，所以文献这条来源目前没有现成输入。</figcaption>
     </figure>
 
     <figure>
@@ -862,14 +895,15 @@
             <tr><td><b>让模型互评打擂台（Elo）</b></td><td class="dim">它需要一个信得过的胜负信号。现有证据只支持“答案可核对”或“已执行”的场合，不支持执行前的想法质量。</td></tr>
             <tr><td><b>数字评分</b></td><td class="dim">试点里 30 个分数有 14 个停在起始值，没淘汰任何卡（图 3）。</td></tr>
             <tr><td><b>技能自己跑试验</b></td><td class="dim">执行归项目自己的授权和计划。项目里短实验的符号到终点反过来过；一个情景计算里，“三对同号”的筛选规则会把零效应判成“更好”，约占 12%。</td></tr>
-            <tr><td><b>共享库里的想法库</b></td><td class="dim">保密；以及“没搜到”不能变成领域空白。</td></tr>
-            <tr><td><b>向量去重服务</b></td><td class="dim">合并由主代理按问题和预测来做。台账大到一次读不完时再考虑。</td></tr>
+            <tr><td><b>自动过滤被否的想法</b></td><td class="dim">旧否决可能是错的。命中旧卡要采纳或推翻并写一行，不悄悄删候选（图 15）。</td></tr>
+            <tr><td><b>把想法写进知识档案或论文笔记</b></td><td class="dim">卡片是对一个提案的判断，档案和笔记是关于领域和论文的知识。“没搜到”不能变成领域空白。</td></tr>
+            <tr><td><b>向量去重服务</b></td><td class="dim">旧卡按目标和关键词检索；两张卡是不是同一个想法，由主代理按问题和预测判断。量出漏检率再考虑。</td></tr>
             <tr><td><b>库里的“难点”索引</b></td><td class="dim">迁移路线先用笔记和本地检索。量出漏检率再考虑。</td></tr>
             <tr><td><b>单独的评估技能</b></td><td class="dim">分诊和生成共用卡片、台账和检查，拆开只会复制一遍。</td></tr>
           </tbody>
         </table>
       </div>
-      <figcaption><span class="fig-n">图 16</span>明确不建的七样东西。</figcaption>
+      <figcaption><span class="fig-n">图 18</span>明确不建的八样东西。</figcaption>
     </figure>
   </section>
 
@@ -877,19 +911,19 @@
     <div class="sec-head"><p class="ve-label caps">落地</p><h2>分三步，每一步都能单独用</h2></div>
     <figure>
       <ol class="timeline">
-        <li><span class="n">第 1 步</span><h3>卡片、台账和“分诊”</h3><p>加上技能名的登记。做完这一步就能分诊单个想法，不依赖后两步。</p>
-          <p class="acc"><span class="ve-label">验收</span><br>回放：从项目登记库里挑结局已知的案例，在结局写下之前的提交上重做分诊，看能不能在动用算力之前得到同样类型的结论。</p></li>
+        <li><span class="n">第 1 步</span><h3>库里的想法记录、卡片和“分诊”</h3><p>想法记录先上测试库；加上技能名的登记。做完这一步就能分诊单个想法，不依赖后两步。</p>
+          <p class="acc"><span class="ve-label">验收</span><br>入库：把试点的 16 张卡连同结论存进去，被否的 9 张按目标和用词必须查得到，没有证据的否决必须被拒收。回放：从项目登记库里挑结局已知的案例，在结局写下之前的提交上重做分诊，看能不能在动用算力之前得到同样类型的结论。</p></li>
         <li><span class="n">第 2 步</span><h3>“一轮”</h3><p>从项目观察取起点、独立生成器、总表、跨家族批判。</p>
           <p class="acc"><span class="ve-label">验收</span><br>在项目某个快照上做一轮，和后来的登记库比：重合多少，漏了什么，错否了什么。</p></li>
         <li><span class="n">第 3 步</span><h3>“专题”</h3><p>文献来源和档案复用、正式查新、交接。</p>
           <p class="acc"><span class="ve-label">验收</span><br>重做试点的题目，和 R261210 比成本、公开检索次数、选后才发现的撞车数，以及每个停点是否都留下可复用的记录。</p></li>
       </ol>
-      <figcaption><span class="fig-n">图 17</span>回放衡量的是“和过去的决定是否一致”，不是想法质量。能直接衡量质量的只有执行，而它来得晚；所以每张卡在实验前先写下预测，以后拿结果对。</figcaption>
+      <figcaption><span class="fig-n">图 19</span>回放衡量的是“和过去的决定是否一致”，不是想法质量。能直接衡量质量的只有执行，而它来得晚；所以每张卡在实验前先写下预测，以后拿结果对。</figcaption>
     </figure>
   </section>
 
   <section id="decisions">
-    <div class="sec-head"><p class="ve-label caps">决定</p><h2>需要你决定的 8 件事</h2></div>
+    <div class="sec-head"><p class="ve-label caps">决定</p><h2>8 个决定：1 个已定，7 个等你定</h2></div>
     <figure>
       <div class="table-scroll">
         <table class="wide2">
@@ -898,15 +932,15 @@
             <tr><td class="dim">1</td><td>用这份设计替换跨域构思设计里还没实现的阶段？</td><td><span class="chip ok">建议</span> 替换，等第 1 步验收通过之后</td></tr>
             <tr><td class="dim">2</td><td>技能叫什么</td><td><span class="chip ok">建议</span> <code>research-ideation</code>，因为它也管“分诊一个现成想法”；另一个选项是 <code>idea-generation</code></td></tr>
             <tr><td class="dim">3</td><td>一个技能，还是生成和评估各一个</td><td><span class="chip ok">建议</span> 一个</td></tr>
-            <tr><td class="dim">4</td><td>台账放在研究项目的哪里</td><td><span class="chip ok">建议</span> 沿用项目已有的登记库，加上固定的状态行</td></tr>
-            <tr><td class="dim">5</td><td>哪个评审模型可以看私有卡片</td><td><span class="chip plain">待定</span> 不授权就跳过跨家族批判，并记成没做</td></tr>
-            <tr><td class="dim">6</td><td>私有项目的正式查新记录能否存进共享库</td><td><span class="chip plain">待定</span> 取决于对这台库的信任程度</td></tr>
+            <tr><td class="dim">4</td><td>台账放在哪里</td><td><span class="chip info">已定</span> 放研究库，连同正反证据；保密暂不考虑</td></tr>
+            <tr><td class="dim">5</td><td>先往台账里导入什么</td><td><span class="chip ok">建议</span> 先导试点的 16 张卡，当作记录的第一次检验；项目登记库的条目是否跟进由你定</td></tr>
+            <tr><td class="dim">6</td><td>生产库的结构改动</td><td><span class="chip plain">待定</span> 测试库验收之后，由你批准再上</td></tr>
             <tr><td class="dim">7</td><td>默认停在哪</td><td><span class="chip ok">建议</span> 停在总表，选题永远由你来</td></tr>
             <tr><td class="dim">8</td><td>第 1 步验收用哪些案例、哪个提交</td><td><span class="chip plain">待定</span> 候选案例不写在公开仓库里，已在对话中另行说明</td></tr>
           </tbody>
         </table>
       </div>
-      <figcaption><span class="fig-n">图 18</span>这份设计还没有经过跨模型审查，也没有任何一部分被运行过。</figcaption>
+      <figcaption><span class="fig-n">图 20</span>这份设计还没有经过跨模型审查，也没有任何一部分被运行过。</figcaption>
     </figure>
   </section>
 
@@ -915,6 +949,7 @@
     <ul>
       <li><b>设计全文</b>（英文，含逐条出处和没读的范围）：同目录 <code>idea-generation-workflow.md</code>。</li>
       <li><b>试点</b>：本仓库 <code>reports/M3.md</code>；试点运行目录里的总览、想法池和先例记录（不在本仓库）。</li>
+      <li><b>研究库现状</b>（修订时读的代码）：迁移 <code>0007</code>、<code>0008</code>、<code>0015</code>、<code>0017</code>；<code>novelty.py</code> 的读写路径；<code>mcp_server.py</code> 里查新和评审工具的签名；笔记检索；<code>docs/deployment.md</code> 里关于团队共用库文件的说明。</li>
       <li><b>原文</b>（经研究库打开的固定版本，括号内是读过的页）：arXiv:2409.04109v1（1、13、14）· 2506.20803v1（1、7–10）· 2610.02022v3（1、6–8）· 2502.16487v3（1、2）· 2604.18005v2（1、2、7、8）· 2610.04074v2（8、9）· 2601.14525v1（1、6）· 2502.18864v2（3、29–31、45）· 2608.14905v2（10、23）· 2606.21024v1（1–3）。只读了摘要页的几篇见设计全文第 9 节。</li>
       <li><b>参考项目</b>：IdeaScientist <code>82a98a0</code>（直接读）；ARIS <code>676f77f</code>、Supervisor-Skills <code>364d962</code>、academic-research-skills <code>90e4ea0</code>、Research-Starter-Kit <code>36ba390</code>（子代理读，引用的原句逐条回查过）。</li>
       <li><b>研究实践</b>：研究者的一个私有研究项目。本仓库是公开的，所以这里只写做法，不写项目名、方法和结果。</li>

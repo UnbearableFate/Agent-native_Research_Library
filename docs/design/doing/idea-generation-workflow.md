@@ -2,14 +2,16 @@
 
 **Status: design proposal of 2027-01-01, not implemented.** This document authorizes nothing: no change to a running library, no review spending, no campaign and no experiment. [Illustrated walkthrough in Chinese](idea-generation-workflow.html).
 
-If adopted, it replaces the unimplemented ideation stages (4–8) of [`cross-domain-ideation-skill-design.md`](../old/cross-domain-ideation-skill-design.md). Cross-domain transfer becomes one generation route here, not a skill of its own. The four existing skills and acquisition protocol 5 stay as they are.
+If adopted, it replaces the unimplemented ideation stages (4–8) of [`cross-domain-ideation-skill-design.md`](../old/cross-domain-ideation-skill-design.md). Cross-domain transfer becomes one generation route here, not a skill of its own. The four existing skills and acquisition protocol 5 stay as they are; the library gains records for idea cards (§5.2).
+
+**Revised on 2027-01-01 after the owner's review.** Two decisions of the owner are built in. Idea cards and the evidence for and against them are kept in the research library, so that a later run in any project meets what was already rejected. And confidentiality is set aside for now in favour of the most convenient arrangement: these records are shared with all users of the library, as notes are.
 
 This repository is public. The design draws on a private research project of the owner; that project's name, methods, results and idea contents are deliberately left out. Only its working practice is described.
 
 Terms used throughout:
 
 - **Card**: one candidate research question with its first test.
-- **Ledger**: the project's lasting list of all cards, including rejected ones.
+- **Ledger**: the library's lasting record of all cards, including rejected ones, with the evidence for and against each.
 - **Lane**: a source of starting points (literature problems, project observations, owner seeds).
 - **Route**: an angle of attack used while generating (for example transfer of a mechanism, or dropping an assumption).
 - **Dossier pair**: ANRL's stored survey plus linked problem inventory for one domain.
@@ -46,6 +48,7 @@ The arrows are dependencies, not a fixed sequence. A one-idea triage uses only t
 | Idea diversity in multi-agent systems collapses through interaction structure [arxiv:2604.18005v2, pp. 1–2, 7–8]. | Generators work independently, on different inputs, without seeing each other. Critique comes afterwards. No consensus rounds, no tournament of model judgments. | Draft cards carry their cell and generator; merges are recorded. |
 | In the owner's research project the registered leads came from the project's own results and the owner's analogies (§2.2). None of the reference systems reads project data (§2.3). | Project observations are a lane of equal standing with literature problems. | Cards cite an evidence pointer in the project, with what had already been seen. |
 | The pilot's refresh repeated three stages because an intermediate survey had not been saved (§2.1). No reference system keeps a complete memory of rejected ideas (§2.3). | Every stage saves its output before the next starts. The ledger keeps every card with a typed reason and a reopening condition. | A rerun reuses earlier stages; a repeated idea is met by its earlier record. |
+| Of the pilot's 16 cards only the two selected hypotheses were stored in the library, as novelty proposals; the nine rejected cards and their reasons stayed in run files (§2.1). A ledger inside one project is invisible from another project, and a new direction has no project repository yet. | The ledger lives in the library, as an extension of its novelty records: every card from capture on, its state, and the evidence for and against it (§4, §5.2). | A later run in any project, by any user of the library, finds the earlier card by its target or its terms. |
 | In the research project, short tests reversed sign at the endpoint, and the usual screening rule had a false-positive rate above 10% in a scenario computation (§2.2). | A first test states its noise floor, horizon and what each outcome would mean before it may reject or promote a card. | "Inconclusive" and "not resolvable within budget" are recorded states, not negatives. |
 | A pipeline where the model ranks, selects the top few and shows only those hides the choice from the researcher (§2.3). The pilot's autonomy setting skipped the owner checkpoint (§2.1). | The owner selects. All cards stay visible. Autonomy never skips saving or hides rejected cards. | The portfolio lists every card; the model's recommendation is labelled as such. |
 
@@ -79,6 +82,7 @@ The step rows with the 0.1-minute brief sum to 422.9 minutes and $47.79; the rep
 6. **Cross-family critique changed every surviving card.** Of 36 objections (27 marked major) 32 were accepted, 4 stayed open and became premise gates, none was rejected. The changes were corrected derivations, added sham controls, changed premise measurements and narrowed claims. The reviewer also proposed three new candidates; they were folded into baselines and controls without being screened, which the run records as a check not done.
 7. **The formal novelty check changed the selected hypotheses after selection.** All eight claims met known work. The check also surfaced stronger baselines and new risks that the earlier control list did not contain, and a narrower contribution sentence.
 8. **Neither selected hypothesis had direct evidence for its premise.** The run's selection record calls this its largest limitation and makes the premise measurement the first test.
+9. **Only the selected hypotheses reached the library.** `R261210-H01` and `R261210-H02` were stored as novelty proposals with four claims each [`reports/M3.md`]. The other cards, among them the nine rejected ones with their reasons and reopening conditions, exist only in the run's files, where a later run in another project would not look.
 
 This is one run, on one topic, with one model pairing and a slow-provider day. It shows where effort went and which steps changed decisions. It does not show whether the two selected hypotheses are good: none was executed.
 
@@ -162,9 +166,9 @@ Fix before any generation, in `brief.md`:
 - the strongest tuned baseline and how it was tuned;
 - the primary measure and the smallest effect that matters;
 - the budget for a first test in the project's own units, and the noise floor if known;
-- cutoff date, confidentiality limits, which reviewer may see private cards;
+- cutoff date;
 - mode, stop point and autonomy (§3.11);
-- pins: the dossier pair (label, revisions, digests) if one is used, the ledger commit, the project evidence commit.
+- pins: the dossier pair (label, revisions, digests) if one is used, the date of the ledger query, the project evidence commit.
 
 `get_research_policy` supplies dispatch hints for generators and reviewers; the host decides how many sub-agents are admitted.
 
@@ -175,7 +179,7 @@ Fix before any generation, in `brief.md`:
 - **Lane L, literature problems (`Pxx`).** Cards of the problem inventory of a pinned, confirmed or working dossier pair, opened with `get_dossier`. They carry their own evidence, baseline, falsifier and support level. Without a pair the lane is empty: problem cards are not improvised from memory. A focused question goes through `ordinary-research-survey` and is cited by its sources.
 - **Lane P, project observations (`Oxx`).** Read from the project's own summaries, closed-route reports, anomalies, negative results and open questions at the pinned commit. Each observation states what was measured, on how many independent units, with what resolution, what expectation it violates, whether it was seen post hoc, and where the evidence is. Observations sharing one trajectory are one observation.
 - **Owner seeds.** Ideas and analogies given by the owner enter as cards with origin `owner` and pass the same screen.
-- **Ledger.** Earlier cards relevant to the targets. Before generating, the orchestrator writes for each relevant rejected or parked card whether its reason still holds, in one line. A card whose reopening condition is now met returns to the board.
+- **Ledger.** Earlier cards relevant to the targets, found in the library with `search_ideas`: by target (the same `Pxx` or `Oxx`) and by the terms of the problem and the mechanism, across all projects and users. Before generating, the orchestrator writes for each relevant rejected or parked card whether its reason still holds, in one line. A card whose reopening condition is now met returns to the board.
 
 An observation that matches a documented literature problem is marked on the board. It is the strongest kind of starting point: the problem is known to matter, and the project holds evidence that others do not.
 
@@ -194,16 +198,17 @@ The orchestrator writes `coverage.md`: a table of chosen cells, each a target (`
 
 A project may add a route of its own. Cells are chosen by support and importance of the target, with observation–problem matches and owner seeds first. There is no required number of cells and no quota of cards.
 
-Each cell goes to one generator in a fresh context with a narrow packet: the target verbatim, the baseline, the pinned sources and their locators, the relevant ledger lines, the card template. The rules of the packet:
+Each cell goes to one generator in a fresh context with a narrow packet: the target verbatim, the baseline, the pinned sources and their locators, the earlier cards on this target with their states and reasons, the card template. The rules of the packet:
 
 - return one card, or none; a second only if it rests on a different mechanism;
 - open every source cited, and cite the version and locator opened;
 - do not read other generators' output;
+- do not propose again what an earlier card on this target rejected, unless the card can say what has changed since;
 - use the local library (`search_annotations`, `search_local`, `find_similar_papers`, then `read_paper`) and the pinned pair; report a thin library as a gap rather than searching publicly.
 
 Public discovery for a cell is decided by the orchestrator and runs through `ordinary-research-survey` under its own rules, so that public queries have one owner.
 
-After the generators return, one fresh agent reads all drafts once and may propose combinations or decompositions. A combination is a card and a claim of its own. Then the orchestrator merges drafts by problem and by distinguishable prediction, not by wording, keeps every origin, and moves each kept draft into the ledger under a stable id. From then on the ledger file is the only copy. Nothing is rejected during this stage.
+After the generators return, one fresh agent reads all drafts once and may propose combinations or decompositions. A combination is a card and a claim of its own. Then the orchestrator merges drafts by problem and by distinguishable prediction, not by wording, keeps every origin, and saves each kept draft to the library under a stable id, in state `candidate`. From then on the library record is the only copy. Nothing is rejected during this stage.
 
 ### 3.5 Screen
 
@@ -211,29 +216,30 @@ Each check has a typed result. The default order is by cost; for a given card, r
 
 | Check | Needs | May reject? | Result |
 |---|---|---|---|
-| **Ledger** | the ledger | only through an earlier rejection whose recorded scope covers this card | adopted or rejected earlier record |
+| **Ledger** | `search_ideas` in the library | only through an earlier rejection whose recorded scope covers this card | for each matching earlier card: adopted (the new card is merged into it, or dropped with a pointer to it) or overturned (with what has changed) |
 | **Sharpen** | the card | no; may park as `untestable` | one-sentence claim, necessary conditions, the prediction that separates it from the strongest alternative, the stop condition |
 | **Reduce** | the target's standard form and known invariances from the dossier; what the local library holds | yes: `known_form`, `mechanism_break` | the idea written in the target's terms; what remains different, on which axis (object, mechanism, granularity, setting) |
 | **Blind derivation** | the target only, in a context that has not seen the card | no; sets a flag | `derivable` if the card's mechanism is among the natural answers; raises the priority of nearest-work search |
 | **Premise** | project artifacts or reported measurements | yes: `premise_absent` | premise measured, reported, or unknown; if unknown, the premise measurement becomes the first test |
 | **Ceiling and resolution** | baseline numbers, noise floor, budget | yes: `ceiling_too_low`; may park as `unresolvable` | best case against the strongest baseline; the effect the first test can resolve |
-| **Nearest work** | `novelty-check` Quick: leads from local and public search with component terms | only `prior_art`, and only when a named, opened original meets every necessary condition of the core claim | nearest works with locators and the remaining difference; never a verdict |
-| **Critique** | surviving cards and domain documents, without states and verdicts, sent to a reviewer of another model family | no | objections, each with a disposition |
+| **Nearest work** | `novelty-check` Quick: leads from local and public search | only `prior_art`, and only when a named, opened original meets every necessary condition of the core claim | nearest works with locators and the remaining difference; never a verdict |
+| **Critique** | the library's review export of the surviving cards (claims, conditions and evidence, without states or verdicts) and the domain documents, sent to a reviewer of another model family | no | objections, each with a disposition |
 
 How the checks answer the failures named in the literature (§2.4): several lanes and routes and owner seeds against frame-lock; Sharpen against unfalsifiable hypotheses; Reduce, Blind derivation and Nearest work against redundant discovery; Premise and Ceiling against feasibility misjudgement; a different context for checks and a disposition for every objection against uncorrected self-awareness; the Null route against never saying no.
 
 Rules that apply to every check:
 
-- **A rejection needs evidence of its own kind**: a named and opened work, a measurement, or a derivation shown on the card. Taste, crowdedness of the area and a missing search hit reject nothing. A search that found nothing is recorded as "no overlapping work retrieved under these queries and sources".
+- **A rejection needs evidence of its own kind**: a named and opened work, a measurement, or a derivation shown on the card. Taste, crowdedness of the area and a missing search hit reject nothing. A search that found nothing is recorded as "no overlapping work retrieved under these queries and sources". The library refuses a rejection that has no evidence record of the required kind (§4.2).
+- **An earlier rejection is met, not silently obeyed.** A new card that matches a rejected one is dropped with a pointer to it, unless the reopening condition is met or the recorded scope does not cover the new card; then the earlier card is reopened with one line on what changed. None of the pilot's nine rejections was tested by an experiment: five were derivations and four relied on abstracts (§2.1). A stored rejection can therefore be wrong, and a silent filter would repeat the error in every later run and for every user.
 - **Weaker objections become named risks on the card.** An objection is answered, or recorded as a risk or as a gate of the first test. It is not absorbed by adding a component or a qualifier. If the claim shrinks, the earlier sentence stays in the log.
 - **Accepting an objection needs checking too.** The pilot accepted 32 of 36 and rejected none. Before a card is changed, the objection is checked against the original or the derivation.
 - **Reviewer-proposed candidates are new cards** with origin `reviewer` and state `candidate`. They are screened or left unscreened and labelled so.
 - **At most two revise cycles** on the same objection; then the card is parked with the open point named.
-- **Evidence state replaces scores.** For premise, mechanism, effect size, novelty and cost the card says `measured` (project evidence pointer), `reported` (opened source and locator), `derived` (derivation on the card), `argued`, or `unknown`.
+- **Evidence state replaces scores.** For premise, mechanism, effect size, novelty and cost the card says `measured` (project evidence pointer), `reported` (opened source and locator), `derived` (derivation on the card), `argued`, or `unknown`. The row is not written by hand: the library reads it off the card's evidence records (§4.1).
 
 ### 3.6 Portfolio and the owner's selection
 
-`portfolio.md` lists every card of the run: claim in one sentence, kind, state, first-test cost, what each outcome would decide, evidence state, nearest work and remaining difference. Rejected and parked cards appear with reason and reopening condition. The default order is by card id.
+`portfolio.md` lists every card of the run, read from the library: claim in one sentence, kind, state, first-test cost, what each outcome would decide, evidence state, nearest work and remaining difference. Rejected and parked cards appear with reason and reopening condition. The default order is by card id.
 
 After the table the orchestrator gives its recommendation, labelled as such, in terms of those columns:
 
@@ -247,7 +253,7 @@ The owner selects. A card that passes but is not chosen is parked as `unselected
 
 ### 3.7 Formal novelty check
 
-For each selected card `novelty-check` Standard or Rigorous runs on its frozen claims, with the proposal id `<RUN_TAG>-H<nn>`. The existing rules hold: a combination is its own mechanism claim; untested findings are marked as hypotheses; `no_equivalent_found` is limited to the searched scope; private claims stay out of public queries.
+For each selected card `novelty-check` Standard or Rigorous runs on its frozen claims. The card already is a proposal of the novelty store, so the check continues on the same record under the card's id; nothing is copied. The existing rules hold: a combination is its own mechanism claim; untested findings are marked as hypotheses; `no_equivalent_found` is limited to the searched scope.
 
 What comes back rewrites the card:
 
@@ -267,20 +273,20 @@ Each test has a readout and horizon fixed beforehand, the meaning of a positive,
 
 ### 3.9 Feedback
 
-Executed results return in two places: as new observations for the next board, and as the outcome in the card's log, with the scope actually tested. The outcome separates premise absent, mechanism refuted, implementation failed and underpowered. The card's forecast, written before any test, is compared with the outcome. Over time this is the only direct measure of whether the screen's judgments are worth anything.
+Executed results return in two places: as new observations for the next board, and as evidence records and a new state on the card in the library, with the scope actually tested. The outcome separates premise absent, mechanism refuted, implementation failed and underpowered. The card's forecast, written before any test, is compared with the outcome. Over time this is the only direct measure of whether the screen's judgments are worth anything.
 
 ### 3.10 Roles, isolation and review
 
 - **Orchestrator (main agent)**: owns `brief.md`, `board.md`, `coverage.md`, `portfolio.md` and `overview.md`; merges; opens every passage that a surviving card relies on, itself. A sub-agent's summary is a lead, not a verification.
 - **Generators**: fresh contexts, one cell each, write only their own draft.
 - **Screeners**: may be the main agent, except Blind derivation, which needs a context that has not seen the card. A rejection written by the context that generated the card is labelled `self` and is cheap to reopen.
-- **Critic**: another model family, chosen from the host's dispatch hints. The packet holds cards and domain documents, without states, verdicts or handles. One cross-family opinion is the aim; repeated draws from one model are one opinion with error bars.
+- **Critic**: another model family, chosen from the host's dispatch hints. The packet is the library's review export of each card plus the domain documents, without states or verdicts. The review is recorded with `record_research_review` against the digest of the packet, one disposition per objection; the library stores `completed` only for an attributable reviewer of another family. One cross-family opinion is the aim; repeated draws from one model are one opinion with error bars.
 - All sub-agents together stay within the admitted Scout pool. With no admitted pool the main agent works through the cells itself, one at a time, and `overview.md` records the weaker independence.
 
 ### 3.11 Autonomy, stops and budget
 
 - Parameters: `MODE`, `RUN_TAG`, `STOP_AFTER` (default: portfolio), `AUTONOMY` (default: off), and a soft token budget. There is no parameter for the number of ideas.
-- Every stage writes its files before the next starts. Autonomy never skips saving. A skipped checkpoint is recorded in `overview.md`.
+- Every stage saves its records and files before the next starts. Autonomy never skips saving. A skipped checkpoint is recorded in `overview.md`.
 - Selection is the owner's. With autonomy the run may continue past the portfolio only by a selection rule the owner wrote into the brief, and the full portfolio is written first.
 - At the soft budget the run starts no new exploration, finishes in-flight work and the synthesis, and reports the overrun. The host meters only bound acquisition tasks; generation, screening and critique are outside that meter and are accounted in `overview.md` as unmetered by the host.
 - No stage launches an experiment.
@@ -289,23 +295,46 @@ Executed results return in two places: as new observations for the next board, a
 
 ### 4.1 The card
 
-One file per card, in English, with a fixed header so that the ledger can be queried without reading every entry.
+One card is one proposal of the library's novelty store, with two kinds of record added to it. The library already stores four of the six rows below; the state record and the evidence records are new (§5.2).
+
+| Part of the card | Stored as | In the library today |
+|---|---|---|
+| Id, title and body: why it might be true, the strongest alternative, the first test, the ceiling, named risks, the forecast | a proposal, `project / proposal_id`, every revision kept | yes (`save_claims`) |
+| The claim and its necessary conditions C1…Cn | the claims of that proposal | yes (`save_claims`) |
+| State, reason, scope, reopening condition, kind, origin, target | a state record, append-only: the newest is the card's state, the earlier ones are its log | new |
+| Evidence for and against | evidence records, append-only: what the evidence bears on (premise, mechanism, effect size, novelty, cost), its stance (supports or contradicts), its basis (`measured`, `reported`, `derived`, `argued`), a statement of one or two sentences with the numbers, and its source: a paper excerpt saved with `save_evidence`, a pointer to a project result (project, commit, path), or a review | new; the paper excerpt itself is an existing record, and the library checks a verbatim quote against the original |
+| Nearest known work, formal verdicts | paper evidence and assessments of the novelty store | yes |
+| Critique | a review record with a disposition per objection; an objection that stands is also saved as a contradicting evidence record that cites the review | yes (`record_research_review`) |
+
+The card id is the proposal id: at most 20 characters, unique within the library project, for example `I0042`, with claims `I0042.C1`, `I0042.C2`. The library project is the research project's label, or a topic label where no project exists yet.
+
+The fields of a state record:
+
+```text
+state        candidate | screened | parked | rejected | selected | handed_off | closed | merged
+reason       one of the closed list of §4.2; required for parked and rejected
+scope        what was examined: setting, data, sources and queries
+reopen_when  the condition under which the card should be looked at again; required for parked and rejected
+merged_into  the id of the card this one was merged into
+kind         measurement | mechanism | method
+claim_level  tuned-baseline | finding | mechanism | method
+targets      P03 of <label> (survey rev, inventory rev, digests) | O12 (<evidence pointer at commit>) | owner seed
+origin       lane L | P | owner | reviewer · route · generator (model, context) · run · prospective | post hoc
+checked_by   self (the generating context) | another context | another model family | executed test
+```
+
+The body of the card, stored as the proposal text, in English:
 
 ```markdown
 # I0042 <claim in one sentence>
 
-State: candidate | screened | parked(<type>) | rejected(<type>) | selected | handed_off | closed(<outcome>) | merged(<id>)
-Origin: lane L | P | owner | reviewer · route · generator (model, context) · run · prospective | post hoc
-Target: P03 of <label> (survey rev, inventory rev, digests) | O12 (<evidence pointer at commit>)
-Kind: measurement | mechanism | method
-Claim level: tuned-baseline | finding | mechanism | method
 Decision it could change: …
 
 ## Claim
 Necessary conditions C1…Cn. Results already seen when this was written: …
 
 ## Why it might be true
-Opened source (version, locator) or project evidence pointer. Mapping to the target's standard form. Key assumption.
+Mapping to the target's standard form. Key assumption.
 
 ## Strongest alternative, and the prediction that separates them
 
@@ -317,34 +346,29 @@ Positive means …; negative means …; null means …. Stop if …; narrow if �
 ## Ceiling
 Best case against the strongest tuned baseline, and the measure on which value would lie.
 
-## Nearest known work
-Work (version, locator): what it shares; remaining difference and its axis; lead | opened | compared formally (proposal and claim ids).
-
-## Evidence state
-premise · mechanism · effect size · novelty · cost: measured | reported | derived | argued | unknown
-
 ## Named risks
 
 ## Forecast, before any test
-
-## Log (append-only)
-date · by (role, model; self if the generating context) · event · evidence pointer
 ```
 
-Capture fills the title, Origin, Target, Claim and a first-test idea. The rest is filled as checks run.
+What the body no longer holds: the state and its history, the sources, the nearest work and the evidence-state row. They are records, so that they can be searched and checked. The evidence-state row is computed: for each of premise, mechanism, effect size, novelty and cost, the strongest basis among the card's supporting records and among its contradicting ones, or `unknown`.
+
+Capture saves the title, one claim, origin, target and a first-test idea. The rest is added as checks run.
 
 ### 4.2 Ledger, states and reasons
 
-The ledger is the set of card files plus an index. Reasons come from a closed list, so that counts mean something.
+The ledger is the set of these records in the library. Reasons come from a closed list, so that counts mean something. A rejection is stored only with evidence of the kind named in the last column.
 
-| Rejections (need evidence) | Meaning |
-|---|---|
-| `prior_art` | A named, opened work meets every necessary condition of the core claim. |
-| `known_form` | In the target's terms the idea is a known method or a parameter setting; nothing specific to the target remains. |
-| `mechanism_break` | The property the mechanism depends on has no counterpart in the target, or the change has no effect by construction. |
-| `premise_absent` | The assumed phenomenon was measured and is absent within the stated scope. |
-| `ceiling_too_low` | The best case cannot reach the smallest effect that matters. |
-| `refuted` | An executed test met the stop condition. |
+| Rejections | Meaning | Evidence the library requires |
+|---|---|---|
+| `prior_art` | A named, opened work meets every necessary condition of the core claim. | a `reported` record against novelty whose source is a paper excerpt, or a formal assessment `prior_art` |
+| `known_form` | In the target's terms the idea is a known method or a parameter setting; nothing specific to the target remains. | a `reported` or `derived` record against novelty or mechanism |
+| `mechanism_break` | The property the mechanism depends on has no counterpart in the target, or the change has no effect by construction. | a `derived` or `reported` record against the mechanism |
+| `premise_absent` | The assumed phenomenon was measured and is absent within the stated scope. | a `measured` or `reported` record against the premise |
+| `ceiling_too_low` | The best case cannot reach the smallest effect that matters. | a `derived` or `measured` record against the effect size |
+| `refuted` | An executed test met the stop condition. | a `measured` record from that test |
+
+The library checks that such a record exists, not that it is right. An `argued` record rejects nothing. A paper excerpt is shown with its quote state (verified, not found, pending) and with whether only the abstract was read, so that a later reader sees how firm the rejection is.
 
 | Parked (not negatives) | Meaning |
 |---|---|
@@ -355,30 +379,30 @@ The ledger is the set of card files plus an index. Reasons come from a closed li
 | `unselected` | Passed the screen; not chosen this time. |
 | `owner_parked` | The owner's decision. |
 
-Every rejection and every park records its evidence pointer, the scope it covers, and the condition under which it should be reopened. A rejection holds only within the scope actually examined.
+Every rejection and every park records the scope it covers and the condition under which it should be reopened. A rejection holds only within the scope actually examined.
 
-The index lists id, title, state, kind and reopening condition, and keeps a short section of recurring reasons for the next board. It is regenerated from the headers, not edited by hand.
+`search_ideas` is the index. It filters by project, target, state and reason, and searches card text, claims, reasons and evidence statements with the trigram search that notes already use. Each hit shows owner, project, id, the claim, state, reason, scope, reopening condition and date, under a notice that these are earlier judgements, not evidence. How a hit is used is fixed in §3.5: it is adopted or overturned, in writing.
 
 ### 4.3 Where each record lives
 
 | Record | Home | Note |
 |---|---|---|
 | Originals, native text, index, read logs | the library | as today |
-| Domain knowledge: survey and problem inventory | library dossiers, written only by `deep-research` | as today |
-| Formal novelty records: claims, evidence, assessments, reviews | the library's novelty store, under `project / proposal_id / claim_id / revision` | only where confidential storage is authorized |
-| Cards and the ledger index | the research project's repository: its existing opportunity registry if it has one, otherwise `ideation/ledger/` | private; one copy |
-| `brief.md`, `board.md`, `coverage.md`, generator drafts, `critique_log.md`, `portfolio.md`, `handoff/`, `overview.md` | the research project's repository, `ideation/runs/<RUN_TAG>/` | reference library records by id and version; do not copy evidence |
+| Domain knowledge: survey and problem inventory | library dossiers, written only by `deep-research` | as today; cards never enter them |
+| Cards, their states, the evidence for and against, formal novelty records, critique records | the library: the novelty store and its extension | one copy, found from every project |
+| Project results that evidence records point to | the research project's repository | they stay where they were produced; the record carries the finding and the pointer |
+| `brief.md`, `board.md`, `coverage.md`, generator drafts, `portfolio.md`, `handoff/`, `overview.md` | the run's working directory: the project's repository if there is one | working files; they cite cards as `project / id @ revision` |
 | Questions, plans, observations, judgments | MREA, where the project uses it | optional; the skill does not depend on it |
 
 Capture and Triage need no run directory.
 
-### 4.4 Confidentiality
+### 4.4 Sharing
 
-- Public queries use component terms only: never the claim sentence, the combination, or a value from the project.
-- Cards, critique findings and project observations are not written into the shared library. `record_research_review` stores finding texts in the library, so ideation critique is logged in the project's `critique_log.md` instead.
-- Cross-family critique sends private cards to another provider. It runs only with a reviewer the owner has authorized for that project; otherwise it is skipped and recorded as not run.
-- Project and domain labels organize; they do not control access. Where the library is not trusted for a project's claims, the formal check is limited to what its rules allow and the gap is reported.
-- Handles never appear in files, packets or public fields.
+Confidentiality is set aside for now, by the owner's decision of 2027-01-01. Cards and their evidence are shared with every user of the library. Each record keeps its owner, and `search_ideas` reads across owners, as note search does.
+
+This adds no exposure that the library does not already have. In a team home the library's database is one file that the team's Unix group reads and writes [`docs/deployment.md`], and `get_novelty_state` already accepts another owner's uid for a read-only view. Novelty records are separated by owner for bookkeeping, not for secrecy.
+
+The existing skills keep their own rules; this design adds none. If confidentiality becomes a requirement later, it can be added as an owner-only mark on a card; nothing here depends on its absence. Under a user's no-storage limit the skill saves nothing, works from local files and says so.
 
 ## 5. Building on ANRL
 
@@ -394,12 +418,16 @@ Capture and Triage need no run directory.
 | Nearest work as leads | `novelty-check` Quick |
 | Formal comparison | `novelty-check` Standard or Rigorous and the novelty tools behind it |
 | Originals for everything relevant, read or not | acquisition protocol 5, unchanged |
+| A card and its claims, every revision kept | `save_claims` with `proposal` and `proposal_id` |
+| Paper evidence whose quotation the library checks against the original | `save_evidence` |
+| A packet for a reviewer, without verdicts and notes | `export_review_packet` |
+| A critique with a disposition per objection, stored as completed only for an attributable reviewer of another family | `record_research_review` |
 
-Two facts about the present state. On 2027-01-01 `list_dossiers` on the production library returned no dossier, so the literature lane has no ready input there; the pilot's inventory lives in the test library. And notes exist only for papers someone annotated; how many that is in production was not measured.
+Three facts about the present state. On 2027-01-01 `list_dossiers` on the production library returned no dossier, so the literature lane has no ready input there; the pilot's inventory lives in the test library. Notes exist only for papers someone annotated; how many that is in production was not measured. And the novelty store knows a proposal only by its novelty: its verdicts are `prior_art`, `partial_overlap`, `no_equivalent_found` and `insufficient_evidence`, its evidence is paper excerpts without a stance, and no tool searches across proposals. A card rejected because its mechanism breaks, its premise is absent or its test failed has no place there yet.
 
 ### 5.2 Changes
 
-1. **A new skill directory** `skills/research-ideation/` with `SKILL.md` (routing by mode, the rules of §3), `card.md` (template, states and reasons) and `screen.md` (checks and their typed results). English, and as short as the existing skills.
+1. **A new skill directory** `skills/research-ideation/` with `SKILL.md` (routing by mode, the rules of §3), `card.md` (the card's body, states and reasons) and `screen.md` (checks and their typed results). English, and as short as the existing skills.
 2. **Registering the name**, so that the skill can pass its own name as `workflow`:
    - `src/agent_native_research_library/research_policy.py`: add the name to `Workflow` (the policy returned does not depend on the workflow);
    - `scripts/build_setup.py`: add the skill and its two guides to `REQUIRED`;
@@ -407,7 +435,15 @@ Two facts about the present state. On 2027-01-01 `list_dossiers` on the producti
    - `integrations/research-library.md`: one clause in "Choose by output";
    - `tests/unit/test_novelty.py`: the skill-presence test; a test for the new policy name;
    - `README.md` and `docs/deployment.md`: "four" becomes "five".
-3. **Nothing else in the library.** No schema migration, no new MCP tool, no acquisition workflow, no dossier kind, no annotation kind, no settings profile: the skill binds no acquisition task of its own and has no `min_papers`.
+3. **Idea records in the library**, as an extension of the novelty store:
+   - a migration (the next number, `0019`) with two append-only tables, card states and idea evidence, keyed like the novelty tables by owner, project and proposal, and a trigram index over card text, claims, reasons and evidence statements;
+   - three tools in the novelty group. `save_idea_state` stores a state with its reason, scope, reopening condition, kind, origin and targets, and may take evidence records in the same call. It refuses a park or a rejection without reason and reopening condition, and a rejection without evidence of the required kind (§4.2). `save_idea_evidence` adds evidence for or against without changing the state. `search_ideas` is the index of §4.2;
+   - `get_novelty_state` also returns a proposal's state history and evidence records, with the evidence-state row computed from them. Its index of proposals shows state and reason; today it lists every proposal of a project with its claims, so it must stay bounded as cards accumulate;
+   - `export_novelty_report` for a whole project covers only the proposals that have formal records, so that unchecked cards do not appear as unfinished checks (its present behaviour was not read);
+   - unit tests for these rules; the tool table in `README.md`; the migration and backup notes in `docs/deployment.md`.
+4. **Nothing else in the library.** No change to acquisition, dossiers, notes or settings: the skill binds no acquisition task of its own and has no `min_papers`.
+
+The table and tool names are proposals; the rules they enforce are the design. This is a schema change. It goes to a test library first, and to production only through the guarded release procedure, with a backup and the owner's approval.
 
 The `anrl` client's own list of skills was not inspected and needs the same check.
 
@@ -416,8 +452,9 @@ The `anrl` client's own list of skills was not inspected and needs the same chec
 - **No tournament or Elo ranking of ideas by model judgment.** It needs a fitness signal that can be trusted. The evidence for such a signal concerns checkable answers and executed results (§2.5), not idea quality before execution.
 - **No numeric idea score.** §2.1 item 5.
 - **No pilots launched by the skill.** Execution belongs to the project's own authorization and planning. §2.2 items 7 and 8 show what an uncontrolled pilot concludes.
-- **No idea store in the shared library, and no dossier kind for ideas.** Confidentiality, and the rule that an unsuccessful search is never a domain gap.
-- **No embedding service for duplicate ideas.** Merging by problem and prediction is done by the orchestrator. Revisit if a ledger grows beyond what one reading can hold.
+- **No dossier kind for ideas, and no cards in notes.** A card is a judgement about one proposal; dossiers and notes are knowledge about a field and about papers. An unsuccessful search is never written back as a domain gap.
+- **No automatic filter on rejected ideas.** An earlier rejection is met and then adopted or overturned in writing (§3.5). It does not remove candidates silently.
+- **No embedding service for duplicate ideas.** Earlier cards are found by target and by trigram search; whether two cards are the same idea is decided by the orchestrator, by problem and prediction. Revisit with a measured miss rate.
 - **No "difficulty" index in the library.** Notes and local search serve the Transfer route for now. Revisit with a measured miss rate.
 - **No separate evaluator skill.** Triage shares the card, the ledger and the screen with generation; a second skill would duplicate them.
 
@@ -430,6 +467,7 @@ What is measured in every run and kept in `overview.md`:
 - public search calls per surviving card;
 - late surprises: selected claims that meet prior art or partial overlap at the formal check (pilot: 8 of 8);
 - reuse: stages not repeated on a rerun;
+- earlier cards met: new cards that matched an earlier record, and how many of those records were adopted and how many overturned;
 - the owner's decisions on the portfolio;
 - later: the share of premise tests passed, and forecast against outcome.
 
@@ -437,26 +475,26 @@ None of these measures idea quality. Execution is the only direct measure, and i
 
 Three acceptance runs, each needing the owner's go-ahead:
 
-1. **Triage replay.** From the private registry the owner picks cases whose fate is known, including one later shown to be a tuning result and one whose premise was later measured absent. A fresh agent runs Triage in a git worktree at a commit before the fate was recorded. Pass: it reaches the same typed result from evidence available at that commit, before any compute. This measures agreement with past decisions.
+1. **Ledger load and Triage replay.** The pilot's 16 cards are saved with their recorded verdicts and reopening conditions; a search by each rejected card's target and terms must find it, and a rejection without evidence of the required kind must be refused. Then, from the private registry the owner picks cases whose fate is known, including one later shown to be a tuning result and one whose premise was later measured absent. A fresh agent runs Triage in a git worktree at a commit before the fate was recorded. Pass: it reaches the same typed result from evidence available at that commit, before any compute. This measures agreement with past decisions.
 2. **Round on a project snapshot.** Compare the portfolio with the registry at a later date: overlap, cards the owner would have registered, cards wrongly rejected.
 3. **Campaign on the pilot topic.** Compare with `R261210`: cost and time, public search calls, late surprises, and whether every stop point leaves reusable records.
 
 ## 7. Implementation order
 
-1. Card, ledger and the Triage path; the name registration of §5.2. Acceptance run 1.
+1. The idea records in a test library, the card and the Triage path; the name registration of §5.2. Acceptance run 1.
 2. Round: intake from project observations, independent generators, portfolio, cross-family critique. Acceptance run 2.
 3. Campaign: the literature lane with dossier reuse, the formal check, handoff. Acceptance run 3.
 
-Each step is usable without the next. The cross-domain design's unimplemented stages are retired when step 3 is accepted, not before. Library support beyond §5.2 waits for a measured need.
+Each step is usable without the next. The idea records reach production after step 1 is accepted. The cross-domain design's unimplemented stages are retired when step 3 is accepted, not before. Library support beyond §5.2 waits for a measured need.
 
 ## 8. Decisions for the owner
 
 1. Adopt this design in place of the unimplemented stages of the cross-domain design? Recommended: yes, after acceptance run 1.
 2. Skill name: `research-ideation` (recommended, it also covers triage of a given idea) or `idea-generation`.
 3. One skill (recommended) or separate skills for generating and evaluating.
-4. The ledger's home in the research project: its existing registry with the fixed header added (recommended), or a new directory.
-5. Which reviewer, if any, may receive private cards for cross-family critique.
-6. Whether formal novelty records of a private project may be stored in the shared library.
+4. Decided on 2027-01-01: the ledger lives in the library, with the evidence for and against each card; confidentiality is set aside for now.
+5. What is loaded into the ledger first: the pilot's 16 cards (recommended, as the first test of the records), and whether the research project's registry entries follow.
+6. Approval of the schema change for production, after the test library.
 7. Default stop at the portfolio (recommended), so that selection is always the owner's.
 8. The cases and commits for acceptance run 1.
 
@@ -492,6 +530,6 @@ Read on 2027-01-01.
 
 The acquisition task registered 50 works; 49 originals were obtained and one failed on a metadata conflict (arXiv:2603.10303). Registered works not listed above were not opened.
 
-**Repositories**: this repository at `27fe806` (skills, `research_policy.py`, `mcp_server.py`, `reports/M3.md`, the cross-domain design); the pilot run directory (overview, idea pool, the head of the prior-work record; its critique log and surveys were not read); IdeaScientist `82a98a0` read directly; ARIS `676f77f`, Supervisor-Skills `364d962`, academic-research-skills `90e4ea0` and Research-Starter-Kit `36ba390` read by sub-agents, with the quotations used here checked in the primary files; MREA `b088768` (the `mrea` and `research-plan` skills); the private research project at its commit of 2027-01-01, within the scope stated in §2.2.
+**Repositories**: this repository at `27fe806` (skills, `research_policy.py`, `mcp_server.py`, `reports/M3.md`, the cross-domain design); the pilot run directory (overview, idea pool, the head of the prior-work record; its critique log and surveys were not read); IdeaScientist `82a98a0` read directly; ARIS `676f77f`, Supervisor-Skills `364d962`, academic-research-skills `90e4ea0` and Research-Starter-Kit `36ba390` read by sub-agents, with the quotations used here checked in the primary files; MREA `b088768` (the `mrea` and `research-plan` skills); the private research project at its commit of 2027-01-01, within the scope stated in §2.2. For the revision: migrations `0007`, `0008`, `0015` and `0017`, the read and write paths of `novelty.py`, the novelty and review tool signatures in `mcp_server.py`, note search in `annotations.py` and `registry.py`, and `docs/deployment.md` on how a registry is shared.
 
-**Not done**: no cross-model review of this document; no run of any part of the design; no measurement of the production library's note coverage.
+**Not done**: no cross-model review of this document; no run of any part of the design; no implementation of the proposed records and tools; no check of the file mode of the production library's database; no measurement of the production library's note coverage.
