@@ -146,7 +146,7 @@ done
 # container-owned files, so these are system units run by root.
 if sudo test -f "$(dirname "$config")/stack.env"; then
   for template in $(git ls-files ops/system); do
-    sed -e "s|@ROOT@|$root|g" -e "s|@CONFIGDIR@|$(dirname "$config")|g" -e "s|@OPERATOR@|$(id -un)|g" \
+    sed -e "s|@ROOT@|$root|g" -e "s|@CONFIG@|$config|g" -e "s|@BACKUPS@|$backups|g" -e "s|@OPERATOR@|$(id -un)|g" \
       "$template" | sudo install -o root -g root -m 644 /dev/stdin "/etc/systemd/system/${template##*/}"
   done
   sudo systemctl daemon-reload

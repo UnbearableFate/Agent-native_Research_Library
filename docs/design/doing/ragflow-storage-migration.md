@@ -1,6 +1,6 @@
 # fern01: move the RAGFlow stack to `/mnt/sda` and back it up weekly
 
-Status: planned, not executed (2027-01-01 UTC). Measurements below are from that day.
+Status: migration executed and old data deleted 2027-01-01 UTC ([record](#execution-record-2027-01-01)). The sections above it describe the plan; "Current state" is the state before the move.
 
 ## Owner decisions (2027-01-01)
 
@@ -110,19 +110,26 @@ Simple rollback ends with the first production write after cutover, that is when
 
 ## Weekly backup
 
-A root system timer, Saturday 19:00 UTC (Sunday 04:00 JST), persistent. Root is needed to read files owned by the container users.
+`scripts/ragflow_backup.py`, run by a root system timer (`ops/system/`), Saturday 19:00 UTC (Sunday 04:00 JST), persistent. Root is needed to read files owned by the container users.
 
-1. Check both disks by UUID (`/etc/anrl/storage.json`).
-2. Stop the worker, then the stack. Both are restarted on every exit path, including failure.
-3. Remove preview images by the removal rule.
-4. Copy with `rsync --checksum --link-dest` to a pending directory: RAGFlow data, stack directory (passwords, golden vectors), `/etc/anrl`, `secrets.env`, and an SQLite online backup of the acquisition ledger.
-5. Compare the pending point with its sources (itemized checksum dry run), start the stack and worker, run `doctor`, publish the point by rename, keep the latest 4.
+1. Before anything stops: both disks by UUID (`/etc/anrl/storage.json`), the data markers, the acquisition ledger, free space, every container of the project running, each store's volume on its directory and in use, and a settled worker state. Any doubt ends the run with nothing changed.
+2. Durably note what is about to stop, stop the worker, wait for running parses, stop the stack.
+3. Remove preview images: a 16-hex object whose own content is a PNG or JPEG, in either on-disk layout of the server (inline in `xl.meta`, or `part.1` after its checksum). Anything else is kept.
+4. Copy with `rsync --checksum --link-dest` to `.pending`: RAGFlow data, stack directory (passwords, golden vectors), `/etc/anrl`, `secrets.env`, an SQLite online backup of the acquisition ledger. Compare with the sources (itemized checksum dry run).
+5. Start the stack and worker, also after any failure. The note stays until all are seen running; `anrl-ragflow-recover.service` retries every 3 minutes (10 times an hour) and runs at boot.
+6. Publish the point by rename only when `doctor` passes with `golden=ok`, then keep the newest 4. A run that fails leaves every older point.
 
 Not copied to NFS: the index can be rebuilt from the archive, which the existing tiers do protect. The existing registry and archive tiers are unchanged.
 
-After the first scheduled point, rehearse a restore as a second Compose project on a scratch copy without published ports, compare counts, and remove it.
-
 Restore: stop worker and stack, keep the failed directories, and `rsync` only the five store directories of one point into empty ones; start and run `doctor`. Do not put the point's acquisition ledger, configuration or credentials over current ones: the host service keeps writing the ledger. A lost ledger is recovered separately, with all its writers stopped, and reconciled with the registry and staging. Papers indexed after the point are `indexed` in the registry but absent from the index; `research-library reindex` checks the registry against RAGFlow and queues them again; submitting them again does not (a finished index job is not repeated).
+
+## Execution record (2027-01-01)
+
+- Preparation: both environments rebuilt under `model-env/`, identical package by package and file by file to the running ones. Rehearsals passed (a volume with a missing directory does not start; MinIO lists and serves the PDFs of a copy without images; removing a bind volume keeps its files).
+- Cutover: stack down 09:56 UTC, up about a minute later. Itemized checksum dry runs empty; 2,677 retained objects equal to the manifest; 171,793 images left behind.
+- Acceptance: Elasticsearch and MySQL counts equal; five fixed queries return the same hits at 0.99-1.11 of the old latency; `doctor` unchanged (15 ok, 2 warnings that predate the move), `golden=ok`, min cosine 1.0; a PDF downloaded byte-identical; a throwaway parse completed and was removed.
+- First copy `ragflow/20270101T095929Z` on `/mnt/sdb` (17 G), restored into isolated containers: 50 MySQL tables and the Elasticsearch counts equal, all 2,677 objects readable.
+- Deleted: the five old volumes, `/home/yu/research-library-stack`, `compose/ragflow.env`. The development environments under `services/` were kept. System disk: 19 G free before, 101 G after.
 
 ## Restart
 

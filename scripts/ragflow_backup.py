@@ -15,6 +15,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -24,6 +25,7 @@ STAMP = "%Y%m%dT%H%M%SZ"
 KEEP = 4
 STATE = Path("/var/lib/anrl-backup")
 IMAGES = (b"\x89PNG", b"\xff\xd8\xff")
+STORES = ("es", "mysql", "minio", "kvrocks", "nats")
 MARKS = (
     "es/_state",
     "mysql/ibdata1",
@@ -63,21 +65,37 @@ def env_file(path: Path) -> dict[str, str]:
     return {k: v for k, _, v in rows if k and not k.startswith("#") and v}
 
 
+def sync_directory(path: Path) -> None:
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 class Site:
     def __init__(
-        self, config_dir: Path, operator: str, run: Run = run, state: Path = STATE
+        self,
+        config: Path,
+        backups_env: Path,
+        operator: str,
+        run: Run = run,
+        state: Path = STATE,
+        pause: float = 10,
     ) -> None:
         import yaml
 
-        self.run, self.operator, self.config_dir = run, operator, config_dir
-        stack = env_file(config_dir / "stack.env")
+        self.run, self.operator, self.config_dir = run, operator, config.parent
+        self.pause = pause  # seconds between two looks at a service
+        stack = env_file(self.config_dir / "stack.env")
         self.project = stack["LIB_COMPOSE_PROJECT"]
         self.data = Path(stack["LIB_DATA_DIR"])
         self.stack = Path(stack["RAGFLOW_STACK_DIR"])
-        self.storage = json.loads((config_dir / "storage.json").read_text())
-        self.dest = Path(env_file(config_dir / "backups.env")["ANRL_LOCAL_BACKUP"]) / "ragflow"
-        config = yaml.safe_load((config_dir / "config.yaml").read_text())
-        self.ledger = Path(config["library"]["home"]) / "acquisition-v2" / "ledger.sqlite"
+        self.storage = json.loads((self.config_dir / "storage.json").read_text())
+        self.dest = Path(env_file(backups_env)["ANRL_LOCAL_BACKUP"]) / "ragflow"
+        home = Path(yaml.safe_load(config.read_text())["library"]["home"])
+        require(home.is_absolute(), f"library.home is not an absolute path: {home}")
+        self.ledger = home / "acquisition-v2" / "ledger.sqlite"
         self.home = Path(pwd.getpwnam(operator).pw_dir)
         self.marker = state / "stopped"
 
@@ -95,27 +113,66 @@ class Site:
         )  # fmt: skip
 
     def containers(self, *, running: bool) -> list[str]:
-        flags = ["-q"] if running else ["-aq"]
+        """By name: a container recreated after a failed run is still the one to look for."""
+        flags = [] if running else ["-a"]
         label = f"label=com.docker.compose.project={self.project}"
-        return self.run("/usr/bin/docker", "ps", *flags, "--filter", label).stdout.split()
+        found = self.run(
+            "/usr/bin/docker", "ps", *flags, "--filter", label, "--format", "{{.Names}}"
+        )
+        return found.stdout.split()
+
+    def volume_users(self, store: str) -> list[str]:
+        volume = f"volume={self.project}_{store}_dir"
+        return self.run("/usr/bin/docker", "ps", "-q", "--filter", volume).stdout.split()
 
     def compose(self, verb: str, *args: str) -> None:
         self.run("/usr/bin/docker", "compose", "-p", self.project, verb, *args)
 
+    def worker_state(self) -> str:
+        """A settled state of the worker: a transition is waited out, anything unknown refused."""
+        for _ in range(12):
+            state = self.worker("is-active", check=False).stdout.strip()
+            if state in ("active", "inactive", "failed"):
+                return state
+            require(
+                state in ("activating", "deactivating", "reloading"),
+                f"Cannot tell the state of the worker: {state!r}",
+            )
+            time.sleep(self.pause)
+        raise RuntimeError("The worker did not settle")
+
     # -- checks -----------------------------------------------------------------------------
     def check_disks(self) -> None:
-        for path, uuid in ((self.data, "primary"), (self.dest.parent, "secondary")):
+        require(not self.dest.is_symlink(), f"Redirected: {self.dest}")
+        target = self.dest if self.dest.is_dir() else self.dest.parent
+        for path, uuid in ((self.data, "primary"), (target, "secondary")):
             found = self.run("/usr/bin/findmnt", "-no", "UUID", "--target", path).stdout.strip()
             require(found == self.storage[uuid], f"Wrong filesystem: {path}")
+        for store in STORES:
+            require(not (self.data / store).is_symlink(), f"Redirected: {self.data / store}")
         for mark in MARKS:
             require((self.data / mark).exists(), f"No {mark} below {self.data}")
+        require(self.ledger.is_file(), f"No acquisition ledger at {self.ledger}")
+
+    def check_stack(self) -> list[str]:
+        """The running containers, once they are surely the ones that use the data directory."""
+        every, up = self.containers(running=False), self.containers(running=True)
+        require(bool(up) and sorted(up) == sorted(every), "The stack is not fully running")
+        for store in STORES:
+            volume = f"{self.project}_{store}_dir"
+            found = self.run(
+                "/usr/bin/docker", "volume", "inspect", volume, "--format", "{{.Options.device}}"
+            ).stdout.strip()
+            require(found == str(self.data / store), f"{volume} is not {self.data / store}")
+            require(bool(self.volume_users(store)), f"No running container uses {volume}")
+        return up
 
     def check_space(self) -> None:
         used = self.run("/usr/bin/du", "-scb", self.data, self.stack).stdout.split()[-2]
         free = shutil.disk_usage(self.dest.parent).free
         require(free > int(used) * 1.2, f"Not enough space below {self.dest.parent}")
 
-    def wait_parses(self, timeout: float = 1800, pause: float = 15) -> None:
+    def wait_parses(self, timeout: float = 1800) -> None:
         mysql = f"{self.project}-mysql-1"
         deadline = time.monotonic() + timeout
         while True:
@@ -123,58 +180,103 @@ class Site:
             if busy.stdout.strip() == "0":
                 return
             require(time.monotonic() < deadline, "Parses are still running; no backup this time")
-            time.sleep(pause)
+            time.sleep(self.pause)
 
     # -- stop and start ---------------------------------------------------------------------
+    def mark(self, stopped: dict) -> None:
+        """Durably record what is about to be stopped: the only note a boot has to go by."""
+        new = self.marker.with_name("stopped.new")
+        with new.open("w") as handle:
+            handle.write(json.dumps(stopped))
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(new, self.marker)
+        sync_directory(self.marker.parent)
+
     def recover(self) -> None:
-        """Start what a run stopped. Does nothing without its marker."""
+        """Start what a run stopped. The note is kept until all of it is seen running again."""
         if not self.marker.exists():
             return
         was = json.loads(self.marker.read_text())
-        if was["stack"]:
-            self.compose("start")
-        if was["worker"]:
-            self.worker("start")
+        problems = []
+        if was["containers"]:
+            try:
+                self.compose("start")
+            except subprocess.CalledProcessError as e:
+                problems.append(f"stack start: {e.stderr or e}")
+        if was["worker"]:  # whatever became of the stack
+            try:
+                self.worker("start")
+            except subprocess.CalledProcessError as e:
+                problems.append(f"worker start: {e.stderr or e}")
+        time.sleep(self.pause)  # a start that returned is not yet a service that stays up
+        down = set(was["containers"]) - set(self.containers(running=True))
+        if down:
+            problems.append(f"containers not running: {sorted(down)}")
+        if was["worker"] and self.worker_state() != "active":
+            problems.append("worker not active")
+        require(not problems, "; ".join(problems))
         self.marker.unlink()
+        sync_directory(self.marker.parent)
 
-    def health(self, timeout: float = 600, pause: float = 10) -> None:
+    def health(self, timeout: float = 600) -> None:
         deadline = time.monotonic() + timeout
         while True:
             report = self.user("/usr/local/bin/anrl", "doctor", "--json", check=False)
             try:
                 checks = {c["check"]: c for c in json.loads(report.stdout)["checks"]}
                 if (
-                    checks["ragflow"]["level"] == "ok"
+                    report.returncode == 0
+                    and checks["ragflow"]["level"] == "ok"
                     and "golden=ok" in checks["embedding_runtime"]["detail"]
                 ):
                     return
             except (ValueError, KeyError):
                 pass
-            require(time.monotonic() < deadline, "The stack did not become healthy again")
-            time.sleep(pause)
+            require(time.monotonic() < deadline, "doctor does not pass after the restart")
+            time.sleep(self.pause)
 
 
-def prune_previews(minio: Path) -> int:
-    """Remove chunk preview images: a 16-hex object whose content starts as PNG or JPEG. The stack
-    must be stopped."""
-    removed = 0
+def is_preview(item: Path) -> bool:
+    """A 16-hex object holding one PNG or JPEG, in either layout the server writes: in ``part.1``
+    after its 32-byte checksum, or inside ``xl.meta``. Anything else is kept."""
+    if item.is_symlink() or not item.is_dir() or not re.fullmatch(r"[0-9a-f]{16}", item.name):
+        return False
+    files = sorted(
+        p.relative_to(item).as_posix() for p in item.rglob("*") if p.is_symlink() or not p.is_dir()
+    )
+    if files == ["xl.meta"]:
+        data = (item / "xl.meta").read_bytes()
+        at = data.find(b"\xa4null") + 5  # the key of the inline data, then a msgpack bin header
+        head = {0xC4: 2, 0xC5: 3, 0xC6: 5}.get(data[at]) if 5 <= at < len(data) else None
+        return head is not None and data[at + head + 32 :].startswith(IMAGES)
+    if (
+        len(files) == 2
+        and files[1] == "xl.meta"
+        and re.fullmatch(r"[0-9a-f-]{36}/part\.1", files[0])
+    ):
+        part = item / files[0]
+        if part.is_symlink():
+            return False
+        with part.open("rb") as handle:
+            return handle.read(40)[32:].startswith(IMAGES)
+    return False
+
+
+def prune_previews(minio: Path) -> tuple[int, int]:
+    """Remove chunk preview images; return how many, and how many 16-hex objects were kept. The
+    stack must be stopped."""
+    removed = kept = 0
     for bucket in minio.iterdir():
-        if bucket.name.startswith(".") or not bucket.is_dir():
+        if bucket.name.startswith(".") or bucket.is_symlink() or not bucket.is_dir():
             continue
         for item in bucket.iterdir():
-            if not re.fullmatch(r"[0-9a-f]{16}", item.name) or not item.is_dir():
-                continue
-            files = sorted(
-                (p for p in item.rglob("*") if p.is_file()), key=lambda p: p.name != "xl.meta"
-            )
-            for path in files:
-                with path.open("rb") as handle:
-                    head = handle.read(4096)
-                if any(magic in head for magic in IMAGES):
-                    shutil.rmtree(item)
-                    removed += 1
-                    break
-    return removed
+            if is_preview(item):
+                shutil.rmtree(item)
+                removed += 1
+            elif re.fullmatch(r"[0-9a-f]{16}", item.name):
+                kept += 1
+    return removed, kept
 
 
 def points(dest: Path) -> list[Path]:
@@ -205,44 +307,45 @@ def copy(site: Site, stage: Path, previous: Path | None) -> None:
     (stage / "secrets.env").write_text(secrets)
 
     # As the operator: a reader run by root could leave root-owned WAL files beside the ledger.
-    if site.ledger.exists():
-        private = site.dest / ".ledger"
-        private.mkdir(mode=0o700, exist_ok=True)
-        info = pwd.getpwnam(site.operator)
+    # It writes into a folder made for this run; nothing existing changes owner.
+    scratch = Path(tempfile.mkdtemp(prefix=".ledger-", dir=site.dest))
+    try:
         if os.getuid() == 0:
-            os.chown(private, info.pw_uid, info.pw_gid)
-        out = private / "ledger.sqlite"
-        out.unlink(missing_ok=True)
+            info = pwd.getpwnam(site.operator)
+            os.chown(scratch, info.pw_uid, info.pw_gid, follow_symlinks=False)
+        out = scratch / "ledger.sqlite"
         site.user("/usr/bin/python3", "-I", "-c", LEDGER_COPY, site.ledger, out)
+        require(out.is_file() and not out.is_symlink(), "No copy of the acquisition ledger")
         shutil.move(out, stage / "acquisition-ledger.sqlite")
-        private.rmdir()
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
 
 
 def backup(site: Site) -> Path:
     site.recover()  # an earlier run that never got that far
     site.check_disks()
     if not site.dest.is_dir():
-        site.dest.mkdir(mode=0o700)
-        if os.getuid() == 0:  # the operator writes the ledger copy below it
-            info = pwd.getpwnam(site.operator)
-            os.chown(site.dest, info.pw_uid, info.pw_gid)
+        site.dest.mkdir()
+        site.dest.chmod(0o711)  # the operator passes through to the ledger scratch folder
     site.check_space()
-    every, up = site.containers(running=False), site.containers(running=True)
-    require(not up or sorted(up) == sorted(every), "The stack is partly stopped; not touching it")
-    active = site.worker("is-active", check=False).stdout.strip() == "active"
+    up = site.check_stack()
+    active = site.worker_state() == "active"
 
     stage = site.dest / ".pending"
     shutil.rmtree(stage, ignore_errors=True)
     stage.mkdir(mode=0o700)
-    site.marker.write_text(json.dumps({"stack": bool(up), "worker": active}))
+    site.mark({"containers": up, "worker": active})
     try:
         if active:
             site.worker("stop")
-        if up:
-            site.wait_parses()
-            site.compose("stop", "--timeout", "120")
-        require(not site.containers(running=True), "The stack did not stop")
-        removed = prune_previews(site.data / "minio")
+            require(site.worker_state() != "active", "The worker did not stop")
+        site.wait_parses()
+        site.compose("stop", "--timeout", "120")
+        require(
+            not site.containers(running=True) and not any(site.volume_users(s) for s in STORES),
+            "The stack did not stop",
+        )
+        removed, kept = prune_previews(site.data / "minio")
         older = points(site.dest)
         copy(site, stage, older[0] if older else None)
     except BaseException:
@@ -251,14 +354,10 @@ def backup(site: Site) -> Path:
     finally:
         site.recover()
 
-    problem = None
-    if up:
-        try:
-            site.health()
-        except RuntimeError as e:
-            problem = e  # the copy was taken stopped and compared: publish it, then fail
+    # A stack that does not work afterwards leaves the copy unpublished and every older point.
+    site.health()
     stamp = datetime.now(UTC).strftime(STAMP)
-    info = {"stamp": stamp, "compared": "ok", "previews_removed": removed, "restarted": bool(up)}
+    info = {"stamp": stamp, "compared": "ok", "previews_removed": removed, "hex_objects_kept": kept}
     (stage / "verified.json").write_text(json.dumps(info, indent=2))
     final = site.dest / stamp
     require(not final.exists(), "Backup timestamp collision")
@@ -268,15 +367,14 @@ def backup(site: Site) -> Path:
     for old in points(site.dest)[KEEP:]:
         shutil.rmtree(old)
     print(json.dumps({"snapshot": str(final), **info}), flush=True)
-    if problem:
-        raise problem
     return final
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--operator", required=True, help="user that runs the worker")
-    parser.add_argument("--config-dir", type=Path, default=Path("/etc/anrl"))
+    parser.add_argument("--config", type=Path, default=Path("/etc/anrl/config.yaml"))
+    parser.add_argument("--backups-env", type=Path, default=Path("/etc/anrl/backups.env"))
     parser.add_argument("--recover", action="store_true")
     args = parser.parse_args()
     # A stop from systemd unwinds, so that the stack and the worker come back.
@@ -285,7 +383,7 @@ def main() -> int:
     STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
     with (STATE / "lock").open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        site = Site(args.config_dir, args.operator)
+        site = Site(args.config, args.backups_env, args.operator)
         if args.recover:
             site.recover()
         else:
