@@ -3,7 +3,7 @@
 # launchers with their default client.toml and restart the user units. Installs the site configuration from config.example.yaml when that file is
 # absent (an existing one is never touched); a newly installed example must be edited first, so the
 # release is then left unswitched. Rerun after editing to switch.
-#   scripts/release_site.sh [--no-switch]
+#   scripts/release_site.sh [--no-switch|--check]
 set -euo pipefail
 
 die() { echo "release: $*" >&2; exit 1; }
@@ -11,7 +11,8 @@ switch=1
 case "${1-}" in
   "") ;;
   --no-switch) switch=0 ;;
-  *) echo "usage: $0 [--no-switch]" >&2; exit 2 ;;
+  --check) switch=check ;;
+  *) echo "usage: $0 [--no-switch|--check]" >&2; exit 2 ;;
 esac
 
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -39,11 +40,25 @@ cd "$repo"
 full=$(git rev-parse HEAD)
 rev=$(git rev-parse --short=7 HEAD)
 dest=$root/$rev
+build_setup() {
+  /usr/bin/python3 -I "$1/scripts/build_setup.py" "$2" "$host" "$root" "$config" "$full" "$bin"
+  /usr/bin/python3 -I "$2" --help >/dev/null
+}
+if [ "$switch" = check ]; then
+  work=$(mktemp -d)
+  trap 'rm -rf "$work"' EXIT
+  git archive HEAD scripts/build_setup.py integrations skills | tar -x -C "$work"
+  build_setup "$work" "$work/SETUP.pyz"
+  guide >"$work/SETUP.md"
+  echo "release: checked host, checkout and installer for $dest; no switch or service checks"
+  exit 0
+fi
 
 if [ -e "$dest" ]; then
   [ "$(cat "$dest/REVISION" 2>/dev/null)" = "$full" ] && [ ! -e "$dest/.partial" ] ||
     die "$dest exists but is not a complete build of $full"
   guide | cmp -s - "$dest/SETUP.md" || die "$dest was built with other site settings; remove it"
+  /usr/bin/python3 -I "$dest/SETUP.pyz" --help >/dev/null
   echo "release: $dest already built"
 else
   work=$(mktemp -d)
@@ -71,8 +86,9 @@ else
   install -D -m 755 "$work/src/integrations/install-policy.sh" "$dest/integrations/install-policy.sh"
   install -m 644 "$work/src/integrations/research-library.md" "$dest/integrations/research-library.md"
   cp -r "$work/src/skills" "$dest/skills"
+  build_setup "$work/src" "$dest/SETUP.pyz"
   guide >"$dest/SETUP.md"
-  chmod 644 "$dest/SETUP.md"
+  chmod 644 "$dest/SETUP.md" "$dest/SETUP.pyz"
   echo "$full" >"$dest/REVISION"
   "$dest/venv/bin/research-library" --help >/dev/null
   sudo chown -R root:root "$dest"
@@ -85,8 +101,7 @@ fi
 
 if ! sudo test -e "$config"; then
   sudo install -D -o root -g "$group" -m 640 config.example.yaml "$config"
-  echo "release: installed $config from config.example.yaml; set its paths, then rerun to switch" >&2
-  exit 0
+  die "installed $config from config.example.yaml; not switched. Set its paths, then rerun"
 fi
 sudo test -f "$config" -a ! -L "$config" || die "$config must be a regular file"
 
@@ -123,4 +138,7 @@ for template in $(git ls-files ops/site); do
 done
 systemctl --user daemon-reload
 systemctl --user restart anrl-worker.service anrl-host.service
-echo "release: $root/current -> $rev; worker and host restarted. On each client run anrl install-skills and restart the agents."
+for unit in anrl-worker.service anrl-host.service; do
+  systemctl --user is-active --quiet "$unit" || die "switched to $rev but $unit is not active"
+done
+echo "release: $root/current -> $rev; worker and host restarted. Run $root/current/SETUP.pyz on each client as documented in SETUP.md."

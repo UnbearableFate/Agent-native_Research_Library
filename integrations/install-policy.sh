@@ -12,7 +12,15 @@ for arg in "$@"; do
         echo "Pi context override or fallback detected in $dir; merge $policy manually." >&2
         exit 1
       fi
-      files+=("$dir/AGENTS.md");;
+      # Some Pi users already keep the policy in the system prompt instead.
+      if [[ -f "$dir/APPEND_SYSTEM.md" ]] && grep -Eiq 'research-library:(begin|end)|^#+ Research Library( policy)?[[:space:]]*$' "$dir/APPEND_SYSTEM.md"; then
+        if [[ -f "$dir/AGENTS.md" ]] && grep -Eiq 'research-library:(begin|end)|^#+ Research Library( policy)?[[:space:]]*$' "$dir/AGENTS.md"; then
+          echo "Duplicate Pi policies in $dir; merge manually." >&2; exit 1
+        fi
+        files+=("$dir/APPEND_SYSTEM.md")
+      else
+        files+=("$dir/AGENTS.md")
+      fi;;
     --codex) files+=("${CODEX_HOME:-$HOME/.codex}/AGENTS.md");;
     --claude) files+=("${CLAUDE_CONFIG_DIR:-$HOME/.claude}/CLAUDE.md");;
     --dry-run) dry=1;;
@@ -24,13 +32,16 @@ if ((${#files[@]} == 0)); then
   exit 2
 fi
 for file in "${files[@]}"; do
+  if [[ -L "$file" || ( -e "$file" && ( ! -f "$file" || ! -O "$file" || $(stat -c %h "$file") != 1 ) ) ]]; then
+    echo "Unsafe policy target: $file; merge manually." >&2; exit 1
+  fi
   if [[ -f "$file" ]]; then
     block=$(awk '/<!-- research-library:begin -->/{show=1} show; /<!-- research-library:end -->/{show=0}' "$file")
-    if [[ "$block" == "$(<"$policy")" ]]; then
+    if [[ "$block" == "$(<"$policy")" ]] && [[ $(grep -Eic 'research-library:(begin|end)|^#+ Research Library( policy)?[[:space:]]*$' "$file") == 3 ]]; then
       echo "Policy already installed: $file"
       continue
     fi
-    if [[ -n "$block" ]] || grep -Eiq '^#+ Research Library( policy)?[[:space:]]*$|<!-- research-library:end -->' "$file"; then
+    if [[ -n "$block" ]] || grep -Eiq '^#+ Research Library( policy)?[[:space:]]*$|research-library:(begin|end)' "$file"; then
       echo "Existing or outdated policy in $file; manually merge $policy instead of appending." >&2
       exit 1
     fi

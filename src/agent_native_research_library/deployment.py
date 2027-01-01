@@ -295,8 +295,11 @@ def deploy(source: Path | None, *, dry_run: bool, publish: bool, refresh: bool) 
                 env["ANRL_GROUP"] = remote.group
             if remote.backups_env:
                 env["ANRL_BACKUPS_ENV"] = remote.backups_env
-            if not dry_run:
-                run(ROOT / "scripts/release_site.sh", env=env)
+            run(ROOT / "scripts/release_site.sh", *(["--check"] if dry_run else []), env=env)
+            report.update(
+                status="preflight" if dry_run else "published",
+                installer=f"{remote.root}/current/SETUP.pyz",
+            )
             return report
         client, chosen = client_settings(cfg)
         report["client_settings"] = dict(path=str(client), kept=client.exists())

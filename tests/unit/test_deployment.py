@@ -170,6 +170,17 @@ def test_windows_move_keeps_other_entries(site, tmp_path):
         apply(src)
 
 
+@pytest.mark.parametrize("dry", [True, False])
+def test_publish_reports_installer_and_runs_preflight(site, monkeypatch, dry):
+    cfg = site(remote=dict(enabled=True, hostname="archive", root="/opt/team", config="/etc/team"))
+    calls = []
+    monkeypatch.setattr(deployment, "run", lambda *args, **kwargs: calls.append(args))
+    result = deployment.deploy(cfg, dry_run=dry, publish=True, refresh=False)
+    assert calls == [(ROOT / "scripts/release_site.sh", *(("--check",) if dry else ()))]
+    assert result["status"] == ("preflight" if dry else "published")
+    assert result["installer"] == "/opt/team/current/SETUP.pyz"
+
+
 def test_guarded_client(site, monkeypatch, tmp_path):
     monkeypatch.setattr(site_guard, "HOST", "")
     with pytest.raises(RuntimeError, match="ANRL_HOST"):

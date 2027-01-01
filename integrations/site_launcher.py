@@ -30,15 +30,16 @@ REVISION = r"[0-9a-f]{40}"
 
 # OpenSSH passes a single command to the login shell. Use the same command locally.
 # Resolve current once so the guard and server use the same release during upgrades.
-START = """set -eu
+PREPARE = """set -eu
 umask 077
 cd "$HOME"
 export RESEARCH_LIBRARY_CONFIG ANRL_HOST
 root=$ANRL_ROOT
 bin=$(readlink -e "$root/current/venv/bin") || { echo 'anrl: no current release' >&2; exit 1; }
 "$bin/python" -I "$bin/../../ops/site_guard.py" reader </dev/null >&2
-exec "$bin/python" -I "$bin/$0" "$@"
 """
+EXECUTE = 'exec "$bin/python" -I "$bin/$0" "$@"\n'
+START = PREPARE + EXECUTE
 # The working directory stays in one release even if current is switched meanwhile.
 FETCH = """set -eu
 name=$(uname -n)
