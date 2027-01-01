@@ -1,15 +1,29 @@
-"""Explicit operator maintenance. Neither operation is reachable via the acquisition wire."""
+"""Explicit operator maintenance. No operation is reachable via the acquisition wire."""
 
 import json
 import os
+import shutil
 import sqlite3
 from collections import Counter
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
+from pathlib import Path
 
 from ..autonomy import require
+from ..errors import LibraryError
 from ..identifiers import parse_identifier
 from ..library import Library
+from ..registry import copy_registry
+from ..storage import data_dir, data_file, hash_file
 from . import ledger, policy, provider, service, sources, transfer
+
+
+def _stop_hosts(lib: Library, c: sqlite3.Connection, locks: ExitStack) -> None:
+    """Take the place of every member's delivery host until ``locks`` closes."""
+    owners = {lib.actor_uid} | {
+        uid for (uid,) in c.execute("SELECT DISTINCT owner_uid FROM accounts")
+    }
+    for uid in owners:
+        locks.enter_context(provider.lock(lib, f"owner-pump:{uid}"))
 
 
 def _denials(c: sqlite3.Connection) -> dict[str, int]:
@@ -63,11 +77,7 @@ def upgrade_ledger(lib: Library, expected: str) -> dict[str, object]:
             "wrong_installation",
         )
         require(not c.execute("SELECT 1 FROM grants WHERE ended=0").fetchone(), "live_grant")
-        owners = {lib.actor_uid} | {
-            uid for (uid,) in c.execute("SELECT DISTINCT owner_uid FROM accounts")
-        }
-        for uid in owners:
-            locks.enter_context(provider.lock(lib, f"owner-pump:{uid}"))
+        _stop_hosts(lib, c, locks)
         # A v4 crash after rename but before the ledger commit can leave a final
         # path with no verified digest. Never adopt or delete it during migration.
         for run, key in c.execute("SELECT run,id FROM works WHERE hash IS NULL"):
@@ -83,6 +93,54 @@ def upgrade_ledger(lib: Library, expected: str) -> dict[str, object]:
         c.execute("UPDATE installation SET format=?", (ledger.FORMAT,))
         ledger._check(c, lib)
     return dict(format=ledger.FORMAT, denials=denials)
+
+
+def copy_store(lib: Library, home: Path) -> bool:
+    """For ``relocate``, which has marked the registry as moving: copy the ledger and the staged
+    originals into ``home``, the library's next one. Whoever wrote to the ledger before the mark has
+    finished once this has its lock, and later writers find the mark (``ledger._check``). Lock files
+    and unfinished downloads stay behind. False without a ledger."""
+    root = policy.root(lib)
+    if not os.path.lexists(root):
+        return False
+    target = home / root.name
+    with ExitStack() as locks, ledger.transaction(lib, moving=True) as c:
+        try:
+            _stop_hosts(lib, c, locks)
+        except LibraryError as exc:
+            if exc.code != "busy":
+                raise
+            raise LibraryError(
+                "host_running", "a delivery host is running: stop every member's anrl-host first"
+            ) from None
+        if c.execute("SELECT 1 FROM grants WHERE ended=0").fetchone():
+            raise LibraryError(
+                "live_grant", "an agent of a managed task is not accounted for: finish it first"
+            )
+        require(c.execute("PRAGMA integrity_check").fetchone()[0] == "ok", "damaged_ledger")
+        for folder in (target, target / "staging"):
+            data_dir(folder, home)
+        source = (root / "ledger.sqlite").as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(source, uri=True)) as db:
+            copy_registry(db, target / "ledger.sqlite")
+        data_file(target / "ledger.sqlite", 0o600)
+        for path in sorted((root / "staging").iterdir()):
+            if path.suffix == ".part":
+                continue
+            copied = target / "staging" / path.name
+            try:
+                shutil.copyfile(path, copied, follow_symlinks=False)
+                same = not copied.is_symlink() and hash_file(copied) == hash_file(path)
+            except PermissionError:
+                raise LibraryError(
+                    "copy_failed",
+                    f"{path} is another member's: run their anrl-host and the worker until it is "
+                    "archived, then stop both and move the library",
+                ) from None
+            if not same:
+                raise LibraryError("copy_failed", f"staged original differs after copying: {path}")
+            data_file(copied, 0o400)  # the members' hosts read it, whoever moved the library
+    return True
 
 
 def reopen_prefill(lib: Library, run: str, reason: str) -> None:

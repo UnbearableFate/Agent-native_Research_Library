@@ -489,8 +489,9 @@ def relocate(
     json_out: JsonOpt = False,
 ) -> None:
     """Move this library to NEW_HOME: running processes stop writing to the old home, the
-    registry, archive, metadata and native cache are copied, the old home is marked as moved.
-    Stop workers and writers first. Edits neither the config file nor the RAGFlow dataset."""
+    registry, archive, metadata, native cache and acquisition ledger are copied, the old home is
+    marked as moved. Stop the worker, the delivery hosts and the agents first. Edits neither the
+    config file nor the RAGFlow dataset."""
     if new_home is None and not cancel:
         raise LibraryError("invalid_argument", "give NEW_HOME, or --cancel")
     out = maintenance.relocate(_lib(), new_home or Path("."), cancel=cancel)

@@ -17,6 +17,15 @@ Since 2027-01-01 fern01 keeps the stack under `/mnt/sda/yu/research-library`: da
 
 Restore: stop the worker and the stack, keep the failed directories aside, and `rsync -aHAX --numeric-ids` only `es`, `mysql`, `minio`, `kvrocks` and `nats` of one point into empty ones; start the stack and run `doctor`. Do not put the point's ledger, configuration or credentials over current ones: the host service keeps writing the ledger. Papers indexed after the point are `indexed` in the registry and missing from the index; `research-library reindex` checks against RAGFlow and queues them.
 
+## Moving the library
+
+1. Take a full snapshot. Stop the snapshot timers, `anrl-worker`, every member's `anrl-host` and the agent sessions.
+2. `/opt/anrl/current/venv/bin/research-library relocate NEW_HOME`, with an absent or empty `NEW_HOME`. It copies the registry, archive, metadata, native text and acquisition ledger, checks the files, closes the old home to writers and prints the changes for `/etc/anrl/config.yaml`.
+3. Make those changes. The guard also requires the imports folder on the same disk: `imports` beside `NEW_HOME`, or the path in `imports` of `storage.json`. On another disk, change `primary` and `primary_mount` there.
+4. Start the units and run `anrl doctor`; the worker rebuilds the search index. Agents must reconnect.
+
+The RAGFlow stack moves separately: `/etc/anrl/stack.env` and [the record of its move](design/doing/ragflow-storage-migration.md).
+
 ## Schedule and recovery points (UTC)
 
 | Timer instance | Schedule | Content | Recent copies |
@@ -27,6 +36,11 @@ Restore: stop the worker and the stack, keep the failed directories aside, and `
 | nfs-weekly | Sunday 03:20 | Registry, metadata, archive including the pending survey inbox on NFS | 8 |
 
 Set `ANRL_LOCAL_BACKUP` (absolute path on `/mnt/sdb`) and `ANRL_NFS_BACKUP` (absolute path on `/home`) in `/etc/anrl/backups.env`. Use existing private destinations outside the shared tree. Each tier has its own directory. Full tiers also retain the latest successful point in each of the last 8 represented ISO weeks and 12 represented months, without duplicating overlapping points. Rotation runs only after a successful new publication, using that tier's timestamped verification markers and library ID. Keep milestones outside these directories. The migration backup is never rotated. Budget for complete copies, including a second temporary archive for restore testing; there is no incremental deduplication. Imports are best-effort regular files, not transactional intake. These four tiers do not include the legacy import directory, cache, logs, secrets, config, or RAGFlow (see the search stack above). Keep operational credentials separately.
+
+`backups.env` may also set two absolute paths for the weekly stack backup; a change applies to its next run, without a release:
+
+- `RESEARCH_LIBRARY_SECRETS`: the operator's secrets file, by default `~/.config/research-library/secrets.env`. The snapshot units read `backups.env` too. The worker and the host do not: give them the same variable in a systemd drop-in, and `stack.sh` in its environment.
+- `ANRL_BACKUP_STATE`: the root-only folder with the note of what a run stopped, by default `/var/lib/anrl-backup`. Keep it on the system disk, because recovery reads it at boot, when a data disk may be missing. Change it only when it holds no `stopped` file.
 
 An hourly point protects registry records only. It may reference files newer than the last full backup. Never blindly overlay it on an older archive. Whole-library recovery depends on a verified full snapshot. No scheduled offline native copy: stopping writers is required for `--include-native`. A full recovery must regenerate native data; previously withdrawn generations need operator review before re-extraction. Keep manual offline milestones where that history matters.
 

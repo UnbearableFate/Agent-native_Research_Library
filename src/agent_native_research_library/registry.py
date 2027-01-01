@@ -1593,8 +1593,11 @@ class Registry:
         return out
 
     # -- library identity and relocation (ADR 0011 D9) --------------------------------------
-    def library_id(self) -> str:
+    def library_id(self, *, here: bool = False) -> str:
+        """``here``: refuse a library that ``relocate`` marked as moving or moved."""
         with self.read() as c:
+            if here:
+                _refuse_if_moved(c)
             r = c.execute("SELECT value FROM library_meta WHERE key='library_id'").fetchone()
         return str(r[0])
 

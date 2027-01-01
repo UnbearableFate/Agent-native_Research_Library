@@ -2,6 +2,9 @@
 container users. The stack and the worker are stopped for the copy and started again on every exit
 path; ``--recover`` does that after a run that was killed or cut by a reboot.
 
+``backups.env`` names the destination (ANRL_LOCAL_BACKUP) and may name the operator's secrets file
+(RESEARCH_LIBRARY_SECRETS) and the folder for the note of what was stopped (ANRL_BACKUP_STATE).
+
 Restore: docs/fern01-reliability.md.
 """
 
@@ -13,6 +16,7 @@ import pwd
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -23,7 +27,7 @@ from pathlib import Path
 
 STAMP = "%Y%m%dT%H%M%SZ"
 KEEP = 4
-STATE = Path("/var/lib/anrl-backup")
+STATE = "/var/lib/anrl-backup"
 IMAGES = (b"\x89PNG", b"\xff\xd8\xff")
 STORES = {"es": "es01", "mysql": "mysql", "minio": "minio", "kvrocks": "kvrocks", "nats": "nats"}
 SERVICES = (*STORES.values(), "ragflow-cpu", "embedding", "mineru")
@@ -73,6 +77,16 @@ def env_file(path: Path) -> dict[str, str]:
     return {k: v for k, _, v in rows if k and not k.startswith("#") and v}
 
 
+def absolute(settings: dict[str, str], name: str, default: str | Path) -> Path:
+    path = Path(settings.get(name, default))
+    require(path.is_absolute(), f"{name} is not an absolute path: {path}")
+    return path
+
+
+def state_dir(settings: dict[str, str]) -> Path:
+    return absolute(settings, "ANRL_BACKUP_STATE", STATE)
+
+
 def said(e: subprocess.CalledProcessError | subprocess.TimeoutExpired) -> str:
     return e.stderr if isinstance(e.stderr, str) and e.stderr else str(e)
 
@@ -89,10 +103,9 @@ class Site:
     def __init__(
         self,
         config: Path,
-        backups_env: Path,
+        settings: dict[str, str],
         operator: str,
         run: Run = run,
-        state: Path = STATE,
         pause: float = 10,
     ) -> None:
         import yaml
@@ -107,12 +120,15 @@ class Site:
         self.data = Path(stack["LIB_DATA_DIR"])
         self.stack = Path(stack["RAGFLOW_STACK_DIR"])
         self.storage = json.loads((self.config_dir / "storage.json").read_text())
-        self.dest = Path(env_file(backups_env)["ANRL_LOCAL_BACKUP"]) / "ragflow"
+        self.dest = Path(settings["ANRL_LOCAL_BACKUP"]) / "ragflow"
         home = Path(yaml.safe_load(config.read_text())["library"]["home"])
         require(home.is_absolute(), f"library.home is not an absolute path: {home}")
         self.ledger = home / "acquisition-v2" / "ledger.sqlite"
         self.home = Path(pwd.getpwnam(operator).pw_dir)
-        self.marker = state / "stopped"
+        self.secrets = absolute(
+            settings, "RESEARCH_LIBRARY_SECRETS", self.home / ".config/research-library/secrets.env"
+        )
+        self.marker = state_dir(settings) / "stopped"
 
     # -- commands ---------------------------------------------------------------------------
     def user(self, *cmd: str | Path, check: bool = True) -> subprocess.CompletedProcess:
@@ -120,7 +136,8 @@ class Site:
         return self.run(
             "/usr/sbin/runuser", "-u", self.operator, "--", "/usr/bin/env", "-i",
             f"HOME={self.home}", "PATH=/usr/local/bin:/usr/bin:/bin", "LANG=C.UTF-8",
-            f"RESEARCH_LIBRARY_CONFIG={self.config}", *cmd, check=check,
+            f"RESEARCH_LIBRARY_CONFIG={self.config}", f"RESEARCH_LIBRARY_SECRETS={self.secrets}",
+            *cmd, check=check,
         )  # fmt: skip
 
     def worker(
@@ -342,7 +359,7 @@ def copy(site: Site, stage: Path, previous: Path | None) -> None:
         require(not differ.stdout.strip(), f"The copy of {source} differs:\n{differ.stdout[:2000]}")
     site.run("/usr/bin/rsync", "-aHAX", f"{site.config_dir}/", stage / "etc-anrl")
 
-    secrets = site.user("/usr/bin/cat", site.home / ".config/research-library/secrets.env").stdout
+    secrets = site.user("/usr/bin/cat", site.secrets).stdout
     (stage / "secrets.env").touch(mode=0o600)
     (stage / "secrets.env").write_text(secrets)
 
@@ -420,10 +437,17 @@ def main() -> int:
     # A stop from systemd unwinds, so that the stack and the worker come back.
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     os.umask(0o077)
-    STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with (STATE / "lock").open("w") as lock:
+    settings = env_file(args.backups_env)
+    state = state_dir(settings)
+    state.mkdir(mode=0o700, parents=True, exist_ok=True)
+    info = state.lstat()
+    require(
+        stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & 0o022,
+        f"Others can write to {state}",
+    )
+    with (state / "lock").open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        site = Site(args.config, args.backups_env, args.operator)
+        site = Site(args.config, settings, args.operator)
         if args.recover:
             site.recover()
         else:

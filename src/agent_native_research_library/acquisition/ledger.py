@@ -87,16 +87,20 @@ def _check_dir(path: Path, home: Path) -> None:
     )
 
 
-def _check(c: sqlite3.Connection, lib: Library) -> None:
+def _check(c: sqlite3.Connection, lib: Library, *, moving: bool = False) -> None:
+    """Under the ledger's writer lock. Only ``relocate`` still opens the ledger of a home that it
+    has marked: it takes this lock after the mark, so nobody writes here once it has copied."""
     require(
         [tuple(r) for r in c.execute("SELECT * FROM installation")]
-        == [(lib.registry.library_id(), FORMAT)],
+        == [(lib.registry.library_id(here=not moving), FORMAT)],
         "wrong_installation",
     )
 
 
 @contextmanager
-def transaction(lib: Library, *, init: bool = False) -> Iterator[sqlite3.Connection]:
+def transaction(
+    lib: Library, *, init: bool = False, moving: bool = False
+) -> Iterator[sqlite3.Connection]:
     root = policy.root(lib)
     require(root.is_dir(), "not_installed")
     _check_dir(root, lib.cfg.home)
@@ -111,7 +115,7 @@ def transaction(lib: Library, *, init: bool = False) -> Iterator[sqlite3.Connect
         c.execute("PRAGMA synchronous=FULL")
         if not init:
             c.execute("BEGIN IMMEDIATE")
-            _check(c, lib)
+            _check(c, lib, moving=moving)
         yield c
         c.commit()
     except sqlite3.OperationalError as exc:

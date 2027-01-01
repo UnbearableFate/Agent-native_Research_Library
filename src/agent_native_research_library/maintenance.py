@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from . import text_index
+from .acquisition.maintenance import copy_store
 from .config import Config
 from .library import MOVED_TO_FILE, Library, LibraryError, unix_uid
 from .ragflow import RagflowError
@@ -48,6 +49,8 @@ from .storage import (
 from .survey_intake import INBOX, _inbox
 
 MANIFEST = "manifest.json"
+# The folders of a library that ``relocate`` copies.
+MOVED = ("archive", "metadata", "native", "acquisition-v2")
 
 
 def _originals(c: sqlite3.Connection) -> list[tuple[str, str | None]]:
@@ -535,6 +538,7 @@ def _repoint_paths(registry_file: Path, home: Path) -> None:
 
 
 def private_stores(home: Path) -> list[str]:
+    """What a backup leaves out."""
     return [
         name
         for name in ("foreground", "session-cache", "acquisition-v2")
@@ -548,9 +552,11 @@ def relocate(lib: Library, new_home: Path, *, cancel: bool = False) -> dict[str,
     1. Mark the registry as moving, in the same transaction that checks that no worker holds a
        lease (refused otherwise: stop the worker first). From then on every write to this
        registry, by any process, fails with ``library_moved``.
-    2. Copy into a temporary sibling of ``new_home``: the registry through SQLite's backup API, the
-       archive (each copied PDF checked against its digest), the metadata. Repoint the stored PDF
-       paths and clear the marks in the copy; rename it into place.
+    2. Copy into a temporary sibling of ``new_home``: the acquisition ledger with its staged
+       originals (refused while a delivery host runs; the ledger of a marked library takes no more
+       writes either), the registry through SQLite's backup API, the archive (each copied PDF
+       checked against its digest), the metadata, the native text. Repoint the stored PDF paths
+       and clear the marks in the copy; rename it into place.
     3. Mark this registry as moved to ``new_home``.
 
     On failure the copy is removed and the moving mark cleared. The config file is not edited and
@@ -560,9 +566,10 @@ def relocate(lib: Library, new_home: Path, *, cancel: bool = False) -> dict[str,
     copy is not complete."""
     reg = lib.registry
     old = lib.cfg.home.resolve()
-    if not cancel and private_stores(old):
+    retired = [name for name in private_stores(old) if name != "acquisition-v2"]
+    if not cancel and retired:
         raise LibraryError(
-            "private_state", "Reconcile and move private host state separately first"
+            "private_state", f"{old} holds stores of a retired release: {', '.join(retired)}"
         )
     mark = reg.relocation()
     if cancel:
@@ -606,6 +613,7 @@ def relocate(lib: Library, new_home: Path, *, cancel: bool = False) -> dict[str,
         shutil.rmtree(tmp, ignore_errors=True)
         tmp.mkdir(mode=0o700)
         _keep_team(tmp, old, new, old)
+        copy_store(lib, tmp)
         before = verify_archive(lib)  # damage already in the source is carried over and reported
         damaged = set(before["missing"]) | set(before["corrupt"])
         reg.backup_to(tmp / "registry.sqlite3")
@@ -673,12 +681,13 @@ def _finish_relocation(
             "SELECT COUNT(DISTINCT digest) FROM versions WHERE digest IS NOT NULL"
         ).fetchone()[0]
     left = sorted(
-        p.name
-        for p in old.iterdir()
-        if p.name not in ("archive", "metadata", "registry.sqlite3", MOVED_TO_FILE)
+        p.name for p in old.iterdir() if p.name not in (*MOVED, "registry.sqlite3", MOVED_TO_FILE)
     )
     cfg_file = lib.cfg.config_file
     change = [f"library.home: {new}"]
+    for folder in lib.cfg.library.import_dirs:
+        if (given := folder.expanduser().resolve()).is_relative_to(old):
+            change.append(f"library.import_dirs: {new / given.relative_to(old)} for {folder}")
     if lib.cfg.library.registry_path is not None:
         change.append(f"remove library.registry_path (the registry is now {new}/registry.sqlite3)")
     return {
@@ -699,11 +708,12 @@ def _finish_relocation(
                 "RESEARCH_LIBRARY_CONFIG everywhere): "
             )
             + "; ".join(change),
-            "restart the worker and every agent session (their MCP servers) with that config; "
+            "restart the worker, the delivery host and every agent session (their MCP servers) with "
+            "that config; "
             "until then they can read but every write fails with library_moved",
             f"the RAGFlow dataset {lib.cfg.ragflow.primary_dataset!r} stays as it is",
-            f"the old home {old} is kept; once the new one works, delete its archive/ and "
-            f"metadata/ but keep registry.sqlite3 and {MOVED_TO_FILE}: they turn away every "
+            f"the old home {old} is kept; once the new one works, delete its "
+            f"{', '.join(MOVED)} but keep registry.sqlite3 and {MOVED_TO_FILE}: they turn away every "
             "process still configured for the old home (with them gone, such a process would "
             "start an empty library there)",
         ],

@@ -1,10 +1,13 @@
 import json
 import sqlite3
-from contextlib import closing
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, closing
+from threading import Event
 
 import pytest
 import yaml
 
+from agent_native_research_library import maintenance as core
 from agent_native_research_library.acquisition import (
     binding,
     ledger,
@@ -13,8 +16,10 @@ from agent_native_research_library.acquisition import (
     provider,
     service,
     supervisor,
+    transfer,
 )
 from agent_native_research_library.errors import LibraryError
+from agent_native_research_library.library import Library
 from tests.unit.test_acquisition import grant as grant
 
 
@@ -147,3 +152,146 @@ def test_upgrade_is_atomic_and_preserves_records(lib, finished, monkeypatch):
     assert supervisor.attach(lib, run)[0].run == run
     with pytest.raises(LibraryError, match="wrong installation"):
         maintenance.upgrade_ledger(lib, expected)
+
+
+@pytest.fixture
+def staged(lib, finished):
+    """A finished run with one verified original that the intake has not taken yet."""
+    run, spec, _ = finished
+    w = service.Work(identifier="arxiv:2101.12340", title="Article")
+    with ledger.transaction(lib) as c:
+        c.execute(
+            "INSERT INTO works(run,id,metadata,local,reason,state,hash) "
+            "VALUES(?,?,?,1,'chosen','verified','h')",
+            (run, w.key(), w.model_dump_json()),
+        )
+    path = transfer.stage(lib, run, w.key())
+    path.write_bytes(b"%PDF original")
+    path.chmod(0o400)
+    path.with_suffix(".part").write_bytes(b"cut")
+    return run, spec, path
+
+
+def moved_to(lib, home):
+    """The library opened with ``home`` configured."""
+    cfg = lib.cfg.model_copy(deep=True)
+    cfg.library.home = home
+    return Library(cfg)
+
+
+def rows(lib):
+    with ledger.transaction(lib) as c:
+        tables = [
+            t for (t,) in c.execute("SELECT name FROM sqlite_master WHERE type='table' ORDER BY 1")
+        ]
+        return {t: [tuple(r) for r in c.execute(f"SELECT * FROM {t}")] for t in tables}  # noqa: S608
+
+
+def test_the_ledger_and_its_originals_move_with_the_library(lib, staged, tmp_path):
+    run, spec, path = staged
+    before = rows(lib)
+    mover = moved_to(lib, lib.cfg.home)
+    mover.cfg.library.import_dirs = [tmp_path / "imports", policy.root(lib) / "staging"]
+    out = core.relocate(mover, tmp_path / "moved")
+    new = moved_to(lib, tmp_path / "moved")
+    assert rows(new) == before and before["runs"] and before["works"]
+    copied = policy.root(new) / "staging" / path.name
+    assert copied.read_bytes() == b"%PDF original" and copied.stat().st_mode & 0o777 == 0o400
+    assert [p.name for p in copied.parent.iterdir()] == [path.name]  # no unfinished download
+    assert not list(policy.root(new).glob("lock-*"))
+    assert "acquisition-v2" not in out["left_in_old_home"]
+    assert [x for x in out["config_change"] if "import_dirs" in x] == [
+        f"library.import_dirs: {policy.root(new)}/staging for {policy.root(lib)}/staging"
+    ]
+    # Nobody keeps the books in the old home: not an agent, a host or an installation.
+    for write in (
+        lambda: binding.bind(lib, spec),
+        lambda: ledger.install(lib, lib.registry.library_id()),
+        lambda: supervisor.sync(lib),
+    ):
+        with pytest.raises(LibraryError) as e:
+            write()
+        assert e.value.code == "library_moved"
+    ledger.observe(new, run, "after", "main", ledger.Usage(inputs=1, outputs=0))
+
+
+def test_a_writer_that_began_before_the_mark_is_still_copied(lib, staged, tmp_path, monkeypatch):
+    """The ledger is copied only once the writer that was at work has finished."""
+    run, *_ = staged
+    began, mark = Event(), Event()
+    copy = core.copy_store
+
+    def late():
+        with ledger.transaction(lib) as c:
+            began.set()
+            assert mark.wait(10)
+            ledger.log(c, run, "last words")
+
+    def marked(*args):
+        assert lib.registry.relocation()
+        mark.set()
+        return copy(*args)
+
+    monkeypatch.setattr(core, "copy_store", marked)
+    with ThreadPoolExecutor() as pool:
+        writer = pool.submit(late)
+        assert began.wait(10)
+        core.relocate(lib, tmp_path / "moved")
+        writer.result()
+    events = rows(moved_to(lib, tmp_path / "moved"))["events"]
+    assert "last words" in {e[1] for e in events}
+
+
+@pytest.mark.parametrize("trouble", ["host", "grant", "unreadable", "changed", "damaged"])
+def test_a_move_that_cannot_take_the_ledger_changes_nothing(
+    lib, staged, tmp_path, monkeypatch, trouble
+):
+    run, _, path = staged
+    with ExitStack() as held:
+        if trouble == "host":
+            held.enter_context(provider.lock(lib, f"owner-pump:{lib.actor_uid}"))
+        elif trouble == "grant":
+            with ledger.transaction(lib) as c:
+                c.execute("INSERT INTO grants(id,run) VALUES('g',?)", (run,))
+        elif trouble == "unreadable":
+            path.chmod(0)
+        elif trouble == "changed":
+            hashes = iter(["a", "b"])
+            monkeypatch.setattr(maintenance, "hash_file", lambda _: next(hashes))
+        else:
+            with closing(sqlite3.connect(policy.root(lib) / "ledger.sqlite")) as c:
+                c.execute("UPDATE installation SET library='other'")
+                c.commit()
+        with pytest.raises(LibraryError) as e:
+            core.relocate(lib, tmp_path / "moved")
+    assert (
+        e.value.code
+        == {
+            "host": "host_running",
+            "grant": "live_grant",
+            "unreadable": "copy_failed",
+            "changed": "copy_failed",
+            "damaged": "wrong_installation",
+        }[trouble]
+    )
+    assert lib.registry.relocation() is None
+    assert not (tmp_path / "moved").exists() and not (tmp_path / ".moved.relocating").exists()
+    if trouble != "damaged":
+        assert rows(lib)["works"]  # the library and its ledger keep working
+
+
+def test_an_interrupted_move_closes_the_ledger_until_it_is_resumed(lib, staged, tmp_path):
+    before = rows(lib)
+    lib.registry.set_meta("moving_to", str(tmp_path / "moved"))  # as a killed relocate leaves it
+    with pytest.raises(LibraryError) as e, ledger.transaction(lib):
+        pytest.fail("ledger write allowed")
+    assert e.value.code == "library_moved"
+    core.relocate(lib, tmp_path / "moved")
+    assert rows(moved_to(lib, tmp_path / "moved")) == before
+
+
+def test_stores_of_a_retired_release_still_stop_a_move(lib, staged, tmp_path):
+    (lib.cfg.home / "foreground").mkdir()
+    with pytest.raises(LibraryError, match="retired release: foreground"):
+        core.relocate(lib, tmp_path / "moved")
+    assert lib.registry.relocation() is None

@@ -5,6 +5,7 @@ import os
 import pwd
 import sqlite3
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -113,17 +114,18 @@ def make_site(tmp_path, monkeypatch):
     (etc / "storage.json").write_text(
         json.dumps({"primary": "disk-1", "secondary": "disk-2", "identity": IDENTITY})
     )
-    (etc / "backups.env").write_text(f"ANRL_LOCAL_BACKUP={tmp_path}/backups\n")
+    (etc / "backups.env").write_text(
+        f"ANRL_LOCAL_BACKUP={tmp_path}/backups\nANRL_BACKUP_STATE={tmp_path}/state\n"
+    )
     (etc / "config.yaml").write_text(f"library:\n  home: {tmp_path}/library\n")
 
-    def site(host):
+    def site(host, **settings):
         host.data = data
         return backup_job.Site(
             etc / "config.yaml",
-            etc / "backups.env",
+            backup_job.env_file(etc / "backups.env") | settings,
             me.pw_name,
             run=host,
-            state=tmp_path / "state",
             pause=0,
         )
 
@@ -287,3 +289,49 @@ def test_only_the_newest_published_points_are_kept(make_site):
     new = backup_job.backup(site)
     left = sorted(p.name for p in site.dest.iterdir())
     assert left == [*names[-3:], new.name, "manual-note"]
+
+
+def test_the_secrets_file_and_the_state_folder_are_settings(make_site, tmp_path):
+    (tmp_path / "keys.env").write_text("KEY=2\n")
+    host = Host()
+    site = make_site(
+        host, RESEARCH_LIBRARY_SECRETS=f"{tmp_path}/keys.env", ANRL_BACKUP_STATE=f"{tmp_path}/note"
+    )
+    (tmp_path / "note").mkdir()
+    assert site.marker == tmp_path / "note/stopped"
+    point = backup_job.backup(site)
+    assert (point / "secrets.env").read_text() == "KEY=2\n"
+    doctor = next(call for call in host.calls if "doctor" in call)
+    assert f"RESEARCH_LIBRARY_SECRETS={tmp_path}/keys.env" in doctor
+    with pytest.raises(RuntimeError, match="RESEARCH_LIBRARY_SECRETS is not an absolute path"):
+        make_site(host, RESEARCH_LIBRARY_SECRETS="~/keys.env")
+
+
+def test_recovery_reads_the_state_folder_from_the_settings(make_site, tmp_path, monkeypatch):
+    host = Host()
+    make_site(host)
+    host.containers, host.worker = dict.fromkeys(ALL, "exited"), "inactive"
+    state = tmp_path / "state"
+    state.chmod(0o700)
+    (state / "stopped").write_text(json.dumps({"containers": sorted(ALL), "worker": True}))
+    etc = tmp_path / "etc"
+    args = ["job", "--operator", "me", "--recover", "--config", f"{etc}/config.yaml"]
+    monkeypatch.setattr("sys.argv", [*args, "--backups-env", f"{etc}/backups.env"])
+    site = backup_job.Site
+    monkeypatch.setattr(backup_job, "Site", lambda *a: site(*a, run=host, pause=0))
+    monkeypatch.setattr(backup_job.signal, "signal", lambda *_: None)
+    old = os.umask(0o077)
+    try:
+        assert backup_job.main() == 0
+        assert running(host) and host.worker == "active" and not (state / "stopped").exists()
+        state.chmod(0o770)
+        with pytest.raises(RuntimeError, match="Others can write"):
+            backup_job.main()
+    finally:
+        os.umask(old)
+
+
+def test_the_units_name_no_state_folder():
+    """It is set in backups.env alone, so a change there needs no new units."""
+    for unit in Path("ops/system").glob("*.service"):
+        assert "StateDirectory" not in unit.read_text() and "/var/lib" not in unit.read_text()

@@ -10,7 +10,6 @@ Type=oneshot
 ExecStart=@ROOT@/current/venv/bin/python -I @ROOT@/current/ops/ragflow_backup.py --operator @OPERATOR@ --config @CONFIG@ --backups-env @BACKUPS@
 # After a kill, start what the run had stopped. Does nothing otherwise.
 ExecStopPost=@ROOT@/current/venv/bin/python -I @ROOT@/current/ops/ragflow_backup.py --operator @OPERATOR@ --config @CONFIG@ --backups-env @BACKUPS@ --recover
-StateDirectory=anrl-backup
 Nice=10
 IOSchedulingClass=best-effort
 IOSchedulingPriority=7

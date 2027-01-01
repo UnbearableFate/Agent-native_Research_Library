@@ -110,12 +110,15 @@ RAGFlow dataset; a library refuses a dataset marked by another library, and an e
 it does not know unless the marker names it (`dataset_not_ours`). `research-library doctor` prints
 the config file, home, dataset and library id.
 
-To move a library: stop workers and writers, run `research-library relocate NEW_HOME`
-(includes native publications; the search index is rebuilt by the worker), then point
-`library.home` at `NEW_HOME` in the config file and restart the worker and the agent sessions. From
-the moment the move starts every process still using the old home can read but not write
-(`library_moved`); the old home is kept until you delete it. See
-[storage migration precautions](docs/fern01-storage-migration.md).
+To move a library: stop the worker, every member's delivery host and other writers, run
+`research-library relocate NEW_HOME` (includes native publications and the acquisition ledger with
+its staged originals; the search index is rebuilt by the worker), then make the config changes it
+prints (`library.home`, and import directories inside the old home) and restart the worker, the
+host and the agent sessions. It refuses while a delivery host runs or an agent of a managed task is
+not accounted for. From the moment the move starts every process still using the old home can read
+papers but not write (`library_moved`), and managed tasks are closed there; the old home is kept
+until you delete it. See [storage migration precautions](docs/fern01-storage-migration.md) and, for
+a guarded host, [moving the library](docs/fern01-reliability.md#moving-the-library).
 
 ## Retrieval
 
