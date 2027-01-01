@@ -26,8 +26,13 @@ from agent_native_research_library.embedding.model import GOLDEN_INPUTS
 
 def main() -> int:
     # Where this host keeps the stack; the same file selection as scripts/site.sh.
+    given = os.environ.pop("RAGFLOW_STACK_DIR", None)
     load_env_file(Path(os.environ.get("ANRL_STACK_ENV") or "/etc/anrl/stack.env"))
-    stack = os.environ.get("RAGFLOW_STACK_DIR", "~/research-library-stack")
+    site = os.environ.get("RAGFLOW_STACK_DIR")
+    if given and site and given != site:
+        print("RAGFLOW_STACK_DIR differs from the host's stack file", file=sys.stderr)
+        return 2
+    stack = site or given or "~/research-library-stack"
     ap = argparse.ArgumentParser()
     ap.add_argument("--url", default="http://127.0.0.1:8610")
     ap.add_argument(

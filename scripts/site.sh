@@ -19,4 +19,5 @@ anrl_site_settings() {
   for key in $ANRL_SITE_KEYS; do
     [[ $seen == *" $key "* ]] || { echo "$file lacks $key" >&2; return 2; }
   done
+  unset LIB_MODELS_DIR LIB_MINERU_HOME  # both follow the site's stack directory
 }

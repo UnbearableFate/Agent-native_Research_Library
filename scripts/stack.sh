@@ -3,7 +3,7 @@
 #   scripts/stack.sh init|freeze-embedding|up|down|ps|logs [service]|config
 # Env: RAGFLOW_STACK_DIR (default ~/research-library-stack; holds the pinned vendor checkout ragflow/)
 #      LIB_DATA_DIR (unset: Docker volumes; set: data in its es/ mysql/ minio/ kvrocks/ nats/)
-#      LIB_DATA_NEW=1 only for the first start of a new stack with empty data directories
+#      The data directory must already hold the data of a stack (moved or restored).
 # A host keeps these in /etc/anrl/stack.env (see scripts/site.sh).
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -106,20 +106,27 @@ fi
 LIB_EMBED_SITE=$(site_dir "$embed")
 LIB_MINERU_SITE=$(site_dir "$mineru")
 export LIB_EMBED_SITE LIB_MINERU_SITE
-# An empty or wrong data directory would be initialised as a new database, and a project whose
-# data lives in directories must not fall back to fresh Docker volumes.
+# Never start on a database that would be created empty: a data directory must already hold each
+# service's data and receive every volume the services use, and a project whose data lives in
+# directories must not fall back to plain Docker volumes.
 guard_data() {
-  local project=${LIB_COMPOSE_PROJECT:-research-library-ragflow} mark
+  local project=${LIB_COMPOSE_PROJECT:-research-library-ragflow} found mark volume
   if [[ -z ${LIB_DATA_DIR:-} ]]; then
-    if "$here/scripts/docker.sh" volume inspect "${project}_mysql_dir" >/dev/null 2>&1; then
+    found=$("$here/scripts/docker.sh" volume ls -q) || return 2
+    if grep -qxE "${project}_(es|mysql|minio|kvrocks|nats)_dir" <<<"$found"; then
       echo "$project keeps its data in directories: set LIB_DATA_DIR" >&2; return 2
     fi
-  elif [[ ${LIB_DATA_NEW:-0} != 1 ]]; then
-    for mark in es/_state mysql/ibdata1 minio/.minio.sys/format.json kvrocks/db/CURRENT nats/jetstream; do
-      [[ -e $LIB_DATA_DIR/$mark ]] || {
-        echo "No $mark below $LIB_DATA_DIR (LIB_DATA_NEW=1 only for a new stack)" >&2; return 2; }
-    done
+    return 0
   fi
+  found=$("${dc[@]}" config --volumes) || return 2
+  for volume in $found; do
+    [[ " esdata01 mysql_data minio_data kvrocks_data nats_data " == *" $volume "* ]] || {
+      echo "Volume $volume has no place below LIB_DATA_DIR (check DOC_ENGINE, COMPOSE_PROFILES)" >&2
+      return 2; }
+  done
+  for mark in es/_state mysql/ibdata1 minio/.minio.sys/format.json kvrocks/db/CURRENT nats/jetstream; do
+    [[ -e $LIB_DATA_DIR/$mark ]] || { echo "No $mark below $LIB_DATA_DIR" >&2; return 2; }
+  done
 }
 cmd="${1:-ps}"; shift || true
 case "$cmd" in

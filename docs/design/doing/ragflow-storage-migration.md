@@ -61,7 +61,7 @@ Data to move: about 17 G instead of 80 G.
 ## Repository changes
 
 1. `compose/docker-compose.data-dir.yml`: the five volumes under new names, each a `local` driver bind of `${LIB_DATA_DIR}/<service>`. New names keep Compose from touching the old volumes. A missing directory makes the mount, and so the container start, fail.
-2. `scripts/stack.sh` and `scripts/download_models.sh`: read `/etc/anrl/stack.env` (root-owned) when present. It names one Compose project and all its paths (`LIB_COMPOSE_PROJECT`, `RAGFLOW_STACK_DIR`, `LIB_MODEL_ENV`, `LIB_DATA_DIR`, `LIB_COMPOSE_ENV`); the environment may not contradict it. `stack.sh up` refuses data directories without each service's data, and refuses plain volumes for a project that keeps its data in directories.
+2. `scripts/stack.sh` and `scripts/download_models.sh`: read `/etc/anrl/stack.env` (root-owned) when present. It names one Compose project and all its paths (`LIB_COMPOSE_PROJECT`, `RAGFLOW_STACK_DIR`, `LIB_MODEL_ENV`, `LIB_DATA_DIR`, `LIB_COMPOSE_ENV`); the environment may not contradict it. `stack.sh up` refuses a data directory without each service's data or without a place for every volume in use, and refuses plain volumes for a project that keeps its data in directories.
 3. Weekly backup script, system service and timer, installed by `deploy --publish`, with tests.
 4. Update `docs/fern01-reliability.md` and record the execution here.
 
@@ -82,7 +82,7 @@ A reviewer of the other model family (pi, per `AGENTS.md`) reviews changes 1–2
 ### Cutover (search and ingestion stopped)
 
 1. Stop **and disable** `anrl-worker.service`. Wait until no job is leased and no parse is running. Submissions from other clients only queue.
-2. Take the authoritative baseline now: counts, queue, query results. Re-run the image census; every 16-hex object must be an image.
+2. Take the authoritative baseline now: counts, queue, query results, the newest registry job and index update, and the five mounts of the running containers (volume names and sources). Re-run the image census; every 16-hex object must be an image. Write the manifest of retained objects (bucket, key, size) from the object classification, not from the copy filter.
 3. `scripts/stack.sh down`. **Never pass `-v`: it deletes volumes.**
 4. Final `rsync --checksum --delete`. Then `rsync --checksum --dry-run --itemize-changes --delete` with the same options and exclusions: it must exit 0 **and print nothing**, for all five. A silent dry run without itemizing is not a comparison.
 5. Install `/etc/anrl/stack.env`; `scripts/stack.sh up`. Check each container's volume name, its device and the filesystem it is on. Keep the worker stopped.
@@ -90,7 +90,7 @@ A reviewer of the other model family (pi, per `AGENTS.md`) reviews changes 1–2
 ### Acceptance (all must pass)
 
 - Containers are healthy and their mounts are under `/mnt/sda`.
-- Document and chunk counts equal the baseline.
+- Document and chunk counts equal the baseline; the retained objects equal the manifest.
 - `doctor` passes with `embedding_runtime` reporting `golden=ok`.
 - The fixed queries return the same top results; median latency at most 1.5 times the baseline (proposed threshold).
 - One PDF downloads through the RAGFlow API.
@@ -99,9 +99,9 @@ A reviewer of the other model family (pi, per `AGENTS.md`) reviews changes 1–2
 ### First copy, deletion gate and cleanup
 
 1. Check both disks by UUID. `stack.sh down`; copy the five directories under `ragflow/` (not Docker's mountpoints), the stack directory, `/etc/anrl`, `secrets.env` and an SQLite online backup of the acquisition ledger to a dated directory under `/mnt/sdb/shared/yu/research-library/ragflow/` (mode 0700). Compare with the itemized checksum dry run before restarting.
-2. `stack.sh up`; run `doctor` and check the mounts again. This also tests a restart from the new paths.
-3. Prove the copy restores: from a scratch copy of that point, start MySQL, Elasticsearch and MinIO alone, without network, and compare document, chunk and PDF counts. Remove them.
-4. **Irreversible, only after 1–3 pass:** confirm no container uses the five old volumes, `docker volume rm` them by name (never `prune`), and delete `/home/yu/research-library-stack` and `compose/ragflow.env`.
+2. `stack.sh up`; run `doctor`, require `embedding_runtime` `golden=ok` again, and check the mounts again. This also tests a restart from the new paths.
+3. Prove the copy restores: from a scratch copy of that point, start MySQL, Elasticsearch and MinIO alone with `docker run`, without network. Compare document and chunk counts, compare the MinIO listing with the manifest and read the start of every retained object. Remove them.
+4. **Irreversible, only after 1–3 pass:** confirm the registry shows no job or index update since the baseline, that no container uses the five old volumes (the names recorded in the baseline) or mounts anything below the old stack directory, `docker volume rm` them by name (never `prune`), and delete `/home/yu/research-library-stack` and `compose/ragflow.env`.
 5. Enable and start the worker. Check `df`: the system disk should have about 99 G free.
 
 ### Rollback
@@ -122,7 +122,7 @@ Not copied to NFS: the index can be rebuilt from the archive, which the existing
 
 After the first scheduled point, rehearse a restore as a second Compose project on a scratch copy without published ports, compare counts, and remove it.
 
-Restore: stop worker and stack, `rsync` a point back, start, run `doctor`. Papers ingested after that point are in the registry but not in the index; submit them again.
+Restore: stop worker and stack, keep the failed directories, and `rsync` only the five store directories of one point into empty ones; start and run `doctor`. Do not put the point's acquisition ledger, configuration or credentials over current ones: the host service keeps writing the ledger. A lost ledger is recovered separately, with all its writers stopped, and reconciled with the registry and staging. Papers indexed after the point are `indexed` in the registry but absent from the index; `research-library reindex` checks the registry against RAGFlow and queues them again; submitting them again does not (a finished index job is not repeated).
 
 ## Restart
 
