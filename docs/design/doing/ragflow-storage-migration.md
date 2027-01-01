@@ -1,0 +1,135 @@
+# fern01: move the RAGFlow stack to `/mnt/sda` and back it up weekly
+
+Status: planned, not executed (2027-01-01 UTC). Measurements below are from that day.
+
+## Owner decisions (2027-01-01)
+
+- The migration may interrupt search and ingestion immediately.
+- A short weekly interruption for backup is acceptable.
+- `/mnt/sda` permissions stay unchanged.
+- No retention period: once acceptance passes, delete the pre-migration data.
+- Chunk preview images are not migrated, and newly generated ones are removed weekly.
+
+## Current state
+
+The primary library (registry, archive, search index) is already under `/mnt/sda/yu/research-library/library`. The 2026-12-16 move deliberately left the RAGFlow data and stack in place ([record](../../fern01-storage-migration.md)).
+
+| Item | Location now | Size |
+|---|---|---|
+| RAGFlow volumes: MinIO, Elasticsearch, MySQL, Kvrocks, NATS | `/var/lib/docker/volumes` (system disk) | 74 G, 4.4 G, 1.5 G, 0.5 G, ~0 |
+| Stack directory (vendor checkout, models, MinerU home, golden vectors) | `/home/yu/research-library-stack` (NFS) | 2.2 G |
+| `ragflow.env` | `compose/ragflow.env` in the development checkout | small |
+| Embedding and MinerU environments | `services/{embedding,mineru}/.venv` in the development checkout | 5.5 G, 5.9 G |
+
+System disk: 393 G, 19 G free. Data disk `/mnt/sda`: 3.5 T, 3.3 T free.
+
+## Target
+
+```text
+/mnt/sda/yu/research-library/
+  library/                          unchanged
+  ragflow/{es,mysql,minio,kvrocks,nats}
+  stack/                            former ~/research-library-stack, plus ragflow.env
+  model-env/{embedding,mineru}      rebuilt from the lock files
+```
+
+Stays where it is:
+
+- `/opt/anrl`, `/etc/anrl`: programs and configuration, some run by root. Members of the disk's group can rename directories on `/mnt/sda`, so these stay on the system disk.
+- Docker images and the Docker data root: the daemon is shared with other users.
+- User units and `~/.config/research-library`: small, on NFS.
+- Backups: on `/mnt/sdb` and NFS.
+- Development environments in the checkout: production stops mounting them.
+
+## Chunk preview images
+
+RAGFlow renders a PNG of the page region of each text, table and figure chunk and stores it in MinIO next to the PDFs. Census of the MinIO volume:
+
+| Object | Count | Size | Action |
+|---|---|---|---|
+| name is 16 hex digits, content is an image | 171,793 | 61 GiB | drop |
+| `v-<hex>.pdf` | 2,676 | 10.6 GiB | keep |
+| any other name | 1 (a PDF) | 0.3 MiB | keep |
+
+- Readers: RAGFlow's image endpoints, used by its web UI for chunk and citation previews. No code in this repository reads them; retrieval returns only the image id.
+- Cost of dropping: previews are missing in the RAGFlow web UI. Re-parsing is the only supported way to get them back.
+- New parses keep producing them. A search of the vendor source found no setting to disable this, and we do not patch the vendor. The weekly job removes them.
+- Removal rule: the name is exactly 16 hex digits **and** the content starts with a PNG or JPEG signature. Everything else is kept.
+
+Data to move: about 17 G instead of 80 G.
+
+## Repository changes
+
+1. `compose/docker-compose.data-dir.yml`: the five volumes under new names, each a `local` driver bind of `${LIB_DATA_DIR}/<service>`. New names keep Compose from touching the old volumes. A missing directory makes the mount, and so the container start, fail.
+2. `scripts/stack.sh` and `scripts/download_models.sh`: read `/etc/anrl/stack.env` (root-owned) when present: `RAGFLOW_STACK_DIR`, `LIB_MODEL_ENV`, `LIB_DATA_DIR`, `LIB_COMPOSE_ENV`. `stack.sh` adds the override when `LIB_DATA_DIR` is set, and `scripts/docker.sh` forwards it.
+3. Weekly backup script, system service and timer, installed by `deploy --publish`, with tests.
+4. Update `docs/fern01-reliability.md` and record the execution here.
+
+A reviewer of the other model family (pi, per `AGENTS.md`) reviews changes 1–2 before cutover and change 3 before it is published.
+
+## Migration
+
+### Preparation (service running)
+
+1. Record the baseline: document and chunk counts (Elasticsearch, MySQL), MinIO object list with sizes, `doctor` output, results and latency of a fixed set of queries, queue state.
+2. Create the target directories. Build both environments in `model-env` with `uv sync --frozen`.
+3. Copy the stack directory without `embedding-src.bak-*`, and `compose/ragflow.env`.
+4. Pre-copy the five volumes with `rsync -aHAX --numeric-ids`; for MinIO, exclude the images by the removal rule.
+5. Rehearse, without touching production:
+   - a volume bound to a missing directory must stop its container from starting;
+   - a temporary MinIO of the same version, on a scratch copy of one bucket without images, must list and serve its PDFs.
+
+### Cutover (search and ingestion stopped)
+
+1. Stop `anrl-worker.service`; confirm no lease or parse is in flight.
+2. `scripts/stack.sh down`. **Never pass `-v`: it deletes volumes.**
+3. Final `rsync --delete`, then a `--checksum` dry run that must report no difference.
+4. Install `/etc/anrl/stack.env`; `scripts/stack.sh up`. Keep the worker stopped.
+
+### Acceptance (all must pass before the worker starts)
+
+- Containers are healthy and their mounts are under `/mnt/sda`.
+- Document and chunk counts equal the baseline; all 2,677 PDFs are present.
+- `doctor` passes, including the golden-vector check.
+- The fixed queries return the same top results; median latency at most 1.5 times the baseline (proposed threshold).
+- One PDF downloads through the RAGFlow API.
+- One throwaway PDF parses in a temporary dataset, which is then deleted.
+
+Rollback, possible only until the cleanup below: `stack.sh down`, remove `/etc/anrl/stack.env`, `stack.sh up`. The stopped worker guarantees that nothing written after cutover is lost.
+
+### First copy and cleanup
+
+1. `stack.sh down`; copy the new data, stack and configuration to a dated directory under `/mnt/sdb/shared/yu/research-library/ragflow/` (mode 0700); `stack.sh up`; run `doctor` again. This also tests a restart from the new paths.
+2. Start the worker.
+3. **Irreversible:** `docker volume rm` the five old volumes by name (never `prune`), and delete `/home/yu/research-library-stack` and `compose/ragflow.env`.
+4. Check `df`: the system disk should have about 99 G free.
+
+## Weekly backup
+
+A root system timer, Saturday 19:00 UTC (Sunday 04:00 JST), persistent. Root is needed to read files owned by the container users.
+
+1. Check both disks by UUID (`/etc/anrl/storage.json`).
+2. Stop the worker, then the stack. Both are restarted on every exit path, including failure.
+3. Remove preview images by the removal rule.
+4. Copy with `rsync --link-dest` to a pending directory: RAGFlow data, stack directory (passwords, golden vectors), `/etc/anrl`, `secrets.env`, and an SQLite online backup of the acquisition ledger.
+5. Start the stack and worker, run `doctor`, publish the point by rename, keep the latest 4.
+
+Not copied to NFS: the index can be rebuilt from the archive, which the existing tiers do protect. The existing registry and archive tiers are unchanged.
+
+After the first scheduled point, rehearse a restore as a second Compose project on a scratch copy without published ports, compare counts, and remove it.
+
+Restore: stop worker and stack, `rsync` a point back, start, run `doctor`. Papers ingested after that point are in the registry but not in the index; submit them again.
+
+## Restart
+
+- Boot: fstab mounts both disks by UUID (`nofail`), Docker restarts the containers (`unless-stopped`), and lingering starts the user worker, host and timers.
+- If `/mnt/sda` fails to mount, the data volumes fail to start and no empty database appears. Docker may still create empty placeholder directories for the other bind mounts. Fix the mount, then `stack.sh up`.
+- Manual stop: worker, then stack. Manual start: stack, then worker, then `doctor`. Run `stack.sh` from a clean checkout of the released commit.
+- A host reboot is not part of this migration. One is pending (kernel 6.8.0-163; DKMS reports the NVIDIA module installed for it). It affects all users, so arrange it separately and use it to verify automatic recovery, which has not been tested.
+
+## Risks
+
+- Group members can rename directories on `/mnt/sda` (accepted).
+- Library and index now share one disk. `/mnt/sdb` holds the copies, but both disks are in one host.
+- After cleanup there is no way back to the old layout or the old preview images.
+- The index can be up to one week behind the registry after a restore.
