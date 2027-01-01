@@ -1,0 +1,1009 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>把力气花在筛选上，不花在生成上 · 研究构思工作流图解</title>
+<meta name="description" content="依托 ANRL 的想法生成工作流设计：三个来源、独立生成、先便宜后贵的筛选、台账、研究者自己选。">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='8' fill='%230d1520'/%3E%3Cpath d='M16 14h32v36H16z' fill='none' stroke='%23596b87' stroke-width='4'/%3E%3Cpath d='M23 25h18M23 33h18M23 41h9' stroke='%23ffb547' stroke-width='4' stroke-linecap='round'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+  /* tokens: Blueprint register (style-guide.md) */
+  :root {
+    color-scheme: light dark;
+    --bg: #0d1520; --surface: #132031; --border: #22324a; --border-bright: #596b87;
+    --text: #e3ecf5; --text-dim: #92a6bb; --accent: #ffb547; --accent-dim: rgba(255,181,71,.14);
+    --ok: #6fd3a0; --warn: #e8d36a; --risk: #ff7b6b; --info: #7cc0f0;
+    --node-top: color-mix(in srgb, var(--text) 7%, var(--surface)); --lift: rgb(0 0 0 / .45); --halo: 32%;
+    --font-body: 'IBM Plex Sans', 'Noto Sans SC', sans-serif;
+    --font-mono: 'IBM Plex Mono', 'Noto Sans SC', ui-monospace, monospace;
+    --t-label: .75rem; --t-small: .875rem; --t-body: 1rem; --t-lead: 1.25rem; --t-h2: 1.625rem; --t-h1: clamp(2rem, 4.6vw, 3.25rem);
+    --s-1: .25rem; --s-2: .5rem; --s-3: .75rem; --s-4: 1rem; --s-5: 1.5rem; --s-6: 2rem; --s-7: 3rem; --s-8: 4.5rem;
+    --r-1: 4px; --r-2: 4px;
+    --ease: cubic-bezier(.16,1,.3,1); --fast: 150ms; --med: 300ms; --slow: 500ms;
+  }
+  @media (prefers-color-scheme: light) {
+    :root {
+      --bg: #f2f6fa; --surface: #ffffff; --border: #d6e0ea; --border-bright: #818f9e;
+      --text: #0f1a26; --text-dim: #4d6074; --accent: #a34700; --accent-dim: rgba(163,71,0,.12);
+      --ok: #1c7443; --warn: #776300; --risk: #b0341e; --info: #145f99;
+      --node-top: var(--surface); --lift: rgb(15 26 38 / .12); --halo: 22%;
+    }
+  }
+
+  /* base */
+  html { font-size: 17px; scroll-behavior: smooth; }
+  * { box-sizing: border-box; margin: 0; }
+  body { background: var(--bg); color: var(--text); font: 400 var(--t-body)/1.7 var(--font-body); text-wrap: pretty; font-kerning: normal; font-synthesis: none; -webkit-font-smoothing: antialiased; }
+  ::selection { background: var(--accent-dim); }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  b, strong { font-weight: 600; }
+  a { color: inherit; text-decoration: underline; text-decoration-color: var(--border-bright); text-underline-offset: .22em; }
+  a:hover { text-decoration-color: var(--accent); }
+  main { max-width: 64rem; margin: 0 auto; padding: var(--s-8) var(--s-5); display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s-8); }
+  section, figure, header { min-width: 0; scroll-margin-top: 3.5rem; }
+  section { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s-6); }
+  header { display: grid; gap: var(--s-4); }
+  header + figure { margin-top: calc(var(--s-6) - var(--s-8)); }
+  h1, h2, .kpi .val { text-box: trim-both cap alphabetic; }
+  h1 { font-size: var(--t-h1); line-height: 1.15; font-weight: 600; letter-spacing: -.02em; text-wrap: balance; margin-bottom: var(--s-2); }
+  h2 { font-size: var(--t-h2); line-height: 1.35; font-weight: 600; letter-spacing: -.01em; text-wrap: balance; max-width: 26em; }
+  .sec-head { display: grid; gap: var(--s-3) var(--s-5); align-items: baseline; border-top: 1px solid var(--border); padding-top: var(--s-5); }
+  @media (min-width: 52rem) { .sec-head { grid-template-columns: 3fr 9fr; } }
+  h3 { font-size: var(--t-body); line-height: 1.4; font-weight: 600; }
+  .eyebrow { display: flex; align-items: center; gap: var(--s-2); font: 600 var(--t-label) var(--font-mono); letter-spacing: .08em; color: var(--accent); }
+  .eyebrow::before { content: ''; width: 1.25rem; height: 2px; background: currentColor; }
+  .ve-label { font: 500 var(--t-label)/1.5 var(--font-mono); color: var(--text-dim); }
+  .caps { letter-spacing: .08em; font-weight: 600; color: var(--text); }
+  .lead { font-size: var(--t-lead); line-height: 1.65; color: var(--text-dim); max-width: 31em; }
+  .lead b { color: var(--text); font-weight: 600; }
+  .meta { font: 500 var(--t-label)/1.6 var(--font-mono); color: var(--text-dim); font-variant-numeric: tabular-nums; }
+  .unit { font-size: .5em; font-weight: 500; color: var(--text-dim); letter-spacing: 0; }
+  code { font: .875em var(--font-mono); font-variant-ligatures: none; overflow-wrap: anywhere; }
+  p.body { color: var(--text-dim); max-width: 36em; }
+  p.body b { color: var(--text); }
+
+  /* section navigation: top bar, a left column on wide screens */
+  .toc { position: sticky; top: 0; z-index: 5; background: var(--bg); border-bottom: 1px solid var(--border); padding: var(--s-2) var(--s-5); display: flex; gap: var(--s-4); align-items: center; }
+  .toc ol { list-style: none; padding: 0; display: flex; gap: var(--s-4); overflow-x: auto; white-space: nowrap; scrollbar-width: none; }
+  @media (max-width: 52rem) { .toc ol { mask-image: linear-gradient(90deg, #000 92%, transparent); } }
+  .toc ol::-webkit-scrollbar { display: none; }
+  .toc > .ve-label { white-space: nowrap; flex: none; }
+  .toc a { font: 500 var(--t-small) var(--font-mono); color: var(--text-dim); text-decoration: none; padding: var(--s-1) 0; display: block; }
+  .toc a:hover, .toc a[aria-current] { color: var(--text); }
+  .toc a[aria-current] { box-shadow: 0 2px 0 var(--accent); }
+  @media (min-width: 82rem) {
+    .layout { display: grid; grid-template-columns: 10rem minmax(0, 1fr); max-width: 80rem; margin: 0 auto; }
+    .toc { align-self: start; height: 100vh; flex-direction: column; align-items: flex-start; border-bottom: 0; border-right: 1px solid var(--border); padding: var(--s-8) var(--s-4) var(--s-5) var(--s-5); }
+    .toc ol { flex-direction: column; gap: var(--s-1); overflow: visible; white-space: normal; mask-image: none; }
+    .toc a[aria-current] { box-shadow: -2px 0 0 var(--accent); margin-left: calc(-1 * var(--s-3)); padding-left: var(--s-3); }
+    section, figure, header { scroll-margin-top: var(--s-5); }
+  }
+
+  /* figure: Blueprint stage, a faint 24px line grid */
+  .frame { background:
+      linear-gradient(color-mix(in srgb, var(--border) 50%, transparent) 1px, transparent 1px) 0 0 / 24px 24px,
+      linear-gradient(90deg, color-mix(in srgb, var(--border) 50%, transparent) 1px, transparent 1px) 0 0 / 24px 24px,
+      var(--bg);
+    border: 1px solid var(--border); border-radius: var(--r-2); padding: var(--s-5); overflow-x: auto; }
+  figcaption { font-size: var(--t-body); color: var(--text-dim); margin-top: var(--s-3); max-width: 38em; }
+  .fig-n { font: 600 var(--t-label) var(--font-mono); color: var(--text); margin-right: var(--s-2); }
+  .src { font: 500 var(--t-label)/1.5 var(--font-mono); color: var(--text-dim); }
+  figcaption .src { display: block; margin-top: var(--s-1); }
+
+  /* diagram kit (references/diagrams.md) */
+  .ve-svg { width: 100%; min-width: 880px; height: auto; display: block; font: 500 17px var(--font-body); }
+  .ve-svg.hero { min-width: 960px; }
+  .ve-n .sh { fill: url(#ve-node); stroke: var(--border-bright); stroke-width: 1.5; filter: drop-shadow(0 6px 14px var(--lift)); transition: stroke var(--fast) var(--ease), opacity var(--med) var(--ease); }
+  .ve-n .lid { fill: var(--node-top); }
+  .ve-n.is-key .sh { fill: color-mix(in srgb, var(--accent) 11%, var(--surface)); stroke: var(--accent); stroke-width: 2; filter: drop-shadow(0 0 16px color-mix(in srgb, var(--accent) var(--halo), transparent)); }
+  .ve-n.is-off .sh { stroke-dasharray: 6 5; filter: none; }
+  .ve-n text { fill: var(--text); text-anchor: middle; dominant-baseline: central; font-weight: 600; }
+  .ve-n .sub { fill: var(--text-dim); font: 500 14px var(--font-mono); }
+  .ve-n text.l { text-anchor: start; }
+  .ve-n text.st { font: 600 16px var(--font-mono); }
+  .ve-n .gl { fill: none; stroke: var(--text-dim); stroke-width: 1.5; stroke-linejoin: round; }
+  .ve-e { fill: none; stroke: var(--text-dim); stroke-width: 1.75; marker-end: url(#ve-ah); }
+  .ve-l { fill: none; stroke: var(--text-dim); stroke-width: 1.75; }
+  .ve-e.is-hot { stroke: var(--accent); stroke-width: 2.75; filter: drop-shadow(0 0 5px color-mix(in srgb, var(--accent) 55%, transparent)); }
+  .ve-e.is-async { stroke-dasharray: 6 5; }
+  .ve-e.is-blocked { stroke: var(--risk); stroke-dasharray: 6 5; marker-end: none; }
+  .ve-x { fill: none; stroke: var(--risk); stroke-width: 2.5; }
+  .ve-el { fill: var(--text-dim); font: 500 14px var(--font-mono); text-anchor: middle; paint-order: stroke; stroke: var(--bg); stroke-width: 5px; stroke-linejoin: round; }
+  .ve-el.l { text-anchor: end; } .ve-el.r { text-anchor: start; }
+  .ve-b { fill: none; stroke: var(--border-bright); stroke-width: 1; stroke-dasharray: 5 5; }
+  .ve-bt { fill: var(--text-dim); font: 600 14px var(--font-mono); dominant-baseline: central; }
+  .ve-dim path { fill: none; stroke-width: 1; } .ve-dim .ext { stroke: var(--border-bright); } .ve-dim .ln { stroke: var(--text-dim); }
+  .ve-dim text { fill: var(--text); font: 500 14px var(--font-mono); text-anchor: middle; }
+  .ve-dim.is-key .ln { stroke: var(--accent); } .ve-dim.is-key text { fill: var(--accent); }
+
+  /* linked highlighting */
+  .ve-ref { text-decoration: underline dotted var(--text-dim) 1px; text-underline-offset: .22em; border-radius: var(--r-1); transition: background var(--fast) var(--ease); }
+  .ve-ref.is-lit { background: var(--accent-dim); text-decoration-color: var(--accent); }
+  svg [data-ref] { transition: opacity var(--med) var(--ease); }
+  svg.has-lit g[data-ref]:not(.is-lit) .sh { opacity: .25; }
+  svg.has-lit g[data-ref]:not(.is-lit) text { fill: var(--text-dim); }
+  .ve-n.is-lit .sh { stroke: var(--accent); }
+
+  /* stepper */
+  .ve-steps [data-s] { transition: opacity var(--slow) var(--ease), stroke-dashoffset var(--slow) var(--ease); }
+  .ve-steps [data-s]:not(.on) { opacity: .15; }
+  .ve-steps g[data-s]:not(.on) text, .ve-steps text[data-s]:not(.on) { opacity: 0; }
+  .ve-steps path[pathLength][data-s] { stroke-dasharray: 1; stroke-dashoffset: 1; }
+  .ve-steps path[pathLength][data-s].on { stroke-dashoffset: 0; }
+  .ve-steps:not(.is-full) .ve-n.now > .sh { stroke: var(--accent); }
+  .ve-steps:not(.is-full) .ve-e.now { stroke: var(--accent); stroke-width: 2.75; }
+  .ve-player { display: grid; grid-template-columns: auto auto minmax(0, 1fr) auto; align-items: center; gap: var(--s-2) var(--s-3); margin-top: var(--s-4); }
+  .ve-cap { grid-column: 1 / -1; list-style: none; padding: 0; min-height: 3.4em; max-width: 44em; }
+  .ve-cap li::before { content: attr(data-n); font: 600 var(--t-label) var(--font-mono); color: var(--accent); margin-right: var(--s-3); font-variant-numeric: tabular-nums; }
+  .ve-player input { accent-color: var(--accent); min-width: 0; }
+  button { font: 500 var(--t-small) var(--font-mono); color: var(--text); background: var(--surface); border: 1px solid var(--border-bright); border-radius: var(--r-1); padding: var(--s-2) var(--s-3); cursor: pointer; transition: border-color var(--fast) var(--ease); }
+  button:hover, button:focus-visible { border-color: var(--accent); }
+
+  /* KPI strip */
+  .kpis { display: flex; flex-wrap: wrap; gap: 1px; background: var(--border); border: 1px solid var(--border); border-radius: var(--r-2); overflow: hidden; }
+  .kpi { flex: 1 1 14rem; background: var(--surface); padding: var(--s-5); display: grid; grid-template-rows: auto auto 1fr auto; gap: var(--s-3); min-width: 0; }
+  .kpi .val { font: 600 2.75rem/1 var(--font-body); font-variant-numeric: tabular-nums; letter-spacing: -.04em; }
+  .ve-waffle { align-self: end; width: 11rem; max-width: 100%; height: auto; font: 500 13px var(--font-mono); overflow: visible; }
+  .ve-waffle text { fill: var(--text-dim); dominant-baseline: central; }
+  .ann { fill: none; stroke: var(--text-dim); stroke-width: 1; }
+  .ve-bars { align-self: end; width: 100%; max-width: 16rem; height: auto; font: 500 13px var(--font-mono); overflow: visible; }
+  .ve-bars text { fill: var(--text-dim); dominant-baseline: central; }
+  .ve-bars rect { fill: var(--border-bright); transform-box: fill-box; transform-origin: left; transition: transform 900ms var(--ease) 150ms; }
+  .ve-bars .hot { fill: var(--accent); }
+  .ve-bars .hot + text { fill: var(--text); }
+  .ve-cells { align-self: end; width: 100%; max-width: 15rem; height: auto; overflow: visible; }
+  .ve-cells rect { fill: none; stroke: var(--text-dim); stroke-width: 1; }
+  .ve-cells rect.on { fill: var(--accent); stroke: var(--accent); }
+
+  /* charts drawn as one SVG */
+  .ve-chart { width: 100%; min-width: 960px; height: auto; display: block; font: 500 15px var(--font-body); }
+  .ve-chart text { fill: var(--text-dim); dominant-baseline: central; }
+  .ve-chart .nm { fill: var(--text); font-weight: 600; font-size: 16px; }
+  .ve-chart .mono { font: 500 13px var(--font-mono); }
+  .ve-chart .val { font: 500 13px var(--font-mono); font-variant-numeric: tabular-nums; }
+  .ve-chart .hd { font: 600 13px var(--font-mono); }
+  .ve-chart .bright { fill: var(--text); font-weight: 600; }
+  .ve-chart .rule { stroke: var(--border); stroke-width: 1; fill: none; }
+  .ve-chart rect.bar { fill: var(--border-bright); transform-box: fill-box; transform-origin: left; transition: transform 900ms var(--ease) 150ms; }
+  .ve-chart rect.bar.hot { fill: var(--accent); }
+  .ve-chart .ai { fill: none; stroke: var(--accent); stroke-width: 2.75; }
+  .ve-chart .hu { fill: none; stroke: var(--text-dim); stroke-width: 1.75; }
+  .ve-chart circle.ai { fill: var(--accent); stroke: none; }
+  .ve-chart circle.hu { fill: var(--bg); stroke: var(--text-dim); stroke-width: 1.75; }
+  .ve-chart .ai-t { fill: var(--text); font: 600 14px var(--font-mono); }
+  .ve-chart .hu-t { fill: var(--text-dim); font: 500 14px var(--font-mono); }
+  .ve-chart .axis { stroke: var(--border-bright); stroke-width: 1; fill: none; }
+  .ve-chart .card { fill: var(--surface); stroke: var(--border-bright); stroke-width: 1.25; }
+  .ve-chart .card.gone { fill: none; stroke: var(--border-bright); stroke-dasharray: 3 3; opacity: .55; }
+  .ve-chart .dot { fill: var(--text-dim); }
+  .ve-chart .cut { stroke: var(--risk); stroke-width: 2; fill: none; }
+
+  /* small multiples */
+  .cases { display: grid; grid-template-columns: repeat(auto-fit, minmax(14.5rem, 1fr)); gap: var(--s-4); }
+  .cases.two .ve-mini { max-width: 27rem; }
+  .cases.modes { grid-template-columns: minmax(0, 1fr); }
+  @media (min-width: 44rem) { .cases.modes { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  .case { background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-2); padding: var(--s-4); display: grid; gap: var(--s-3); align-content: start; min-width: 0; }
+  .case[data-st=ok] { --st: var(--ok); } .case[data-st=warn] { --st: var(--warn); } .case[data-st=risk] { --st: var(--risk); } .case[data-st=info] { --st: var(--info); }
+  .ve-mini { width: 100%; max-width: 22rem; height: auto; font: 600 15px var(--font-body); }
+  .ve-mini .ve-n .sh { filter: none; }
+  .ve-mini .ve-n .sub { font-size: 14px; }
+  .ve-mini .is-st.ve-e { stroke: var(--st); stroke-width: 2.5; }
+  .ve-mini .is-st .sh { stroke: var(--st); stroke-width: 2; }
+  .ve-mini .is-st .sub { fill: var(--st); }
+  .track { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 3px; list-style: none; padding: 0; }
+  .track li { font: 500 var(--t-label)/1 var(--font-mono); text-align: center; padding: var(--s-2) 0; border: 1px dashed var(--border-bright); border-radius: var(--r-1); color: var(--text-dim); white-space: nowrap; }
+  .track li.on { border: 1.5px solid var(--st); color: var(--text); background: color-mix(in srgb, var(--st) 12%, transparent); }
+
+  /* chips: shape and word */
+  .chip { display: inline-flex; align-items: center; gap: var(--s-2); font: 600 var(--t-label)/1.5 var(--font-mono); padding: 1px var(--s-2); border: 1px solid currentColor; border-radius: var(--r-1); white-space: nowrap; justify-self: start; }
+  .chip::before { content: ''; width: .5rem; height: .5rem; background: currentColor; flex: none; }
+  .chip.ok { color: var(--ok); } .chip.ok::before { border-radius: 50%; }
+  .chip.warn { color: var(--warn); } .chip.warn::before { clip-path: polygon(50% 0, 100% 100%, 0 100%); }
+  .chip.risk { color: var(--risk); }
+  .chip.info { color: var(--info); } .chip.info::before { transform: rotate(45deg) scale(.85); }
+  .chip.plain { color: var(--text-dim); } .chip.plain::before { background: none; border: 1px solid currentColor; }
+
+  /* tables */
+  .table-scroll { overflow-x: auto; border: 1px solid var(--border); border-radius: var(--r-2); background: var(--surface); }
+  table { border-collapse: collapse; width: 100%; font-size: var(--t-body); }
+  th { text-align: left; font: 600 var(--t-label)/1.5 var(--font-mono); color: var(--text-dim); padding: var(--s-3) var(--s-4); border-bottom: 1px solid var(--border); vertical-align: bottom; }
+  th small { display: block; font: 400 var(--t-label)/1.5 var(--font-body); margin-top: var(--s-1); }
+  td { padding: var(--s-3) var(--s-4); border-bottom: 1px solid var(--border); vertical-align: top; line-height: 1.55; }
+  tr:last-child td { border-bottom: 0; }
+  td.c, th.c { text-align: center; }
+  td .dim, .dim { color: var(--text-dim); }
+  td code { white-space: nowrap; }
+  .cov td:first-child, .chk td:first-child { white-space: nowrap; }
+  .chk th:nth-child(3) { min-width: 15.5rem; }
+  .chk, .cov { min-width: 48rem; }
+  .wide2 { min-width: 34rem; }
+  .dotm { display: inline-block; width: .8rem; height: .8rem; border-radius: 50%; border: 1.5px solid var(--text-dim); vertical-align: -.08em; }
+  .dotm.y { background: var(--accent); border-color: var(--accent); }
+  .ev { display: inline-block; width: .72em; height: .72em; border: 1.5px solid currentColor; border-radius: 50%; vertical-align: -.04em; margin: 0 .1em; }
+  .ev.m { background: currentColor; }
+  .ev.r { background: linear-gradient(90deg, currentColor 50%, transparent 50%); }
+  .ev.d { border-radius: 0; transform: rotate(45deg) scale(.8); }
+
+  /* callout */
+  .callout { background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-2); padding: var(--s-4); display: grid; gap: var(--s-2); max-width: 44em; }
+  .callout p { color: var(--text-dim); }
+
+  /* definitions strip */
+  .defs { display: grid; grid-template-columns: repeat(auto-fit, minmax(10.5rem, 1fr)); background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-2); overflow: hidden; }
+  .defs div { padding: var(--s-4); display: grid; gap: var(--s-1); align-content: start; border-right: 1px solid var(--border); border-bottom: 1px solid var(--border); margin: 0 -1px -1px 0; }
+  .defs dt { font-weight: 600; } .defs dt code { display: block; color: var(--text-dim); font-weight: 500; }
+  .defs dd { color: var(--text-dim); font-size: var(--t-body); line-height: 1.55; }
+
+  /* card anatomy */
+  .anatomy { display: grid; gap: var(--s-5); grid-template-columns: minmax(0, 1fr); }
+  @media (min-width: 56rem) { .anatomy { grid-template-columns: 7fr 5fr; } }
+  .cardmock { background: var(--surface); border: 1.5px solid var(--border-bright); border-radius: var(--r-2); box-shadow: 0 6px 14px var(--lift); font: 500 var(--t-small)/1.6 var(--font-mono); }
+  .cardmock > div { padding: var(--s-3) var(--s-4); border-bottom: 1px solid var(--border); display: grid; grid-template-columns: 1.6rem minmax(0, 1fr); gap: var(--s-2); align-items: start; }
+  .cardmock > div:last-child { border-bottom: 0; }
+  .cardmock .t { grid-column: 2; }
+  .cardmock .k { color: var(--text); font-weight: 600; }
+  .cardmock .v { color: var(--text-dim); font-family: var(--font-body); font-size: var(--t-body); line-height: 1.55; }
+  .cardmock .head { font-weight: 600; color: var(--text); font-size: var(--t-body); }
+  .co { display: inline-grid; place-items: center; width: 1.45rem; height: 1.45rem; border: 1.75px solid var(--accent); border-radius: 50%; color: var(--accent); background: var(--surface); font: 600 var(--t-label)/1 var(--font-mono); flex: none; }
+  .notes { list-style: none; padding: 0; display: grid; gap: var(--s-3); align-content: start; }
+  .notes li { display: grid; grid-template-columns: 1.6rem minmax(0, 1fr); gap: var(--s-2); color: var(--text-dim); line-height: 1.55; }
+  .notes b { color: var(--text); }
+  .evid { display: flex; flex-wrap: wrap; gap: var(--s-2); margin-top: var(--s-2); }
+  .evid span { border: 1px solid var(--border-bright); border-radius: var(--r-1); padding: 1px var(--s-2); font: 500 var(--t-label)/1.6 var(--font-mono); color: var(--text); white-space: nowrap; }
+
+  /* reasons lists */
+  .two-col { display: grid; gap: var(--s-5); grid-template-columns: repeat(auto-fit, minmax(18rem, 1fr)); }
+  .reasons { list-style: none; padding: 0; display: grid; gap: var(--s-2); }
+  .reasons li { display: grid; grid-template-columns: 10.5rem minmax(0, 1fr); gap: var(--s-3); align-items: baseline; color: var(--text-dim); line-height: 1.5; }
+  .reasons code { color: var(--text); }
+
+  /* file map */
+  .files { list-style: none; padding: var(--s-4) var(--s-5); font: 500 var(--t-small)/1.9 var(--font-mono); background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-2); }
+  .files ul { list-style: none; padding-left: var(--s-5); border-left: 1px solid var(--border); margin-left: var(--s-2); }
+  .files li > span.p { overflow-wrap: anywhere; }
+  .files .chip { margin-left: var(--s-3); }
+  .files .why { color: var(--text-dim); font-family: var(--font-body); margin-left: var(--s-3); }
+
+  /* timeline */
+  .timeline { list-style: none; padding: 0; display: grid; gap: var(--s-4); grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); position: relative; }
+  .timeline li { background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-2); padding: var(--s-4); display: grid; gap: var(--s-2); align-content: start; }
+  .timeline .n { font: 600 var(--t-label) var(--font-mono); color: var(--accent); }
+  .timeline p { color: var(--text-dim); line-height: 1.55; }
+  .timeline .acc { border-top: 1px solid var(--border); padding-top: var(--s-2); margin-top: var(--s-1); }
+
+  .sources { border-top: 1px solid var(--border); padding-top: var(--s-5); display: grid; gap: var(--s-3); }
+  .sources ul { list-style: none; padding: 0; display: grid; gap: var(--s-2); color: var(--text-dim); max-width: 52em; }
+  .sources li { line-height: 1.55; }
+
+  /* entrance */
+  .js-motion main > * { transition: opacity var(--slow) var(--ease), transform var(--slow) var(--ease); }
+  .js-motion main > :not(.in) { opacity: 0; transform: translateY(1rem); }
+  .js-motion main > :not(.in) .ve-bars rect, .js-motion main > :not(.in) .ve-chart rect.bar { transform: scaleX(0); }
+  @media (prefers-reduced-motion: reduce) { * { transition: none !important; } html { scroll-behavior: auto; } }
+
+  @media print {
+    :root { --bg: #fff; --surface: #fff; --border: #d6e0ea; --border-bright: #818f9e; --text: #0f1a26; --text-dim: #4d6074; --accent: #a34700; --ok: #1c7443; --warn: #776300; --risk: #b0341e; --info: #145f99; --node-top: #fff; }
+    .toc, .ve-player button, .ve-player input { display: none; }
+    .frame { overflow: visible; background: #fff; } .ve-svg, .ve-chart { min-width: 0; }
+    .frame, .case, .kpi, .callout, .timeline li { break-inside: avoid; } h2 { break-after: avoid; }
+    svg * { filter: none !important; }
+    .js-motion main > * { opacity: 1 !important; transform: none !important; }
+    .js-motion .ve-bars rect, .js-motion .ve-chart rect.bar { transform: none !important; }
+    .ve-steps [data-s]:not(.on), .ve-steps g[data-s]:not(.on) text, .ve-steps text[data-s]:not(.on) { opacity: 1; }
+    .ve-steps path[pathLength][data-s] { stroke-dashoffset: 0; }
+  }
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <marker id="ve-ah" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="11" markerHeight="11" orient="auto"><path d="M0 0L10 5L0 10z" fill="context-stroke"/></marker>
+    <linearGradient id="ve-node" x1="0" y1="0" x2="0" y2="1"><stop offset="0" style="stop-color:var(--node-top)"/><stop offset="1" style="stop-color:var(--surface)"/></linearGradient>
+    <pattern id="ve-w-on" width="10" height="10" patternUnits="userSpaceOnUse"><rect x="1" y="1" width="8" height="8" rx="1.5" style="fill:var(--accent)"/></pattern>
+    <pattern id="ve-w-off" width="10" height="10" patternUnits="userSpaceOnUse"><rect x="1.5" y="1.5" width="7" height="7" rx="1.5" style="fill:none;stroke:var(--text-dim)"/></pattern>
+  </defs>
+</svg>
+
+<div class="layout">
+<nav class="toc" aria-label="目录">
+  <span class="ve-label caps">目录</span>
+  <ol>
+    <li><a href="#top">总览</a></li>
+    <li><a href="#pilot">试点</a></li>
+    <li><a href="#papers">文献</a></li>
+    <li><a href="#lanes">起点</a></li>
+    <li><a href="#diverge">发散</a></li>
+    <li><a href="#screen">筛选</a></li>
+    <li><a href="#card">卡片</a></li>
+    <li><a href="#records">存放</a></li>
+    <li><a href="#modes">用法</a></li>
+    <li><a href="#changes">改动</a></li>
+    <li><a href="#rollout">落地</a></li>
+    <li><a href="#decisions">决定</a></li>
+    <li><a href="#sources">来源</a></li>
+  </ol>
+</nav>
+
+<main>
+
+  <header id="top">
+    <p class="eyebrow">研究构思工作流 · 设计提案</p>
+    <h1>把力气花在筛选上，<br>不花在生成上</h1>
+    <p class="lead">依托 ANRL 的想法生成工作流。产出是一小组候选问题：每个都带着<b>最便宜的判定实验</b>、最接近的已有工作和成本，连同被否决的想法一起摆给<span class="ve-ref" data-ref="owner" tabindex="0">研究者</span>选。所有卡片都留在<span class="ve-ref" data-ref="ledger" tabindex="0">台账</span>里。</p>
+    <p class="meta">2027-01-01 · 尚未实现 · 不授权任何改动、花费或实验 · 英文设计全文：同目录 <a href="idea-generation-workflow.md">idea-generation-workflow.md</a></p>
+  </header>
+
+  <figure class="ve-steps">
+    <div class="frame">
+      <svg class="ve-svg hero" viewBox="0 12 1112 490" role="img" aria-label="流程总览。三个来源：文献问题、项目观察、研究者种子，交给发散阶段；发散后是筛选、总表、正式查新、交接。每个阶段都把卡片写入研究项目仓库里的台账。ANRL 研究库为文献问题、发散、筛选和正式查新提供材料。执行由项目另行授权，结果作为新观察回来。">
+        <rect class="ve-b" data-s="1" x="20" y="24" width="1072" height="44" rx="4"/>
+        <text class="ve-bt" data-s="1" x="34" y="46">ANRL · 知识档案 · 本地检索 · 原文与读取记录 · novelty-check（原样使用）</text>
+        <rect class="ve-b" data-s="2" x="254" y="350" width="676" height="112" rx="4"/>
+        <text class="ve-bt" data-s="2" x="524" y="366">研究项目仓库 · 私有</text>
+
+        <path class="ve-e is-async" data-s="1" d="M98 68V108"/>
+        <text class="ve-el r" data-s="1" x="106" y="89">问题清单</text>
+        <path class="ve-e" data-s="2" pathLength="1" d="M176 138H206V196H266"/>
+        <path class="ve-e" data-s="2" pathLength="1" d="M176 218H266"/>
+        <path class="ve-e" data-s="2" pathLength="1" d="M176 298H206V240H266"/>
+        <text class="ve-el" data-s="2" x="238" y="209">目标</text>
+        <path class="ve-e is-async" data-s="2" d="M331 68V176"/>
+        <text class="ve-el r" data-s="2" x="339" y="122">本地检索 · 读原文</text>
+        <path class="ve-e" data-s="2" pathLength="1" d="M311 384V260"/>
+        <text class="ve-el l" data-s="2" x="303" y="322">旧卡：采纳或推翻</text>
+        <path class="ve-e" data-s="2" pathLength="1" d="M351 260V384"/>
+        <text class="ve-el r" data-s="2" x="359" y="322">草稿入账</text>
+
+        <path class="ve-e" data-s="3" pathLength="1" d="M396 218H440"/>
+        <text class="ve-el" data-s="3" x="418" y="209">草稿</text>
+        <path class="ve-e is-async" data-s="3" d="M505 68V176"/>
+        <text class="ve-el r" data-s="3" x="513" y="122">最近工作线索</text>
+        <path class="ve-e" data-s="3" pathLength="1" d="M505 260V384"/>
+        <text class="ve-el r" data-s="3" x="513" y="322">结论 + 复活条件</text>
+
+        <path class="ve-e" data-s="4" pathLength="1" d="M570 218H614"/>
+        <text class="ve-el" data-s="4" x="592" y="209">结论</text>
+        <path class="ve-e" data-s="4" pathLength="1" d="M679 260V384"/>
+        <text class="ve-el r" data-s="4" x="687" y="322">未选 = 搁置</text>
+
+        <path class="ve-e" data-s="5" pathLength="1" d="M744 218H788"/>
+        <text class="ve-el" data-s="5" x="766" y="209">入选</text>
+        <path class="ve-e is-async" data-s="5" d="M853 68V176"/>
+        <text class="ve-el r" data-s="5" x="861" y="122">逐条比对主张</text>
+        <path class="ve-e" data-s="5" pathLength="1" d="M853 260V384"/>
+        <text class="ve-el r" data-s="5" x="861" y="322">改写或否决</text>
+
+        <path class="ve-e" data-s="6" pathLength="1" d="M918 218H962"/>
+        <text class="ve-el" data-s="6" x="940" y="209">定稿</text>
+        <path class="ve-e is-async" data-s="6" d="M1027 260V488H8V218H20"/>
+        <text class="ve-el" data-s="6" x="560" y="493">执行由项目另行授权 · 结果作为新观察回来</text>
+
+        <g class="ve-n" data-s="1" transform="translate(20 108)"><rect class="sh" width="156" height="60" rx="6"/><text x="78" y="21">文献问题 Pxx</text><text class="sub" x="78" y="42">知识档案的问题卡</text></g>
+        <g class="ve-n" data-s="1" transform="translate(20 188)"><rect class="sh" width="156" height="60" rx="6"/><text x="78" y="21">项目观察 Oxx</text><text class="sub" x="78" y="42">自己的测量与失败</text></g>
+        <g class="ve-n" data-s="1" transform="translate(20 268)"><rect class="sh" width="156" height="60" rx="6"/><text x="78" y="21">研究者种子</text><text class="sub" x="78" y="42">类比与想法</text></g>
+
+        <g class="ve-n" data-s="2" transform="translate(266 176)"><rect class="sh" width="130" height="84" rx="6"/><text x="65" y="22">发散</text><text class="sub" x="65" y="46">一格一个生成器</text><text class="sub" x="65" y="66">互不可见</text></g>
+        <g class="ve-n" data-s="3" transform="translate(440 176)"><rect class="sh" width="130" height="84" rx="6"/><text x="65" y="22">筛选</text><text class="sub" x="65" y="46">最便宜的先做</text><text class="sub" x="65" y="66">结论带类型</text></g>
+        <g class="ve-n is-key" data-s="4" data-ref="owner" transform="translate(614 176)"><rect class="sh" width="130" height="84" rx="6"/><text x="65" y="22">总表</text><text class="sub" x="65" y="46">所有卡片可见</text><text class="sub" x="65" y="66">研究者选</text></g>
+        <g class="ve-n" data-s="5" transform="translate(788 176)"><rect class="sh" width="130" height="84" rx="6"/><text x="65" y="22">正式查新</text><text class="sub" x="65" y="46">只查入选主张</text><text class="sub" x="65" y="66">结果改写卡片</text></g>
+        <g class="ve-n" data-s="6" transform="translate(962 176)"><rect class="sh" width="130" height="84" rx="6"/><text x="65" y="22">交接</text><text class="sub" x="65" y="46">三级实验阶梯</text><text class="sub" x="65" y="66">不启动实验</text></g>
+
+        <g class="ve-n" data-s="2" data-ref="ledger" transform="translate(266 384)"><rect class="sh" width="652" height="62" rx="6"/><path class="gl" d="M96 12V50"/><text x="48" y="31">台账</text><text class="sub l" x="116" y="31">每张卡一份 · 状态 · 否决原因 · 复活条件 · 只追加的日志</text></g>
+      </svg>
+    </div>
+    <div class="ve-player">
+      <ol class="ve-cap">
+        <li data-n="1/6">三个来源给出起点：知识档案里记着的问题、项目自己的测量与失败、研究者的类比和想法。</li>
+        <li data-n="2/6">发散：每个“目标 × 路线”格子交给一个独立的生成器，互相看不到。动手前先对照台账里的旧结论。</li>
+        <li data-n="3/6">筛选：八项检查，先做最便宜的判定。每张卡带着有类型的结论和复活条件入账，不丢弃。</li>
+        <li data-n="4/6">总表：所有卡片，包括被否决和搁置的，都摆出来。选哪个由研究者定，没选的只算搁置。</li>
+        <li data-n="5/6">正式查新只做入选的主张。结果回头改写卡片：收窄主张、补上更强的基线，或者否决。</li>
+        <li data-n="6/6">交接给实验计划，流程到此为止，不自动开工。执行结果作为新观察回到起点。</li>
+      </ol>
+      <button data-go="-1" aria-label="上一步">←</button>
+      <button data-play>播放</button>
+      <input type="range" min="0" value="0" aria-label="步骤">
+      <button data-go="1" aria-label="下一步">→</button>
+    </div>
+    <figcaption><span class="fig-n">图 1</span>三个来源给起点，独立生成，先便宜后贵地筛，研究者自己选，入选的才做正式查新。每张卡都留在台账里。</figcaption>
+  </figure>
+
+  <section aria-label="术语">
+    <dl class="defs">
+      <div><dt>卡片<code>card</code></dt><dd>一个候选研究问题，加上检验它的第一个实验。</dd></div>
+      <div><dt>台账<code>ledger</code></dt><dd>项目里长期保留的全部卡片，被否决的也在。</dd></div>
+      <div><dt>路线<code>route</code></dt><dd>生成时的一种切入角度，比如借别处的机制，或去掉一条默认假设。</dd></div>
+      <div><dt>知识档案<code>dossier pair</code></dt><dd>ANRL 里为一个领域保存的综述和问题清单。</dd></div>
+      <div><dt>跨家族批判</dt><dd>请另一家公司的模型来挑毛病，避免自己审自己。</dd></div>
+    </dl>
+  </section>
+
+  <section id="pilot">
+    <div class="sec-head"><p class="ve-label caps">证据 · 试点</p><h2>试点里，花时间的步骤和改变结论的步骤不是同一批</h2></div>
+    <figure>
+      <div class="kpis">
+        <div class="kpi"><span class="ve-label">生成占全程耗时</span><span class="val"><span data-count="1.5">1.5</span><span class="unit">%</span></span>
+          <svg class="ve-bars" viewBox="0 0 240 52" role="img" aria-label="生成 6.6 分钟，全程 427 分钟"><text y="12">生成</text><rect class="hot" x="44" y="5" width="3" height="14" rx="1"/><text x="55" y="12">6.6 分钟</text><text y="40">全程</text><rect x="44" y="33" width="140" height="14" rx="2"/><text x="192" y="40">427</text></svg>
+          <span class="src">成本估计 $0.44 / $49.56</span></div>
+        <div class="kpi"><span class="ve-label">检索式初筛淘汰的卡</span><span class="val">0<span class="unit"> / 15 张</span></span>
+          <svg class="ve-cells" viewBox="0 0 225 14" role="img" aria-label="15 张卡，一张也没有被淘汰"><g><rect x="1" y="1" width="12" height="12" rx="2"/><rect x="16" y="1" width="12" height="12" rx="2"/><rect x="31" y="1" width="12" height="12" rx="2"/><rect x="46" y="1" width="12" height="12" rx="2"/><rect x="61" y="1" width="12" height="12" rx="2"/><rect x="76" y="1" width="12" height="12" rx="2"/><rect x="91" y="1" width="12" height="12" rx="2"/><rect x="106" y="1" width="12" height="12" rx="2"/><rect x="121" y="1" width="12" height="12" rx="2"/><rect x="136" y="1" width="12" height="12" rx="2"/><rect x="151" y="1" width="12" height="12" rx="2"/><rect x="166" y="1" width="12" height="12" rx="2"/><rect x="181" y="1" width="12" height="12" rx="2"/><rect x="196" y="1" width="12" height="12" rx="2"/><rect x="211" y="1" width="12" height="12" rx="2"/></g></svg>
+          <span class="src">这一步用了 146 分钟</span></div>
+        <div class="kpi"><span class="ve-label">推理检查淘汰的卡</span><span class="val">9<span class="unit"> / 15 张</span></span>
+          <svg class="ve-cells" viewBox="0 0 225 14" role="img" aria-label="15 张卡里 9 张被淘汰"><g><rect class="on" x="1" y="1" width="12" height="12" rx="2"/><rect class="on" x="16" y="1" width="12" height="12" rx="2"/><rect class="on" x="31" y="1" width="12" height="12" rx="2"/><rect class="on" x="46" y="1" width="12" height="12" rx="2"/><rect class="on" x="61" y="1" width="12" height="12" rx="2"/><rect class="on" x="76" y="1" width="12" height="12" rx="2"/><rect class="on" x="91" y="1" width="12" height="12" rx="2"/><rect class="on" x="106" y="1" width="12" height="12" rx="2"/><rect class="on" x="121" y="1" width="12" height="12" rx="2"/><rect x="136" y="1" width="12" height="12" rx="2"/><rect x="151" y="1" width="12" height="12" rx="2"/><rect x="166" y="1" width="12" height="12" rx="2"/><rect x="181" y="1" width="12" height="12" rx="2"/><rect x="196" y="1" width="12" height="12" rx="2"/><rect x="211" y="1" width="12" height="12" rx="2"/></g></svg>
+          <span class="src">这一步用了 9 分钟</span></div>
+        <div class="kpi"><span class="ve-label">入选主张撞上已有工作</span><span class="val">8<span class="unit"> / 8 条</span></span>
+          <svg class="ve-cells" viewBox="0 0 225 14" role="img" aria-label="8 条主张全部与已有工作重合：5 条部分重合，3 条已有先例"><g><rect class="on" x="1" y="1" width="12" height="12" rx="2"/><rect class="on" x="16" y="1" width="12" height="12" rx="2"/><rect class="on" x="31" y="1" width="12" height="12" rx="2"/><rect class="on" x="46" y="1" width="12" height="12" rx="2"/><rect class="on" x="61" y="1" width="12" height="12" rx="2"/><rect class="on" x="76" y="1" width="12" height="12" rx="2"/><rect class="on" x="91" y="1" width="12" height="12" rx="2"/><rect class="on" x="106" y="1" width="12" height="12" rx="2"/></g></svg>
+          <span class="src">5 条部分重合 · 3 条已有先例 · 选完才发现</span></div>
+      </div>
+      <figcaption><span class="fig-n">图 2</span>试点 R261210 的四个数：生成最便宜；最费时间的初筛一张卡也没淘汰；淘汰想法的是 9 分钟的推理检查；选出的主张到正式查新才发现全部撞车。</figcaption>
+    </figure>
+
+    <figure>
+      <div class="frame">
+        <svg class="ve-chart" viewBox="0 0 1040 400" role="img" aria-label="试点各步的耗时、成本估计和结论。领域准备 106.7 分钟 25.96 美元；生成 6.6 分钟 0.44 美元，16 张卡；检索式初筛 146.2 分钟 6.39 美元，淘汰 0 张，修复后的刷新运行里同一步 30.7 分钟；推理检查 8.8 分钟 0.44 美元，淘汰 9 张；五维打分 1.5 分钟 0.22 美元，淘汰 0 张；跨家族批判 12.1 分钟 1.80 美元，36 条异议；选题 2.5 分钟 0.86 美元；正式查新 138.4 分钟 11.64 美元，8 条主张全部撞上已有工作。">
+          <text class="hd" x="0" y="16">步骤</text><text class="hd" x="250" y="16">耗时 · 分钟</text><text class="hd" x="590" y="16">成本估计 · 美元</text><text class="hd" x="800" y="16">这一步决定了什么</text>
+          <path class="rule" d="M0 34H1040M0 81H1040M0 123H1040M0 189H1040M0 231H1040M0 273H1040M0 315H1040M0 357H1040"/>
+
+          <text class="nm" x="0" y="58">领域准备</text><text class="mono" x="118" y="58">清单 + 综述</text>
+          <rect class="bar" x="250" y="51" width="182.4" height="14" rx="2"/><text class="val" x="440" y="58">106.7</text>
+          <rect class="bar" x="590" y="51" width="130" height="14" rx="2"/><text class="val" x="728" y="58">25.96</text>
+          <text x="800" y="58">生成的输入</text>
+
+          <text class="nm" x="0" y="102">生成</text><text class="mono" x="118" y="102">五条路线</text>
+          <rect class="bar" x="250" y="95" width="11.3" height="14" rx="2"/><text class="val" x="269" y="102">6.6</text>
+          <rect class="bar" x="590" y="95" width="3" height="14" rx="1"/><text class="val" x="601" y="102">0.44</text>
+          <text x="800" y="102">16 张卡</text>
+
+          <text class="nm" x="0" y="144">检索式初筛</text><text class="mono" x="118" y="144">5a</text>
+          <rect class="bar hot" x="250" y="137" width="250" height="14" rx="2"/><text class="val bright" x="508" y="144">146.2</text>
+          <rect class="bar" x="590" y="137" width="32" height="14" rx="2"/><text class="val" x="630" y="144">6.39</text>
+          <text class="bright" x="800" y="144">查了 15 张，淘汰 0 张</text>
+          <rect class="bar" x="250" y="166" width="52.5" height="8" rx="2"/><text class="val" x="310" y="170">修复后的刷新运行 30.7</text>
+          <text class="mono" x="800" y="170">时间主要花在等外部检索源</text>
+
+          <text class="nm" x="0" y="210">推理检查</text><text class="mono" x="118" y="210">5b · 六项</text>
+          <rect class="bar hot" x="250" y="203" width="15" height="14" rx="2"/><text class="val bright" x="273" y="210">8.8</text>
+          <rect class="bar" x="590" y="203" width="3" height="14" rx="1"/><text class="val" x="601" y="210">0.44</text>
+          <text class="bright" x="800" y="210">淘汰 9 张</text>
+
+          <text class="nm" x="0" y="252">五维打分</text><text class="mono" x="118" y="252">5c</text>
+          <rect class="bar" x="250" y="245" width="3" height="14" rx="1"/><text class="val" x="261" y="252">1.5</text>
+          <rect class="bar" x="590" y="245" width="2" height="14" rx="1"/><text class="val" x="600" y="252">0.22</text>
+          <text x="800" y="252">淘汰 0 张 · 30 个分数有 14 个没动</text>
+
+          <text class="nm" x="0" y="294">跨家族批判</text><text class="mono" x="118" y="294">5d</text>
+          <rect class="bar" x="250" y="287" width="20.7" height="14" rx="2"/><text class="val" x="279" y="294">12.1</text>
+          <rect class="bar" x="590" y="287" width="9" height="14" rx="2"/><text class="val" x="607" y="294">1.80</text>
+          <text x="800" y="294">36 条异议，6 张存活卡全被改</text>
+
+          <text class="nm" x="0" y="336">选题</text><text class="mono" x="118" y="336">5e</text>
+          <rect class="bar" x="250" y="329" width="4.3" height="14" rx="2"/><text class="val" x="262" y="336">2.5</text>
+          <rect class="bar" x="590" y="329" width="4.3" height="14" rx="2"/><text class="val" x="602" y="336">0.86</text>
+          <text x="800" y="336">选出 2 个假设</text>
+
+          <text class="nm" x="0" y="378">正式查新</text><text class="mono" x="118" y="378">6</text>
+          <rect class="bar" x="250" y="371" width="236.7" height="14" rx="2"/><text class="val" x="495" y="378">138.4</text>
+          <rect class="bar" x="590" y="371" width="58.3" height="14" rx="2"/><text class="val" x="656" y="378">11.64</text>
+          <text x="800" y="378">8 条主张全部撞上已有工作</text>
+        </svg>
+      </div>
+      <figcaption><span class="fig-n">图 3</span>最花时间的两步都在等检索。跨家族批判只花 12 分钟，却改了全部 6 张存活卡。领域准备占成本的 52%；后来刷新时，综述和它之后的阶段又重做了一遍，因为综述没有存下来。<span class="src">来源：reports/M3.md 与试点运行记录；主会话 Sonnet 5.5，子代理 Haiku。图里各步加上 0.1 分钟的任务说明，合计 422.9 分钟、$47.79；报告写的总数是 427 分钟、$49.56。</span></figcaption>
+    </figure>
+
+    <div class="callout"><span class="chip warn">限制</span><p>只有一次试点、一个题目、一组模型。它说明力气花在哪、哪一步改变了结论。它不说明选出的两个假设好不好：一个都没有执行。</p></div>
+  </section>
+
+  <section id="papers">
+    <div class="sec-head"><p class="ve-label caps">证据 · 文献</p><h2>执行之前打的分，执行之后站不住</h2></div>
+    <figure>
+      <div class="frame">
+        <svg class="ve-chart" viewBox="0 0 1040 236" role="img" aria-label="四项指标在执行前后的平均分。新颖性：LLM 想法 5.78 降到 4.73，人类想法 4.91 到 4.90。兴奋度：LLM 5.65 降到 3.90，人类 4.40 到 4.48。有效性：LLM 6.00 降到 4.13，人类 4.83 到 4.78。总分：LLM 5.38 降到 3.41，人类 4.60 降到 3.97。">
+          <g>
+            <text class="nm" x="20" y="14">新颖性</text>
+            <path class="axis" d="M96 30V164M186 30V164"/>
+            <path class="hu" d="M96 79L186 79.3"/><path class="ai" d="M96 46.8L186 85.8"/>
+            <circle class="hu" cx="96" cy="79" r="4"/><circle class="hu" cx="186" cy="79.3" r="4"/><circle class="ai" cx="96" cy="46.8" r="4.5"/><circle class="ai" cx="186" cy="85.8" r="4.5"/>
+            <text class="ai-t" x="86" y="46.8" text-anchor="end">LLM 5.78</text><text class="hu-t" x="86" y="79" text-anchor="end">人类 4.91</text>
+            <text class="hu-t" x="196" y="72">4.90</text><text class="ai-t" x="196" y="92">4.73</text>
+            <text class="mono" x="96" y="180" text-anchor="middle">执行前</text><text class="mono" x="186" y="180" text-anchor="middle">执行后</text>
+            <text class="mono" x="20" y="212">LLM −1.05 · 人类 −0.01</text>
+          </g>
+          <g transform="translate(260 0)">
+            <text class="nm" x="20" y="14">兴奋度</text>
+            <path class="axis" d="M96 30V164M186 30V164"/>
+            <path class="hu" d="M96 97.9L186 95"/><path class="ai" d="M96 51.5L186 116.7"/>
+            <circle class="hu" cx="96" cy="97.9" r="4"/><circle class="hu" cx="186" cy="95" r="4"/><circle class="ai" cx="96" cy="51.5" r="4.5"/><circle class="ai" cx="186" cy="116.7" r="4.5"/>
+            <text class="ai-t" x="86" y="51.5" text-anchor="end">LLM 5.65</text><text class="hu-t" x="86" y="97.9" text-anchor="end">人类 4.40</text>
+            <text class="hu-t" x="196" y="95">4.48</text><text class="ai-t" x="196" y="116.7">3.90</text>
+            <text class="mono" x="96" y="180" text-anchor="middle">执行前</text><text class="mono" x="186" y="180" text-anchor="middle">执行后</text>
+            <text class="mono" x="20" y="212">LLM −1.76 · 人类 +0.08</text>
+          </g>
+          <g transform="translate(520 0)">
+            <text class="nm" x="20" y="14">有效性</text>
+            <path class="axis" d="M96 30V164M186 30V164"/>
+            <path class="hu" d="M96 81.9L186 83.8"/><path class="ai" d="M96 38.5L186 108.2"/>
+            <circle class="hu" cx="96" cy="81.9" r="4"/><circle class="hu" cx="186" cy="83.8" r="4"/><circle class="ai" cx="96" cy="38.5" r="4.5"/><circle class="ai" cx="186" cy="108.2" r="4.5"/>
+            <text class="ai-t" x="86" y="38.5" text-anchor="end">LLM 6.00</text><text class="hu-t" x="86" y="81.9" text-anchor="end">人类 4.83</text>
+            <text class="hu-t" x="196" y="83.8">4.78</text><text class="ai-t" x="196" y="108.2">4.13</text>
+            <text class="mono" x="96" y="180" text-anchor="middle">执行前</text><text class="mono" x="186" y="180" text-anchor="middle">执行后</text>
+            <text class="mono" x="20" y="212">LLM −1.88 · 人类 −0.05</text>
+          </g>
+          <g transform="translate(780 0)">
+            <text class="nm" x="20" y="14">总分</text>
+            <path class="axis" d="M96 30V164M186 30V164"/>
+            <path class="hu" d="M96 90.7L186 114"/><path class="ai" d="M96 61.5L186 134.9"/>
+            <circle class="hu" cx="96" cy="90.7" r="4"/><circle class="hu" cx="186" cy="114" r="4"/><circle class="ai" cx="96" cy="61.5" r="4.5"/><circle class="ai" cx="186" cy="134.9" r="4.5"/>
+            <text class="ai-t" x="86" y="61.5" text-anchor="end">LLM 5.38</text><text class="hu-t" x="86" y="90.7" text-anchor="end">人类 4.60</text>
+            <text class="hu-t" x="196" y="114">3.97</text><text class="ai-t" x="196" y="134.9">3.41</text>
+            <text class="mono" x="96" y="180" text-anchor="middle">执行前</text><text class="mono" x="186" y="180" text-anchor="middle">执行后</text>
+            <text class="mono" x="20" y="212">LLM −1.98 · 人类 −0.63</text>
+          </g>
+        </svg>
+      </div>
+      <figcaption><span class="fig-n">图 4</span>43 位专家各用 100 多小时把想法做出来，之后重新评审。执行前 LLM 想法四项都领先；执行后四项都略低于人类想法，差异不显著。LLM 想法各掉 1.0–2.0 分（10 分制），人类想法的变化在 +0.08 到 −0.63 之间。四张小图同一刻度。<span class="src">arXiv:2506.20803v1，第 1、7 页，表 4、表 5；人类 19 个、LLM 24 个想法。</span></figcaption>
+    </figure>
+
+    <figure>
+      <div class="kpis">
+        <div class="kpi"><span class="ve-label">每个题目 4,000 个种子想法里不重复的</span><span class="val"><span data-count="5">5</span><span class="unit">%</span></span>
+          <svg class="ve-waffle" viewBox="0 0 170 100" role="img" aria-label="100 格里 5 格：每个题目 4,000 个种子想法只有 200 个不重复"><rect width="50" height="10" fill="url(#ve-w-on)"/><rect x="50" width="50" height="10" fill="url(#ve-w-off)"/><rect y="10" width="100" height="90" fill="url(#ve-w-off)"/><path class="ann" d="M104 5H114"/><text x="118" y="5">200 / 4,000</text></svg>
+          <span class="src">arXiv:2409.04109v1 p.13</span></div>
+        <div class="kpi"><span class="ve-label">LLM 研究文档被专家认定改写或明显借用</span><span class="val"><span data-count="24">24</span><span class="unit">%</span></span>
+          <svg class="ve-waffle" viewBox="0 0 170 100" role="img" aria-label="100 格里 24 格：50 份文档中 24% 被认定改写或明显借用已有工作"><rect width="100" height="20" fill="url(#ve-w-on)"/><rect y="20" width="40" height="10" fill="url(#ve-w-on)"/><rect x="40" y="20" width="60" height="10" fill="url(#ve-w-off)"/><rect y="30" width="100" height="70" fill="url(#ve-w-off)"/><path class="ann" d="M104 25H114"/><text x="118" y="25">共 50 份</text></svg>
+          <span class="src">arXiv:2502.16487v3 p.1</span></div>
+        <div class="kpi"><span class="ve-label">提示词删掉一句话，同一个评审模型改判的配对</span><span class="val"><span data-count="55.8">55.8</span><span class="unit">%</span></span>
+          <svg class="ve-waffle" viewBox="0 0 170 100" role="img" aria-label="100 格里约 56 格：同一批配对里 55.8% 被改判"><rect width="100" height="50" fill="url(#ve-w-on)"/><rect y="50" width="60" height="10" fill="url(#ve-w-on)"/><rect x="60" y="50" width="40" height="10" fill="url(#ve-w-off)"/><rect y="60" width="100" height="40" fill="url(#ve-w-off)"/><path class="ann" d="M104 55H114"/><text x="118" y="55">同一批配对</text></svg>
+          <span class="src">arXiv:2610.02022v3 p.7</span></div>
+      </div>
+      <figcaption><span class="fig-n">图 5</span>多生成换不来多样性；“新颖”既会看走眼，也会随提示词翻转。所以设计不靠数量、不拿模型打分当门槛，查新必须点名到具体论文和条件。每格是 1%。</figcaption>
+    </figure>
+
+    <div class="callout"><span class="chip info">反面证据</span><p>模型评审并非无用。在 IdeaScientist 的人工评测里，最好的 LLM 评审与两位标注者均值的相关 r = 0.51–0.59，和两位标注者之间的 0.56 相当（arXiv:2610.04074v2，第 8–9 页）。所以模型的看法保留为排序提示和异议来源，只是不当门槛。另外，这里没有一条规则被测过对想法质量的影响。</p></div>
+  </section>
+
+  <section id="lanes">
+    <div class="sec-head"><p class="ve-label caps">起点</p><h2>项目自己的观察，和文献里的问题同等重要</h2></div>
+    <figure>
+      <div class="frame">
+        <svg class="ve-svg" viewBox="0 10 1010 236" role="img" aria-label="左边是 ANRL 知识档案里的文献问题卡 P03 和 P07，右边是研究项目里的观察 O02 和 O05。P03 和 O02 指向同一个难题，合成一个匹配，是最强的起点。中间下方是研究者种子：成卡后过同一套筛选。">
+          <rect class="ve-b" x="20" y="24" width="300" height="208" rx="4"/><text class="ve-bt" x="32" y="42">知识档案 · ANRL 库</text>
+          <rect class="ve-b" x="690" y="24" width="300" height="208" rx="4"/><text class="ve-bt" x="702" y="42">研究项目 · 私有</text>
+          <path class="ve-e is-hot" d="M295 90H430"/><text class="ve-el" x="362" y="80">同一个难题</text>
+          <path class="ve-e is-hot" d="M715 90H580"/><text class="ve-el" x="648" y="80">自己的证据</text>
+          <g class="ve-n" transform="translate(45 64)"><rect class="sh" width="250" height="52" rx="6"/><text x="125" y="17">P03 文献问题</text><text class="sub" x="125" y="37">证据 · 基线 · 可证伪条件</text></g>
+          <g class="ve-n" transform="translate(45 156)"><rect class="sh" width="250" height="52" rx="6"/><text x="125" y="17">P07 文献问题</text><text class="sub" x="125" y="37">支持强度 · 反例 · 不确定处</text></g>
+          <g class="ve-n" transform="translate(715 64)"><rect class="sh" width="250" height="52" rx="6"/><text x="125" y="17">O02 项目观察</text><text class="sub" x="125" y="37">测了什么 · 几个独立单元</text></g>
+          <g class="ve-n" transform="translate(715 156)"><rect class="sh" width="250" height="52" rx="6"/><text x="125" y="17">O05 项目观察</text><text class="sub" x="125" y="37">事前还是事后 · 证据指针</text></g>
+          <g class="ve-n is-key" transform="translate(430 52)"><rect class="sh" width="150" height="76" rx="6"/><text x="75" y="19">匹配</text><text class="sub" x="75" y="41">问题已知重要</text><text class="sub" x="75" y="60">证据别人没有</text></g>
+          <g class="ve-n" transform="translate(430 156)"><rect class="sh" width="150" height="52" rx="6"/><text x="75" y="17">研究者种子</text><text class="sub" x="75" y="37">成卡后同样过筛</text></g>
+        </svg>
+      </div>
+      <figcaption><span class="fig-n">图 6</span>文献里记着的难题，碰上项目手里已有的测量，是最强的起点。没配上对的问题和观察各自也是起点。这一轮的起点都列在看板 <code>board.md</code> 里；同一条轨迹上的两段观察只算一次观察。</figcaption>
+    </figure>
+    <p class="body">在一个真实研究项目的机会登记库里，抽查到的线索都起于项目自己的结果、计划评审或研究者的想法；文献是之后拿来核对的。五个参考项目里没有一个读项目数据。<b>没有知识档案时，文献这条来源就是空的</b>，不凭记忆编问题卡。</p>
+  </section>
+
+  <section id="diverge">
+    <div class="sec-head"><p class="ve-label caps">发散</p><h2>按覆盖表派活：一格一张卡，生成器互不可见</h2></div>
+    <figure>
+      <div class="cases two">
+        <div class="case" data-st="risk"><span class="chip risk">趋同</span><h3>多轮互评，越讨论越像</h3>
+          <svg class="ve-mini" viewBox="0 0 240 128" role="img" aria-label="三个生成器互相评审，最后得到一类想法">
+            <path class="ve-e is-st" d="M36 34V50"/><path class="ve-e is-st" d="M36 78V94"/><path class="ve-e is-st" d="M14 22C-6 50 -6 78 14 106"/>
+            <path class="ve-e" d="M58 20H132V56H150"/><path class="ve-e" d="M58 64H150"/><path class="ve-e" d="M58 108H132V72H150"/>
+            <g class="ve-n"><rect class="sh" x="14" y="6" width="44" height="28" rx="5"/><text x="36" y="20">A</text></g>
+            <g class="ve-n"><rect class="sh" x="14" y="50" width="44" height="28" rx="5"/><text x="36" y="64">B</text></g>
+            <g class="ve-n"><rect class="sh" x="14" y="94" width="44" height="28" rx="5"/><text x="36" y="108">C</text></g>
+            <g class="ve-n is-st"><rect class="sh" x="150" y="40" width="84" height="48" rx="5"/><text x="192" y="55">卡片</text><text class="sub" x="192" y="74">一类想法</text></g>
+          </svg></div>
+        <div class="case" data-st="ok"><span class="chip ok">保住多样性</span><h3>各写各的，之后再合并</h3>
+          <svg class="ve-mini" viewBox="0 0 240 128" role="img" aria-label="三个生成器互不可见，各交一张卡，之后按问题和预测合并">
+            <path class="ve-e is-st" d="M58 20H150"/><path class="ve-e is-st" d="M58 64H150"/><path class="ve-e is-st" d="M58 108H150"/>
+            <g class="ve-n"><rect class="sh" x="14" y="6" width="44" height="28" rx="5"/><text x="36" y="20">A</text></g>
+            <g class="ve-n"><rect class="sh" x="14" y="50" width="44" height="28" rx="5"/><text x="36" y="64">B</text></g>
+            <g class="ve-n"><rect class="sh" x="14" y="94" width="44" height="28" rx="5"/><text x="36" y="108">C</text></g>
+            <g class="ve-n is-st"><rect class="sh" x="150" y="6" width="84" height="28" rx="5"/><text x="192" y="20">卡 1</text></g>
+            <g class="ve-n is-st"><rect class="sh" x="150" y="50" width="84" height="28" rx="5"/><text x="192" y="64">卡 2</text></g>
+            <g class="ve-n is-st"><rect class="sh" x="150" y="94" width="84" height="28" rx="5"/><text x="192" y="108">没有</text></g>
+          </svg></div>
+      </div>
+      <figcaption><span class="fig-n">图 7</span>多样性来自输入不同，不来自讨论。一万多份提案的实验里，多样性的塌缩主要出在互动结构上，先各自盲写的起点最分散。“没有”是合格的答案。<span class="src">arXiv:2604.18005v2，第 1–2、7–8 页。</span></figcaption>
+    </figure>
+
+    <figure>
+      <div class="table-scroll">
+        <table class="cov">
+          <thead><tr>
+            <th>目标 \ 路线</th>
+            <th class="c">迁移<small>谁也有这个难题？</small></th>
+            <th class="c">假设<small>哪条默认假设能去掉？</small></th>
+            <th class="c">测量<small>哪个测量能分出两种解释？</small></th>
+            <th class="c">矛盾<small>哪些冲突的结果指向同一问题？</small></th>
+            <th class="c">分配<small>同样预算，换个单位或配比？</small></th>
+            <th class="c">零假设<small>哪个部件其实不起作用？</small></th>
+          </tr></thead>
+          <tbody>
+            <tr><td><b>O02 × P03</b><br><span class="dim">匹配</span></td><td class="c"><span class="dotm y" role="img" aria-label="一张卡"></span></td><td class="c"><span class="dotm y" role="img" aria-label="一张卡"></span></td><td class="c"><span class="dotm y" role="img" aria-label="一张卡"></span></td><td class="c"></td><td class="c"><span class="dotm" role="img" aria-label="没有"></span></td><td class="c"><span class="dotm y" role="img" aria-label="一张卡"></span></td></tr>
+            <tr><td><b>P07</b><br><span class="dim">文献问题</span></td><td class="c"><span class="dotm y" role="img" aria-label="一张卡"></span></td><td class="c"><span class="dotm" role="img" aria-label="没有"></span></td><td class="c"></td><td class="c"><span class="dotm y" role="img" aria-label="一张卡"></span></td><td class="c"></td><td class="c"></td></tr>
+            <tr><td><b>O05</b><br><span class="dim">项目观察</span></td><td class="c"></td><td class="c"></td><td class="c"><span class="dotm y" role="img" aria-label="一张卡"></span></td><td class="c"></td><td class="c"><span class="dotm y" role="img" aria-label="一张卡"></span></td><td class="c"><span class="dotm" role="img" aria-label="没有"></span></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <figcaption><span class="fig-n">图 8</span>覆盖表（示意）。<span class="dotm y"></span> 这一格交回一张卡，<span class="dotm"></span> 交回“没有”，空格是没派。没有“要多少个想法”这个参数；合并按问题和可区分的预测，不按措辞。</figcaption>
+    </figure>
+  </section>
+
+  <section id="screen">
+    <div class="sec-head"><p class="ve-label caps">筛选</p><h2>八项检查，先做最便宜的；否决要有同类证据</h2></div>
+    <figure>
+      <div class="frame">
+        <svg class="ve-chart" viewBox="0 0 1040 266" role="img" aria-label="试点的顺序：先对 15 张卡做公开检索，再做推理检查，淘汰 9 张。本设计的顺序：先做推导类检查，淘汰 5 张，再只对剩下的 10 张做公开检索，又淘汰 4 张。两种顺序最后都剩 6 张，公开检索从 15 次降到 10 次。">
+          <text class="nm" x="0" y="46">试点的顺序</text>
+          <text class="mono" x="190" y="14">① 检索式初筛 · 146 分钟</text>
+          <text class="mono" x="610" y="14">② 推理检查 · 9 分钟</text>
+          <g id="rowA1" transform="translate(190 36)">
+            <rect class="card" x="0" width="18" height="18" rx="3"/><rect class="card" x="24" width="18" height="18" rx="3"/><rect class="card" x="48" width="18" height="18" rx="3"/><rect class="card" x="72" width="18" height="18" rx="3"/><rect class="card" x="96" width="18" height="18" rx="3"/><rect class="card" x="120" width="18" height="18" rx="3"/><rect class="card" x="144" width="18" height="18" rx="3"/><rect class="card" x="168" width="18" height="18" rx="3"/><rect class="card" x="192" width="18" height="18" rx="3"/><rect class="card" x="216" width="18" height="18" rx="3"/><rect class="card" x="240" width="18" height="18" rx="3"/><rect class="card" x="264" width="18" height="18" rx="3"/><rect class="card" x="288" width="18" height="18" rx="3"/><rect class="card" x="312" width="18" height="18" rx="3"/><rect class="card" x="336" width="18" height="18" rx="3"/>
+            <circle class="dot" cx="9" cy="9" r="3"/><circle class="dot" cx="33" cy="9" r="3"/><circle class="dot" cx="57" cy="9" r="3"/><circle class="dot" cx="81" cy="9" r="3"/><circle class="dot" cx="105" cy="9" r="3"/><circle class="dot" cx="129" cy="9" r="3"/><circle class="dot" cx="153" cy="9" r="3"/><circle class="dot" cx="177" cy="9" r="3"/><circle class="dot" cx="201" cy="9" r="3"/><circle class="dot" cx="225" cy="9" r="3"/><circle class="dot" cx="249" cy="9" r="3"/><circle class="dot" cx="273" cy="9" r="3"/><circle class="dot" cx="297" cy="9" r="3"/><circle class="dot" cx="321" cy="9" r="3"/><circle class="dot" cx="345" cy="9" r="3"/>
+          </g>
+          <g class="ve-dim"><path class="ext" d="M190 58V94M544 58V94"/><path class="ln" d="M190 88H544M186 92l8-8M540 92l8-8"/><text x="367" y="72">15 次公开检索 · 淘汰 0 张</text></g>
+          <g transform="translate(610 36)">
+            <rect class="card" x="0" width="18" height="18" rx="3"/><rect class="card" x="24" width="18" height="18" rx="3"/><rect class="card" x="48" width="18" height="18" rx="3"/><rect class="card" x="72" width="18" height="18" rx="3"/><rect class="card" x="96" width="18" height="18" rx="3"/><rect class="card" x="120" width="18" height="18" rx="3"/>
+            <rect class="card gone" x="144" width="18" height="18" rx="3"/><rect class="card gone" x="168" width="18" height="18" rx="3"/><rect class="card gone" x="192" width="18" height="18" rx="3"/><rect class="card gone" x="216" width="18" height="18" rx="3"/><rect class="card gone" x="240" width="18" height="18" rx="3"/><rect class="card gone" x="264" width="18" height="18" rx="3"/><rect class="card gone" x="288" width="18" height="18" rx="3"/><rect class="card gone" x="312" width="18" height="18" rx="3"/><rect class="card gone" x="336" width="18" height="18" rx="3"/>
+            <path class="cut" d="M147 3l12 12M159 3l-12 12M171 3l12 12M183 3l-12 12M195 3l12 12M207 3l-12 12M219 3l12 12M231 3l-12 12M243 3l12 12M255 3l-12 12M267 3l12 12M279 3l-12 12M291 3l12 12M303 3l-12 12M315 3l12 12M327 3l-12 12M339 3l12 12M351 3l-12 12"/>
+          </g>
+          <text class="mono" x="610" y="72">淘汰 9 张 · 剩 6 张</text>
+
+          <path class="rule" d="M0 112H1040"/>
+
+          <text class="nm" x="0" y="174">本设计的顺序</text>
+          <text class="mono" x="190" y="142">① 不用检索的检查：化归 · 前提 · 上限</text>
+          <text class="mono" x="610" y="142">② 最近工作检索：只查还活着的</text>
+          <g transform="translate(190 164)">
+            <rect class="card" x="0" width="18" height="18" rx="3"/><rect class="card" x="24" width="18" height="18" rx="3"/><rect class="card" x="48" width="18" height="18" rx="3"/><rect class="card" x="72" width="18" height="18" rx="3"/><rect class="card" x="96" width="18" height="18" rx="3"/><rect class="card" x="120" width="18" height="18" rx="3"/><rect class="card" x="144" width="18" height="18" rx="3"/><rect class="card" x="168" width="18" height="18" rx="3"/><rect class="card" x="192" width="18" height="18" rx="3"/><rect class="card" x="216" width="18" height="18" rx="3"/>
+            <rect class="card gone" x="240" width="18" height="18" rx="3"/><rect class="card gone" x="264" width="18" height="18" rx="3"/><rect class="card gone" x="288" width="18" height="18" rx="3"/><rect class="card gone" x="312" width="18" height="18" rx="3"/><rect class="card gone" x="336" width="18" height="18" rx="3"/>
+            <path class="cut" d="M243 3l12 12M255 3l-12 12M267 3l12 12M279 3l-12 12M291 3l12 12M303 3l-12 12M315 3l12 12M327 3l-12 12M339 3l12 12M351 3l-12 12"/>
+          </g>
+          <text class="mono" x="190" y="200">淘汰 5 张，不用检索</text>
+          <g transform="translate(610 164)">
+            <rect class="card" x="0" width="18" height="18" rx="3"/><rect class="card" x="24" width="18" height="18" rx="3"/><rect class="card" x="48" width="18" height="18" rx="3"/><rect class="card" x="72" width="18" height="18" rx="3"/><rect class="card" x="96" width="18" height="18" rx="3"/><rect class="card" x="120" width="18" height="18" rx="3"/>
+            <rect class="card gone" x="144" width="18" height="18" rx="3"/><rect class="card gone" x="168" width="18" height="18" rx="3"/><rect class="card gone" x="192" width="18" height="18" rx="3"/><rect class="card gone" x="216" width="18" height="18" rx="3"/>
+            <circle class="dot" cx="9" cy="9" r="3"/><circle class="dot" cx="33" cy="9" r="3"/><circle class="dot" cx="57" cy="9" r="3"/><circle class="dot" cx="81" cy="9" r="3"/><circle class="dot" cx="105" cy="9" r="3"/><circle class="dot" cx="129" cy="9" r="3"/>
+            <path class="cut" d="M147 3l12 12M159 3l-12 12M171 3l12 12M183 3l-12 12M195 3l12 12M207 3l-12 12M219 3l12 12M231 3l-12 12"/>
+          </g>
+          <g class="ve-dim is-key"><path class="ext" d="M610 186V222M844 186V222"/><path class="ln" d="M610 216H844M606 220l8-8M840 220l8-8"/><text x="727" y="200">10 次公开检索</text></g>
+          <text class="mono" x="610" y="244">又淘汰 4 张 · 同样剩 6 张</text>
+          <text class="mono" x="0" y="244">方块 = 一张卡 · 圆点 = 这一步查过 · ✕ = 这一步淘汰</text>
+        </svg>
+      </div>
+      <figcaption><span class="fig-n">图 9</span>同样淘汰 9 张卡，公开检索从 15 次降到 10 次。这是按试点记录推算的，不是实测：5 张靠对照领域文档的推导就能否决，另外 4 张要靠检索找到的已知方法。</figcaption>
+    </figure>
+
+    <figure>
+      <div class="table-scroll">
+        <table class="chk">
+          <thead><tr><th>检查</th><th>要用到什么</th><th>能不能否决</th><th>留下什么</th></tr></thead>
+          <tbody>
+            <tr><td><b>查台账</b></td><td class="dim">台账</td><td><span class="chip info">只沿用旧否决</span></td><td class="dim">采纳或推翻以前的记录，各写一行理由</td></tr>
+            <tr><td><b>削尖</b></td><td class="dim">卡片本身</td><td><span class="chip warn">只能搁置</span> <code>untestable</code></td><td class="dim">一句话主张、必要条件、能和最强替代解释分开的预测、停止条件</td></tr>
+            <tr><td><b>化归</b></td><td class="dim">目标领域的标准形式（来自档案）和本地库</td><td><span class="chip risk">可否决</span> <code>known_form</code> <code>mechanism_break</code></td><td class="dim">用目标领域自己的话重写；还剩什么差异，差在哪条轴上</td></tr>
+            <tr><td><b>盲推</b></td><td class="dim">只给目标、没看过卡片的另一个上下文</td><td><span class="chip info">只标记</span> <code>derivable</code></td><td class="dim">这个机制是不是“自然而然的答案”；是的话优先查最近工作</td></tr>
+            <tr><td><b>查前提</b></td><td class="dim">项目已有数据，或文献里报道的测量</td><td><span class="chip risk">可否决</span> <code>premise_absent</code></td><td class="dim">前提已测、有报道或未知；未知就把测前提当第一个实验</td></tr>
+            <tr><td><b>上限与分辨率</b></td><td class="dim">基线数字、噪声底、预算</td><td><span class="chip risk">可否决</span> <code>ceiling_too_low</code><br><span class="chip warn">只能搁置</span> <code>unresolvable</code></td><td class="dim">对最强基线的最好情况；第一个实验能分辨多大的效应</td></tr>
+            <tr><td><b>最近工作</b></td><td class="dim"><code>novelty-check</code> Quick：本地加公开检索，只用组件词</td><td><span class="chip risk">可否决</span> 仅 <code>prior_art</code></td><td class="dim">最近的工作、页码、剩余差异。否决要点名并打开原文，且它满足核心主张的全部必要条件</td></tr>
+            <tr><td><b>跨家族批判</b></td><td class="dim">存活卡和领域文档，不带状态和结论</td><td><span class="chip info">不否决</span></td><td class="dim">每条异议一个处置：回应（改卡或驳回，都要先核对）、记为具名风险，或留作第一个实验的门槛</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <figcaption><span class="fig-n">图 10</span>每项检查留下有类型的结论。口味、“这个方向太挤”和“没搜到”都不能否决任何东西；没搜到只记成“在这些检索词和来源下没有找到”。</figcaption>
+    </figure>
+    <p class="body">三条贯穿的规矩：较弱的异议变成卡片上的<b>具名风险</b>，不靠加模块去消化；<b>接受异议同样要核对</b>原文或推导（试点 36 条异议接受了 32 条，驳回 0 条）；同一条异议最多改两轮，之后搁置并写明卡在哪。</p>
+  </section>
+
+  <section id="card">
+    <div class="sec-head"><p class="ve-label caps">卡片与台账</p><h2>一张卡说清一个问题和它的第一个实验</h2></div>
+    <figure>
+      <div class="frame">
+        <div class="anatomy">
+          <div class="cardmock" role="img" aria-label="卡片的结构：状态行、来源、目标、主张、为什么可能成立、最强替代解释、第一个实验、上限、最近已有工作、证据状态、风险、预测和日志">
+            <div><span class="co">1</span><span class="t"><span class="head"># I0042 〈一句话主张〉</span><br><span class="k">State</span> <span class="v">candidate → screened → selected …</span><br><span class="k">Kind</span> <span class="v">measurement | mechanism | method</span><br><span class="k">Claim level</span> <span class="v">tuned-baseline | finding | mechanism | method</span></span></div>
+            <div><span class="co">2</span><span class="t"><span class="k">Origin</span> <span class="v">哪个来源 · 哪条路线 · 谁生成 · 事前还是事后</span><br><span class="k">Target</span> <span class="v">P03（档案版本）或 O12（证据指针）</span></span></div>
+            <div><span></span><span class="t"><span class="k">Claim</span> <span class="v">必要条件 C1…Cn；写卡时已经看过哪些结果</span><br><span class="k">Why it might be true</span> <span class="v">打开过的原文（版本、页码）或项目证据</span></span></div>
+            <div><span class="co">3</span><span class="t"><span class="k">Strongest alternative</span> <span class="v">最强的替代解释，和能把两者分开的预测</span></span></div>
+            <div><span class="co">4</span><span class="t"><span class="k">First test</span> <span class="v">最小的有信息量的对比；对照（等成本、错配、假处理）；读数和时间点事先固定；噪声底；成本。正、负、零结果各意味着什么；何时停、何时收窄</span><br><span class="k">Ceiling</span> <span class="v">对最强调参基线的最好情况</span></span></div>
+            <div><span class="co">5</span><span class="t"><span class="k">Nearest known work</span> <span class="v">最近的工作（版本、页码）；共同点；剩余差异在哪条轴上</span></span></div>
+            <div><span class="co">6</span><span class="t"><span class="k">Evidence state</span><span class="evid"><span>前提 <i class="ev"></i></span><span>机制 <i class="ev d"></i></span><span>效应量 ?</span><span>新颖性 <i class="ev r"></i></span><span>成本 <i class="ev m"></i></span></span></span></div>
+            <div><span></span><span class="t"><span class="k">Named risks · Forecast · Log</span> <span class="v">具名风险；实验前写下的预测；只追加的日志</span></span></div>
+          </div>
+          <ol class="notes">
+            <li><span class="co">1</span><span><b>状态行固定。</b>查“什么在等、等什么”不用逐篇读。现有登记库里，54 条中只有 16 条在开头有带标签的状态。</span></li>
+            <li><span class="co">2</span><span><b>来源写清。</b>事后看到结果才提出的问题，和事前提出的，解释力不同。</span></li>
+            <li><span class="co">3</span><span><b>没有区分预测就只能搁置</b>，不进实验。</span></li>
+            <li><span class="co">4</span><span><b>第一个实验写在卡上。</b>能不训练就不训练；短实验用来查实现，不拿来排名。</span></li>
+            <li><span class="co">5</span><span><b>查新写“差在哪条轴”：</b>对象、机制、粒度、设定。组合是一条独立的主张。</span></li>
+            <li><span class="co">6</span><span><b>证据状态代替 1–10 分：</b><i class="ev m"></i> 已测　<i class="ev r"></i> 有报道　<i class="ev d"></i> 有推导　<i class="ev"></i> 只有论证　? 未知。</span></li>
+          </ol>
+        </div>
+      </div>
+      <figcaption><span class="fig-n">图 11</span>卡片用英文写，字段固定。登记一条线索只填标题、来源、目标、主张和第一个实验的想法，其余随检查逐步补上。</figcaption>
+    </figure>
+
+    <figure>
+      <div class="frame">
+        <svg class="ve-svg" viewBox="0 20 1010 288" role="img" aria-label="卡片的状态：候选，通过筛选成为已筛，研究者选中后入选，交接后已交接，执行后关闭并记下结局。卡片可以在四处离开主线：筛选时、没被选中时、正式查新时、实验结果出来时，转为否决或搁置。复活条件满足时重新成为候选。">
+          <rect class="ve-b" x="305" y="188" width="400" height="108" rx="4"/><text class="ve-bt" x="317" y="280">每条都记：证据指针 · 适用范围 · 复活条件</text>
+          <path class="ve-e" d="M170 72H225"/><text class="ve-el" x="197" y="62">通过</text>
+          <path class="ve-e" d="M375 72H430"/><text class="ve-el" x="402" y="62">选中</text>
+          <path class="ve-e" d="M580 72H635"/><text class="ve-el" x="607" y="62">交接</text>
+          <path class="ve-e" d="M785 72H840"/><text class="ve-el" x="812" y="62">执行</text>
+          <path class="ve-l" d="M95 104V146M300 104V146M505 104V146M710 104V146M95 146H710"/>
+          <text class="ve-el r" x="103" y="130">筛选时</text><text class="ve-el r" x="308" y="130">没被选中</text><text class="ve-el r" x="513" y="130">正式查新时</text><text class="ve-el r" x="718" y="130">实验结果</text>
+          <path class="ve-e" d="M400 146V200"/><text class="ve-el l" x="392" y="178">有同类证据</text>
+          <path class="ve-e" d="M610 146V200"/><text class="ve-el r" x="618" y="178">缺条件或未选</text>
+          <path class="ve-e is-async" d="M305 228H40V104"/><text class="ve-el" x="172" y="233">复活条件满足</text>
+          <g class="ve-n" transform="translate(20 40)"><rect class="sh" width="150" height="64" rx="6"/><text class="st" x="75" y="22">candidate</text><text class="sub" x="75" y="44">候选</text></g>
+          <g class="ve-n" transform="translate(225 40)"><rect class="sh" width="150" height="64" rx="6"/><text class="st" x="75" y="22">screened</text><text class="sub" x="75" y="44">已筛</text></g>
+          <g class="ve-n is-key" transform="translate(430 40)"><rect class="sh" width="150" height="64" rx="6"/><text class="st" x="75" y="22">selected</text><text class="sub" x="75" y="44">研究者选中</text></g>
+          <g class="ve-n" transform="translate(635 40)"><rect class="sh" width="150" height="64" rx="6"/><text class="st" x="75" y="22">handed_off</text><text class="sub" x="75" y="44">已交接</text></g>
+          <g class="ve-n" transform="translate(840 40)"><rect class="sh" width="150" height="64" rx="6"/><text class="st" x="75" y="22">closed</text><text class="sub" x="75" y="44">结局记在卡上</text></g>
+          <g class="ve-n" transform="translate(325 200)"><rect class="sh" width="150" height="56" rx="6"/><text class="st" x="75" y="19">rejected</text><text class="sub" x="75" y="39">否决 · 要证据</text></g>
+          <g class="ve-n is-off" transform="translate(535 200)"><rect class="sh" width="150" height="56" rx="6"/><text class="st" x="75" y="19">parked</text><text class="sub" x="75" y="39">搁置 · 不算否定</text></g>
+        </svg>
+      </div>
+      <figcaption><span class="fig-n">图 12</span>卡片可以在四处离开主线；否决和搁置都不是终点，条件满足就重开。否决只在实际检验过的范围内有效。并进别的卡记为 <code>merged</code>。</figcaption>
+    </figure>
+
+    <div class="two-col">
+      <div>
+        <p class="ve-label caps" style="margin-bottom:var(--s-3)"><span class="chip risk">否决</span>　六种，都要证据</p>
+        <ul class="reasons">
+          <li><code>prior_art</code><span>点名并打开的论文满足核心主张的全部必要条件</span></li>
+          <li><code>known_form</code><span>换成目标领域的话，就是已有方法或一个参数设置</span></li>
+          <li><code>mechanism_break</code><span>机制依赖的性质在目标里没有对应物，或改动按定义不起作用</span></li>
+          <li><code>premise_absent</code><span>假定存在的现象测过了，在所述范围内不存在</span></li>
+          <li><code>ceiling_too_low</code><span>最好情况也够不到有意义的最小效应</span></li>
+          <li><code>refuted</code><span>实验做了，触发了事先写好的停止条件</span></li>
+        </ul>
+      </div>
+      <div>
+        <p class="ve-label caps" style="margin-bottom:var(--s-3)"><span class="chip warn">搁置</span>　六种，都不算否定</p>
+        <ul class="reasons">
+          <li><code>untestable</code><span>还没有能区分的预测</span></li>
+          <li><code>unresolvable</code><span>预算内分辨不出这么小的效应</span></li>
+          <li><code>blocked</code><span>缺数据、权限或授权</span></li>
+          <li><code>inconclusive</code><span>做了实验，但功效不足、无效或实现失败</span></li>
+          <li><code>unselected</code><span>过了筛选，这次没被选中</span></li>
+          <li><code>owner_parked</code><span>研究者决定先放着</span></li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <section id="records">
+    <div class="sec-head"><p class="ve-label caps">存放</p><h2>证据在库里，决定在项目仓库里，各只存一份</h2></div>
+    <figure>
+      <div class="frame">
+        <svg class="ve-svg" viewBox="0 10 1010 330" role="img" aria-label="ANRL 共享研究库保存原文与索引、知识档案、正式查新记录。研究项目仓库保存台账、运行目录和交接简报。台账按编号和版本引用库里的原文，不复制。没搜到先例不回写成领域空白。交接简报引用正式查新记录的编号，并可以链接到 MREA 的 question 记录。">
+          <rect class="ve-b" x="20" y="24" width="320" height="306" rx="4"/><text class="ve-bt" x="32" y="42">ANRL 共享研究库</text>
+          <rect class="ve-b" x="400" y="24" width="320" height="306" rx="4"/><text class="ve-bt" x="412" y="42">研究项目仓库 · 私有</text>
+          <rect class="ve-b" x="780" y="24" width="210" height="306" rx="4"/><text class="ve-bt" x="792" y="42">MREA · 可选</text>
+          <path class="ve-e" d="M435 98H305"/><text class="ve-el" x="370" y="88">引用编号与版本</text>
+          <path class="ve-e is-blocked" d="M435 188H305"/><path class="ve-x" d="M363 181l14 14M377 181l-14 14"/><text class="ve-el" x="370" y="170">没搜到 ≠ 空白</text>
+          <path class="ve-e" d="M435 278H305"/><text class="ve-el" x="370" y="268">引用主张编号</text>
+          <path class="ve-e is-async" d="M685 278H800"/><text class="ve-el" x="742" y="268">--from 观察</text>
+          <g class="ve-n" transform="translate(55 64)"><path class="sh" d="M0 10V58A125 10 0 0 0 250 58V10"/><ellipse class="sh lid" cx="125" cy="10" rx="125" ry="10"/><text x="125" y="34">原文 · 索引</text><text class="sub" x="125" y="53">读取记录自动写入</text></g>
+          <g class="ve-n" transform="translate(55 154)"><path class="sh" d="M0 10V58A125 10 0 0 0 250 58V10"/><ellipse class="sh lid" cx="125" cy="10" rx="125" ry="10"/><text x="125" y="34">知识档案</text><text class="sub" x="125" y="53">只由 deep-research 写</text></g>
+          <g class="ve-n" transform="translate(55 244)"><path class="sh" d="M0 10V58A125 10 0 0 0 250 58V10"/><ellipse class="sh lid" cx="125" cy="10" rx="125" ry="10"/><text x="125" y="34">正式查新记录</text><text class="sub" x="125" y="53">须授权保密存储</text></g>
+          <g class="ve-n is-key" transform="translate(435 68)"><rect class="sh" width="250" height="60" rx="6"/><text x="125" y="21">台账</text><text class="sub" x="125" y="42">全部卡片，只存一份</text></g>
+          <g class="ve-n" transform="translate(435 158)"><rect class="sh" width="250" height="60" rx="6"/><text x="125" y="21">运行目录</text><text class="sub" x="125" y="42">brief · board · portfolio …</text></g>
+          <g class="ve-n" transform="translate(435 248)"><rect class="sh" width="250" height="60" rx="6"/><text x="125" y="21">handoff/</text><text class="sub" x="125" y="42">想法简报</text></g>
+          <g class="ve-n" transform="translate(800 248)"><rect class="sh" width="170" height="60" rx="6"/><text x="85" y="21">question 记录</text><text class="sub" x="85" y="42">不等于批准开工</text></g>
+        </svg>
+      </div>
+      <figcaption><span class="fig-n">图 13</span>项目文件按编号和版本引用库里的记录，不另存一份可改的证据。“我们的想法没搜到先例”永远不写回成领域空白。</figcaption>
+    </figure>
+    <ul class="notes" style="max-width:44em">
+      <li><span class="co">1</span><span><b>公开检索只用组件词。</b>不出现主张原句、组合本身或项目里的任何数值。</span></li>
+      <li><span class="co">2</span><span><b>卡片、批判发现和项目观察不写进共享库。</b>批判记在项目的 <code>critique_log.md</code> 里。</span></li>
+      <li><span class="co">3</span><span><b>跨家族批判会把私有卡片发给另一家服务。</b>只发给研究者为这个项目授权过的评审；否则跳过，并记成“没做”。</span></li>
+    </ul>
+  </section>
+
+  <section id="modes">
+    <div class="sec-head"><p class="ve-label caps">用法</p><h2>四种用法，共用同一张卡和同一套检查</h2></div>
+    <figure>
+      <div class="cases modes">
+        <div class="case" data-st="info"><span class="chip info">登记</span><h3>干别的活时冒出一条线索</h3>
+          <ol class="track" aria-label="只用到台账"><li class="on">台账</li><li>看板</li><li>发散</li><li>筛选</li><li>总表</li><li>查新</li><li>交接</li></ol>
+          <span class="ve-label">产出：一张候选卡。不检索，不派子代理</span></div>
+        <div class="case" data-st="info"><span class="chip info">分诊</span><h3>研究者手里有一两个想法</h3>
+          <ol class="track" aria-label="用到台账和筛选"><li class="on">台账</li><li>看板</li><li>发散</li><li class="on">筛选</li><li>总表</li><li>查新</li><li>交接</li></ol>
+          <span class="ve-label">产出：削尖的卡和有类型的结论</span></div>
+        <div class="case" data-st="info"><span class="chip info">一轮</span><h3>一条路线结题，问下一步做什么</h3>
+          <ol class="track" aria-label="用到台账、看板、发散、筛选、总表"><li class="on">台账</li><li class="on">看板</li><li class="on">发散</li><li class="on">筛选</li><li class="on">总表</li><li>查新</li><li>交接</li></ol>
+          <span class="ve-label">产出：一张总表。不新做领域准备</span></div>
+        <div class="case" data-st="info"><span class="chip info">专题</span><h3>开新方向，或跨领域的问题</h3>
+          <ol class="track" aria-label="全部阶段"><li class="on">台账</li><li class="on">看板</li><li class="on">发散</li><li class="on">筛选</li><li class="on">总表</li><li class="on">查新</li><li class="on">交接</li></ol>
+          <span class="ve-label">产出：总表、正式查新记录、想法简报</span></div>
+      </div>
+      <figcaption><span class="fig-n">图 14</span>能直接回答手头问题的线索不走这里：在现有授权内直接试，记在路线日志里。成本只有“专题”有一次实测（图 2、图 3），其余三种还没有数。</figcaption>
+    </figure>
+  </section>
+
+  <section id="changes">
+    <div class="sec-head"><p class="ve-label caps">对 ANRL 的改动</p><h2>只加一个技能和一个名字，库的其他部分不动</h2></div>
+    <figure>
+      <ul class="files" aria-label="文件改动">
+        <li><span class="p">skills/research-ideation/</span><span class="chip ok">新增</span>
+          <ul>
+            <li><span class="p">SKILL.md</span><span class="why">按用法分流，流程规矩</span></li>
+            <li><span class="p">card.md</span><span class="why">卡片模板、状态与原因</span></li>
+            <li><span class="p">screen.md</span><span class="why">八项检查和结论类型</span></li>
+          </ul></li>
+        <li><span class="p">src/…/research_policy.py</span><span class="chip warn">改一行</span><span class="why">把技能名加进 <code>Workflow</code>，返回的策略不变</span></li>
+        <li><span class="p">scripts/build_setup.py</span><span class="chip warn">改</span><span class="why"><code>REQUIRED</code> 里登记技能和两份指南</span></li>
+        <li><span class="p">integrations/install.sh</span><span class="chip warn">改</span><span class="why">技能列表，“all four skills”的提示</span></li>
+        <li><span class="p">integrations/research-library.md</span><span class="chip warn">改</span><span class="why">“按产出选技能”加一句</span></li>
+        <li><span class="p">tests/unit/test_novelty.py</span><span class="chip warn">改</span><span class="why">技能存在性测试，加策略名测试</span></li>
+        <li><span class="p">README.md · docs/deployment.md</span><span class="chip warn">改</span><span class="why">四个技能变五个</span></li>
+        <li><span class="p">获取协议 5 · 档案种类 · 笔记种类 · MCP 工具 · 数据库结构 · 个人设置</span><span class="chip plain">不动</span></li>
+      </ul>
+      <figcaption><span class="fig-n">图 15</span>新技能自己不绑定获取任务：要文献时走已有的三个技能。<code>anrl</code> 客户端自带的技能列表没有检查过，落地时要补查。生产库 2027-01-01 没有任何知识档案，所以文献这条来源目前没有现成输入。</figcaption>
+    </figure>
+
+    <figure>
+      <div class="table-scroll">
+        <table>
+          <thead><tr><th>不做</th><th>原因</th></tr></thead>
+          <tbody>
+            <tr><td><b>让模型互评打擂台（Elo）</b></td><td class="dim">它需要一个信得过的胜负信号。现有证据只支持“答案可核对”或“已执行”的场合，不支持执行前的想法质量。</td></tr>
+            <tr><td><b>数字评分</b></td><td class="dim">试点里 30 个分数有 14 个停在起始值，没淘汰任何卡（图 3）。</td></tr>
+            <tr><td><b>技能自己跑试验</b></td><td class="dim">执行归项目自己的授权和计划。项目里短实验的符号到终点反过来过；一个情景计算里，“三对同号”的筛选规则会把零效应判成“更好”，约占 12%。</td></tr>
+            <tr><td><b>共享库里的想法库</b></td><td class="dim">保密；以及“没搜到”不能变成领域空白。</td></tr>
+            <tr><td><b>向量去重服务</b></td><td class="dim">合并由主代理按问题和预测来做。台账大到一次读不完时再考虑。</td></tr>
+            <tr><td><b>库里的“难点”索引</b></td><td class="dim">迁移路线先用笔记和本地检索。量出漏检率再考虑。</td></tr>
+            <tr><td><b>单独的评估技能</b></td><td class="dim">分诊和生成共用卡片、台账和检查，拆开只会复制一遍。</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <figcaption><span class="fig-n">图 16</span>明确不建的七样东西。</figcaption>
+    </figure>
+  </section>
+
+  <section id="rollout">
+    <div class="sec-head"><p class="ve-label caps">落地</p><h2>分三步，每一步都能单独用</h2></div>
+    <figure>
+      <ol class="timeline">
+        <li><span class="n">第 1 步</span><h3>卡片、台账和“分诊”</h3><p>加上技能名的登记。做完这一步就能分诊单个想法，不依赖后两步。</p>
+          <p class="acc"><span class="ve-label">验收</span><br>回放：从项目登记库里挑结局已知的案例，在结局写下之前的提交上重做分诊，看能不能在动用算力之前得到同样类型的结论。</p></li>
+        <li><span class="n">第 2 步</span><h3>“一轮”</h3><p>从项目观察取起点、独立生成器、总表、跨家族批判。</p>
+          <p class="acc"><span class="ve-label">验收</span><br>在项目某个快照上做一轮，和后来的登记库比：重合多少，漏了什么，错否了什么。</p></li>
+        <li><span class="n">第 3 步</span><h3>“专题”</h3><p>文献来源和档案复用、正式查新、交接。</p>
+          <p class="acc"><span class="ve-label">验收</span><br>重做试点的题目，和 R261210 比成本、公开检索次数、选后才发现的撞车数，以及每个停点是否都留下可复用的记录。</p></li>
+      </ol>
+      <figcaption><span class="fig-n">图 17</span>回放衡量的是“和过去的决定是否一致”，不是想法质量。能直接衡量质量的只有执行，而它来得晚；所以每张卡在实验前先写下预测，以后拿结果对。</figcaption>
+    </figure>
+  </section>
+
+  <section id="decisions">
+    <div class="sec-head"><p class="ve-label caps">决定</p><h2>需要你决定的 8 件事</h2></div>
+    <figure>
+      <div class="table-scroll">
+        <table class="wide2">
+          <thead><tr><th>#</th><th>要决定什么</th><th>建议</th></tr></thead>
+          <tbody>
+            <tr><td class="dim">1</td><td>用这份设计替换跨域构思设计里还没实现的阶段？</td><td><span class="chip ok">建议</span> 替换，等第 1 步验收通过之后</td></tr>
+            <tr><td class="dim">2</td><td>技能叫什么</td><td><span class="chip ok">建议</span> <code>research-ideation</code>，因为它也管“分诊一个现成想法”；另一个选项是 <code>idea-generation</code></td></tr>
+            <tr><td class="dim">3</td><td>一个技能，还是生成和评估各一个</td><td><span class="chip ok">建议</span> 一个</td></tr>
+            <tr><td class="dim">4</td><td>台账放在研究项目的哪里</td><td><span class="chip ok">建议</span> 沿用项目已有的登记库，加上固定的状态行</td></tr>
+            <tr><td class="dim">5</td><td>哪个评审模型可以看私有卡片</td><td><span class="chip plain">待定</span> 不授权就跳过跨家族批判，并记成没做</td></tr>
+            <tr><td class="dim">6</td><td>私有项目的正式查新记录能否存进共享库</td><td><span class="chip plain">待定</span> 取决于对这台库的信任程度</td></tr>
+            <tr><td class="dim">7</td><td>默认停在哪</td><td><span class="chip ok">建议</span> 停在总表，选题永远由你来</td></tr>
+            <tr><td class="dim">8</td><td>第 1 步验收用哪些案例、哪个提交</td><td><span class="chip plain">待定</span> 候选案例不写在公开仓库里，已在对话中另行说明</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <figcaption><span class="fig-n">图 18</span>这份设计还没有经过跨模型审查，也没有任何一部分被运行过。</figcaption>
+    </figure>
+  </section>
+
+  <section class="sources" id="sources" aria-label="来源">
+    <p class="ve-label caps">来源</p>
+    <ul>
+      <li><b>设计全文</b>（英文，含逐条出处和没读的范围）：同目录 <code>idea-generation-workflow.md</code>。</li>
+      <li><b>试点</b>：本仓库 <code>reports/M3.md</code>；试点运行目录里的总览、想法池和先例记录（不在本仓库）。</li>
+      <li><b>原文</b>（经研究库打开的固定版本，括号内是读过的页）：arXiv:2409.04109v1（1、13、14）· 2506.20803v1（1、7–10）· 2610.02022v3（1、6–8）· 2502.16487v3（1、2）· 2604.18005v2（1、2、7、8）· 2610.04074v2（8、9）· 2601.14525v1（1、6）· 2502.18864v2（3、29–31、45）· 2608.14905v2（10、23）· 2606.21024v1（1–3）。只读了摘要页的几篇见设计全文第 9 节。</li>
+      <li><b>参考项目</b>：IdeaScientist <code>82a98a0</code>（直接读）；ARIS <code>676f77f</code>、Supervisor-Skills <code>364d962</code>、academic-research-skills <code>90e4ea0</code>、Research-Starter-Kit <code>36ba390</code>（子代理读，引用的原句逐条回查过）。</li>
+      <li><b>研究实践</b>：研究者的一个私有研究项目。本仓库是公开的，所以这里只写做法，不写项目名、方法和结果。</li>
+    </ul>
+  </section>
+
+</main>
+</div>
+
+<script>
+  const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  // Linked highlighting: elements that share a data-ref light up together.
+  const linked = [...document.querySelectorAll('[data-ref]')], refs = (el) => el.dataset.ref.split(' ');
+  let hovered = null, focused = null;
+  const paint = () => {
+    const keys = (hovered || focused)?.dataset.ref.split(' ') ?? [];
+    for (const t of linked) t.classList.toggle('is-lit', refs(t).some((k) => keys.includes(k)));
+    for (const svg of document.querySelectorAll('svg')) svg.classList.toggle('has-lit', !!svg.querySelector('.is-lit'));
+  };
+  for (const el of linked) {
+    el.addEventListener('pointerenter', () => { hovered = el; paint(); });
+    el.addEventListener('pointerleave', () => { hovered = null; paint(); });
+    el.addEventListener('focus', () => { focused = el; paint(); });
+    el.addEventListener('blur', () => { focused = null; paint(); });
+  }
+
+  // Stepper: opens on the full picture; Play replays from step 1.
+  for (const root of document.querySelectorAll('.ve-steps')) {
+    const parts = [...root.querySelectorAll('[data-s]')], caps = [...root.querySelectorAll('.ve-cap li')];
+    const range = root.querySelector('input[type=range]'), play = root.querySelector('[data-play]');
+    const n = caps.length; let i = 0, timer = null;
+    if (range) range.max = n - 1;
+    const show = (k) => {
+      i = Math.max(0, Math.min(n - 1, k));
+      for (const el of parts) { const s = el.dataset.s.trim().split(' ').map(Number); el.classList.toggle('on', s[0] <= i + 1); el.classList.toggle('now', s.includes(i + 1)); }
+      caps.forEach((c, j) => c.hidden = j !== i);
+      root.classList.toggle('is-full', i === n - 1);
+      if (range) range.value = i;
+    };
+    const stop = () => { clearInterval(timer); timer = null; if (play) play.textContent = '播放'; };
+    root.addEventListener('click', (e) => { const b = e.target.closest('[data-go]'); if (b) { stop(); show(i + +b.dataset.go); } });
+    range?.addEventListener('input', () => { stop(); show(+range.value); });
+    play?.addEventListener('click', () => {
+      if (timer) return stop();
+      if (i === n - 1) show(0);
+      play.textContent = '暂停';
+      timer = setInterval(() => (i < n - 1 ? show(i + 1) : stop()), 4000);
+    });
+    show(n - 1);
+    addEventListener('beforeprint', () => show(n - 1));
+  }
+
+  // Section navigation: mark the section in view.
+  const links = new Map([...document.querySelectorAll('.toc a')].map((a) => [a.getAttribute('href').slice(1), a]));
+  const spy = new IntersectionObserver((entries) => {
+    for (const e of entries) if (e.isIntersecting) {
+      for (const a of links.values()) a.removeAttribute('aria-current');
+      links.get(e.target.id)?.setAttribute('aria-current', 'true');
+    }
+  }, { rootMargin: '-10% 0px -80% 0px' });
+  for (const id of links.keys()) { const el = document.getElementById(id); if (el) spy.observe(el); }
+  // The last section is short: mark it when the page is scrolled to its end.
+  addEventListener('scroll', () => {
+    if (innerHeight + scrollY < document.documentElement.scrollHeight - 4) return;
+    for (const a of links.values()) a.removeAttribute('aria-current');
+    [...links.values()].at(-1)?.setAttribute('aria-current', 'true');
+  }, { passive: true });
+
+  if (!still) {
+    // Entrance: each block rises in once; numbers count up and bars grow as it arrives.
+    document.documentElement.classList.add('js-motion');
+    const io = new IntersectionObserver((entries) => {
+      for (const e of entries) {
+        if (!e.isIntersecting) continue;
+        io.unobserve(e.target); e.target.classList.add('in');
+        for (const el of e.target.querySelectorAll('[data-count]')) {
+          const end = +el.dataset.count, dp = (el.dataset.count.split('.')[1] || '').length, t0 = performance.now();
+          const step = (t) => {
+            const k = Math.min(1, (t - t0) / 900);
+            el.textContent = (end * (1 - (1 - k) ** 3)).toLocaleString('en-US', { minimumFractionDigits: dp, maximumFractionDigits: dp });
+            if (k < 1) requestAnimationFrame(step);
+          };
+          requestAnimationFrame(step);
+        }
+      }
+    }, { rootMargin: '0px 0px -5% 0px' });
+    for (const el of document.querySelectorAll('main > *')) io.observe(el);
+  }
+</script>
+</body>
+</html>
